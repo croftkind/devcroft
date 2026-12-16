@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init"}
+{"type":"user","isReplay":true}
+{"type":"result","subtype":"success","is_error":false,"result":"blue"}
+{"type":"system","subtype":"init"}
+{"type":"user","isReplay":true}
+{"type":"result","subtype":"success","is_error":false,"result":"green"}

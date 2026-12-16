@@ -112,7 +112,7 @@ pub(crate) fn load_general_work_request_record(
     conn.query_row(
         "SELECT request_id, command_id, conversation_id, provider_instance_id,
                 model, effort, options_json, anchors_json, prompt, status,
-                created_at_ms, updated_at_ms
+                created_at_ms, updated_at_ms, COALESCE(owner_attempt_id,''), source_kind
          FROM general_work_requests
          WHERE request_id = ?1",
         params![request_id],
@@ -131,7 +131,7 @@ pub(crate) fn load_general_work_requests_for_conversation(
     let mut stmt = conn.prepare(
         "SELECT request_id, command_id, conversation_id, provider_instance_id,
                 model, effort, options_json, anchors_json, prompt, status,
-                created_at_ms, updated_at_ms
+                created_at_ms, updated_at_ms, COALESCE(owner_attempt_id,''), source_kind
          FROM general_work_requests
          WHERE conversation_id = ?1
          ORDER BY created_at_ms ASC",
@@ -148,7 +148,12 @@ fn row_to_general_work_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<Work
         request_id: row.get(0)?,
         command_id: row.get(1)?,
         conversation_id: row.get(2)?,
-        source_kind: WorkRequestSource::User as i32,
+        owner_attempt_id: row.get(12)?,
+        source_kind: if row.get::<_, String>(13)? == "provider_proactive" {
+            WorkRequestSource::ProviderProactive
+        } else {
+            WorkRequestSource::User
+        } as i32,
         provider_instance_id: row.get(3)?,
         model: row.get(4)?,
         effort: row.get(5)?,
@@ -560,6 +565,7 @@ fn work_request_status_from_db(s: &str) -> WorkRequestStatus {
 fn attempt_status_from_db(s: &str) -> AttemptStatus {
     match s {
         "dispatching" => AttemptStatus::Dispatching,
+        "background_running" => AttemptStatus::BackgroundRunning,
         "running" => AttemptStatus::Running,
         "waiting_for_input" => AttemptStatus::WaitingForInput,
         "cancelling" => AttemptStatus::Cancelling,
@@ -891,6 +897,7 @@ impl Orchestrator {
         }
         staged_attachments.commit();
 
+        self.notify_live(&conversation_id);
         let attempt = self
             .try_admit_general_conversation(&conversation_id)
             .await?;
@@ -947,7 +954,7 @@ impl Orchestrator {
                          SELECT 1 FROM general_attempts a
                          JOIN general_work_requests wr ON wr.request_id = a.request_id
                          WHERE wr.conversation_id = ?1
-                           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                           AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
                      )",
                     params![conversation_id],
                     |r| r.get(0),
@@ -1033,7 +1040,7 @@ impl Orchestrator {
                          SELECT 1 FROM general_attempts a
                          JOIN general_work_requests wr ON wr.request_id = a.request_id
                          WHERE wr.conversation_id = ?1
-                           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                           AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
                      )",
                     params![conversation_id],
                     |r| r.get(0),
@@ -1137,11 +1144,12 @@ impl Orchestrator {
 
     fn spawn_dispatched_general_attempt<'a>(
         self: &'a Arc<Self>,
-        dispatch: PreparedGeneralDispatch,
+        mut dispatch: PreparedGeneralDispatch,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
             let (stopped_tx, _) = watch::channel(false);
             let runtime = Arc::new(ActiveAttemptRuntime {
+                queued: Default::default(),
                 workspace_id: String::new(),
                 session_id: None,
                 conversation_id: dispatch.conversation_id.clone(),
@@ -1472,12 +1480,22 @@ impl Orchestrator {
                 ephemeral: false,
             };
 
-            let dispatch_res = match dispatch.driver {
-                ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, tx),
-                ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, tx),
-                ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, tx),
-                ProviderDriver::Antigravity => self.antigravity.dispatch_turn(turn_req, tx),
-            };
+            let mut session = None;
+            let dispatch_res =
+                if crate::orchestrator::live::enabled(dispatch.driver, &dispatch.options_json) {
+                    self.launch_live(&runtime, turn_req, None, tx)
+                        .map(|(handle, live)| {
+                            session = live;
+                            handle
+                        })
+                } else {
+                    match dispatch.driver {
+                        ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, tx),
+                        ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, tx),
+                        ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, tx),
+                        ProviderDriver::Antigravity => self.antigravity.dispatch_turn(turn_req, tx),
+                    }
+                };
 
             match dispatch_res {
                 Ok(handle) => {
@@ -1524,7 +1542,16 @@ impl Orchestrator {
             let mut terminal_outcome: Option<SettlementOutcome> = None;
             let mut stop_unconfirmed: Option<(u32, String)> = None;
 
-            while let Some(event) = rx.recv().await {
+            while let Some(event) = crate::orchestrator::live::next(
+                self,
+                &runtime,
+                &mut session,
+                &mut rx,
+                &mut dispatch.request_id,
+                &mut streamed_text,
+            )
+            .await
+            {
                 match event {
                     ProviderEvent::TitleUpdated(_) => {}
                     ProviderEvent::UsageUpdated(usage) => {
@@ -1724,7 +1751,21 @@ impl Orchestrator {
                         });
                         break;
                     }
-                    ProviderEvent::StopUnconfirmed {
+                    ProviderEvent::BackgroundTaskStarted { .. }
+                    | ProviderEvent::BackgroundTaskUpdated { .. }
+                    | ProviderEvent::BackgroundTaskCompleted { .. }
+                    | ProviderEvent::ProactiveTurnPending { .. }
+                    | ProviderEvent::TurnCompleted { .. }
+                    | ProviderEvent::TurnFailed { .. }
+                    | ProviderEvent::TurnCancelled
+                    | ProviderEvent::SessionClosed => {
+                        unreachable!("session event on one-shot adapter")
+                    }
+                    ProviderEvent::SessionStopUnconfirmed {
+                        process_pid,
+                        message,
+                    }
+                    | ProviderEvent::StopUnconfirmed {
                         process_pid,
                         message,
                     } => {
@@ -1927,8 +1968,9 @@ impl Orchestrator {
         let cwd_str = dispatch.cwd.to_string_lossy().into_owned();
         let settled = self.host_db.with_tx_post_commit(
             |tx| {
+                let (already_completed,proactive):(bool,bool)=tx.query_row("SELECT status='completed',source_kind='provider_proactive' FROM general_work_requests WHERE request_id=?1",[&dispatch.request_id],|r|Ok((r.get(0)?,r.get(1)?)))?;
                 let mut events = Vec::new();
-                if let Some(text) = &assistant_text
+                if !already_completed && let Some(text) = &assistant_text
                     && !text.trim().is_empty()
                 {
                     let (_, _, item_evt) = append_general_timeline_item_in_tx(
@@ -1939,7 +1981,7 @@ impl Orchestrator {
                         text,
                         "[]",
                         Some(&dispatch.attempt_id),
-                        &json!({ "status": status_str, "progress": outcome.progress() }),
+                        &json!({ "request_id":dispatch.request_id,"status": status_str, "progress": outcome.progress() }),
                         now,
                     )?;
                     events.push(item_evt);
@@ -1984,7 +2026,7 @@ impl Orchestrator {
                 tx.execute(
                     "UPDATE general_work_requests
                      SET status = ?1, updated_at_ms = ?2
-                     WHERE request_id = ?3",
+                     WHERE request_id = ?3 AND status != 'completed'",
                     params![status_str, now, dispatch.request_id],
                 )?;
                 tx.execute(
@@ -2009,9 +2051,9 @@ impl Orchestrator {
                 )?;
                 events.push(settle_evt);
 
-                Ok((expired_rr_ids, events))
+                Ok((expired_rr_ids, events,already_completed,proactive))
             },
-            |(_, events)| {
+            |(_, events,_,_)| {
                 for evt in events {
                     self.events.publish_host(evt.clone());
                 }
@@ -2019,13 +2061,13 @@ impl Orchestrator {
             },
         );
 
-        if let Ok((expired_rr_ids, _)) = settled {
+        if let Ok((expired_rr_ids, _, already_completed, proactive)) = settled {
             for rr_id in expired_rr_ids {
                 let _ = self
                     .inbox
                     .resolve_live_source("", "runtime_request", &rr_id);
             }
-            if outcome.is_clean_completion() {
+            if outcome.is_clean_completion() && !already_completed {
                 let _ = self.inbox.upsert_live_item(
                     "",
                     "",
@@ -2033,7 +2075,11 @@ impl Orchestrator {
                     COMPLETION_SOURCE,
                     &dispatch.attempt_id,
                     "info",
-                    COMPLETION_TITLE,
+                    if proactive {
+                        crate::inbox::BACKGROUND_TITLE
+                    } else {
+                        COMPLETION_TITLE
+                    },
                     &summary_text,
                 );
             }
@@ -2072,7 +2118,7 @@ impl Orchestrator {
                 tx.execute(
                     "UPDATE general_work_requests
                      SET status = 'uncertain', updated_at_ms = ?1
-                     WHERE request_id = ?2",
+                     WHERE request_id = ?2 AND status != 'completed'",
                     params![now, request_id],
                 )?;
                 tx.execute(
@@ -2193,7 +2239,7 @@ impl Orchestrator {
                     };
 
                     match status.as_str() {
-                        "dispatching" | "running" | "waiting_for_input" => {
+                        "dispatching" | "running" | "background_running" | "waiting_for_input" => {
                             let pid = db_pid.or_else(|| pre_tx_pid.map(|(p, _)| p as i64));
                             let start_ms = db_start_ms.or_else(|| pre_tx_pid.map(|(_, s)| s));
                             tx.execute(
@@ -2598,7 +2644,7 @@ impl Orchestrator {
                 tx.execute(
                     "UPDATE general_work_requests
                      SET status = ?1, updated_at_ms = ?2
-                     WHERE request_id = ?3",
+                     WHERE request_id = ?3 AND status != 'completed'",
                     params![target_status, now, request_id],
                 )?;
                 tx.execute(
@@ -2840,7 +2886,7 @@ impl Orchestrator {
                         a.launch_started_at_ms, a.requires_session_close
                  FROM general_attempts a
                  JOIN general_work_requests wr ON wr.request_id = a.request_id
-                 WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+                 WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
             )?;
             let items = stmt
                 .query_map([], |r| {
@@ -2871,7 +2917,12 @@ impl Orchestrator {
                 );
             } else if let Some(pid) = row.process_pid.filter(|&p| p > 0) {
                 let pid_u32 = pid as u32;
-                if is_attempt_process_still_alive(pid_u32, row.process_start_ms) {
+                if row.status == "background_running"
+                    && is_attempt_process_still_alive(pid_u32, row.process_start_ms)
+                {
+                    uncertain_reason =
+                        Some("Background process group still alive after restart".into());
+                } else if is_attempt_process_still_alive(pid_u32, row.process_start_ms) {
                     let _ = terminate_process_group(pid_u32, Duration::from_millis(500));
                     if is_attempt_process_still_alive(pid_u32, row.process_start_ms) {
                         uncertain_reason = Some(format!(
@@ -2879,7 +2930,7 @@ impl Orchestrator {
                         ));
                     }
                 }
-            } else if row.launch_started_at_ms.is_some() {
+            } else if row.status == "background_running" || row.launch_started_at_ms.is_some() {
                 uncertain_reason = Some(
                     "host restarted after provider launch began but before PID was recorded"
                         .to_owned(),
@@ -2931,7 +2982,7 @@ impl Orchestrator {
                     tx.execute(
                         "UPDATE general_work_requests
                          SET status = ?1, updated_at_ms = ?2
-                         WHERE request_id = ?3",
+                         WHERE request_id = ?3 AND status != 'completed'",
                         params![target_status, now, row.request_id],
                     )?;
                     tx.execute(

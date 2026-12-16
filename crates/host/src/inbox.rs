@@ -31,6 +31,7 @@ const AGENT_SOURCES: &[&str] = &[
     COMPLETION_SOURCE,
 ];
 pub(crate) const COMPLETION_SOURCE: &str = "attempt_completion";
+pub(crate) const BACKGROUND_TITLE: &str = "Background update";
 pub(crate) const COMPLETION_TITLE: &str = "Turn completed";
 
 fn inbox_scope(global_notifications: bool) -> &'static str {
@@ -311,7 +312,8 @@ impl InboxManager {
 
                 let mut completed = conn.prepare(
                     "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.session_id, ''),
-                            a.summary, a.completed_at_ms
+                            a.summary, a.completed_at_ms,
+                            (SELECT source_kind FROM work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive'
                      FROM attempts a
                      JOIN work_requests wr ON wr.request_id = a.request_id
                      JOIN conversations c ON c.conversation_id = wr.conversation_id
@@ -326,7 +328,7 @@ impl InboxManager {
                         source_kind: COMPLETION_SOURCE,
                         source_id: row.get(0)?,
                         severity: "info",
-                        title: COMPLETION_TITLE.to_owned(),
+                        title: if row.get::<_,bool>(5)?{BACKGROUND_TITLE}else{COMPLETION_TITLE}.to_owned(),
                         body: row.get(3)?,
                         created_at_ms: row.get(4)?,
                     });
@@ -408,7 +410,8 @@ impl InboxManager {
 
             // 3. Completed general attempts
             let mut completed = conn.prepare(
-                "SELECT a.attempt_id, wr.conversation_id, a.summary, a.completed_at_ms
+                "SELECT a.attempt_id, wr.conversation_id, a.summary, a.completed_at_ms,
+                        (SELECT source_kind FROM general_work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive'
                  FROM general_attempts a
                  JOIN general_work_requests wr ON wr.request_id = a.request_id
                  WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL",
@@ -422,7 +425,7 @@ impl InboxManager {
                     source_kind: COMPLETION_SOURCE,
                     source_id: row.get(0)?,
                     severity: "info",
-                    title: COMPLETION_TITLE.to_owned(),
+                    title: if row.get::<_,bool>(4)?{BACKGROUND_TITLE}else{COMPLETION_TITLE}.to_owned(),
                     body: row.get(2)?,
                     created_at_ms: row.get(3)?,
                 });
@@ -660,7 +663,7 @@ impl InboxManager {
                      FROM attempts a
                      JOIN work_requests wr ON wr.request_id = a.request_id
                      JOIN conversations c ON c.conversation_id = wr.conversation_id
-                     WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+                     WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
                 )?;
                 Ok(stmt.query_map([], |row| {
                     let repos: String = row.get(7)?;
@@ -692,7 +695,7 @@ impl InboxManager {
                  FROM general_attempts a
                  JOIN general_work_requests wr ON wr.request_id = a.request_id
                  JOIN general_conversations c ON c.conversation_id = wr.conversation_id
-                 WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+                 WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
             )?;
             Ok(stmt
                 .query_map([], |row| {

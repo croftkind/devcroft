@@ -40,6 +40,10 @@ export type ThreadStatusMeta = {
   isActive: boolean;
 };
 
+export function hasBackgroundWork(summary?: ConversationSummaryDto | null): boolean {
+  return summary?.activeAttemptStatus === "background_running" || (summary?.activeBackgroundTaskCount ?? 0) > 0;
+}
+
 export function threadStatusMeta(summary?: ConversationSummaryDto | null): ThreadStatusMeta {
   if (!summary) {
     return { dotColor: "#6d6d7a", label: "Idle", tone: "idle", isActive: false };
@@ -59,6 +63,9 @@ export function threadStatusMeta(summary?: ConversationSummaryDto | null): Threa
   }
   if (status === "cancelling") {
     return { dotColor: "#62a0ff", label: "Stopping", tone: "running", isActive: true };
+  }
+  if (status === "background_running") {
+    return { dotColor: "#7eaaf7", label: "Background", tone: "running", isActive: true };
   }
   if (status === "dispatching" || status === "running") {
     return { dotColor: "#44c797", label: "Running", tone: "running", isActive: true };

@@ -249,6 +249,22 @@ impl LaunchContextMaterializer {
     /// Composes Profile + Workspace `AGENTS.md`, routing defaults, Repository Index, skills, and
     /// task repo-lock scope into a `MaterializedLaunchContext` without touching any Git checkout.
     pub fn materialize(input: &LaunchContextInput) -> Result<MaterializedLaunchContext> {
+        Self::build(input, None)
+    }
+
+    /// Keep per-turn checkout permissions out of a resident system prompt.
+    pub fn materialize_session(
+        input: &LaunchContextInput,
+    ) -> Result<(MaterializedLaunchContext, String)> {
+        let mut scope = String::new();
+        let launch = Self::build(input, Some(&mut scope))?;
+        Ok((launch, scope))
+    }
+
+    fn build(
+        input: &LaunchContextInput,
+        mut turn_scope: Option<&mut String>,
+    ) -> Result<MaterializedLaunchContext> {
         let routing_defaults = RoutingDefaults::parse(&input.workspace_routing_rules_json)?;
 
         let workspace_agents_md = match &input.workspace_dir {
@@ -380,7 +396,11 @@ impl LaunchContextMaterializer {
                 }
                 lines
             };
-            sections.push(scope_lines.join("\n"));
+            if let Some(refresh) = turn_scope.as_deref_mut() {
+                *refresh = scope_lines.join("\n");
+            } else {
+                sections.push(scope_lines.join("\n"));
+            }
         } else if let Some(kind) = input.conversation_kind {
             if kind == ConversationKindContext::General {
                 sections.push(
@@ -406,7 +426,14 @@ impl LaunchContextMaterializer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            sections.push(linked_tasks.to_owned());
+            if let Some(refresh) = turn_scope {
+                if !refresh.is_empty() {
+                    refresh.push_str("\n\n");
+                }
+                refresh.push_str(linked_tasks);
+            } else {
+                sections.push(linked_tasks.to_owned());
+            }
         }
 
         let profile_md = input.profile_instructions_md.trim();

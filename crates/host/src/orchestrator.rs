@@ -128,7 +128,10 @@ pub struct PinnedReviewRepo {
     pub review_ref: Option<String>,
 }
 
+pub(crate) mod live;
+
 pub(crate) struct ActiveAttemptRuntime {
+    pub(crate) queued: tokio::sync::Notify,
     pub(crate) workspace_id: String,
     pub(crate) session_id: Option<String>,
     pub(crate) conversation_id: String,
@@ -348,6 +351,7 @@ pub struct AttemptRecoverySummary {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct OrchestratorTestHooks {
+    pub proactive_admission: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     pub inside_admission_worker: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub inside_start_review_worker: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub before_cancel_tx: Option<Arc<dyn Fn(&str) + Send + Sync>>,
@@ -613,7 +617,7 @@ impl Orchestrator {
                          JOIN attempts a ON a.request_id = wr.request_id
                          WHERE c.snapshot_rel_path IS NOT NULL
                            AND c.snapshot_rel_path != ''
-                           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
+                           AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')",
                     )?;
                     let rows = stmt
                         .query_map([], |r| r.get::<_, String>(0))?
@@ -1199,6 +1203,7 @@ impl Orchestrator {
         // Immediately attempt admission for this conversation (progressing older queued work if
         // present), returning the admitted attempt ONLY when it belongs to this `request_id`.
         let _ = session_id;
+        self.notify_live(&conversation_id);
         let admitted_attempt = self
             .try_admit_conversation(&ws_id, &conversation_id)
             .await?
@@ -1284,7 +1289,7 @@ impl Orchestrator {
                     };
 
                     match status.as_str() {
-                        "dispatching" | "running" | "waiting_for_input" => {
+                        "dispatching" | "running" | "background_running" | "waiting_for_input" => {
                             let pid = db_pid.or_else(|| pre_tx_pid.map(|(p, _)| p as i64));
                             let start_ms = db_start_ms.or_else(|| pre_tx_pid.map(|(_, s)| s));
                             tx.execute(
@@ -1479,7 +1484,7 @@ impl Orchestrator {
                         .query_row(
                             "SELECT attempt_id FROM attempts
                              WHERE request_id = ?1
-                               AND status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                               AND status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
                              LIMIT 1",
                             params![request_id],
                             |r| r.get(0),
@@ -1957,7 +1962,7 @@ impl Orchestrator {
                                     tx.execute(
                                         "UPDATE work_requests
                                          SET status = ?1, updated_at_ms = ?2
-                                         WHERE request_id = ?3",
+                                         WHERE request_id = ?3 AND status != 'completed'",
                                         params![target_status, now, request_id],
                                     )?;
 
@@ -2396,6 +2401,7 @@ impl Orchestrator {
         let data_root = self.workspaces.data_root().to_path_buf();
         let checkout_locks = Arc::clone(&self.checkout_io_locks);
         let events = Arc::clone(&self.events);
+        let registry = self.workspaces.clone();
         let admission_hook = self
             .test_hooks()
             .and_then(|h| h.inside_admission_worker.clone());
@@ -2404,6 +2410,8 @@ impl Orchestrator {
             if let Some(hook) = admission_hook {
                 hook(&conv_id_owned);
             }
+            let _admission = registry.admission.read().unwrap();
+            registry.open(&ws_id_owned)?;
             let admit_fn = || {
                 admit_conversation_locked(
                     &ws_id_owned,
@@ -2434,6 +2442,7 @@ impl Orchestrator {
         Box::pin(async move {
             let (stopped_tx, _) = watch::channel(false);
             let runtime = Arc::new(ActiveAttemptRuntime {
+                queued: Default::default(),
                 workspace_id: dispatch.workspace_id.clone(),
                 session_id: dispatch.session_id.clone(),
                 conversation_id: dispatch.conversation_id.clone(),
@@ -2518,7 +2527,19 @@ impl Orchestrator {
                 return;
             }
 
-            let launch_context = match LaunchContextMaterializer::materialize(&LaunchContextInput {
+            let persistent = live::enabled(dispatch.driver, &dispatch.options_json)
+                && dispatch.conversation_kind != "session_review"
+                && ws_db
+                    .with_conn(|conn| {
+                        Ok(conn.query_row(
+                            "SELECT source_kind='user' FROM work_requests WHERE request_id=?1",
+                            [&dispatch.request_id],
+                            |r| r.get::<_, bool>(0),
+                        )?)
+                    })
+                    .unwrap_or(false);
+            let mut refresh = None;
+            let input = LaunchContextInput {
                 conversation_kind: db_kind_to_context(&dispatch.conversation_kind),
                 profile_instructions_md: dispatch.profile_instructions_md.clone(),
                 profile_skills_dir: dispatch.profile_skills_dir.clone(),
@@ -2544,6 +2565,14 @@ impl Orchestrator {
                 profile_agent_roles: dispatch.profile_agent_roles.clone(),
                 profile_routing_rules_md: dispatch.profile_routing_rules_md.clone(),
                 profile_providers: dispatch.profile_providers.clone(),
+            };
+            let launch_context = match (if persistent {
+                LaunchContextMaterializer::materialize_session(&input).map(|(context, scope)| {
+                    refresh = Some(scope);
+                    context
+                })
+            } else {
+                LaunchContextMaterializer::materialize(&input)
             })
             .and_then(|mut context| {
                 if let Some(home) = &dispatch.account.managed_home {
@@ -2826,18 +2855,27 @@ impl Orchestrator {
                     ..turn_req
                 };
                 let account_lock = crate::profiles::lock_account_for_turn(&mut turn_req.account)?;
-                let handle = match dispatch.driver {
-                    ProviderDriver::Scripted => self.scripted.dispatch_turn(turn_req, event_tx),
-                    ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
-                    ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, event_tx),
-                    ProviderDriver::Antigravity => {
-                        self.antigravity.dispatch_turn(turn_req, event_tx)
-                    }
-                }?;
-                Ok((handle, account_lock))
+                let (handle, session) = if persistent {
+                    self.launch_live(&runtime, turn_req, refresh, event_tx)?
+                } else {
+                    (
+                        match dispatch.driver {
+                            ProviderDriver::Scripted => {
+                                self.scripted.dispatch_turn(turn_req, event_tx)
+                            }
+                            ProviderDriver::Codex => self.codex.dispatch_turn(turn_req, event_tx),
+                            ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, event_tx),
+                            ProviderDriver::Antigravity => {
+                                self.antigravity.dispatch_turn(turn_req, event_tx)
+                            }
+                        }?,
+                        None,
+                    )
+                };
+                Ok((handle, session, account_lock))
             });
 
-            let (handle, account_lock) = match dispatch_res {
+            let (handle, session, account_lock) = match dispatch_res {
                 Ok(dispatched) => dispatched,
                 Err(err) => {
                     self.mcp.fence_attempt_immediate(
@@ -2912,7 +2950,7 @@ impl Orchestrator {
             let orchestrator = Arc::clone(self);
             tokio::spawn(async move {
                 orchestrator
-                    .drive_attempt_events(dispatch, runtime, event_rx)
+                    .drive_attempt_events(dispatch, runtime, event_rx, session)
                     .await;
                 drop(account_lock);
             });
@@ -3003,14 +3041,24 @@ impl Orchestrator {
 
     async fn drive_attempt_events(
         self: &Arc<Self>,
-        dispatch: PreparedDispatch,
+        mut dispatch: PreparedDispatch,
         runtime: Arc<ActiveAttemptRuntime>,
         mut rx: mpsc::UnboundedReceiver<ProviderEvent>,
+        mut session: Option<live::LiveProviderSession>,
     ) {
         let mut streamed_text = String::new();
         let mut terminal: Option<Result<SettlementOutcome, (Option<i64>, String)>> = None;
 
-        while let Some(event) = rx.recv().await {
+        while let Some(event) = crate::orchestrator::live::next(
+            self,
+            &runtime,
+            &mut session,
+            &mut rx,
+            &mut dispatch.request_id,
+            &mut streamed_text,
+        )
+        .await
+        {
             if runtime.is_settled() {
                 // Attempt was already transitioned (e.g., watchdog marked `uncertain`), so keep
                 // draining until the provider actually emits its terminal stop or closes the
@@ -3269,7 +3317,19 @@ impl Orchestrator {
                     }));
                     break;
                 }
-                ProviderEvent::StopUnconfirmed {
+                ProviderEvent::BackgroundTaskStarted { .. }
+                | ProviderEvent::BackgroundTaskUpdated { .. }
+                | ProviderEvent::BackgroundTaskCompleted { .. }
+                | ProviderEvent::ProactiveTurnPending { .. }
+                | ProviderEvent::TurnCompleted { .. }
+                | ProviderEvent::TurnFailed { .. }
+                | ProviderEvent::TurnCancelled
+                | ProviderEvent::SessionClosed => unreachable!("session event on one-shot adapter"),
+                ProviderEvent::SessionStopUnconfirmed {
+                    process_pid,
+                    message,
+                }
+                | ProviderEvent::StopUnconfirmed {
                     process_pid,
                     message,
                 } => {
@@ -3878,7 +3938,7 @@ impl Orchestrator {
                 tx.execute(
                     "UPDATE work_requests
                      SET status = 'uncertain', updated_at_ms = ?1
-                     WHERE request_id = ?2",
+                     WHERE request_id = ?2 AND status != 'completed'",
                     params![now, request_id],
                 )?;
                 if !provider_instance_id.is_empty() && !cwd.is_empty() {
@@ -8630,8 +8690,9 @@ fn finalize_and_commit_attempt_settlement(
                     }
                 };
 
+                let (already_completed,proactive):(bool,bool)=tx.query_row("SELECT status='completed',source_kind='provider_proactive' FROM work_requests WHERE request_id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?)))?;
                 let mut latest_item_seq: Option<i64> = None;
-                if let Some(text) = assistant_text
+                if !already_completed && let Some(text) = assistant_text
                     && (!text.trim().is_empty() || outcome.is_clean_completion())
                 {
                     let next_seq: i64 = tx.query_row(
@@ -8750,7 +8811,7 @@ fn finalize_and_commit_attempt_settlement(
                 tx.execute(
                     "UPDATE work_requests
                      SET status = ?1, updated_at_ms = ?2
-                     WHERE request_id = ?3",
+                     WHERE request_id = ?3 AND status != 'completed'",
                     params![outcome.status_str(), now, request_id],
                 )?;
 
@@ -8767,7 +8828,7 @@ fn finalize_and_commit_attempt_settlement(
                     true,
                     &mut evts,
                 )?;
-                if outcome.is_clean_completion() {
+                if outcome.is_clean_completion() && !already_completed {
                     inbox_upserts.push(PendingInboxUpsert {
                         workspace_id: ws_id.to_owned(),
                         session_id: session_id.unwrap_or_default().to_owned(),
@@ -8775,7 +8836,7 @@ fn finalize_and_commit_attempt_settlement(
                         source_kind: COMPLETION_SOURCE,
                         source_id: attempt_id.to_owned(),
                         severity: "info",
-                        title: COMPLETION_TITLE.to_owned(),
+                        title: if proactive{crate::inbox::BACKGROUND_TITLE}else{COMPLETION_TITLE}.to_owned(),
                         body: summary_text.clone(),
                     });
                 }
@@ -8971,7 +9032,7 @@ fn load_admission_candidate(
              FROM attempts a
              JOIN work_requests wr ON wr.request_id = a.request_id
              WHERE wr.conversation_id = ?1
-               AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+               AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
             params![conversation_id],
             |r| r.get(0),
@@ -9036,7 +9097,7 @@ fn is_conversation_free_and_request_queued(
              FROM attempts a
              JOIN work_requests wr ON wr.request_id = a.request_id
              WHERE wr.conversation_id = ?1
-               AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+               AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
             params![conversation_id],
             |r| r.get(0),
@@ -9083,7 +9144,7 @@ fn query_in_flight_attempts(conn: &Connection) -> Result<Vec<InFlightAttemptRow>
          FROM attempts a
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
-         WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')
+         WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')
          ORDER BY a.created_at_ms ASC, a.rowid ASC",
     )?;
     let rows = stmt
@@ -9802,7 +9863,7 @@ fn is_delegated_parent_attempt_active(
              FROM delegations d
              JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
              WHERE d.child_request_id = ?1
-               AND pa.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+               AND pa.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
             params![request_id],
             |r| r.get(0),
@@ -10179,7 +10240,7 @@ fn maybe_enqueue_parent_wake_in_tx(
              JOIN attempts pa ON pa.attempt_id = d.parent_attempt_id
              WHERE d.session_id = ?1
                AND d.batch_id = ?2
-               AND pa.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+               AND pa.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
             params![session_id, batch_id],
             |r| r.get(0),

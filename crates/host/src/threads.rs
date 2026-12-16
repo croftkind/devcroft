@@ -246,6 +246,8 @@ impl ThreadManager {
         let command_id = require_text(&req.command_id, "command_id is required")?;
         let conv_id = require_text(&req.conversation_id, "conversation_id is required")?;
         let requested_profile_id = req.profile_id.trim();
+        // The host DB transaction below also serializes the active check and deletion.
+        let _cleanup = self.workspaces.admission.write().unwrap();
         let command_kind = "delete_general_chat";
         let payload_hash = hash_payload(&json!({
             "profile_id": requested_profile_id,
@@ -279,7 +281,7 @@ impl ThreadManager {
                         SELECT 1 FROM general_attempts a
                         JOIN general_work_requests w ON w.request_id = a.request_id
                         WHERE w.conversation_id = ?1
-                          AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                          AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
                      )",
                     params![conv_id],
                     |row| row.get(0),
@@ -758,6 +760,11 @@ pub fn load_workspace_conversation_summaries(
         let kind_str: String = row.get(1)?;
         let attempt_status_str: Option<String> = row.get(11)?;
         out.push(ConversationSummary {
+            active_background_task_count: conn.query_row(
+                "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
+                [row.get::<_, String>(0)?],
+                |r| r.get(0),
+            )?,
             conversation_id: row.get(0)?,
             workspace_id: workspace_id.to_owned(),
             profile_id: String::new(),
@@ -822,6 +829,11 @@ fn list_general_conversations(
     while let Some(row) = rows.next()? {
         let attempt_status_str: Option<String> = row.get(7)?;
         out.push(ConversationSummary {
+            active_background_task_count: conn.query_row(
+                "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
+                [row.get::<_, String>(0)?],
+                |r| r.get(0),
+            )?,
             conversation_id: row.get(0)?,
             workspace_id: String::new(),
             profile_id: row.get(1)?,
@@ -878,6 +890,11 @@ pub(crate) fn load_workspace_conversation_snapshot(
                 let kind_str: String = row.get(1)?;
                 let attempt_status_str: Option<String> = row.get(11)?;
                 Ok(ConversationSummary {
+                    active_background_task_count: conn.query_row(
+                        "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
+                        [row.get::<_, String>(0)?],
+                        |r| r.get(0),
+                    )?,
                     conversation_id: row.get(0)?,
                     workspace_id: workspace_id.to_owned(),
                     profile_id: String::new(),
@@ -973,7 +990,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
     let mut wr_stmt = conn.prepare(
         "SELECT request_id, command_id, conversation_id, source_kind, provider_instance_id,
                 model, effort, options_json, target_repos_json, anchors_json, prompt,
-                wake_depth, status, created_at_ms, updated_at_ms
+                wake_depth, status, created_at_ms, updated_at_ms, COALESCE(owner_attempt_id,'')
          FROM work_requests
          WHERE conversation_id = ?1
          ORDER BY created_at_ms ASC, rowid ASC",
@@ -985,6 +1002,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
         let target_repos_json: String = row.get(8)?;
         let status_str: String = row.get(12)?;
         work_requests.push(WorkRequestRecord {
+            owner_attempt_id: row.get(15)?,
             request_id: row.get(0)?,
             command_id: row.get(1)?,
             conversation_id: row.get(2)?,
@@ -1089,6 +1107,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
     }
 
     Ok(ConversationSnapshot {
+        background_tasks: load_background_tasks(conn, conversation_id)?,
         summary: Some(summary),
         high_water_seq,
         items,
@@ -1160,6 +1179,11 @@ fn load_general_conversation_snapshot(
             |row| {
                 let attempt_status_str: Option<String> = row.get(7)?;
                 Ok(ConversationSummary {
+                    active_background_task_count: conn.query_row(
+                        "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
+                        [row.get::<_, String>(0)?],
+                        |r| r.get(0),
+                    )?,
                     conversation_id: row.get(0)?,
                     workspace_id: String::new(),
                     profile_id: row.get(1)?,
@@ -1232,6 +1256,7 @@ fn load_general_conversation_snapshot(
     let pending_requests = load_pending_general_runtime_requests(conn, conversation_id)?;
 
     Ok(ConversationSnapshot {
+        background_tasks: load_background_tasks(conn, conversation_id)?,
         summary: Some(summary),
         high_water_seq,
         items,
@@ -1266,7 +1291,7 @@ pub fn load_work_request_record(
     conn.query_row(
         "SELECT request_id, command_id, conversation_id, source_kind, provider_instance_id,
                 model, effort, options_json, target_repos_json, anchors_json, prompt,
-                wake_depth, status, created_at_ms, updated_at_ms
+                wake_depth, status, created_at_ms, updated_at_ms, COALESCE(owner_attempt_id,'')
          FROM work_requests
          WHERE request_id = ?1",
         params![request_id],
@@ -1275,6 +1300,7 @@ pub fn load_work_request_record(
             let target_repos_json: String = row.get(8)?;
             let status_str: String = row.get(12)?;
             Ok(WorkRequestRecord {
+                owner_attempt_id: row.get(15)?,
                 request_id: row.get(0)?,
                 command_id: row.get(1)?,
                 conversation_id: row.get(2)?,
@@ -1432,6 +1458,7 @@ fn work_request_source_from_db(source: &str) -> WorkRequestSource {
     match source {
         "user" => WorkRequestSource::User,
         "parent_delegation" => WorkRequestSource::ParentDelegation,
+        "provider_proactive" => WorkRequestSource::ProviderProactive,
         "child_completion_wake" => WorkRequestSource::ChildCompletionWake,
         _ => WorkRequestSource::Unspecified,
     }
@@ -1453,6 +1480,7 @@ fn work_request_status_from_db(status: &str) -> WorkRequestStatus {
 pub fn attempt_status_from_db(status: &str) -> AttemptStatus {
     match status {
         "dispatching" => AttemptStatus::Dispatching,
+        "background_running" => AttemptStatus::BackgroundRunning,
         "running" => AttemptStatus::Running,
         "waiting_for_input" => AttemptStatus::WaitingForInput,
         "cancelling" => AttemptStatus::Cancelling,
@@ -1496,3 +1524,12 @@ fn delegation_status_from_db(status: &str) -> DelegationStatus {
 
 #[allow(dead_code)]
 fn _assert_workspace_db_type(_db: &WorkspaceDb) {}
+
+pub(crate) fn load_background_tasks(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<Vec<devcroft_next_protocol::v1::BackgroundTaskRecord>> {
+    conn.prepare("SELECT task_id,kind,title,detail,started_at_ms FROM background_tasks WHERE conversation_id=?1 ORDER BY started_at_ms,task_id")?.query_map([id],|r|Ok(devcroft_next_protocol::v1::BackgroundTaskRecord{
+        task_id:r.get(0)?,kind:r.get(1)?,title:r.get(2)?,status:"running".into(),detail:r.get(3)?,started_at_ms:r.get(4)?
+    }))?.collect()
+}

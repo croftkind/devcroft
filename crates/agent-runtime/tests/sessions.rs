@@ -1,0 +1,632 @@
+use devcroft_next_agent_runtime::*;
+use serde_json::json;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+    time::timeout,
+};
+
+fn start(dir: &Path, driver: ProviderDriver) -> StartSessionRequest {
+    StartSessionRequest {
+        owner_attempt_id: "owner".into(),
+        conversation_id: "conversation".into(),
+        provider_instance_id: "instance".into(),
+        account: ProfileAccountConfig::for_driver(driver),
+        cwd: dir.into(),
+        approval_policy: ApprovalPolicy::Never,
+        model: None,
+        effort: None,
+        launch_context: Default::default(),
+        resume_session: None,
+        mcp_servers: vec![],
+        options_json: String::new(),
+    }
+}
+fn turn(id: &str) -> SendTurnRequest {
+    SendTurnRequest {
+        request_id: id.into(),
+        turn_scope_refresh_md: Some(format!("scope-{id}")),
+        prompt: "hello".into(),
+        ..Default::default()
+    }
+}
+async fn next(rx: &mut mpsc::UnboundedReceiver<ProviderEvent>) -> ProviderEvent {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await.unwrap() {
+                ProviderEvent::UsageUpdated(_) | ProviderEvent::ProcessStarted { .. } => continue,
+                event => return event,
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[test]
+fn resident_launch_omits_mutable_scope() {
+    let input = LaunchContextInput {
+        session_repos_root: Some("/tmp".into()),
+        locked_repos: vec!["current-lock".into()],
+        linked_tasks_md: Some("linked-task".into()),
+        ..Default::default()
+    };
+    let (launch, scope) = LaunchContextMaterializer::materialize_session(&input).unwrap();
+    assert!(!launch.developer_instructions.contains("current-lock"));
+    assert!(scope.contains("current-lock"));
+    assert!(scope.contains("linked-task"));
+    assert!(!launch.developer_instructions.contains("linked-task"));
+    assert!(
+        LaunchContextMaterializer::materialize(&input)
+            .unwrap()
+            .developer_instructions
+            .contains("current-lock")
+    );
+}
+
+fn mock(dir: &Path, body: &str) -> ClaudeAdapter {
+    let script = dir.join("claude");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json,sys,subprocess
+def send(**kw): print(json.dumps(kw),flush=True)
+def read(): return json.loads(input())
+assert '--replay-user-messages' in sys.argv
+assert read()['request']['hooks']['PreToolUse']
+send(type='control_response',response=dict(subtype='success',request_id='init',response={{}}))
+def replay(x):
+    send(type='system',subtype='init',session_id='session')
+    send(type='user',isReplay=True,uuid=x['uuid'])
+def result(text):send(type='result',subtype='success',result=text)
+x=read()
+assert 'scope-first' in x['message']['content']
+replay(x)
+send(type='system',subtype='task_started',task_id='bg',task_type='local_bash')
+result('first')
+{body}
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    ClaudeAdapter::with_binary(script)
+}
+
+async fn launch(
+    dir: &Path,
+    body: &str,
+) -> (
+    ProviderSessionHandle,
+    mpsc::UnboundedReceiver<ProviderEvent>,
+) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = mock(dir, body)
+        .start_session(start(dir, ProviderDriver::Claude), tx)
+        .unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskStarted { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { .. }
+    ));
+    (handle, rx)
+}
+
+#[tokio::test]
+async fn replay_race_and_never_policy_hold_output_and_tools_until_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle,mut rx)=launch(dir.path(),r#"
+y=read()
+assert 'scope-second' in y['message']['content'] and 'scope-first' not in y['message']['content']
+send(type='system',subtype='task_notification',task_id='bg',status='completed')
+replay(y)
+result('second')
+send(type='assistant',message=dict(content=[dict(type='text',text='wake')]))
+send(type='control_request',request_id='g',request=dict(subtype='hook_callback',callback_id='guard'))
+assert read()['response']['request_id']=='g'
+send(type='control_request',request_id='b',request=dict(subtype='can_use_tool',tool_name='Bash',input=dict(command='echo ok')))
+assert read()['response']['response']['behavior']=='allow'
+open('allowed','w').close()
+send(type='control_request',request_id='q',request=dict(subtype='can_use_tool',tool_name='AskUserQuestion',input=dict(questions=[dict(question='OK?')])))
+assert read()['response']['response']['updatedInput']['answers']['OK?']=='yes'
+result('done')
+sys.stdin.read()
+"#).await;
+    handle.send_turn(turn("second")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskCompleted { .. }
+    ));
+    assert!(
+        matches!(next(&mut rx).await,ProviderEvent::Acknowledged{native_turn_id,..} if native_turn_id=="second")
+    );
+    assert!(
+        matches!(next(&mut rx).await,ProviderEvent::TurnCompleted{final_text} if final_text=="second")
+    );
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ProactiveTurnPending { .. }
+    ));
+    assert!(timeout(Duration::from_millis(80), rx.recv()).await.is_err());
+    assert!(!dir.path().join("allowed").exists());
+    handle.admit_proactive_turn().unwrap();
+    assert!(matches!(next(&mut rx).await,ProviderEvent::TextDelta{text} if text=="wake"));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::RuntimeRequest {
+            kind: RuntimeRequestKind::Question,
+            ..
+        }
+    ));
+    handle
+        .answer_request("q", "answer", r#"{"OK?":"yes"}"#)
+        .unwrap();
+    assert!(
+        matches!(next(&mut rx).await,ProviderEvent::TurnCompleted{final_text} if final_text=="done")
+    );
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}
+
+#[tokio::test]
+async fn deny_never_authorizes_a_spontaneous_control_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle,mut rx)=launch(dir.path(),r#"
+send(type='control_request',request_id='b',request=dict(subtype='can_use_tool',tool_name='Bash',input={}))
+if read()['response']['response']['behavior']=='allow':open('allowed','w').close()
+"#).await;
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ProactiveTurnPending { .. }
+    ));
+    handle.deny_proactive_turn().unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+    assert!(!dir.path().join("allowed").exists());
+}
+
+#[tokio::test]
+async fn unexpected_eof_reaps_background_descendant() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut rx) = launch(
+        dir.path(),
+        "subprocess.Popen(['sleep','30'],stdout=subprocess.DEVNULL)",
+    )
+    .await;
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnFailed { .. }
+    ));
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+    assert!(!is_process_group_alive(handle.process_pid().unwrap()));
+}
+
+#[tokio::test]
+async fn scripted_delayed_effects_stop_and_unconfirmed_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut start = start(dir.path(), ProviderDriver::Scripted);
+    start.mcp_servers.push(McpServerSpec::http(
+        "devcroft",
+        format!("http://{}/mcp/test", listener.local_addr().unwrap()),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = ScriptedProvider.start_session(start, tx).unwrap();
+    let mut req = turn("first");
+    req.options_json=json!({"emit_stop_unconfirmed":true,"background_tasks":[
+ {"task_id":"slow","delay_ms":30000},
+ {"task_id":"fast","delay_ms":100,"write_files":[{"rel_path":"late","content":"ok"}],"mcp_call":{"name":"ping","arguments":{}},"proactive_text":"done"}]}).to_string();
+    handle.send_turn(req).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            next(&mut rx).await,
+            ProviderEvent::BackgroundTaskStarted { .. }
+        ));
+    }
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { .. }
+    ));
+    assert!(!dir.path().join("late").exists());
+    handle.stop_task("slow").unwrap();
+    assert!(
+        matches!(next(&mut rx).await,ProviderEvent::BackgroundTaskCompleted{status,..} if status=="stopped")
+    );
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskUpdated { .. }
+    ));
+    let (mut conn, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut bytes = vec![0; 2048];
+    let mut n = 0;
+    while !String::from_utf8_lossy(&bytes[..n]).contains("tools/call") {
+        let read = conn.read(&mut bytes[n..]).await.unwrap();
+        assert!(read > 0);
+        n += read;
+    }
+    conn.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"result\":{}}")
+        .await
+        .unwrap();
+    drop(conn);
+    assert!(
+        matches!(next(&mut rx).await,ProviderEvent::BackgroundTaskCompleted{status,..} if status=="completed")
+    );
+    assert_eq!(fs::read_to_string(dir.path().join("late")).unwrap(), "ok");
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ProactiveTurnPending { .. }
+    ));
+    handle.admit_proactive_turn().unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TextDelta { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { .. }
+    ));
+    handle.shutdown(false).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::SessionStopUnconfirmed { .. }
+    ));
+}
+
+#[tokio::test]
+async fn stopping_background_work_preserves_foreground_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut rx) = launch(
+        dir.path(),
+        r#"
+replay(read())
+assert read()['request']==dict(subtype='stop_task',task_id='bg')
+send(type='system',subtype='task_notification',task_id='bg',status='stopped')
+assert read()['request']['subtype']=='interrupt'
+result('interrupted')
+sys.stdin.read()
+"#,
+    )
+    .await;
+    handle.send_turn(turn("second")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    handle.stop_task("bg").unwrap();
+    assert!(
+        matches!(next(&mut rx).await,ProviderEvent::BackgroundTaskCompleted{status,..} if status=="stopped")
+    );
+    handle.cancel_turn().unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::TurnCancelled);
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}
+
+fn mock_codex(dir: &Path, body: &str) -> CodexAdapter {
+    let script = dir.join("codex");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+def read():
+    line = sys.stdin.readline()
+    return json.loads(line) if line else None
+turn_no = 0
+while True:
+    msg = read()
+    if msg is None:
+        break
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "mock-codex"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method in ("thread/start", "thread/resume"):
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": "thr-1"}}}}}})
+    elif method == "account/rateLimits/read":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "turn/start":
+        turn_no += 1
+        prompt = params["input"][0]["text"]
+        tid = f"turn-{{turn_no}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": tid}}}}}})
+        if turn_no == 1:
+            assert "scope-first" in prompt
+            send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-1", "turnId": tid, "item": {{"id": "cmd-bg", "type": "commandExecution", "command": "sleep 30"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-1", "turnId": tid, "delta": "launched"}}}})
+            send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-1", "turn": {{"id": tid, "status": "completed"}}}}}})
+{body}
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    CodexAdapter::with_binary(script)
+}
+
+#[tokio::test]
+async fn codex_persistent_session_tracks_background_command_followup_and_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let clean_marker = dir.path().join("cleaned");
+    let rejected_marker = dir.path().join("rejected");
+    let adapter = mock_codex(
+        dir.path(),
+        &format!(
+            r#"            send({{"jsonrpc": "2.0", "id": 99, "method": "item/commandExecution/requestApproval", "params": {{"threadId": "thr-1", "turnId": "turn-1", "command": "echo late"}}}})
+            err = read()
+            assert err["id"] == 99 and err["error"]["code"] == -32600
+            open({rejected_marker:?}, "w").write("ok")
+        elif turn_no == 2:
+            assert "scope-second" in prompt and "scope-first" not in prompt
+            send({{"jsonrpc": "2.0", "method": "item/completed", "params": {{"threadId": "thr-1", "turnId": "turn-1", "item": {{"id": "cmd-bg", "type": "commandExecution", "status": "completed"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-1", "turnId": tid, "item": {{"id": "cmd-bg-2", "type": "commandExecution", "command": "sleep 60"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-1", "turn": {{"id": tid, "status": "completed"}}}}}})
+    elif method == "thread/backgroundTerminals/clean":
+        assert params["threadId"] == "thr-1"
+        open({clean_marker:?}, "w").write("ok")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        break"#
+        ),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .start_session(start(dir.path(), ProviderDriver::Codex), tx)
+        .unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ToolActivity { .. }
+    ));
+    assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "launched"));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskStarted { task_id, kind, title }
+            if task_id == "cmd-bg" && kind == "command" && title == "sleep 30"
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { final_text } if final_text == "launched"
+    ));
+    timeout(Duration::from_secs(3), async {
+        while !rejected_marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    handle.send_turn(turn("second")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskCompleted { task_id, status, .. }
+            if task_id == "cmd-bg" && status == "completed"
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ToolActivity { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskStarted { task_id, .. } if task_id == "cmd-bg-2"
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { .. }
+    ));
+
+    handle.cancel_turn().unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::TurnCancelled);
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+    assert_eq!(fs::read_to_string(&clean_marker).unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn codex_unconfirmed_background_cleanup_emits_session_stop_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = mock_codex(
+        dir.path(),
+        r#"    elif method == "thread/backgroundTerminals/clean":
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "terminal still running"}})
+        break"#,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .start_session(start(dir.path(), ProviderDriver::Codex), tx)
+        .unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    loop {
+        if matches!(next(&mut rx).await, ProviderEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    handle.cancel_turn().unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::SessionStopUnconfirmed { .. }
+    ));
+}
+
+fn mock_antigravity(dir: &Path, body: &str) -> AntigravityAdapter {
+    let script = dir.join("agy");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+def read():
+    line = sys.stdin.readline()
+    return json.loads(line) if line else None
+turn_no = 0
+while True:
+    msg = read()
+    if msg is None:
+        break
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": True, "sessionCapabilities": {{"close": {{}}}}}}}}}})
+    elif method == "session/new":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": "agy-1", "configOptions": [{{"category": "mode", "id": "mode", "currentValue": "auto", "options": [{{"value": "auto", "name": "Auto"}}]}}]}}}})
+    elif method == "session/set_config_option":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "session/prompt":
+        turn_no += 1
+        prompt = params["prompt"][0]["text"]
+        if turn_no == 1:
+            assert "scope-first" in prompt
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "started"}}}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+{body}
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let data_root = dir.join("data");
+    fs::create_dir_all(&data_root).unwrap();
+    AntigravityAdapter::with_binary(data_root, script)
+}
+
+#[tokio::test]
+async fn antigravity_persistent_session_tracks_background_tool_followup_and_session_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let agy_home = dir.path().join("agy-home");
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+    let close_marker = dir.path().join("closed");
+    let rejected_marker = dir.path().join("rejected");
+    let adapter = mock_antigravity(
+        dir.path(),
+        &format!(
+            r#"            send({{"jsonrpc": "2.0", "id": 77, "method": "session/request_permission", "params": {{"sessionId": "agy-1", "toolCall": {{"kind": "execute"}}, "options": []}}}})
+            err = read()
+            assert err["id"] == 77 and err["error"]["code"] == -32601
+            open({rejected_marker:?}, "w").write("ok")
+        elif turn_no == 2:
+            assert "scope-second" in prompt and "scope-first" not in prompt
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "tool_call_update", "toolCallId": "tc-bg", "status": "completed"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "finished"}}}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+    elif method == "session/close":
+        assert params["sessionId"] == "agy-1"
+        open({close_marker:?}, "w").write("ok")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        break"#
+        ),
+    );
+    let mut req = start(&repo_dir, ProviderDriver::Antigravity);
+    req.account.home_dir = Some(agy_home);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter.start_session(req, tx).unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ToolActivity { .. }
+    ));
+    assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "started"));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskStarted { task_id, kind, title }
+            if task_id == "tc-bg" && kind == "command" && title == "sleep 30"
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { final_text } if final_text == "started"
+    ));
+    timeout(Duration::from_secs(3), async {
+        while !rejected_marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    handle.send_turn(turn("second")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskCompleted { task_id, status, .. }
+            if task_id == "tc-bg" && status == "completed"
+    ));
+    assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "finished"));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { final_text } if final_text == "finished"
+    ));
+
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+    assert_eq!(fs::read_to_string(&close_marker).unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn antigravity_missing_session_close_emits_session_stop_unconfirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let agy_home = dir.path().join("agy-home");
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+    let adapter = mock_antigravity(
+        dir.path(),
+        r#"    elif method == "session/close":
+        sys.exit(0)"#,
+    );
+    let mut req = start(&repo_dir, ProviderDriver::Antigravity);
+    req.account.home_dir = Some(agy_home);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter.start_session(req, tx).unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    loop {
+        if matches!(next(&mut rx).await, ProviderEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    handle.cancel_turn().unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::SessionStopUnconfirmed { .. }
+    ));
+}

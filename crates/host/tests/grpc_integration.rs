@@ -2132,6 +2132,7 @@ for raw in sys.stdin:
         for item in params.get("input", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 prompt_text += item.get("text", "")
+        prompt_text = prompt_text.split("\n\n## User request\n\n")[-1]
         sandbox_policy = params.get("sandboxPolicy") or {{}}
         info = {{
             "pid": os.getpid(),
@@ -3014,6 +3015,7 @@ for raw in sys.stdin:
         for item in params.get("input", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 prompt_text += item.get("text", "")
+        prompt_text = prompt_text.split("\n\n## User request\n\n")[-1]
         append_log({{
             "thread_method": thread_method,
             "resumed_from": resumed_from,
@@ -5220,7 +5222,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"]
+        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
         sp = params.get("sandboxPolicy") or {{}}
         writable_roots = sp.get("writableRoots") or []
         turn_id = f"turn-{{os.getpid()}}"
@@ -5637,7 +5639,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"]
+        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
         sp = params.get("sandboxPolicy") or {{}}
         writable_roots = sp.get("writableRoots") or []
         turn_id = f"turn-{{os.getpid()}}"
@@ -6050,7 +6052,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"]
+        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
         turn_id = f"turn-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
         task_root = os.environ.get("DEVCROFT_SESSION_ROOT", "")
@@ -7022,7 +7024,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{os.getpid()}"
         send({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": tid}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"]
+        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
         turn_id = f"turn-{os.getpid()}"
         send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": turn_id}}})
         if prompt_text == "UI_CHILD_BLOCKER":
@@ -8417,6 +8419,85 @@ async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
+    // The stop RPC targets the execution owner, even after the foreground request settled.
+    let launch = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "launch-background".into(),
+            profile_id: profile_id.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: enq.work_request.unwrap().provider_instance_id,
+            model: "scripted-1".into(),
+            prompt: "run checks".into(),
+            anchors_json: "[]".into(),
+            options_json: serde_json::json!({"chunks":[{"text":"checking"}],
+            "background_tasks":[{"task_id":"long","delay_ms":30000}]})
+            .to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let owner = launch.attempt.unwrap().attempt_id;
+    let get = GetConversationRequest {
+        conversation_id: conv_id.clone(),
+        profile_id: profile_id.clone(),
+        ..Default::default()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = threads
+                .get_conversation(get.clone())
+                .await
+                .unwrap()
+                .into_inner();
+            if snapshot.summary.unwrap().active_attempt_status
+                == AttemptStatus::BackgroundRunning as i32
+            {
+                assert_eq!(snapshot.background_tasks[0].task_id, "long");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stop = devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+        command_id: "stop-background".into(),
+        profile_id: profile_id.clone(),
+        owner_attempt_id: owner,
+        ..Default::default()
+    };
+    assert!(
+        !client
+            .stop_background_work(stop.clone())
+            .await
+            .unwrap()
+            .deduplicated
+    );
+    assert!(
+        client
+            .stop_background_work(stop)
+            .await
+            .unwrap()
+            .deduplicated
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = threads
+                .get_conversation(get.clone())
+                .await
+                .unwrap()
+                .into_inner();
+            if snapshot.summary.unwrap().active_attempt_status == AttemptStatus::Cancelled as i32 {
+                assert!(snapshot.background_tasks.is_empty());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
     // Rename general chat via RenameConversation RPC.
     let renamed = threads
         .rename_conversation(devcroft_next_protocol::v1::RenameConversationRequest {
@@ -8464,4 +8545,553 @@ async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
         .unwrap()
         .into_inner();
     assert!(prof_deleted.deleted);
+}
+
+#[tokio::test]
+async fn grpc_codex_background_work_followup_stop_and_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api"]);
+    let codex_home = fixture._temp.path().join("codex-home-bg");
+    fs::create_dir_all(&codex_home).unwrap();
+    let clean_marker = fixture._temp.path().join("codex-cleaned");
+    let fake_codex = fixture._temp.path().join("fake-codex-bg.py");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+turn_no = 0
+mode = "normal"
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex-bg"}}}}}})
+    elif method == "skills/extraRoots/set":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method in ("thread/start", "thread/resume"):
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": "thr-bg"}}}}}})
+    elif method == "account/rateLimits/read":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "turn/start":
+        turn_no += 1
+        prompt = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
+        tid = f"turn-{{os.getpid()}}-{{turn_no}}"
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": tid}}}}}})
+        if prompt == "START_BG":
+            send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-bg", "turnId": tid, "item": {{"id": "cmd-bg-1", "type": "commandExecution", "command": "sleep 30"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-bg", "turnId": tid, "delta": "background started"}}}})
+            send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-bg", "turn": {{"id": tid, "status": "completed"}}}}}})
+        elif prompt == "FOLLOWUP_BG":
+            send({{"jsonrpc": "2.0", "method": "item/completed", "params": {{"threadId": "thr-bg", "turnId": "prev", "item": {{"id": "cmd-bg-1", "type": "commandExecution", "status": "completed"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-bg", "turnId": tid, "item": {{"id": "cmd-bg-2", "type": "commandExecution", "command": "sleep 60"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-bg", "turnId": tid, "delta": "followup handled"}}}})
+            send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-bg", "turn": {{"id": tid, "status": "completed"}}}}}})
+        elif prompt == "CRASH_BG":
+            mode = "crash"
+            send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-bg", "turnId": tid, "item": {{"id": "cmd-bg-crash", "type": "commandExecution", "command": "sleep 20"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-bg", "turnId": tid, "delta": "crash owner"}}}})
+            send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-bg", "turn": {{"id": tid, "status": "completed"}}}}}})
+            time.sleep(15)
+            break
+    elif method == "thread/backgroundTerminals/clean":
+        with open({clean_marker:?}, "w") as f:
+            f.write("ok")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        break
+"#,
+        clean_marker = clean_marker.to_string_lossy().as_ref(),
+    );
+    fs::write(&fake_codex, script).unwrap();
+    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_bin = fake_codex.to_string_lossy().into_owned();
+    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin.as_str())];
+    let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
+    let mut host_guard = ChildGuard(Some(child));
+
+    let (profile_id, _scripted_pi, codex_pi) =
+        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-codex-bg-ws".into(),
+            profile_id,
+            name: "Codex BG WS".into(),
+            clone_urls: source_paths,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let conv_id = fixture
+        .session_with_checkouts(
+            &client,
+            ws.clone(),
+            "codex-bg-ses".into(),
+            "Codex BG".into(),
+        )
+        .await
+        .main_conversation_id;
+
+    let mut threads = client.thread_service();
+    let enq1 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-codex-bg-1".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".into(),
+            effort: "high".into(),
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "START_BG".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let owner = enq1.attempt.unwrap().attempt_id;
+    let snap = wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    assert_eq!(snap.background_tasks.len(), 1);
+    assert_eq!(snap.background_tasks[0].task_id, "cmd-bg-1");
+
+    // Compatible follow-up runs on the same execution owner.
+    let enq2 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-codex-bg-2".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: codex_pi.clone(),
+            model: "gpt-5.4".into(),
+            effort: "high".into(),
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "FOLLOWUP_BG".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req2_id = enq2.work_request.unwrap().request_id;
+    wait_grpc_request_status(
+        &client,
+        &ws,
+        &conv_id,
+        &req2_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    let snap = wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    assert_eq!(
+        snap.work_requests
+            .iter()
+            .find(|r| r.request_id == req2_id)
+            .unwrap()
+            .owner_attempt_id,
+        owner
+    );
+    assert_eq!(snap.background_tasks.len(), 1);
+    assert_eq!(snap.background_tasks[0].task_id, "cmd-bg-2");
+
+    // StopBackgroundWork cleanly stops the session via thread/backgroundTerminals/clean.
+    client
+        .stop_background_work(devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+            command_id: "cmd-codex-bg-stop".into(),
+            workspace_id: ws.clone(),
+            owner_attempt_id: owner.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let snap =
+        wait_grpc_attempt_status(&client, &ws, &conv_id, &owner, AttemptStatus::Cancelled).await;
+    assert!(snap.background_tasks.is_empty());
+    assert_eq!(fs::read_to_string(&clean_marker).unwrap(), "ok");
+
+    // Host crash while Codex background work is alive recovers as Uncertain and retains locks.
+    let enq3 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-codex-bg-3".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: codex_pi,
+            model: "gpt-5.4".into(),
+            effort: "high".into(),
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "CRASH_BG".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let crash_owner = enq3.attempt.unwrap().attempt_id;
+    let snap = wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &crash_owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    let survivor_pid = snap
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == crash_owner)
+        .unwrap()
+        .process_pid as i32;
+    assert!(survivor_pid > 0);
+
+    // Kill and restart host while fake codex is still alive.
+    if let Some(mut c) = host_guard.0.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let (child2, client2) = fixture.start_and_connect_with_env(&env_vars).await;
+    let _host_guard2 = ChildGuard(Some(child2));
+    let recovered = wait_grpc_attempt_status(
+        &client2,
+        &ws,
+        &conv_id,
+        &crash_owner,
+        AttemptStatus::Uncertain,
+    )
+    .await;
+    assert!(recovered.background_tasks.is_empty());
+    unsafe {
+        libc::kill(-survivor_pid, libc::SIGKILL);
+        libc::kill(survivor_pid, libc::SIGKILL);
+    }
+}
+
+#[tokio::test]
+async fn grpc_antigravity_background_work_stop_and_requires_session_close_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = GrpcFixture::new(None);
+    let (source_paths, _) = fixture.seed_git_repos(&["api"]);
+    let agy_home = fixture._temp.path().join("agy-home-bg");
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+    let close_marker = fixture._temp.path().join("agy-closed");
+    let fake_agy = fixture._temp.path().join("fake-agy-bg.py");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+drop_close = False
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": True, "sessionCapabilities": {{"close": {{}}}}}}}}}})
+    elif method == "session/new":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": "agy-bg-1", "configOptions": [{{"category": "mode", "id": "mode", "currentValue": "auto", "options": [{{"value": "auto", "name": "Auto"}}]}}]}}}})
+    elif method == "session/set_config_option":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "session/prompt":
+        prompt = params["prompt"][0]["text"].split("\n\n## User request\n\n")[-1]
+        if prompt == "START_BG":
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg-1", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "agy started"}}}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+        elif prompt == "FOLLOWUP_BG":
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call_update", "toolCallId": "tc-bg-1", "status": "completed"}}}}}})
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg-2", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 60"}}}}}}}})
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "agy followup"}}}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+        elif prompt == "DROP_CLOSE":
+            drop_close = True
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-drop", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+        elif prompt == "CRASH_BG":
+            send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-crash", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 15"}}}}}}}})
+            send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+            time.sleep(10)
+            break
+    elif method == "session/close":
+        if drop_close:
+            sys.exit(0)
+        with open({close_marker:?}, "w") as f:
+            f.write("ok")
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        break
+"#,
+        close_marker = close_marker.to_string_lossy().as_ref(),
+    );
+    fs::write(&fake_agy, script).unwrap();
+    fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_bin = fake_agy.to_string_lossy().into_owned();
+    let env_vars = [("DEVCROFT_NEXT_AGY_BIN", fake_bin.as_str())];
+    let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
+    let mut host_guard = ChildGuard(Some(child));
+
+    let created = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            command_id: "cmd-agy-bg-prof".into(),
+            name: "Agy BG".into(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider: ProviderKind::Antigravity as i32,
+                display_name: "Antigravity".into(),
+                config_json: serde_json::json!({
+                    "home_dir": agy_home.to_string_lossy(),
+                })
+                .to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let agy_pi = created.provider_instances[0].provider_instance_id.clone();
+
+    let ws = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "cmd-agy-bg-ws".into(),
+            profile_id: created.profile_id,
+            name: "Agy BG WS".into(),
+            clone_urls: source_paths,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let conv_id = fixture
+        .session_with_checkouts(&client, ws.clone(), "agy-bg-ses".into(), "Agy BG".into())
+        .await
+        .main_conversation_id;
+
+    let mut threads = client.thread_service();
+    let enq1 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-agy-bg-1".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: agy_pi.clone(),
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "START_BG".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let owner = enq1.attempt.unwrap().attempt_id;
+    let snap = wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    assert_eq!(snap.background_tasks.len(), 1);
+    assert_eq!(snap.background_tasks[0].task_id, "tc-bg-1");
+
+    // Compatible follow-up runs on the same owner and updates background tasks.
+    let enq2 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-agy-bg-2".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: agy_pi.clone(),
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "FOLLOWUP_BG".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let req2_id = enq2.work_request.unwrap().request_id;
+    wait_grpc_request_status(
+        &client,
+        &ws,
+        &conv_id,
+        &req2_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    let snap = wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    assert_eq!(
+        snap.work_requests
+            .iter()
+            .find(|r| r.request_id == req2_id)
+            .unwrap()
+            .owner_attempt_id,
+        owner
+    );
+    assert_eq!(snap.background_tasks.len(), 1);
+    assert_eq!(snap.background_tasks[0].task_id, "tc-bg-2");
+
+    // Clean stop acknowledges session/close and settles as Cancelled.
+    client
+        .stop_background_work(devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+            command_id: "cmd-agy-bg-stop".into(),
+            workspace_id: ws.clone(),
+            owner_attempt_id: owner.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let snap =
+        wait_grpc_attempt_status(&client, &ws, &conv_id, &owner, AttemptStatus::Cancelled).await;
+    assert!(snap.background_tasks.is_empty());
+    assert_eq!(fs::read_to_string(&close_marker).unwrap(), "ok");
+
+    // Dropping session/close on stop preserves the PTY safety invariant -> Uncertain.
+    let enq3 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-agy-bg-3".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: agy_pi.clone(),
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "DROP_CLOSE".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let drop_owner = enq3.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &drop_owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    client
+        .stop_background_work(devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+            command_id: "cmd-agy-bg-stop-drop".into(),
+            workspace_id: ws.clone(),
+            owner_attempt_id: drop_owner.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &drop_owner,
+        AttemptStatus::Uncertain,
+    )
+    .await;
+
+    // Resolve the uncertain attempt so we can also test host-restart recovery with requires_session_close.
+    threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            command_id: "cmd-agy-resolve-1".into(),
+            workspace_id: ws.clone(),
+            attempt_id: drop_owner,
+            resolution: "interrupted".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let enq4 = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-agy-bg-4".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: agy_pi,
+            options_json: r#"{"approval_policy":"never"}"#.into(),
+            prompt: "CRASH_BG".into(),
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let crash_owner = enq4.attempt.unwrap().attempt_id;
+    let snap = wait_grpc_attempt_status(
+        &client,
+        &ws,
+        &conv_id,
+        &crash_owner,
+        AttemptStatus::BackgroundRunning,
+    )
+    .await;
+    let agy_pid = snap
+        .attempts
+        .iter()
+        .find(|a| a.attempt_id == crash_owner)
+        .unwrap()
+        .process_pid as i32;
+    assert!(agy_pid > 0);
+
+    // Kill BOTH the host AND the agy process before restarting; requires_session_close
+    // must STILL recover the background_running attempt as Uncertain.
+    if let Some(mut c) = host_guard.0.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    unsafe {
+        libc::kill(-agy_pid, libc::SIGKILL);
+        libc::kill(agy_pid, libc::SIGKILL);
+    }
+    let (child2, client2) = fixture.start_and_connect_with_env(&env_vars).await;
+    let _host_guard2 = ChildGuard(Some(child2));
+    wait_grpc_attempt_status(
+        &client2,
+        &ws,
+        &conv_id,
+        &crash_owner,
+        AttemptStatus::Uncertain,
+    )
+    .await;
 }

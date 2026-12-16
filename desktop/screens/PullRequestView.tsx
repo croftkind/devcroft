@@ -20,7 +20,7 @@ import { Text, Input, appFontScale, scaleFont } from "./fontScale";
 import { FileLanguageIcon } from "./FileIcon";
 import { applyContextUpdate } from "./providerUsage";
 import {
-  ATTEMPT_TERMINAL_EVENTS,
+  TURN_END_EVENTS,
   CONVERSATION_LIFECYCLE_EVENTS,
   createConversationActions,
   createStreamingBuffers,
@@ -673,7 +673,7 @@ export function PullRequestView(props: {
       if (CONVERSATION_LIFECYCLE_EVENTS.has(event.kind)) {
         const eventConvId = payloadString(payload, "conversation_id");
         if (eventConvId && eventConvId !== convId) return;
-        if (ATTEMPT_TERMINAL_EVENTS.has(event.kind)) {
+        if (TURN_END_EVENTS.has(event.kind)) {
           convStream.clearConversation(convId);
           scheduleDraftRefresh(wsId, prId, gen);
         } else if (event.kind === "timeline_item_added") {
@@ -2793,6 +2793,7 @@ export function PullRequestView(props: {
             onSubmit={(text) => void submitPrMessage(text)}
             onCompact={() => void submitPrMessage("/compact", false)}
             onSelectionChange={(selection) => convSelection.set(selection)}
+            onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
             onResolveUncertain={(attemptId, resolution) => void convActions.resolveUncertain(attemptId, resolution)}

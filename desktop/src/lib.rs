@@ -10,7 +10,7 @@ use nsh_core::prelude::*;
 
 pub use bridge::{
     AgentRoleBindingDto, AgentRoleDto, ArtifactBodyDto, ArtifactPreviewAssetDto,
-    ArtifactPublicationDto, ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto,
+    ArtifactPublicationDto, ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto, BackgroundTaskDto,
     CancelAttemptResultDto, ConnectionDto, ContentHost, ConversationSnapshotDto,
     ConversationSummaryDto, DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto,
     EnvironmentInfoDto, EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge,

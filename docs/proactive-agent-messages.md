@@ -303,22 +303,15 @@ Probed `/opt/homebrew/bin/claude` (`2.1.332`) locally without live API auth:
 - **`--replay-user-messages`** is available with `--input-format=stream-json --output-format=stream-json` to echo `stdin` user messages back on `stdout` for deterministic turn-boundary acknowledgment.
 - **`--forward-subagent-text`** forwards subagent text/thinking blocks with `parent_tool_use_id` set.
 - **`initialize` control response** reports `session_state: "idle"`, `pid`, and `claude_code_version`.
-- **`control_request` subtype `stop_task`** is accepted by the control channel (`{"type":"control_response","response":{"subtype":"success",...}}`), though live behavior with a running background task and concurrent foreground turn remains to be verified.
+- **`control_request` subtype `stop_task`** is accepted by the control channel (`{"type":"control_response","response":{"subtype":"success",...}}`).
 
-### Live Phase 0 Decision Checklist (Requires Authenticated Claude Account)
-Capture sanitized wire fixtures under `crates/host/tests/fixtures/providers/` for background Bash and Agent tasks, including failure and cancellation. Record the exact CLI version and flags with each fixture:
+### Authenticated results on Claude Code 2.1.332
 
-- [ ] Check which tasks emit reliable `task_started`, `task_progress`/`task_updated`, `task_notification`, and cancellation events.
-- [ ] Determine whether background completion produces a new autonomous assistant turn, only a `task_notification`, or no output until the next `stdin` message.
-- [ ] Check whether native tools can execute after a `result` without host authorization (`can_use_tool`) and whether withholding `control_response` pauses execution before admission.
-- [ ] Determine whether MCP calls identify their originating task or turn.
-- [ ] Verify whether `stop_task` stops a background task while preserving an active foreground turn (or if full shutdown is required).
-- [ ] Race a user message (with `--replay-user-messages`) against background task completion and check for duplicate or misattributed results.
-- [ ] Inspect surviving descendants in `-pgid` after normal exit, cancellation, `stop_task`, and an unexpected CLI crash.
+The [sanitized traces and launch flags](../crates/host/tests/fixtures/providers/claude-background/README.md) cover Bash, Agent, failed commands, cancellation, replay races, process exit and resume.
 
-**Decision Criterion:**
-- Enable independent proactive attempts only if the host can establish ownership before side effects and reliably attribute calls; otherwise keep **one execution owner (`att_1`)** across background work (the v1 design above).
-- If the CLI emits only a completion notice without auto-starting a turn, surface that completion notice directly in the timeline until a reliable, deterministic wake mechanism is demonstrated. Do not rely on a 500 ms–1 s heuristic timeout.
+**Keep one execution owner across background work.** Bash and MCP ran after a foreground result without a `can_use_tool` request. The MCP request identified a tool use but supplied no explicit task or turn ID. A `PreToolUse` callback held a marker write until the host replied. The session therefore gates both hook callbacks and permission requests, including with automatic approvals. Host-side MCP fencing and retained write locks remain necessary.
+
+Completion produced an autonomous turn without additional input. A racing prompt replayed with its UUID and produced a distinct result. Use that replay to acknowledge user turns. The observed `stop_task` stopped Bash while a foreground turn completed. Check the whole process group on shutdown even when individual tasks report success.
 
 ---
 

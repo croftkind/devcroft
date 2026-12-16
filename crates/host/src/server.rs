@@ -1055,6 +1055,29 @@ impl ThreadService for ThreadServiceImpl {
             .map_err(Status::from)
     }
 
+    async fn stop_background_work(
+        &self,
+        request: Request<devcroft_next_protocol::v1::StopBackgroundWorkRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::StopBackgroundWorkResponse>, Status> {
+        let req = request.into_inner();
+        let result = self
+            .manager
+            .cancel_attempt(CancelAttemptRequest {
+                command_id: req.command_id,
+                workspace_id: req.workspace_id,
+                profile_id: req.profile_id,
+                attempt_id: req.owner_attempt_id,
+            })
+            .await
+            .map_err(Status::from)?;
+        Ok(Response::new(
+            devcroft_next_protocol::v1::StopBackgroundWorkResponse {
+                attempt: result.attempt,
+                deduplicated: result.deduplicated,
+            },
+        ))
+    }
+
     async fn cancel_attempt(
         &self,
         request: Request<CancelAttemptRequest>,

@@ -1,3 +1,4 @@
+import { hasBackgroundWork } from "./threadUiHelpers";
 import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
@@ -14,7 +15,7 @@ import {
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
 import {
-  ATTEMPT_TERMINAL_EVENTS,
+  TURN_END_EVENTS,
   CONVERSATION_LIFECYCLE_EVENTS,
   createConversationActions,
   createStreamingBuffers,
@@ -268,7 +269,7 @@ export function GeneralChatsView(props: {
       || event.kind === "general_chat_deleted"
       || CONVERSATION_LIFECYCLE_EVENTS.has(event.kind)
     ) {
-      if (ATTEMPT_TERMINAL_EVENTS.has(event.kind) && eventConvId) {
+      if (TURN_END_EVENTS.has(event.kind) && eventConvId) {
         stream.clearConversation(eventConvId);
       }
       if (eventConvId && eventConvId === activeId) {
@@ -278,8 +279,10 @@ export function GeneralChatsView(props: {
         event.kind === "conversation_created"
         || event.kind === "conversation_renamed"
         || event.kind === "general_chat_deleted"
+        || event.kind === "attempt_running"
+        || event.kind === "background_tasks_updated"
         || event.kind === "attempt_started"
-        || ATTEMPT_TERMINAL_EVENTS.has(event.kind)
+        || TURN_END_EVENTS.has(event.kind)
         || event.kind === "runtime_request_created"
         || event.kind === "runtime_request_answered"
         || event.kind === "work_request_enqueued"
@@ -703,7 +706,7 @@ export function GeneralChatsView(props: {
                         selected ? "font-medium text-[#f0f0f8]" : "text-[#b6b6c4]"
                       }`}
                     >
-                      {chat.title || "New general chat"}
+                      {chat.title || "New general chat"}{hasBackgroundWork(chat) ? " · Background" : ""}
                     </Text>
                   </Button>
                   <Button
@@ -841,6 +844,7 @@ export function GeneralChatsView(props: {
             onSubmit={(text) => void submitPrompt(text)}
             onCompact={() => void submitPrompt("/compact")}
             onSelectionChange={(next) => selection.set(next)}
+            onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
             onResolveUncertain={(attemptId, res) => void convActions.resolveUncertain(attemptId, res)}

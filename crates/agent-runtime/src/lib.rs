@@ -4,6 +4,7 @@ pub mod claude;
 pub mod codex;
 pub mod context;
 pub mod process;
+mod rpc_session;
 pub mod scripted;
 pub mod usage;
 
@@ -29,7 +30,9 @@ pub use context::{
 pub use process::{
     is_process_alive, is_process_group_alive, process_start_time_ms, terminate_process_group,
 };
-pub use scripted::{ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider};
+pub use scripted::{
+    ScriptBackgroundTask, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,6 +161,36 @@ pub struct NativeSessionRecord {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
+    BackgroundTaskStarted {
+        task_id: String,
+        kind: String,
+        title: String,
+    },
+    BackgroundTaskUpdated {
+        task_id: String,
+        detail: String,
+    },
+    BackgroundTaskCompleted {
+        task_id: String,
+        status: String,
+        summary: String,
+    },
+    ProactiveTurnPending {
+        trigger_task_id: Option<String>,
+        summary: String,
+    },
+    TurnCompleted {
+        final_text: String,
+    },
+    TurnFailed {
+        message: String,
+    },
+    TurnCancelled,
+    SessionClosed,
+    SessionStopUnconfirmed {
+        process_pid: u32,
+        message: String,
+    },
     TitleUpdated(String),
     UsageUpdated(usage::ProviderUsage),
     ProcessStarted {
@@ -359,6 +392,122 @@ pub fn match_native_session<'a>(
             && !session.native_ref.trim().is_empty()
             && canonical_or_normalized(&session.cwd) == target_canonical
     })
+}
+
+/// Launch instructions must be session-stable. Supply mutable repository scope
+/// only in SendTurnRequest, replacing it on each new user turn.
+#[derive(Debug, Clone)]
+pub struct StartSessionRequest {
+    pub owner_attempt_id: String,
+    pub conversation_id: String,
+    pub provider_instance_id: String,
+    pub account: ProfileAccountConfig,
+    pub cwd: PathBuf,
+    pub approval_policy: ApprovalPolicy,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub launch_context: MaterializedLaunchContext,
+    pub resume_session: Option<NativeSessionRecord>,
+    pub mcp_servers: Vec<McpServerSpec>,
+    pub options_json: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SendTurnRequest {
+    pub request_id: String,
+    pub prompt: String,
+    pub attachments: Vec<PromptAttachment>,
+    pub turn_scope_refresh_md: Option<String>,
+    pub options_json: String,
+}
+
+impl StartSessionRequest {
+    fn dispatch(&self, turn: SendTurnRequest) -> DispatchTurnRequest {
+        DispatchTurnRequest {
+            attempt_id: self.owner_attempt_id.clone(),
+            prompt: turn.prompt,
+            attachments: turn.attachments,
+            ephemeral: false,
+            options_json: if turn.options_json.is_empty() {
+                self.options_json.clone()
+            } else {
+                turn.options_json
+            },
+            conversation_id: self.conversation_id.clone(),
+            provider_instance_id: self.provider_instance_id.clone(),
+            account: self.account.clone(),
+            cwd: self.cwd.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            launch_context: self.launch_context.clone(),
+            resume_session: self.resume_session.clone(),
+            mcp_servers: self.mcp_servers.clone(),
+            approval_policy: self.approval_policy,
+        }
+    }
+}
+
+pub trait ProviderSession: Send + Sync {
+    fn start_session(
+        &self,
+        request: StartSessionRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+    ) -> Result<ProviderSessionHandle>;
+}
+
+enum SessionCommand {
+    Send(SendTurnRequest),
+    Cancel,
+    Stop(String),
+    Answer(String, String, String),
+    AdmitProactiveTurn,
+    DenyProactiveTurn,
+    Shutdown(bool),
+}
+
+pub struct ProviderSessionHandle {
+    tx: mpsc::UnboundedSender<SessionCommand>,
+    pid: Option<u32>,
+}
+
+impl ProviderSessionHandle {
+    fn channel(pid: Option<u32>) -> (Self, mpsc::UnboundedReceiver<SessionCommand>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Self { tx, pid }, rx)
+    }
+    fn send(&self, cmd: SessionCommand) -> Result<()> {
+        self.tx
+            .send(cmd)
+            .map_err(|_| anyhow::anyhow!("session closed"))
+    }
+    pub fn send_turn(&self, req: SendTurnRequest) -> Result<()> {
+        self.send(SessionCommand::Send(req))
+    }
+    pub fn cancel_turn(&self) -> Result<()> {
+        self.send(SessionCommand::Cancel)
+    }
+    pub fn stop_task(&self, id: &str) -> Result<()> {
+        self.send(SessionCommand::Stop(id.into()))
+    }
+    pub fn answer_request(&self, id: &str, decision: &str, answer_json: &str) -> Result<()> {
+        self.send(SessionCommand::Answer(
+            id.into(),
+            decision.into(),
+            answer_json.into(),
+        ))
+    }
+    pub fn admit_proactive_turn(&self) -> Result<()> {
+        self.send(SessionCommand::AdmitProactiveTurn)
+    }
+    pub fn deny_proactive_turn(&self) -> Result<()> {
+        self.send(SessionCommand::DenyProactiveTurn)
+    }
+    pub fn shutdown(&self, force: bool) -> Result<()> {
+        self.send(SessionCommand::Shutdown(force))
+    }
+    pub fn process_pid(&self) -> Option<u32> {
+        self.pid
+    }
 }
 
 pub trait ProviderTurnHandle: Send + Sync {

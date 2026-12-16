@@ -56,6 +56,7 @@ impl HostDb {
             crate::profiles::migrate_profile_directories(&mut conn, data_root)?;
             apply_migration(&conn, 3, "")?;
         }
+        conn.pragma_update(None, "foreign_keys", false)?;
         let tx = conn.transaction()?;
         apply_migration(&tx, 4, HOST_SCHEMA_V4)?;
         apply_migration(&tx, 5, HOST_SCHEMA_V5)?;
@@ -66,7 +67,10 @@ impl HostDb {
         apply_migration(&tx, 10, HOST_SCHEMA_V10)?;
         apply_migration(&tx, 11, HOST_SCHEMA_V11)?;
         apply_migration(&tx, 12, HOST_SCHEMA_V12)?;
+        apply_migration(&tx, 13, include_str!("../../migrations/host_0013.sql"))?;
         tx.commit()?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        crate::db::init_background_tasks(&conn)?;
         Ok(Self {
             path,
             conn: Mutex::new(conn),

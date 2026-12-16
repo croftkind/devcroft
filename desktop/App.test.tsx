@@ -248,6 +248,7 @@ function createFixtureState(): MockState {
       title: "Add rate limiting",
       providerInstanceId: "pi-codex-1",
       pinnedRefsJson: "{}",
+      activeBackgroundTaskCount: 0,
       activeAttemptStatus: "waiting_for_input",
       queuedCount: 0,
       pendingRequestCount: 1,
@@ -288,6 +289,7 @@ function createFixtureState(): MockState {
         requestId: "req-1",
         commandId: "cmd-1",
         conversationId: "conv-session-1",
+        ownerAttemptId: "",
         sourceKind: "user",
         providerInstanceId: "pi-codex-1",
         model: "gpt-6.2-sol",
@@ -339,6 +341,7 @@ function createFixtureState(): MockState {
         resolvedAtMs: 0,
       },
     ],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -349,6 +352,7 @@ function createFixtureState(): MockState {
       conversationId: "conv-chat-1",
       sessionId: "session-explore",
       title: "Architecture exploration",
+      activeBackgroundTaskCount: 0,
       activeAttemptStatus: "completed",
       pendingRequestCount: 0,
       blocked: false,
@@ -374,6 +378,7 @@ function createFixtureState(): MockState {
     attempts: [],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -532,6 +537,7 @@ function buildNativeMocks(state: MockState) {
         requestId: `req-${conv.workRequests.length + 1}`,
         commandId: "cmd",
         conversationId: convId,
+        ownerAttemptId: "",
         sourceKind: "user",
         providerInstanceId,
         model,
@@ -885,10 +891,12 @@ function buildNativeMocks(state: MockState) {
         summary: {
           conversationId, workspaceId: wsId, profileId: "", sessionId: id, parentConversationId: "",
           pullRequestId: "", kind: "session_main", title, providerInstanceId: provider, pinnedRefsJson: "{}",
+          activeBackgroundTaskCount: 0,
           activeAttemptStatus: "unspecified", queuedCount: 0, pendingRequestCount: 0, blocked: false,
           revision: 1, createdAtMs: now, updatedAtMs: now,
         },
         highWaterSeq: 1, items: [], workRequests: [], attempts: [], pendingChildRequestIds: [],
+        backgroundTasks: [],
         pendingRequests: [], artifactPublications: [], delegations: [],
       };
       await enqueueWork([command, wsId, "", conversationId, provider, model, effort, options, prompt, [], anchors]);
@@ -1033,6 +1041,7 @@ function buildNativeMocks(state: MockState) {
           title,
           providerInstanceId,
           pinnedRefsJson: "{}",
+          activeBackgroundTaskCount: 0,
           activeAttemptStatus: "unspecified",
           queuedCount: 0,
           pendingRequestCount: 0,
@@ -1047,6 +1056,7 @@ function buildNativeMocks(state: MockState) {
         attempts: [],
         pendingChildRequestIds: [],
         pendingRequests: [],
+        backgroundTasks: [],
         artifactPublications: [],
         delegations: [],
       };
@@ -1091,6 +1101,7 @@ function buildNativeMocks(state: MockState) {
           title,
           providerInstanceId,
           pinnedRefsJson: "{}",
+          activeBackgroundTaskCount: 0,
           activeAttemptStatus: "running",
           queuedCount: 0,
           pendingRequestCount: 0,
@@ -1119,6 +1130,7 @@ function buildNativeMocks(state: MockState) {
             requestId: reqId,
             commandId: "cmd-del-req",
             conversationId: convId,
+            ownerAttemptId: "",
             sourceKind: "parent_delegation",
             providerInstanceId,
             model,
@@ -1154,6 +1166,7 @@ function buildNativeMocks(state: MockState) {
         ],
         pendingChildRequestIds: [],
         pendingRequests: [],
+        backgroundTasks: [],
         artifactPublications: [],
         delegations: [
           {
@@ -1229,6 +1242,7 @@ function buildNativeMocks(state: MockState) {
           title: `Review (${targetRepos?.length ? targetRepos.join(", ") : "modified"})`,
           providerInstanceId,
           pinnedRefsJson: JSON.stringify(manifest),
+          activeBackgroundTaskCount: 0,
           activeAttemptStatus: "running",
           queuedCount: 0,
           pendingRequestCount: 0,
@@ -1257,6 +1271,7 @@ function buildNativeMocks(state: MockState) {
             requestId: `req-${convId}`,
             commandId: "cmd-review",
             conversationId: convId,
+            ownerAttemptId: "",
             sourceKind: "user",
             providerInstanceId,
             model,
@@ -1292,6 +1307,7 @@ function buildNativeMocks(state: MockState) {
         ],
         pendingChildRequestIds: [],
         pendingRequests: [],
+        backgroundTasks: [],
         artifactPublications: [],
         delegations: [],
       };
@@ -1304,6 +1320,10 @@ function buildNativeMocks(state: MockState) {
         workRequest: clone(reviewSnap.workRequests[0]),
         deduplicated: false,
       };
+    },
+    "ThreadHost.stopBackgroundWork": async (...args: unknown[]) => {
+      record("ThreadHost.stopBackgroundWork", args);
+      return { attempt: null, deduplicated: false };
     },
     "ThreadHost.cancelAttempt": async (...args: unknown[]) => {
       record("ThreadHost.cancelAttempt", args);
@@ -1571,6 +1591,49 @@ test("connects to host, renders task main with fixed provider pill, approval car
 
   await app.press("label:Cancel active run");
   expect(state.calls.some((c) => c.name === "ThreadHost.cancelAttempt")).toBe(true);
+});
+
+test("background turns share one stop action and attribute proactive replies by request", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"]!;
+  conv.pendingRequests = [];
+  conv.summary.pendingRequestCount = 0;
+  conv.summary.activeBackgroundTaskCount = 1;
+  conv.summary.activeAttemptStatus = conv.attempts[0]!.status = "running";
+  conv.backgroundTasks = [{
+    taskId: "build", title: "Compile API", kind: "bash", status: "running",
+    startedAtMs: Date.now() - 5000, detail: "Linking",
+  }];
+  conv.workRequests.push({
+    ...conv.workRequests[0]!, requestId: "wake", ownerAttemptId: "att-1", sourceKind: "provider_proactive",
+    optionsJson: JSON.stringify({ trigger_task_id: "lint" }), prompt: "", status: "completed",
+  });
+  conv.items[1]!.metadataJson = JSON.stringify({ request_id: "wake" });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("label:Stop turn & background work");
+  await app.waitFor("Compile API · Linking");
+  await app.waitFor("Background update · lint");
+  conv.backgroundTasks[0]!.detail = "Packaging";
+  await app.host.send("devcroft:event", {
+    seq: 0, scope: "conversation:conv-session-1", kind: "background_tasks_updated",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }), resnapshotRequired: false,
+  });
+  await app.waitFor("Compile API · Packaging");
+  expect(app.shows("label:Cancel active run")).toBe(false);
+  conv.summary.activeAttemptStatus = conv.attempts[0]!.status = "background_running";
+  await app.host.send("devcroft:event", {
+    seq: 0, scope: "conversation:conv-session-1", kind: "attempt_background_running",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }), resnapshotRequired: false,
+  });
+  await app.waitFor("label:Stop background work");
+  await app.press("label:Stop background work");
+  await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.stopBackgroundWork"
+    && call.args[1] === "ws-1" && call.args[3] === "att-1"));
+  await app.press("label:Diff");
+  await app.waitFor("Provisional diff · Background work can still change files in this checkout.");
 });
 
 test("shows the host restart message when either Inbox feed is unavailable", async () => {
@@ -3720,6 +3783,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
       parentConversationId: main.summary.conversationId,
       kind: "session_child",
       title: "Canary follow-up",
+      activeBackgroundTaskCount: 0,
       activeAttemptStatus: "completed",
       pendingRequestCount: 0,
       blocked: false,
@@ -3729,6 +3793,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
     attempts: [],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -4425,6 +4490,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     title: "api limiter",
     providerInstanceId: "pi-codex-1",
     pinnedRefsJson: "{}",
+    activeBackgroundTaskCount: 0,
     activeAttemptStatus: "running",
     queuedCount: 1,
     pendingRequestCount: 0,
@@ -4457,6 +4523,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         pin_source: "checkpoint",
       },
     }),
+    activeBackgroundTaskCount: 0,
     activeAttemptStatus: "completed",
     queuedCount: 0,
     pendingRequestCount: 0,
@@ -4575,6 +4642,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         requestId: "req-child-1",
         commandId: "cmd-child-1",
         conversationId: "conv-child-api",
+        ownerAttemptId: "",
         sourceKind: "parent_delegation",
         providerInstanceId: "pi-codex-1",
         model: "gpt-6.2-sol",
@@ -4592,6 +4660,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         requestId: "req-child-2",
         commandId: "cmd-child-2",
         conversationId: "conv-child-api",
+        ownerAttemptId: "",
         sourceKind: "user",
         providerInstanceId: "pi-codex-1",
         model: "gpt-6.2-sol",
@@ -4627,6 +4696,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     ],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -4670,6 +4740,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     ],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -4898,6 +4969,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
       conversationId: "conv-session-2",
       sessionId: "session-2",
       title: "Refactor auth middleware",
+      activeBackgroundTaskCount: 0,
       activeAttemptStatus: "completed",
       pendingRequestCount: 0,
     },
@@ -4907,6 +4979,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
     attempts: [],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -4969,6 +5042,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     title: "stay on child",
     providerInstanceId: "pi-codex-1",
     pinnedRefsJson: "{}",
+    activeBackgroundTaskCount: 0,
     activeAttemptStatus: "completed",
     queuedCount: 0,
     pendingRequestCount: 0,
@@ -4999,6 +5073,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     attempts: [],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -5087,6 +5162,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
         pin_source: "checkpoint",
       },
     }),
+    activeBackgroundTaskCount: 0,
     activeAttemptStatus: "completed",
     queuedCount: 0,
     pendingRequestCount: 0,
@@ -5135,6 +5211,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
     ],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -5243,6 +5320,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
         pin_source: "head",
       },
     }),
+    activeBackgroundTaskCount: 0,
     activeAttemptStatus: "completed",
     queuedCount: 0,
     pendingRequestCount: 0,
@@ -5260,6 +5338,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     attempts: [],
     pendingChildRequestIds: [],
     pendingRequests: [],
+    backgroundTasks: [],
     artifactPublications: [],
     delegations: [],
   };
@@ -9645,6 +9724,7 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
       pullRequestId: prRecord.pullRequestId,
       kind: "pr_review",
       title: "PR #77 Review",
+      activeBackgroundTaskCount: 0,
       activeAttemptStatus: "running",
       pendingRequestCount: 0,
       blocked: false,

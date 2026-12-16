@@ -19,6 +19,7 @@ import {
   buildReviewRepoPills,
   providerBadgeLabel,
   reviewPillText,
+  hasBackgroundWork,
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
@@ -394,6 +395,9 @@ function ThreadRow(props: {
           ) : props.provider ? (
             <Text class="font-mono text-[10px] text-[#898997]">{props.provider.name}</Text>
           ) : null}
+          {hasBackgroundWork(props.summary) && (
+            <Text class={`${mono} text-[#9cb3db]`}>Background</Text>
+          )}
           {queued() > 0 && (
             <Text class={`${mono} text-[#d9a441]`}>{queued()} queued</Text>
           )}

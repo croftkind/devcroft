@@ -3,7 +3,7 @@ import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, 
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
 import {
-  ATTEMPT_TERMINAL_EVENTS,
+  TURN_END_EVENTS,
   createConversationActions,
   createStreamingBuffers,
   parseEventPayload,
@@ -72,6 +72,7 @@ import { SessionDiff, type DiffModeOption } from "./SessionDiff";
 import { SessionEditor } from "./SessionEditor";
 import { ToolsView } from "./ToolsView";
 import {
+  hasBackgroundWork,
   buildAddressReviewPrompt,
   extractFullReviewFindings,
   primaryReviewShortSha,
@@ -1291,7 +1292,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       return;
     }
 
-    if (ATTEMPT_TERMINAL_EVENTS.has(env.kind) && eventConvId) stream.clearConversation(eventConvId);
+    if (TURN_END_EVENTS.has(env.kind) && eventConvId) stream.clearConversation(eventConvId);
 
     if (page() === "tasks" && /^(task_|session_|attempt_|pull_request_|artifact_)/.test(env.kind)) {
       taskRevision.update((version) => version + 1);
@@ -1346,6 +1347,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       && (
         env.kind === "session_repo_locks_changed"
         || env.kind === "session_checkout_changed"
+        || env.kind === "attempt_background_running"
         || env.kind === "attempt_settled"
         || env.kind === "attempt_uncertain_resolved"
         || env.kind === "file_saved"
@@ -3944,6 +3946,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
         onCompact={() => void sendMessage("/compact")}
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
+        onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
         onCancelAttempt={(attId) => void convActions.cancelAttempt(attId)}
         onRetryRequest={(reqId) => void convActions.retryRequest(reqId)}
         onResolveUncertain={(attId, res) => void convActions.resolveUncertain(attId, res)}
@@ -5593,6 +5596,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         if (sessionDiffOpen()) {
                           return (
                             <SessionDiff
+                              provisional={hasBackgroundWork(sessionInspectorMainSummary()) || activeSession()!.childConversations.some(hasBackgroundWork)}
                               workspaceId={workspaceId}
                               session={activeSession()!}
                               attempts={activeSnapshot()?.attempts ?? []}

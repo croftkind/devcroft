@@ -39,6 +39,7 @@ import {
   parseMetadataObject,
   providerBadgeLabel,
   reviewPillText,
+  hasBackgroundWork,
   threadStatusMeta,
   type CoordinationCardData,
   type ReviewRepoPill,
@@ -667,6 +668,10 @@ function TimelineEntry(props: {
   };
   const isReply = () =>
     role === "assistant" && (props.item.kind === "message" || props.item.kind === "assistant_message");
+  const triggerTask = computed(() => {
+    const id = parseMetadataObject(props.request?.optionsJson ?? "{}").trigger_task_id;
+    return typeof id === "string" ? id : "";
+  });
   const replySettings = computed(() => {
     if (!isReply()) return "";
     const model = props.request?.model.trim();
@@ -701,6 +706,11 @@ function TimelineEntry(props: {
       accessibilityLabel={props.inboxFocus?.item.title}
       class={`gap-2.5 ${isFocused() ? "rounded-lg border border-[#6499fc] px-2.5" : ""} ${props.compact ? "py-2" : "py-3"}`}
     >
+      {isReply() && props.request?.sourceKind === "provider_proactive" && (
+        <Text class="line-clamp-1 text-[11px] font-medium text-[#9cb3db]">
+          Background update{triggerTask() ? ` · ${triggerTask()}` : ""}
+        </Text>
+      )}
       {progress() && (
         <View class="gap-1.5">
           <Button
@@ -944,6 +954,7 @@ export function WorkspaceConversation(props: {
   onSubmit: (text: string) => void;
   onCompact: () => void;
   onSelectionChange: (selection: ThreadModelSelection) => void;
+  onStopBackgroundWork: (ownerAttemptId: string) => void;
   onCancelAttempt: (attemptId: string) => void;
   onRetryRequest: (requestId: string) => void;
   onResolveUncertain: (attemptId: string, resolution: string) => void;
@@ -1088,6 +1099,21 @@ export function WorkspaceConversation(props: {
       .reverse()
       .find((att) => ["dispatching", "running", "waiting_for_input", "cancelling"].includes(att.status)),
   );
+  const background = computed(() => hasBackgroundWork(props.snapshot?.summary));
+  const backgroundOwner = computed(() => activeAttempt() ??
+    props.snapshot?.attempts.find((att) => att.status === "background_running"));
+  const stopLabel = () => activeAttempt() ? "Stop turn & background work" : "Stop background work";
+  const now = signal(Date.now());
+  effect(() => {
+    if (!background()) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      now.set(Date.now());
+      timer = setTimeout(tick, 1000);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  });
   const insertMenuOpen = signal(false);
   const approvalMenuOpen = signal(false);
   const composerProvider = computed(() => {
@@ -1266,7 +1292,9 @@ export function WorkspaceConversation(props: {
   };
   const activeProviderName = () => {
     const attempt = activeAttempt();
-    const request = attempt && requestById().get(attempt.requestId);
+    const request = attempt && (props.snapshot?.workRequests.find((req) =>
+      req.ownerAttemptId === attempt.attemptId && req.status === "running",
+    ) ?? requestById().get(attempt.requestId));
     return providerDisplayName(request?.providerInstanceId || props.snapshot?.summary.providerInstanceId) || "Devcroft";
   };
   const threadProviderBadge = computed(() =>
@@ -1758,7 +1786,7 @@ export function WorkspaceConversation(props: {
 
   // Keep pinned notices below the floating toolbar. Otherwise let the transcript scroll beneath it.
   const toolbarAboveNotices = () =>
-    isSessionChild() || isSessionReview() || failedRepos().length > 0 || uncertainAttempts().length > 0;
+    (background() && !isGeneralChat()) || isSessionChild() || isSessionReview() || failedRepos().length > 0 || uncertainAttempts().length > 0;
 
   return (
     <View
@@ -1771,6 +1799,11 @@ export function WorkspaceConversation(props: {
       }}
       onFocusIn={() => setActivePane(paneId())}
     >
+      {background() && !isGeneralChat() && (
+        <Text class="shrink-0 bg-[#241b0d] px-3 py-1.5 text-[11.5px] text-[#f3ca78]">
+          Provisional diff · Turns share a checkpoint until background work ends.
+        </Text>
+      )}
       {isSessionChild() && (
         <View
           accessibilityLabel="Pinned child thread header"
@@ -2001,7 +2034,10 @@ export function WorkspaceConversation(props: {
               }
               const timelineItem = () => entry() as TimelineItemDto;
               const attempt = () => attemptById().get(timelineItem().attemptId);
-              const request = () => requestById().get(attempt()?.requestId ?? "");
+              const request = computed(() => {
+                const id = parseMetadataObject(timelineItem().metadataJson).request_id;
+                return requestById().get(typeof id === "string" ? id : attempt()?.requestId ?? "");
+              });
               const focus = computed(() => item.itemId === focusedTimelineId() ? props.inboxFocus : undefined);
               return (
                 <View ref={(node) => { turnRefs.set(item.itemId, node); }}>
@@ -2058,7 +2094,7 @@ export function WorkspaceConversation(props: {
                   {activeRunStatus()}
                   {(props.snapshot?.summary.queuedCount ?? 0) > 0 ? ` · ${props.snapshot?.summary.queuedCount} queued` : ""}
                 </Text>
-                {activeAttempt() && (
+                {activeAttempt() && !background() && (
                   <Button
                     accessibilityLabel="Cancel active run"
                     tooltip="Stop active run"
@@ -2127,6 +2163,36 @@ export function WorkspaceConversation(props: {
         {props.actionError || attachError() ? (
           <Text role="alert" class="text-[11.5px] text-dev-error">{props.actionError || attachError()}</Text>
         ) : null}
+        {background() && (
+          <View class="gap-1 rounded-lg border border-[#354561] bg-[#161e2b] px-3 py-2">
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
+              <Text class="text-[12px] font-medium text-[#b8d2ff]">Background work</Text>
+              <Button
+                accessibilityLabel={stopLabel()}
+                disabled={props.actionBusy || !backgroundOwner() || backgroundOwner()?.status === "cancelling"}
+                onPress={() => {
+                  const owner = backgroundOwner();
+                  if (owner) props.onStopBackgroundWork(owner.attemptId);
+                }}
+                class="rounded-md bg-[#381e24] px-2 py-1 hover:bg-[#512730] disabled:opacity-45"
+              >
+                <Text class="text-[11.5px] text-[#f2a8ac]">{stopLabel()}</Text>
+              </Button>
+            </View>
+            <Scroll class="max-h-[112px]" contentClass="gap-1">
+              {(props.snapshot?.backgroundTasks ?? []).map((task) => (
+                <View class="min-w-0 flex-row items-center gap-2">
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d4d4de]">
+                    {task.title || task.taskId}{task.detail ? ` · ${task.detail}` : ""}
+                  </Text>
+                  <Text class="font-mono text-[11px] text-[#9cb3db]">
+                    {formatDurationCompact(now() - task.startedAtMs) || "0s"}
+                  </Text>
+                </View>
+              ))}
+            </Scroll>
+          </View>
+        )}
         {!showEmptyState() && props.composerActions}
         {autocompleteItems().length > 0 && (
           <View

@@ -211,6 +211,8 @@ impl EventBus {
             event.kind.as_str(),
             "attempt_started"
                 | "attempt_acknowledged"
+                | "attempt_background_running"
+                | "attempt_running"
                 | "attempt_cancelling"
                 | "attempt_uncertain"
                 | "attempt_settled"
@@ -235,6 +237,8 @@ impl EventBus {
             event.kind.as_str(),
             "attempt_started"
                 | "attempt_acknowledged"
+                | "attempt_background_running"
+                | "attempt_running"
                 | "attempt_cancelling"
                 | "attempt_uncertain"
                 | "attempt_settled"
@@ -304,6 +308,8 @@ impl WorkspaceScan {
 }
 
 pub struct WorkspaceRegistry {
+    // Admission and cleanup share a fence across the host and workspace databases.
+    pub(crate) admission: std::sync::RwLock<()>,
     data_root: PathBuf,
     host_db: Arc<HostDb>,
     open_dbs: Mutex<HashMap<String, Arc<WorkspaceDb>>>,
@@ -314,6 +320,7 @@ impl WorkspaceRegistry {
         Self {
             data_root,
             host_db,
+            admission: Default::default(),
             open_dbs: Mutex::new(HashMap::new()),
         }
     }
@@ -557,5 +564,16 @@ pub fn validate_workspace_id(workspace_id: &str) -> Result<(), HostError> {
             "invalid workspace_id '{workspace_id}'"
         )));
     }
+    Ok(())
+}
+
+/// Live metadata belongs to this host connection. Only the execution owner survives restart.
+fn init_background_tasks(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE background_tasks (
+        conversation_id TEXT NOT NULL, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+        title TEXT NOT NULL, detail TEXT NOT NULL, started_at_ms INTEGER NOT NULL,
+        PRIMARY KEY(conversation_id,task_id))",
+    )?;
     Ok(())
 }

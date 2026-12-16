@@ -70,6 +70,17 @@ impl HostClient {
         TaskServiceClient::new(self.channel.clone())
     }
 
+    pub async fn stop_background_work(
+        &self,
+        request: devcroft_next_protocol::v1::StopBackgroundWorkRequest,
+    ) -> Result<devcroft_next_protocol::v1::StopBackgroundWorkResponse> {
+        Ok(self
+            .thread_service()
+            .stop_background_work(request)
+            .await?
+            .into_inner())
+    }
+
     pub fn thread_service(&self) -> ThreadServiceClient<Channel> {
         ThreadServiceClient::new(self.channel.clone())
     }

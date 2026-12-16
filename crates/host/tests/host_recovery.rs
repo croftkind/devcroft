@@ -5737,14 +5737,14 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
         "delayed Attempt A MCP call must never create a task during Attempt B"
     );
 
-    // Session token still works after Attempt A's clean stop (now bound to Attempt B).
+    // Even a clean stop cannot rebind a session credential to Attempt B.
     let (sess_b_status, _) = mcp_post_json(
         mcp_addr,
         &session_lease.token,
         json!({ "jsonrpc": "2.0", "id": 201, "method": "ping" }),
     )
     .await;
-    assert_eq!(sess_b_status, 200);
+    assert_eq!(sess_b_status, 403);
 
     // Non-clean stop of Attempt B (CancelAttempt) MUST immediately revoke both Attempt B's token
     // AND the session token permanently—even after Attempt C starts!
@@ -13848,4 +13848,610 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     assert_eq!(task.comments[0].author_kind, "agent");
     assert_eq!(task.comments[0].conversation_id, conversation_id);
     harness.mcp.shutdown();
+}
+
+fn background_fixture(h: &HostHarness, task: serde_json::Value) -> EnqueueWorkRequest {
+    let (profile_id, provider_instance_id) = create_scripted_profile(h);
+    let workspace_id = h
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "bg-ws".into(),
+            profile_id,
+            name: "background".into(),
+            clone_urls: h.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let conversation_id = h
+        .session_with_checkouts(
+            workspace_id.clone(),
+            "bg-session".into(),
+            "Background".into(),
+        )
+        .main_conversation_id;
+    EnqueueWorkRequest {
+        workspace_id,
+        conversation_id,
+        provider_instance_id,
+        command_id: "bg-turn".into(),
+        model: "scripted".into(),
+        prompt: "launch".into(),
+        options_json: json!({
+            "approval_policy":"never",
+            "script_spec":{"chunks":[{"text":"launched"}],"background_tasks":[task]}
+        })
+        .to_string(),
+        anchors_json: "[]".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write() {
+    let h = HostHarness::new();
+    let req = background_fixture(
+        &h,
+        json!({"task_id":"check","delay_ms":500,"write_files":[{"rel_path":"api/late.txt","content":"late"}],"proactive_text":"check finished"}),
+    );
+    let ws = &req.workspace_id;
+    let c = &req.conversation_id;
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    let snap =
+        wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
+            .await;
+    assert_eq!(snap.summary.unwrap().active_background_task_count, 1);
+    assert_eq!(snap.background_tasks[0].task_id, "check");
+    assert_eq!(snap.work_requests[0].owner_attempt_id, owner);
+    let db = h.registry.open(ws).unwrap();
+    let before = db.list_attempt_checkpoints(&owner).unwrap().remove(0);
+    assert!(before.after_oid.is_none());
+    let repo = db.list_session_repos("bg-session").unwrap().remove(0);
+    assert_eq!(repo.write_lock_attempt_id.as_ref(), Some(&owner));
+    assert!(
+        h.content
+            .save_file(SaveFileRequest {
+                command_id: "bg-editor".into(),
+                file_ref: Some(WorkspaceFileRef {
+                    scope: FileScope::SessionRepo as i32,
+                    workspace_id: ws.clone(),
+                    session_id: "bg-session".into(),
+                    workspace_repo_id: repo.workspace_repo_id,
+                    rel_path: "README.md".into()
+                }),
+                expected_content_sha256: sha256_hex(b"# api\n"),
+                content: b"edit".to_vec()
+            })
+            .is_err()
+    );
+    let sibling = h
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "bg-child".into(),
+            workspace_id: ws.clone(),
+            session_id: "bg-session".into(),
+            parent_conversation_id: c.clone(),
+            provider_instance_id: req.provider_instance_id.clone(),
+            title: "sibling".into(),
+            kind: ConversationKind::SessionChild as i32,
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let child = h
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "bg-other-writer".into(),
+            conversation_id: sibling.clone(),
+            options_json: json!({"chunks":[{"text":"child"}]}).to_string(),
+            target_repos: vec!["api".into()],
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    assert!(child.attempt.is_none());
+    let child_request = child.work_request.unwrap();
+    assert_eq!(child_request.status, WorkRequestStatus::Queued as i32);
+    let snap =
+        wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::Completed]).await;
+    assert_eq!(snap.attempts.len(), 1);
+    assert_eq!(snap.work_requests.len(), 2);
+    assert_eq!(
+        snap.work_requests[1].source_kind,
+        devcroft_next_protocol::v1::WorkRequestSource::ProviderProactive as i32
+    );
+    let options: serde_json::Value =
+        serde_json::from_str(&snap.work_requests[1].options_json).unwrap();
+    assert_eq!(options["trigger_task_id"], "check");
+    assert!(snap.work_requests.iter().all(|r|r.owner_attempt_id==owner && r.status==WorkRequestStatus::Completed as i32));
+    assert_eq!(snap.items.iter().filter(|i| i.role == "user").count(), 1);
+    assert_eq!(
+        snap.items.iter().filter(|i| i.role == "assistant").count(),
+        2
+    );
+    let after = db.list_attempt_checkpoints(&owner).unwrap().remove(0);
+    assert_eq!(before.before_oid, after.before_oid);
+    wait_for_request_status_in_harness(
+        &h,
+        ws,
+        &sibling,
+        &child_request.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+    assert!(after.after_oid.is_some());
+    assert!(
+        db.list_session_repos("bg-session").unwrap()[0]
+            .write_lock_attempt_id
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn background_idle_denies_list_and_mutation_then_reopens_same_owner() {
+    let h = HostHarness::new();
+    let addr = h.mcp.start().await.unwrap();
+    let req = background_fixture(
+        &h,
+        json!({"task_id":"ping","delay_ms":600,"mcp_call":{"name":"create_task","arguments":{"title":"denied"}},"proactive_text":"done"}),
+    );
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    let ws = &req.workspace_id;
+    let c = &req.conversation_id;
+    wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
+        .await;
+    let (_, token) = h.mcp.active_endpoint_for_attempt(&owner).unwrap();
+    for method in ["tools/list", "tools/call"] {
+        let (status,_)=mcp_post_json(addr,&token,json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"name":"create_task","arguments":{"title":"blocked"}}})).await;
+        assert_eq!(status, 403);
+    }
+    let snap =
+        wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::Completed]).await;
+    assert_eq!(snap.work_requests.len(), 2);
+    assert!(h.mcp.active_endpoint_for_attempt(&owner).is_none());
+    assert_eq!(
+        h.registry
+            .open(ws)
+            .unwrap()
+            .with_conn(|conn| Ok(
+                conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))?
+            ))
+            .unwrap(),
+        0
+    );
+    h.mcp.shutdown();
+}
+
+#[tokio::test]
+async fn background_compatible_user_turn_and_autonomous_result_share_one_owner() {
+    let h = HostHarness::new();
+    let req = background_fixture(
+        &h,
+        json!({"task_id":"progress","delay_ms":600,"proactive_text":"autonomous"}),
+    );
+    let ws = &req.workspace_id;
+    let c = &req.conversation_id;
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
+        .await;
+    let response = h
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "follow".into(),
+            prompt: "follow".into(),
+            options_json: json!({"approval_policy":"never","chunks":[{"text":"reply"}]})
+                .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    let snap = wait_for_request_status_in_harness(
+        &h,
+        ws,
+        c,
+        &response.work_request.unwrap().request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+    assert_eq!(snap.work_requests[1].owner_attempt_id, owner);
+    let snap =
+        wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::Completed]).await;
+    assert_eq!(snap.attempts.len(), 1);
+    assert_eq!(
+        snap.items
+            .iter()
+            .filter(|i| i.role == "assistant")
+            .map(|i| i.content.as_str())
+            .collect::<Vec<_>>(),
+        vec!["launched", "reply", "autonomous"]
+    );
+}
+
+#[tokio::test]
+async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
+    let h = HostHarness::new();
+    let mut req = background_fixture(&h, json!({"task_id":"long","delay_ms":30000}));
+    let mut options: serde_json::Value = serde_json::from_str(&req.options_json).unwrap();
+    options["script_spec"]["emit_stop_unconfirmed"] = json!(true);
+    req.options_json = options.to_string();
+    let ws = &req.workspace_id;
+    let c = &req.conversation_id;
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
+        .await;
+    assert!(
+        h.workspaces
+            .delete(DeleteWorkspaceRequest {
+                workspace_id: ws.clone(),
+                command_id: "delete-bg".into()
+            })
+            .is_err()
+    );
+    assert!(
+        h.workspaces
+            .archive_session(CleanupSessionRequest {
+                workspace_id: ws.clone(),
+                session_id: "bg-session".into(),
+                command_id: "archive-bg".into(),
+                ..Default::default()
+            })
+            .is_err()
+    );
+    h.threads
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: ws.clone(),
+            command_id: "stop-bg".into(),
+            attempt_id: owner.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let snap =
+        wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::Uncertain]).await;
+    assert_eq!(
+        snap.work_requests[0].status,
+        WorkRequestStatus::Completed as i32
+    );
+    assert_eq!(
+        h.registry
+            .open(ws)
+            .unwrap()
+            .list_session_repos("bg-session")
+            .unwrap()[0]
+            .write_lock_attempt_id
+            .as_ref(),
+        Some(&owner)
+    );
+}
+
+#[tokio::test]
+async fn background_general_chat_has_visible_update_and_delete_fence() {
+    use devcroft_next_protocol::v1::DeleteGeneralChatRequest;
+    let h = HostHarness::new();
+    let (profile_id, provider_instance_id) = create_scripted_profile(&h);
+    let c = h
+        .threads
+        .create_conversation(CreateConversationRequest {
+            command_id: "bg-general".into(),
+            profile_id: profile_id.clone(),
+            kind: ConversationKind::General as i32,
+            provider_instance_id: provider_instance_id.clone(),
+            title: "check".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    let req=EnqueueWorkRequest{profile_id:profile_id.clone(),conversation_id:c.clone(),provider_instance_id,command_id:"general-launch".into(),prompt:"go".into(),model:"scripted".into(),anchors_json:"[]".into(),options_json:json!({
+        "chunks":[{"text":"running"}],
+        "background_tasks":[{"task_id":"general-task","delay_ms":350,"proactive_text":"complete"}]
+    }).to_string(),..Default::default()};
+    let owner = h
+        .threads
+        .enqueue_work(req)
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    let idle =
+        wait_for_attempt_status_in_harness(&h, "", &c, &owner, &[AttemptStatus::BackgroundRunning])
+            .await;
+    assert_eq!(idle.background_tasks.len(), 1);
+    assert!(
+        h.threads
+            .delete_general_chat(DeleteGeneralChatRequest {
+                command_id: "delete".into(),
+                profile_id,
+                conversation_id: c.clone()
+            })
+            .is_err()
+    );
+    let snap =
+        wait_for_attempt_status_in_harness(&h, "", &c, &owner, &[AttemptStatus::Completed]).await;
+    assert_eq!(snap.work_requests.len(), 2);
+    assert_eq!(snap.work_requests[1].owner_attempt_id, owner);
+    assert_eq!(snap.items.last().unwrap().content, "complete");
+    h.inbox.reconcile_on_startup().unwrap();
+    let title = h
+        .host_db
+        .with_conn(|db| {
+            Ok(db.query_row(
+                "SELECT title FROM inbox_items WHERE source_id=?1",
+                [owner],
+                |r| r.get::<_, String>(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(title, "Background update");
+}
+
+#[tokio::test]
+async fn background_recovery_keeps_unknown_owners_and_releases_confirmed_dead() {
+    let dead_pid = 99_999_999i64;
+    for pid in [None, Some(dead_pid), Some(i64::from(std::process::id()))] {
+        let h = HostHarness::new();
+        let req = background_fixture(&h, json!({}));
+        let db = h.registry.open(&req.workspace_id).unwrap();
+        db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO work_requests(request_id,command_id,conversation_id,source_kind,
+                 provider_instance_id,model,prompt,status,created_at_ms,updated_at_ms)
+                 VALUES('r','cmd',?1,'user',?2,'scripted','go','completed',1,2)",
+                [&req.conversation_id, &req.provider_instance_id],
+            )?;
+            tx.execute(
+                "INSERT INTO attempts(attempt_id,request_id,attempt_no,status,cwd,
+                 created_at_ms,launch_started_at_ms,process_pid)
+                 VALUES('owner','r',1,'background_running','/tmp',1,2,?1)",
+                [pid],
+            )?;
+            tx.execute("UPDATE session_repos SET write_lock_attempt_id='owner'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        let h = h.restart();
+        h.threads.recover_attempts_on_startup().unwrap();
+        let expected = if pid != Some(dead_pid) {
+            AttemptStatus::Uncertain
+        } else {
+            AttemptStatus::Interrupted
+        };
+        let snap = wait_for_attempt_status_in_harness(
+            &h,
+            &req.workspace_id,
+            &req.conversation_id,
+            "owner",
+            &[expected],
+        )
+        .await;
+        assert_eq!(
+            snap.work_requests[0].status,
+            WorkRequestStatus::Completed as i32
+        );
+        assert_eq!(
+            h.registry
+                .open(&req.workspace_id)
+                .unwrap()
+                .list_session_repos("bg-session")
+                .unwrap()[0]
+                .write_lock_attempt_id
+                .is_some(),
+            pid != Some(dead_pid)
+        );
+    }
+}
+
+#[tokio::test]
+async fn background_pending_wake_cannot_publish_or_use_mcp_before_admission() {
+    for deny in [true, false] {
+        let h = HostHarness::new();
+        let addr = h.mcp.start().await.unwrap();
+        let req = background_fixture(
+            &h,
+            json!({"task_id":"wake","delay_ms":100,"proactive_text":"autonomous"}),
+        );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        h.orchestrator
+            .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+                proactive_admission: Some((entered.clone(), release.clone())),
+                ..Default::default()
+            })));
+        let owner = h
+            .threads
+            .enqueue_work(req.clone())
+            .await
+            .unwrap()
+            .attempt
+            .unwrap()
+            .attempt_id;
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let ws = &req.workspace_id;
+        let c = &req.conversation_id;
+        let (_, token) = h.mcp.active_endpoint_for_attempt(&owner).unwrap();
+        let (status, _) = mcp_post_json(
+            addr,
+            &token,
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/list"}),
+        )
+        .await;
+        assert_eq!(status, 403);
+        let queued = h
+            .threads
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: "race".into(),
+                prompt: "second".into(),
+                options_json: json!({"chunks":[{"text":"second reply"}]}).to_string(),
+                ..req.clone()
+            })
+            .await
+            .unwrap()
+            .work_request
+            .unwrap();
+        assert_eq!(queued.status, WorkRequestStatus::Queued as i32);
+        let idle = wait_for_attempt_status_in_harness(
+            &h,
+            ws,
+            c,
+            &owner,
+            &[AttemptStatus::BackgroundRunning],
+        )
+        .await;
+        assert!(!idle.items.iter().any(|i| i.content == "autonomous"));
+        if deny {
+            h.threads
+                .cancel_attempt(CancelAttemptRequest {
+                    command_id: "cancel".into(),
+                    workspace_id: ws.clone(),
+                    attempt_id: owner.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+        release.notify_one();
+        let snap = wait_for_request_status_in_harness(
+            &h,
+            ws,
+            c,
+            &queued.request_id,
+            &[WorkRequestStatus::Completed],
+        )
+        .await;
+        assert_eq!(
+            snap.items
+                .iter()
+                .filter(|i| i.content == "autonomous")
+                .count(),
+            usize::from(!deny)
+        );
+        assert_eq!(
+            snap.items
+                .iter()
+                .filter(|i| i.content == "second reply")
+                .count(),
+            1
+        );
+        h.mcp.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn background_chain_denies_sixth_wake() {
+    let h = HostHarness::new();
+    let mut req = background_fixture(&h, json!({}));
+    let tasks:Vec<_>=(1..=6).map(|i|json!({"task_id":format!("task-{i}"),"delay_ms":i*100,"proactive_text":format!("update-{i}")})).collect();
+    req.options_json =
+        json!({"approval_policy":"never","chunks":[{"text":"started"}],"background_tasks":tasks})
+            .to_string();
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    let snap = wait_for_attempt_status_in_harness(
+        &h,
+        &req.workspace_id,
+        &req.conversation_id,
+        &owner,
+        &[AttemptStatus::Failed],
+    )
+    .await;
+    assert_eq!(snap.work_requests.len(), 6);
+    assert!(
+        snap.work_requests
+            .iter()
+            .all(|r| r.status == WorkRequestStatus::Completed as i32)
+    );
+    assert!(!snap.items.iter().any(|i| i.content == "update-6"));
+}
+
+#[tokio::test]
+async fn background_incompatible_policy_waits_for_a_new_execution_owner() {
+    let h = HostHarness::new();
+    let req = background_fixture(
+        &h,
+        json!({"task_id":"check","delay_ms":450,"proactive_text":"finished"}),
+    );
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    let ws = &req.workspace_id;
+    let c = &req.conversation_id;
+    wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
+        .await;
+    let queued = h
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "other-policy".into(),
+            prompt: "after".into(),
+            options_json: json!({"approval_policy":"on-request","chunks":[{"text":"separate"}]})
+                .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap()
+        .work_request
+        .unwrap();
+    let snap = wait_for_request_status_in_harness(
+        &h,
+        ws,
+        c,
+        &queued.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+    assert_eq!(snap.attempts.len(), 2);
+    let second = snap
+        .attempts
+        .iter()
+        .find(|a| a.request_id == queued.request_id)
+        .unwrap();
+    assert_ne!(second.attempt_id, owner);
+    assert_eq!(snap.items.last().unwrap().content, "separate");
 }

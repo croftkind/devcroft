@@ -239,7 +239,7 @@ impl ProfileManager {
                          WHERE wr.provider_instance_id = ?1
                            AND (a.status = 'uncertain'
                                 OR (a.launch_started_at_ms IS NOT NULL AND a.status IN (
-                                    'dispatching', 'running', 'waiting_for_input', 'cancelling'
+                                    'dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling'
                                 )))
                          LIMIT 1",
                             [provider_instance_id],
@@ -268,7 +268,7 @@ impl ProfileManager {
                          WHERE wr.provider_instance_id = ?1
                            AND (a.status = 'uncertain'
                                 OR (a.launch_started_at_ms IS NOT NULL AND a.status IN (
-                                    'dispatching', 'running', 'waiting_for_input', 'cancelling'
+                                    'dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling'
                                 )))
                          LIMIT 1",
                         [provider_instance_id],

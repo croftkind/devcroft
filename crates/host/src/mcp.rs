@@ -82,6 +82,7 @@ pub struct McpTestHooks {
 }
 
 struct ConversationFenceState {
+    accepting_turn_calls: bool,
     active_attempt_id: Option<String>,
     in_flight: usize,
     drained_tx: watch::Sender<usize>,
@@ -91,6 +92,7 @@ impl ConversationFenceState {
     fn new() -> Self {
         let (drained_tx, _) = watch::channel(0);
         Self {
+            accepting_turn_calls: false,
             active_attempt_id: None,
             in_flight: 0,
             drained_tx,
@@ -104,8 +106,7 @@ enum TokenScope {
     Attempt(McpAttemptContext),
     /// Reused long-lived session credential (for persistent provider sessions):
     /// resolves against the conversation's `active_attempt_id`, rejects calls while
-    /// `active_attempt_id` is `None` (draining/idle), and is revoked immediately on any
-    /// non-clean stop.
+    /// `active_attempt_id` is `None` (draining/idle), and is revoked when the owner stops.
     Session {
         workspace_id: String,
         conversation_id: String,
@@ -360,6 +361,7 @@ impl McpServer {
                     ctx.conversation_id, conv.in_flight, ctx.attempt_id
                 )));
             }
+            conv.accepting_turn_calls = true;
             conv.active_attempt_id = Some(ctx.attempt_id.clone());
             state
                 .attempt_tokens
@@ -388,7 +390,7 @@ impl McpServer {
 
     /// Registers a long-lived session-scoped MCP token for a reused provider session.
     /// Requests using this token only execute while the conversation has an active bound attempt,
-    /// reject during idle/drain windows, and are permanently revoked on any non-clean stop.
+    /// reject during idle/drain windows, and are permanently revoked when that execution owner stops.
     pub fn register_session(
         &self,
         workspace_id: impl Into<String>,
@@ -432,7 +434,7 @@ impl McpServer {
     }
 
     /// Immediately fences `attempt_id` by revoking its per-attempt token and clearing
-    /// `active_attempt_id` for `conversation_id`. When `clean_stop` is `false`, all session-scoped
+    /// `active_attempt_id` for `conversation_id`. All session-scoped
     /// tokens for `conversation_id` are immediately and permanently revoked.
     pub fn fence_attempt_immediate(
         &self,
@@ -442,6 +444,43 @@ impl McpServer {
     ) {
         let mut state = self.state.lock().expect("mcp state lock");
         self.fence_attempt_locked(&mut state, conversation_id, attempt_id, clean_stop);
+    }
+
+    pub(crate) fn resume_turn_calls(&self, conversation: &str, owner: &str) -> bool {
+        let mut state = self.state.lock().expect("mcp state lock");
+        let Some(fence) = state.conversations.get_mut(conversation) else {
+            return false;
+        };
+        if fence.active_attempt_id.as_deref() != Some(owner) || fence.in_flight != 0 {
+            return false;
+        }
+        fence.accepting_turn_calls = true;
+        true
+    }
+
+    pub(crate) async fn pause_turn_calls(
+        &self,
+        conversation: &str,
+        owner: &str,
+        timeout: Duration,
+    ) -> bool {
+        let mut rx = {
+            let mut state = self.state.lock().expect("mcp state lock");
+            let Some(fence) = state.conversations.get_mut(conversation) else {
+                return false;
+            };
+            if fence.active_attempt_id.as_deref() != Some(owner) {
+                return false;
+            }
+            fence.accepting_turn_calls = false;
+            if fence.in_flight == 0 {
+                return true;
+            }
+            fence.drained_tx.subscribe()
+        };
+        tokio::time::timeout(timeout, rx.wait_for(|&n| n == 0))
+            .await
+            .is_ok_and(|r| r.is_ok())
     }
 
     /// Immediately fences `attempt_id` and awaits all in-flight MCP handlers for `conversation_id`
@@ -507,7 +546,7 @@ impl McpServer {
         state: &mut McpState,
         conversation_id: &str,
         attempt_id: &str,
-        clean_stop: bool,
+        _clean_stop: bool,
     ) {
         state.record_fenced_attempt(attempt_id.to_owned());
         if let Some(token) = state.attempt_tokens.remove(attempt_id) {
@@ -522,16 +561,13 @@ impl McpServer {
         {
             conv.active_attempt_id = None;
         }
-        if !clean_stop
-            && let Some(session_tokens) =
-                state.session_tokens_by_conversation.remove(conversation_id)
-        {
+        if let Some(session_tokens) = state.session_tokens_by_conversation.remove(conversation_id) {
             for token in session_tokens {
                 state.tokens.remove(&token);
                 state.record_revoked(
                     token,
                     format!(
-                        "session for conversation '{conversation_id}' revoked after non-clean stop of attempt '{attempt_id}'"
+                        "session for conversation '{conversation_id}' revoked at end of attempt '{attempt_id}'"
                     ),
                 );
             }
@@ -580,6 +616,11 @@ impl McpServer {
                         ctx.attempt_id
                     )));
                 }
+                if !conv.accepting_turn_calls {
+                    return Err(AuthFailure::Fenced(
+                        "MCP calls require an admitted turn".into(),
+                    ));
+                }
                 conv.in_flight += 1;
                 conv.drained_tx.send_replace(conv.in_flight);
                 Ok(InFlightCallGuard {
@@ -608,6 +649,11 @@ impl McpServer {
                         "MCP call rejected: conversation '{conversation_id}' has no active attempt"
                     )));
                 };
+                if !conv.accepting_turn_calls {
+                    return Err(AuthFailure::Fenced(
+                        "MCP calls require an admitted turn".into(),
+                    ));
+                }
                 conv.in_flight += 1;
                 conv.drained_tx.send_replace(conv.in_flight);
                 Ok(InFlightCallGuard {

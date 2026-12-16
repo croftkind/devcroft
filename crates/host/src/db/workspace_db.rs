@@ -73,6 +73,7 @@ impl WorkspaceDb {
     pub fn open(workspace_id: impl Into<String>, workspace_dir: PathBuf) -> Result<Self> {
         let db_path = workspace_dir.join(WORKSPACE_DB_FILE);
         let mut conn = open_sqlite(&db_path)?;
+        conn.pragma_update(None, "foreign_keys", false)?;
         let migration = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         apply_migration(&migration, 1, WORKSPACE_SCHEMA_V1)?;
         apply_migration(
@@ -101,7 +102,14 @@ impl WorkspaceDb {
             3,
             include_str!("../../migrations/workspace_0003.sql"),
         )?;
+        apply_migration(
+            &migration,
+            4,
+            include_str!("../../migrations/workspace_0004.sql"),
+        )?;
         migration.commit()?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        crate::db::init_background_tasks(&conn)?;
         Ok(Self {
             workspace_id: workspace_id.into(),
             workspace_dir,
@@ -180,7 +188,7 @@ impl WorkspaceDb {
             let exists: Option<i64> = conn
                 .query_row(
                     "SELECT 1 FROM attempts
-                     WHERE status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+                     WHERE status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
                      LIMIT 1",
                     [],
                     |row| row.get(0),
@@ -216,7 +224,7 @@ impl WorkspaceDb {
             let mut stmt = conn.prepare(
                 "SELECT a.locked_repos_json
                  FROM attempts a
-                 WHERE a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')",
+                 WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
@@ -435,7 +443,7 @@ pub fn has_active_attempts_for_session_conn(
              JOIN work_requests wr ON wr.request_id = a.request_id
              JOIN conversations c ON c.conversation_id = wr.conversation_id
              WHERE c.session_id = ?1
-               AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling', 'uncertain')
+               AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
              LIMIT 1",
             params![session_id],
             |row| row.get(0),

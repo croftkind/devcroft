@@ -4,6 +4,9 @@ import { nextCommandId } from "./hostUtils";
 
 export const CONVERSATION_LIFECYCLE_EVENTS = new Set<string>([
   "attempt_started",
+  "attempt_running",
+  "attempt_background_running",
+  "background_tasks_updated",
   "attempt_acknowledged",
   "attempt_cancelling",
   "attempt_settled",
@@ -16,7 +19,8 @@ export const CONVERSATION_LIFECYCLE_EVENTS = new Set<string>([
   "work_request_retried",
 ]);
 
-export const ATTEMPT_TERMINAL_EVENTS = new Set<string>([
+export const TURN_END_EVENTS = new Set<string>([
+  "attempt_background_running",
   "attempt_settled",
   "attempt_uncertain",
   "attempt_uncertain_resolved",
@@ -170,6 +174,7 @@ export type ConversationActionsOptions = {
 };
 
 export type ConversationActions = {
+  stopBackgroundWork: (ownerAttemptId: string) => Promise<void>;
   cancelAttempt: (attemptId: string) => Promise<void>;
   retryRequest: (requestId: string) => Promise<void>;
   resolveUncertain: (attemptId: string, resolution: string) => Promise<void>;
@@ -205,6 +210,10 @@ export function createConversationActions(opts: ConversationActionsOptions): Con
   };
 
   return {
+    stopBackgroundWork: (ownerAttemptId) =>
+      run("cancel", ownerAttemptId, ({ workspaceId, profileId }) =>
+        ThreadHost.stopBackgroundWork(nextCommandId(`${opts.prefix}-stop`), workspaceId, profileId, ownerAttemptId),
+      ),
     cancelAttempt: (attemptId: string) =>
       run("cancel", attemptId, ({ workspaceId, profileId }) =>
         ThreadHost.cancelAttempt(nextCommandId(`${opts.prefix}-cancel`), workspaceId, profileId, attemptId),

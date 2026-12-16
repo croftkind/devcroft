@@ -15,6 +15,7 @@ enum ConversationKind {
 
 enum WorkRequestSource {
   WORK_REQUEST_SOURCE_UNSPECIFIED = 0;
+  WORK_REQUEST_SOURCE_PROVIDER_PROACTIVE = 4;
   WORK_REQUEST_SOURCE_USER = 1;
   WORK_REQUEST_SOURCE_PARENT_DELEGATION = 2;
   WORK_REQUEST_SOURCE_CHILD_COMPLETION_WAKE = 3;
@@ -34,6 +35,7 @@ enum WorkRequestStatus {
 enum AttemptStatus {
   ATTEMPT_STATUS_UNSPECIFIED = 0;
   ATTEMPT_STATUS_DISPATCHING = 1;
+  ATTEMPT_STATUS_BACKGROUND_RUNNING = 10;
   ATTEMPT_STATUS_RUNNING = 2;
   ATTEMPT_STATUS_WAITING_FOR_INPUT = 3;
   ATTEMPT_STATUS_CANCELLING = 4;
@@ -68,6 +70,7 @@ enum RuntimeRequestStatus {
 }
 
 message ConversationSummary {
+  int32 active_background_task_count = 18;
   string conversation_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
@@ -101,6 +104,7 @@ message TimelineItem {
 }
 
 message WorkRequestRecord {
+  string owner_attempt_id = 16;
   string request_id = 1;
   string command_id = 2;
   string conversation_id = 3;
@@ -197,7 +201,29 @@ message ArtifactPublication {
   int64 created_at_ms = 6;
 }
 
+message BackgroundTaskRecord {
+  string task_id = 1;
+  string kind = 2;
+  string title = 3;
+  string status = 4;
+  string detail = 5;
+  int64 started_at_ms = 6;
+}
+
+message StopBackgroundWorkRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string owner_attempt_id = 4;
+}
+
+message StopBackgroundWorkResponse {
+  AttemptRecord attempt = 1;
+  bool deduplicated = 2;
+}
+
 message ConversationSnapshot {
+  repeated BackgroundTaskRecord background_tasks = 10;
   ConversationSummary summary = 1;
   int64 high_water_seq = 2;
   repeated TimelineItem items = 3;
@@ -372,6 +398,7 @@ service ThreadService {
   rpc DeleteGeneralChat(DeleteGeneralChatRequest) returns (DeleteGeneralChatResponse);
   rpc RenameConversation(RenameConversationRequest) returns (ConversationSummary);
   rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
+  rpc StopBackgroundWork(StopBackgroundWorkRequest) returns (StopBackgroundWorkResponse);
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);
   rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
   rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);

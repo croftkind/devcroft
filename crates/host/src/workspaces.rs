@@ -1184,6 +1184,7 @@ impl WorkspaceManager {
             });
         }
 
+        let _cleanup = self.registry.admission.write().unwrap();
         let ws_db = self.registry.open(workspace_id)?;
         if ws_db.has_active_attempts()? {
             return Err(HostError::FailedPrecondition(format!(
@@ -2803,6 +2804,7 @@ impl WorkspaceManager {
             "delete_session"
         };
         let delete_artifacts = req.confirm && req.delete_artifacts;
+        let _cleanup = self.registry.admission.write().unwrap();
 
         let ws_db = self.registry.open(workspace_id)?;
         let payload_hash = hash_payload(&json!({
@@ -3315,7 +3317,7 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
     )?;
     let running_thread_count: i32 = conn.query_row(
         "SELECT COUNT(*) FROM attempts
-         WHERE status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+         WHERE status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
         [],
         |row| row.get(0),
     )?;
@@ -3490,7 +3492,7 @@ fn load_session_summary(
          JOIN work_requests wr ON wr.request_id = a.request_id
          JOIN conversations c ON c.conversation_id = wr.conversation_id
          WHERE c.session_id = ?1
-           AND a.status IN ('dispatching', 'running', 'waiting_for_input', 'cancelling')",
+           AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
         params![session_id],
         |row| row.get(0),
     )?;

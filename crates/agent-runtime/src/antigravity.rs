@@ -1,3 +1,7 @@
+use crate::{
+    ProviderSession, ProviderSessionHandle, SessionCommand as Control, StartSessionRequest,
+    rpc_session::{self, Jobs},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -312,16 +316,6 @@ fn account_paths<'a>(
     Ok((home, state))
 }
 
-enum Control {
-    Cancel,
-    Kill,
-    Answer {
-        id: String,
-        decision: String,
-        answer_json: String,
-    },
-}
-
 struct Handle {
     pid: u32,
     process_start_ms: Option<i64>,
@@ -337,7 +331,7 @@ impl ProviderTurnHandle for Handle {
     }
 
     fn force_kill(&self) -> Result<()> {
-        let _ = self.control.send(Control::Kill);
+        let _ = self.control.send(Control::Shutdown(true));
         if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
             if !self.leader_reaped.load(Ordering::Acquire) {
                 if is_process_alive(self.pid, self.process_start_ms)
@@ -354,11 +348,11 @@ impl ProviderTurnHandle for Handle {
 
     fn answer_request(&self, id: &str, decision: &str, answer_json: &str) -> Result<()> {
         self.control
-            .send(Control::Answer {
-                id: id.to_string(),
-                decision: decision.to_string(),
-                answer_json: answer_json.to_string(),
-            })
+            .send(Control::Answer(
+                id.into(),
+                decision.into(),
+                answer_json.into(),
+            ))
             .map_err(|_| anyhow!("Antigravity turn is no longer running"))
     }
 
@@ -374,9 +368,34 @@ impl ProviderAdapter for AntigravityAdapter {
 
     fn dispatch_turn(
         &self,
-        mut req: DispatchTurnRequest,
+        req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
+        Ok(Box::new(self.spawn(req, events, false)?))
+    }
+}
+
+impl ProviderSession for AntigravityAdapter {
+    fn start_session(
+        &self,
+        start: StartSessionRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+    ) -> Result<ProviderSessionHandle> {
+        let handle = self.spawn(start.dispatch(Default::default()), events, true)?;
+        Ok(ProviderSessionHandle {
+            pid: handle.process_pid(),
+            tx: handle.control,
+        })
+    }
+}
+
+impl AntigravityAdapter {
+    fn spawn(
+        &self,
+        mut req: DispatchTurnRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+        persistent: bool,
+    ) -> Result<Handle> {
         req.cwd = req
             .cwd
             .canonicalize()
@@ -404,6 +423,7 @@ impl ProviderAdapter for AntigravityAdapter {
         let task_group_alive = Arc::clone(&group_alive);
         tokio::spawn(async move {
             run(
+                persistent,
                 req,
                 reuse_key,
                 child,
@@ -416,13 +436,13 @@ impl ProviderAdapter for AntigravityAdapter {
             )
             .await;
         });
-        Ok(Box::new(Handle {
+        Ok(Handle {
             pid,
             process_start_ms: os_start_ms,
             leader_reaped,
             group_alive,
             control: tx,
-        }))
+        })
     }
 }
 
@@ -943,9 +963,82 @@ fn user_request(packet: &Value) -> Option<(Pending, ProviderEvent)> {
     Some((Pending { id, request }, event))
 }
 
+async fn send_prompt(
+    acp: &mut Acp,
+    req: &DispatchTurnRequest,
+    key: &str,
+    session: &Session,
+    events: &mpsc::UnboundedSender<ProviderEvent>,
+    first: bool,
+) -> Result<u64> {
+    let turn_id = Uuid::new_v4().to_string();
+    let prompt = if req.prompt.trim() == "/compact" {
+        ensure!(
+            !first || session.reused,
+            "No resumable Antigravity session to compact"
+        );
+        req.prompt.clone()
+    } else if !first {
+        req.prompt.clone()
+    } else {
+        req.launch_context
+            .instructions_for_session(!session.reused)
+            .map_or_else(
+                || req.prompt.clone(),
+                |context| format!("{context}\n\n## User request\n\n{}", req.prompt),
+            )
+    };
+    let prompt_text = crate::format_non_image_attachments_for_prompt(&prompt, &req.attachments);
+    let mut prompt_blocks = vec![json!({"type": "text", "text": prompt_text})];
+    for att in req.attachments.iter().filter(|a| a.is_image()) {
+        if let Ok(data) = att.read_base64() {
+            prompt_blocks.push(json!({
+                "type": "image",
+                "mimeType": att.effective_image_mime(),
+                "data": data,
+            }));
+        }
+    }
+
+    let id = acp
+        .request(
+            "session/prompt",
+            json!({
+                "sessionId": session.id, "prompt": prompt_blocks
+            }),
+        )
+        .await?;
+    let _ = events.send(ProviderEvent::Acknowledged {
+        native_conversation_id: format!("{key}:{}", session.id),
+        native_turn_id: turn_id,
+        cwd: req.cwd.clone(),
+    });
+    Ok(id)
+}
+
+fn observe_job(update: &Value, jobs: &mut Jobs, events: &mpsc::UnboundedSender<ProviderEvent>) {
+    let Some(id) = update["toolCallId"].as_str() else {
+        return;
+    };
+    match update["status"].as_str() {
+        Some("completed" | "failed" | "cancelled") => {
+            jobs.finish(id, update["status"].as_str().unwrap(), events)
+        }
+        Some("in_progress") if update["name"] == "run_command" || update["kind"] == "execute" => {
+            let title = update["rawInput"]["CommandLine"]
+                .as_str()
+                .or_else(|| update["title"].as_str())
+                .unwrap_or("Shell command");
+            jobs.start(id, title);
+        }
+        _ => {}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
-    req: DispatchTurnRequest,
+    persistent: bool,
+    mut req: DispatchTurnRequest,
     key: String,
     mut child: Child,
     pid: u32,
@@ -959,44 +1052,24 @@ async fn run(
     let mut session_closed = false;
     let mut force = false;
     let outcome = async {
+        if persistent {
+            let Some(Control::Send(turn)) = control.recv().await else {return Ok(ProviderEvent::Cancelled)};
+            rpc_session::apply_turn(&mut req,turn)?;
+        }
         let result = tokio::select! {
             biased;
             command = control.recv() => {
-                force = matches!(command, Some(Control::Kill));
+                force = matches!(command, Some(Control::Shutdown(true)));
                 return Ok(ProviderEvent::Cancelled);
             }
             result = tokio::time::timeout(SETUP_TIMEOUT, setup(&mut acp, &req, &key)) => result,
         };
         let session = result.context("Antigravity ACP setup timed out")??;
-        crate::usage::report(&events, session.usage);
-        let turn_id = Uuid::new_v4().to_string();
-        let prompt = if req.prompt.trim() == "/compact" {
-            ensure!(session.reused, "No resumable Antigravity session to compact");
-            req.prompt.clone()
-        } else {
-            req.launch_context.instructions_for_session(!session.reused)
-                .map_or_else(|| req.prompt.clone(), |context| format!("{context}\n\n## User request\n\n{}", req.prompt))
-        };
-        let prompt_text = crate::format_non_image_attachments_for_prompt(&prompt, &req.attachments);
-        let mut prompt_blocks = vec![json!({"type": "text", "text": prompt_text})];
-        for att in req.attachments.iter().filter(|a| a.is_image()) {
-            if let Ok(data) = att.read_base64() {
-                prompt_blocks.push(json!({
-                    "type": "image",
-                    "mimeType": att.effective_image_mime(),
-                    "data": data,
-                }));
-            }
-        }
+        crate::usage::report(&events, session.usage.clone());
+        let mut jobs = Jobs::default();
+        let mut idle = false;
         prompt_started = true;
-        let id = acp.request("session/prompt", json!({
-            "sessionId": session.id, "prompt": prompt_blocks
-        })).await?;
-        let _ = events.send(ProviderEvent::Acknowledged {
-            native_conversation_id: format!("{key}:{}",session.id),
-            native_turn_id: turn_id,
-            cwd: req.cwd.clone(),
-        });
+        let mut id = send_prompt(&mut acp,&req,&key,&session,&events,true).await?;
         let mut pending = std::collections::HashMap::<String, Pending>::new();
         let mut text = String::new();
         // ACP streams a single sequence of chunks, with tool calls between messages.
@@ -1007,22 +1080,30 @@ async fn run(
             tokio::select! {
                 biased;
                 command = control.recv() => match command {
+                    Some(Control::Send(turn)) if idle => {
+                        rpc_session::apply_turn(&mut req, turn)?;
+                        id = send_prompt(&mut acp,&req,&key,&session,&events,false).await?;
+                        idle = false;
+                    }
+                    Some(Control::Shutdown(false)) if idle => break ProviderEvent::SessionClosed,
+                    Some(Control::Cancel | Control::Stop(_)) if idle => break ProviderEvent::Cancelled,
                     Some(Control::Cancel) if cancel_deadline.is_some() => {},
                     Some(Control::Cancel) => {
                         cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
                         acp.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session.id}})).await?;
                     }
-                    Some(Control::Kill) | None => {
+                    Some(Control::Shutdown(true)) | None if !persistent => {
                         force = true;
                         break ProviderEvent::Cancelled;
                     }
-                    Some(Control::Answer { id, decision, answer_json }) => {
+                    Some(Control::Answer(id, decision, answer_json)) => {
                         if let Some(pending) = pending.remove(&id) {
                             acp.send(json!({"jsonrpc":"2.0","id":pending.id,
                                 "result":pending.request.response(&decision, &answer_json)
                             })).await?;
                         }
                     }
+                    _ => break ProviderEvent::Cancelled,
                 },
                 () = async {
                     if let Some(deadline) = cancel_deadline {
@@ -1034,13 +1115,23 @@ async fn run(
                 packet = acp.next() => {
                     let packet = packet?;
                     let method = packet["method"].as_str();
-                    if method.is_none() && packet["id"].as_u64() == Some(id) {
+                    if !idle && method.is_none() && packet["id"].as_u64() == Some(id) {
                         let response = rpc_result(packet, "session/prompt");
                         if let Ok(result) = &response {
                             crate::usage::report(&events, crate::usage::antigravity_turn(&result["usage"]));
                         }
                         break match response {
                             Ok(result) if cancel_deadline.is_some() || result["stopReason"] == "cancelled" => ProviderEvent::Cancelled,
+                            Ok(result) if persistent && result["stopReason"] == "end_turn" => {
+                                jobs.publish(&events);
+                                let _ = events.send(ProviderEvent::TurnCompleted {final_text:text.split_off(message_start)});
+                                idle=true;
+                                text.clear();
+                                pending.clear();
+                                after_tool=false;
+                                message_start=0;
+                                continue;
+                            }
                             Ok(result) if result["stopReason"] == "end_turn" => ProviderEvent::Completed { final_text: text.split_off(message_start) },
                             Ok(_) => ProviderEvent::Failed { message: "Antigravity stopped before completing the turn".into() },
                             Err(err) => ProviderEvent::Failed { message: err.to_string() },
@@ -1048,6 +1139,10 @@ async fn run(
                     }
                     if method == Some("session/update") && packet["params"]["sessionId"] == session.id {
                         let update = &packet["params"]["update"];
+                        if persistent && matches!(update["sessionUpdate"].as_str(),Some("tool_call" | "tool_call_update")) {
+                            observe_job(update,&mut jobs,&events);
+                        }
+                        if idle {continue;}
                         match update["sessionUpdate"].as_str() {
                             Some("session_info_update") => {
                                 if let Some(title) = update["title"].as_str() {
@@ -1080,7 +1175,9 @@ async fn run(
                             _ => {}
                         }
                     } else if method.is_some() && let Some(id) = packet.get("id") {
-                        if packet["params"]["sessionId"] == session.id
+                        if idle {
+                            acp.unsupported(id).await?;
+                        } else if packet["params"]["sessionId"] == session.id
                             && let Some((request, event)) = user_request(&packet) {
                             let id = id.to_string();
                             if let Some(decision) = automatic_permission_decision(
@@ -1137,7 +1234,7 @@ async fn run(
             message: format!("{err:#}"),
         })
     };
-    let _ = events.send(event);
+    rpc_session::settle(&events, persistent, event);
 }
 
 #[cfg(test)]

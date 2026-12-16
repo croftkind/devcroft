@@ -1,0 +1,12 @@
+{"type":"system","subtype":"init"}
+{"type":"user","isReplay":true}
+{"type":"system","subtype":"task_started","task_id":"task_id2","task_type":"local_bash","tool_use_id":"tool_use_id1"}
+{"type":"user"}
+{"type":"result","subtype":"success","is_error":false,"result":"launched"}
+{"type":"system","subtype":"task_updated","task_id":"task_id2"}
+{"type":"system","subtype":"task_notification","task_id":"task_id2","status":"failed","tool_use_id":"tool_use_id1"}
+{"type":"system","subtype":"init"}
+{"type":"user"}
+{"type":"user"}
+{"type":"user"}
+{"type":"result","subtype":"success","is_error":false,"result":"[text]"}

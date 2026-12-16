@@ -272,7 +272,6 @@ impl ClaudeStream {
 
     async fn next(&mut self) -> Result<Option<Value>> {
         loop {
-            self.buf.clear();
             let n = read_bounded_line(&mut self.stdout, &mut self.buf, MAX_FRAME).await?;
             if n == 0 {
                 return Ok(None);
@@ -280,10 +279,9 @@ impl ClaudeStream {
             let line = std::str::from_utf8(&self.buf)
                 .context("Claude emitted non-UTF-8 output")?
                 .trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(value) = serde_json::from_str::<Value>(line) {
+            let parsed = serde_json::from_str::<Value>(line);
+            self.buf.clear();
+            if let Ok(value) = parsed {
                 return Ok(Some(value));
             }
         }
@@ -295,7 +293,7 @@ async fn read_bounded_line(
     out: &mut Vec<u8>,
     limit: usize,
 ) -> Result<usize> {
-    let mut total = 0;
+    let mut total = out.len();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
@@ -823,6 +821,138 @@ fn evaluate_can_use_tool(
     ToolPermissionAction::AskUser(pending, event)
 }
 
+fn user_content(req: &DispatchTurnRequest, prompt_text: &str) -> Value {
+    let enriched_text =
+        crate::format_non_image_attachments_for_prompt(prompt_text, &req.attachments);
+    if req.attachments.iter().any(|a| a.is_image()) {
+        let mut blocks = vec![json!({ "type": "text", "text": enriched_text })];
+        for att in req.attachments.iter().filter(|a| a.is_image()) {
+            if let Ok(data) = att.read_base64() {
+                blocks.push(json!({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": att.effective_image_mime(),
+                        "data": data,
+                    }
+                }));
+            }
+        }
+        Value::Array(blocks)
+    } else {
+        Value::String(enriched_text)
+    }
+}
+
+#[derive(Default)]
+struct ClaudeOutput {
+    accumulated_text: String,
+    streamed_partial_for_msg: bool,
+    bash_commands: HashMap<String, String>,
+    last_context_input: Option<(String, u64)>,
+}
+impl ClaudeOutput {
+    fn observe(&mut self, msg: &Value, events: &mpsc::UnboundedSender<ProviderEvent>) {
+        match msg["type"].as_str().unwrap_or_default() {
+            "stream_event" => {
+                let ev = &msg["event"];
+                match ev["type"].as_str().unwrap_or_default() {
+                    "message_start" => {
+                        self.streamed_partial_for_msg = false;
+                    }
+                    "content_block_delta" => {
+                        if ev["delta"]["type"] == "text_delta"
+                            && let Some(text) = ev["delta"]["text"].as_str()
+                            && !text.is_empty()
+                        {
+                            let text = if !self.streamed_partial_for_msg
+                                && !self.accumulated_text.is_empty()
+                            {
+                                format!("\n\n{text}")
+                            } else {
+                                text.to_owned()
+                            };
+                            self.streamed_partial_for_msg = true;
+                            self.accumulated_text.push_str(&text);
+                            let _ = events.send(ProviderEvent::TextDelta { text });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "assistant" => {
+                if msg["parent_tool_use_id"].is_null()
+                    && let Some(model) = msg["message"]["model"].as_str()
+                    && let Some(tokens) =
+                        crate::usage::claude_input_tokens(&msg["message"]["usage"])
+                {
+                    self.last_context_input = Some((model.to_owned(), tokens));
+                }
+                if let Some(blocks) = msg["message"]["content"].as_array() {
+                    for block in blocks {
+                        match block["type"].as_str().unwrap_or_default() {
+                            "text" => {
+                                if !self.streamed_partial_for_msg
+                                    && let Some(text) = block["text"].as_str()
+                                    && !text.is_empty()
+                                {
+                                    let text = if !self.accumulated_text.is_empty() {
+                                        format!("\n\n{text}")
+                                    } else {
+                                        text.to_owned()
+                                    };
+                                    self.accumulated_text.push_str(&text);
+                                    let _ = events.send(ProviderEvent::TextDelta { text });
+                                }
+                            }
+                            "tool_use" => {
+                                let name = block["name"].as_str().unwrap_or("tool");
+                                let id = block["id"].as_str().unwrap_or_default();
+                                let input = &block["input"];
+                                if name == "Bash"
+                                    && let Some(command) = input["command"].as_str()
+                                    && !id.is_empty()
+                                {
+                                    self.bash_commands.insert(id.to_owned(), command.to_owned());
+                                }
+                                let summary = summarize_tool_use(name, input);
+                                let _ = events.send(ProviderEvent::ToolActivity { summary });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.streamed_partial_for_msg = false;
+            }
+            "user" => {
+                if let Some(blocks) = msg["message"]["content"].as_array() {
+                    for block in blocks {
+                        if block["type"] == "tool_result"
+                            && let Some(tool_id) = block["tool_use_id"].as_str()
+                            && let Some(command) = self.bash_commands.remove(tool_id)
+                        {
+                            let output = extract_tool_result_text(&block["content"]);
+                            let exit_code = if block["is_error"].as_bool() == Some(true) {
+                                Some(1)
+                            } else {
+                                Some(0)
+                            };
+                            let _ = events.send(ProviderEvent::CommandCompleted {
+                                command,
+                                exit_code,
+                                output,
+                            });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+mod session;
+
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
     req: DispatchTurnRequest,
@@ -840,10 +970,7 @@ async fn run_turn(
     let mut cancel_requested = false;
     let mut cancel_deadline: Option<tokio::time::Instant> = None;
     let mut pending_requests: HashMap<String, PendingRequest> = HashMap::new();
-    let mut bash_commands: HashMap<String, String> = HashMap::new();
-    let mut accumulated_text = String::new();
-    let mut last_context_input = None;
-    let mut streamed_partial_for_msg = false;
+    let mut output = ClaudeOutput::default();
     let mut acknowledged = false;
 
     let outcome: Result<ProviderEvent> = async {
@@ -888,26 +1015,7 @@ async fn run_turn(
         };
 
         // 3. Send user turn message (with native base64 image blocks & inlined text attachments).
-        let enriched_text =
-            crate::format_non_image_attachments_for_prompt(&prompt_text, &req.attachments);
-        let content_value = if req.attachments.iter().any(|a| a.is_image()) {
-            let mut blocks = vec![json!({ "type": "text", "text": enriched_text })];
-            for att in req.attachments.iter().filter(|a| a.is_image()) {
-                if let Ok(data) = att.read_base64() {
-                    blocks.push(json!({
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": att.effective_image_mime(),
-                            "data": data,
-                        }
-                    }));
-                }
-            }
-            Value::Array(blocks)
-        } else {
-            Value::String(enriched_text)
-        };
+        let content_value = user_content(&req,&prompt_text);
         stream
             .send(&json!({
                 "type": "user",
@@ -1010,95 +1118,7 @@ async fn run_turn(
                         });
                     }
                 }
-                "stream_event" => {
-                    let ev = &msg["event"];
-                    match ev["type"].as_str().unwrap_or_default() {
-                        "message_start" => {
-                            streamed_partial_for_msg = false;
-                        }
-                        "content_block_delta" => {
-                            if ev["delta"]["type"] == "text_delta"
-                                && let Some(text) = ev["delta"]["text"].as_str()
-                                && !text.is_empty()
-                            {
-                                let text = if !streamed_partial_for_msg && !accumulated_text.is_empty() {
-                                    format!("\n\n{text}")
-                                } else {
-                                    text.to_owned()
-                                };
-                                streamed_partial_for_msg = true;
-                                accumulated_text.push_str(&text);
-                                let _ = events.send(ProviderEvent::TextDelta { text });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                "assistant" => {
-                    if msg["parent_tool_use_id"].is_null()
-                        && let Some(model) = msg["message"]["model"].as_str()
-                        && let Some(tokens) = crate::usage::claude_input_tokens(&msg["message"]["usage"])
-                    {
-                        last_context_input = Some((model.to_owned(), tokens));
-                    }
-                    if let Some(blocks) = msg["message"]["content"].as_array() {
-                        for block in blocks {
-                            match block["type"].as_str().unwrap_or_default() {
-                                "text" => {
-                                    if !streamed_partial_for_msg
-                                        && let Some(text) = block["text"].as_str()
-                                        && !text.is_empty()
-                                    {
-                                        let text = if !accumulated_text.is_empty() {
-                                            format!("\n\n{text}")
-                                        } else {
-                                            text.to_owned()
-                                        };
-                                        accumulated_text.push_str(&text);
-                                        let _ = events.send(ProviderEvent::TextDelta { text });
-                                    }
-                                }
-                                "tool_use" => {
-                                    let name = block["name"].as_str().unwrap_or("tool");
-                                    let id = block["id"].as_str().unwrap_or_default();
-                                    let input = &block["input"];
-                                    if name == "Bash"
-                                        && let Some(command) = input["command"].as_str()
-                                        && !id.is_empty()
-                                    {
-                                        bash_commands.insert(id.to_owned(), command.to_owned());
-                                    }
-                                    let summary = summarize_tool_use(name, input);
-                                    let _ = events.send(ProviderEvent::ToolActivity { summary });
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    streamed_partial_for_msg = false;
-                }
-                "user" => {
-                    if let Some(blocks) = msg["message"]["content"].as_array() {
-                        for block in blocks {
-                            if block["type"] == "tool_result"
-                                && let Some(tool_id) = block["tool_use_id"].as_str()
-                                && let Some(command) = bash_commands.remove(tool_id)
-                            {
-                                let output = extract_tool_result_text(&block["content"]);
-                                let exit_code = if block["is_error"].as_bool() == Some(true) {
-                                    Some(1)
-                                } else {
-                                    Some(0)
-                                };
-                                let _ = events.send(ProviderEvent::CommandCompleted {
-                                    command,
-                                    exit_code,
-                                    output,
-                                });
-                            }
-                        }
-                    }
-                }
+                "stream_event" | "assistant" | "user" => output.observe(&msg, &events),
                 "control_request" => {
                     let request_id = msg["request_id"].as_str().unwrap_or_default();
                     let req_body = &msg["request"];
@@ -1126,7 +1146,7 @@ async fn run_turn(
                     crate::usage::report(&events, crate::usage::claude_limits(&msg["rate_limit_info"]));
                 }
                 "result" => {
-                    let last_input = last_context_input.as_ref().map(|(model, tokens)| (model.as_str(), *tokens));
+                    let last_input = output.last_context_input.as_ref().map(|(model, tokens)| (model.as_str(), *tokens));
                     crate::usage::report(&events, crate::usage::claude_turn(&msg, last_input));
                     if !acknowledged
                         && let Some(sid) = msg["session_id"].as_str().filter(|s| !s.is_empty())
@@ -1157,7 +1177,7 @@ async fn run_turn(
                         .as_str()
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
-                        .unwrap_or(accumulated_text);
+                        .unwrap_or(output.accumulated_text);
                     return Ok(ProviderEvent::Completed { final_text });
                 }
                 _ => {}

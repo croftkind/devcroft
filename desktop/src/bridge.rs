@@ -27,9 +27,9 @@ use devcroft_next_protocol::{
         ProviderModelInfo, ReadFileRequest, RenameConversationRequest, RenameEntryRequest,
         ResolveUncertainAttemptRequest, RetryAttemptRequest, RuntimeRequestKind,
         RuntimeRequestRecord, RuntimeRequestStatus, SaveFileRequest, SearchFilesRequest,
-        SetDataDirectoryRequest, StartReviewRequest, SubscribeEventsRequest, TerminalInfo,
-        TerminalScope, TimelineItem, UpsertProfileRequest, WorkRequestRecord, WorkRequestSource,
-        WorkRequestStatus, WorkspaceFileRef,
+        SetDataDirectoryRequest, StartReviewRequest, StopBackgroundWorkRequest,
+        SubscribeEventsRequest, TerminalInfo, TerminalScope, TimelineItem, UpsertProfileRequest,
+        WorkRequestRecord, WorkRequestSource, WorkRequestStatus, WorkspaceFileRef,
     },
 };
 use nsh_core::prelude::*;
@@ -337,6 +337,7 @@ pub struct ConversationSummaryDto {
     pub title: String,
     pub provider_instance_id: String,
     pub pinned_refs_json: String,
+    pub active_background_task_count: i32,
     pub active_attempt_status: String,
     pub queued_count: i32,
     pub pending_request_count: i32,
@@ -362,6 +363,7 @@ pub struct TimelineItemDto {
 
 #[derive(JsObject)]
 pub struct WorkRequestDto {
+    pub owner_attempt_id: String,
     pub request_id: String,
     pub command_id: String,
     pub conversation_id: String,
@@ -443,7 +445,18 @@ pub struct ArtifactPublicationDto {
 }
 
 #[derive(JsObject)]
+pub struct BackgroundTaskDto {
+    pub task_id: String,
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub detail: String,
+    pub started_at_ms: i64,
+}
+
+#[derive(JsObject)]
 pub struct ConversationSnapshotDto {
+    pub background_tasks: Vec<BackgroundTaskDto>,
     pub summary: ConversationSummaryDto,
     pub high_water_seq: i64,
     pub items: Vec<TimelineItemDto>,
@@ -2107,6 +2120,33 @@ impl ThreadHost {
         })
     }
 
+    /// Stops all work sharing this execution owner.
+    pub async fn stop_background_work(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        owner_attempt_id: String,
+    ) -> Result<CancelAttemptResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .stop_background_work(StopBackgroundWorkRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    owner_attempt_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(CancelAttemptResultDto {
+            attempt: resp.attempt.map(attempt_to_dto),
+            deduplicated: resp.deduplicated,
+        })
+    }
+
     /// Retries a failed, interrupted, or cancelled work request.
     pub async fn retry_attempt(
         command_id: String,
@@ -3559,6 +3599,7 @@ fn parse_conversation_kind(kind: &str) -> i32 {
 fn attempt_status_str(status: i32) -> String {
     match AttemptStatus::try_from(status).unwrap_or(AttemptStatus::Unspecified) {
         AttemptStatus::Dispatching => "dispatching".into(),
+        AttemptStatus::BackgroundRunning => "background_running".into(),
         AttemptStatus::Running => "running".into(),
         AttemptStatus::WaitingForInput => "waiting_for_input".into(),
         AttemptStatus::Cancelling => "cancelling".into(),
@@ -3573,6 +3614,7 @@ fn attempt_status_str(status: i32) -> String {
 
 fn work_request_source_str(source: i32) -> String {
     match WorkRequestSource::try_from(source).unwrap_or(WorkRequestSource::Unspecified) {
+        WorkRequestSource::ProviderProactive => "provider_proactive".into(),
         WorkRequestSource::User => "user".into(),
         WorkRequestSource::ParentDelegation => "parent_delegation".into(),
         WorkRequestSource::ChildCompletionWake => "child_completion_wake".into(),
@@ -3658,6 +3700,7 @@ pub fn conversation_summary_to_dto(summary: ConversationSummary) -> Conversation
         title: summary.title,
         provider_instance_id: summary.provider_instance_id,
         pinned_refs_json: summary.pinned_refs_json,
+        active_background_task_count: summary.active_background_task_count,
         active_attempt_status: attempt_status_str(summary.active_attempt_status),
         queued_count: summary.queued_count,
         pending_request_count: summary.pending_request_count,
@@ -3685,6 +3728,7 @@ fn timeline_to_dto(item: TimelineItem) -> TimelineItemDto {
 
 fn work_request_to_dto(req: WorkRequestRecord) -> WorkRequestDto {
     WorkRequestDto {
+        owner_attempt_id: req.owner_attempt_id,
         request_id: req.request_id,
         command_id: req.command_id,
         conversation_id: req.conversation_id,
@@ -3767,6 +3811,18 @@ fn conversation_snapshot_to_dto(
         .map(conversation_summary_to_dto)
         .ok_or_else(|| "host omitted conversation summary".to_owned())?;
     Ok(ConversationSnapshotDto {
+        background_tasks: snap
+            .background_tasks
+            .into_iter()
+            .map(|task| BackgroundTaskDto {
+                task_id: task.task_id,
+                kind: task.kind,
+                title: task.title,
+                status: task.status,
+                detail: task.detail,
+                started_at_ms: task.started_at_ms,
+            })
+            .collect(),
         summary,
         high_water_seq: snap.high_water_seq,
         items: snap.items.into_iter().map(timeline_to_dto).collect(),

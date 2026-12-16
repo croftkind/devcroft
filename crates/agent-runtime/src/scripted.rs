@@ -21,6 +21,7 @@ use crate::{
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScriptSpec {
+    pub background_tasks: Vec<ScriptBackgroundTask>,
     pub ack_delay_ms: u64,
     pub crash_before_ack: bool,
     pub chunks: Vec<ScriptChunk>,
@@ -64,6 +65,19 @@ pub struct ScriptRequest {
     pub duplicate_once: bool,
     #[serde(default)]
     pub delay_ms: u64,
+}
+
+mod session;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScriptBackgroundTask {
+    pub task_id: String,
+    pub delay_ms: u64,
+    pub write_files: Vec<ScriptFileWrite>,
+    /// JSON-RPC tools/call params for the local Devcroft MCP server.
+    pub mcp_call: Option<Value>,
+    pub proactive_text: Option<String>,
 }
 
 fn default_request_kind() -> String {
@@ -209,39 +223,47 @@ impl ProviderAdapter for ScriptedProvider {
             req.effort.as_deref(),
             account_config.as_ref(),
         )?;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let force_killed = Arc::new(AtomicBool::new(false));
-        let cancel_notify = Arc::new(Notify::new());
-        let answers = Arc::new(Mutex::new(HashMap::new()));
-        let answer_notify = Arc::new(Notify::new());
+        Ok(Box::new(dispatch_spec(req, spec, events)))
+    }
+}
 
-        let task_cancelled = Arc::clone(&cancelled);
-        let task_force_killed = Arc::clone(&force_killed);
-        let task_cancel_notify = Arc::clone(&cancel_notify);
-        let task_answers = Arc::clone(&answers);
-        let task_answer_notify = Arc::clone(&answer_notify);
+fn dispatch_spec(
+    req: DispatchTurnRequest,
+    spec: ScriptSpec,
+    events: mpsc::UnboundedSender<ProviderEvent>,
+) -> ScriptedTurnHandle {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let force_killed = Arc::new(AtomicBool::new(false));
+    let cancel_notify = Arc::new(Notify::new());
+    let answers = Arc::new(Mutex::new(HashMap::new()));
+    let answer_notify = Arc::new(Notify::new());
 
-        tokio::spawn(async move {
-            run_scripted_turn(
-                req,
-                spec,
-                events,
-                task_cancelled,
-                task_force_killed,
-                task_cancel_notify,
-                task_answers,
-                task_answer_notify,
-            )
-            .await;
-        });
+    let task_cancelled = Arc::clone(&cancelled);
+    let task_force_killed = Arc::clone(&force_killed);
+    let task_cancel_notify = Arc::clone(&cancel_notify);
+    let task_answers = Arc::clone(&answers);
+    let task_answer_notify = Arc::clone(&answer_notify);
 
-        Ok(Box::new(ScriptedTurnHandle {
-            cancelled,
-            force_killed,
-            cancel_notify,
-            answers,
-            answer_notify,
-        }))
+    tokio::spawn(async move {
+        run_scripted_turn(
+            req,
+            spec,
+            events,
+            task_cancelled,
+            task_force_killed,
+            task_cancel_notify,
+            task_answers,
+            task_answer_notify,
+        )
+        .await;
+    });
+
+    ScriptedTurnHandle {
+        cancelled,
+        force_killed,
+        cancel_notify,
+        answers,
+        answer_notify,
     }
 }
 

@@ -1,3 +1,7 @@
+use crate::{
+    ProviderSession, ProviderSessionHandle, SessionCommand as CodexControl, StartSessionRequest,
+    rpc_session::{self, Jobs},
+};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -417,16 +421,6 @@ pub(crate) fn parse_codex_model_list_page(
     (out, next_cursor)
 }
 
-enum CodexControl {
-    Cancel,
-    ForceKill,
-    AnswerRequest {
-        native_request_id: String,
-        decision: String,
-        answer_json: String,
-    },
-}
-
 struct CodexTurnHandle {
     pid: u32,
     process_start_ms: Option<i64>,
@@ -444,7 +438,7 @@ impl ProviderTurnHandle for CodexTurnHandle {
 
     fn force_kill(&self) -> Result<()> {
         self.force_killed.store(true, Ordering::Release);
-        let _ = self.control_tx.send(CodexControl::ForceKill);
+        let _ = self.control_tx.send(CodexControl::Shutdown(true));
         if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
             if !self.leader_reaped.load(Ordering::Acquire) {
                 if is_process_alive(self.pid, self.process_start_ms)
@@ -466,11 +460,11 @@ impl ProviderTurnHandle for CodexTurnHandle {
         answer_json: &str,
     ) -> Result<()> {
         self.control_tx
-            .send(CodexControl::AnswerRequest {
-                native_request_id: native_request_id.to_owned(),
-                decision: decision.to_owned(),
-                answer_json: answer_json.to_owned(),
-            })
+            .send(CodexControl::Answer(
+                native_request_id.into(),
+                decision.into(),
+                answer_json.into(),
+            ))
             .map_err(|_| anyhow!("codex turn loop is no longer running"))?;
         Ok(())
     }
@@ -490,6 +484,31 @@ impl ProviderAdapter for CodexAdapter {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
+        Ok(Box::new(self.spawn(req, events, false)?))
+    }
+}
+
+impl ProviderSession for CodexAdapter {
+    fn start_session(
+        &self,
+        start: StartSessionRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+    ) -> Result<ProviderSessionHandle> {
+        let handle = self.spawn(start.dispatch(Default::default()), events, true)?;
+        Ok(ProviderSessionHandle {
+            pid: handle.process_pid(),
+            tx: handle.control_tx,
+        })
+    }
+}
+
+impl CodexAdapter {
+    fn spawn(
+        &self,
+        req: DispatchTurnRequest,
+        events: mpsc::UnboundedSender<ProviderEvent>,
+        persistent: bool,
+    ) -> Result<CodexTurnHandle> {
         let effective_cwd = canonical_or_normalized(&req.cwd);
         let scrubbed_env = ScrubbedEnv::build(&req.account, &req.launch_context.env_vars);
 
@@ -553,6 +572,7 @@ impl ProviderAdapter for CodexAdapter {
 
         tokio::spawn(async move {
             run_codex_turn(
+                persistent,
                 req,
                 effective_cwd,
                 child,
@@ -572,14 +592,14 @@ impl ProviderAdapter for CodexAdapter {
             .await;
         });
 
-        Ok(Box::new(CodexTurnHandle {
+        Ok(CodexTurnHandle {
             pid,
             process_start_ms: os_start_ms,
             leader_reaped,
             group_alive,
             control_tx,
             force_killed,
-        }))
+        })
     }
 }
 
@@ -695,11 +715,12 @@ impl CodexRpcIo {
                 }
                 ctrl = control_rx.recv() => {
                     match ctrl {
-                        Some(CodexControl::Cancel | CodexControl::ForceKill) => {
+                        Some(CodexControl::Cancel | CodexControl::Shutdown(_) | CodexControl::Stop(_)) | None => {
                             *cancel_requested = true;
                             bail!("cancelled while awaiting Codex response id {target_id}");
                         }
-                        Some(CodexControl::AnswerRequest { .. }) | None => {}
+                        Some(CodexControl::Answer(..)) => {}
+                        _ => bail!("unexpected command during Codex setup"),
                     }
                 }
                 msg = self.next_raw_message() => {
@@ -734,7 +755,8 @@ impl CodexRpcIo {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_codex_turn(
-    req: DispatchTurnRequest,
+    persistent: bool,
+    mut req: DispatchTurnRequest,
     effective_cwd: PathBuf,
     mut child: Child,
     pid: u32,
@@ -754,20 +776,30 @@ async fn run_codex_turn(
     let mut cancel_requested = false;
     let reuse_key = codex_reuse_key(&req);
 
-    let setup_result = setup_codex_turn(
-        &req,
-        &effective_cwd,
-        &reuse_key,
-        &mut rpc,
-        &mut control_rx,
-        &mut cancel_requested,
-        &force_killed,
-        &events,
-        startup_timeout,
-    )
+    let setup_result = async {
+        if persistent {
+            let Some(CodexControl::Send(turn)) = control_rx.recv().await else {
+                cancel_requested = true;
+                bail!("session stopped before first turn");
+            };
+            rpc_session::apply_turn(&mut req, turn)?;
+        }
+        setup_codex_turn(
+            &req,
+            &effective_cwd,
+            &reuse_key,
+            &mut rpc,
+            &mut control_rx,
+            &mut cancel_requested,
+            &force_killed,
+            &events,
+            startup_timeout,
+        )
+        .await
+    }
     .await;
 
-    let (thread_id, turn_id, limits_request) = match setup_result {
+    let (thread_id, mut turn_id, limits_request) = match setup_result {
         Ok(ids) => ids,
         Err(err) => {
             let stop_confirmed = shutdown_child(
@@ -787,15 +819,19 @@ async fn run_codex_turn(
                     ),
                     &stderr_tail,
                 );
-                let _ = events.send(ProviderEvent::StopUnconfirmed {
-                    process_pid: pid,
-                    message,
-                });
+                rpc_session::settle(
+                    &events,
+                    persistent,
+                    ProviderEvent::StopUnconfirmed {
+                        process_pid: pid,
+                        message,
+                    },
+                );
             } else if cancel_requested || force_killed.load(Ordering::Acquire) {
-                let _ = events.send(ProviderEvent::Cancelled);
+                rpc_session::settle(&events, persistent, ProviderEvent::Cancelled);
             } else {
                 let message = append_stderr_context(format!("{err:#}"), &stderr_tail);
-                let _ = events.send(ProviderEvent::Failed { message });
+                rpc_session::settle(&events, persistent, ProviderEvent::Failed { message });
             }
             return;
         }
@@ -807,6 +843,8 @@ async fn run_codex_turn(
         cwd: effective_cwd.clone(),
     });
 
+    let mut idle = false;
+    let mut jobs = Jobs::default();
     let mut pending_requests: HashMap<String, PendingCodexRequest> = HashMap::new();
     let mut turn_usage = crate::usage::CodexTurnUsage::default();
     let mut streamed_text = String::new();
@@ -834,6 +872,24 @@ async fn run_codex_turn(
             }
             ctrl = control_rx.recv() => {
                 match ctrl {
+                    Some(CodexControl::Send(turn)) if idle => {
+                        let next = async {
+                            rpc_session::apply_turn(&mut req,turn)?;
+                            start_turn(&req,&effective_cwd,&thread_id,&mut rpc,&mut control_rx,&mut cancel_requested,&force_killed,startup_timeout).await
+                        }.await;
+                        turn_id = match next {
+                            Ok(id) => id,
+                            Err(_) if cancel_requested => break TurnOutcome::Cancelled {force:false},
+                            Err(err) => break TurnOutcome::Failed(err.to_string()),
+                        };
+                        idle=false;
+                        let _=events.send(ProviderEvent::Acknowledged {
+                            native_conversation_id:json!({"id":thread_id,"reuse_key":reuse_key}).to_string(),
+                            native_turn_id:turn_id.clone(),cwd:effective_cwd.clone(),
+                        });
+                    }
+                    Some(CodexControl::Shutdown(false)) if idle => break TurnOutcome::Closed,
+                    Some(CodexControl::Cancel) if idle => break TurnOutcome::Cancelled {force:false},
                     Some(CodexControl::Cancel) => {
                         if !cancel_requested {
                             cancel_requested = true;
@@ -844,10 +900,10 @@ async fn run_codex_turn(
                             ).await;
                         }
                     }
-                    Some(CodexControl::ForceKill) => {
+                    Some(CodexControl::Shutdown(true)) => {
                         break TurnOutcome::Cancelled { force: true };
                     }
-                    Some(CodexControl::AnswerRequest { native_request_id, decision, answer_json }) => {
+                    Some(CodexControl::Answer(native_request_id, decision, answer_json)) => {
                         if let Some(pending) = pending_requests.remove(&native_request_id) {
                             let response = build_server_request_response(
                                 &pending,
@@ -861,9 +917,7 @@ async fn run_codex_turn(
                             }
                         }
                     }
-                    None => {
-                        // Turn handle was dropped; allow running turn to complete naturally.
-                    }
+                    _ => break TurnOutcome::Cancelled {force:false},
                 }
             }
             msg = rpc.next_event_message() => {
@@ -889,7 +943,21 @@ async fn run_codex_turn(
                     msg.get("method").and_then(Value::as_str),
                 ) {
                     let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                    if let Some(event) = translate_server_request(&raw_id, method, &params) {
+                    if idle
+                        || params["threadId"].as_str().is_some_and(|id| id != thread_id)
+                        || params["turnId"].as_str().is_some_and(|id| id != turn_id)
+                    {
+                        let _ = rpc
+                            .send_value(&json!({
+                                "jsonrpc": "2.0",
+                                "id": raw_id,
+                                "error": {
+                                    "code": -32600,
+                                    "message": "no matching active turn"
+                                }
+                            }))
+                            .await;
+                    } else if let Some(event) = translate_server_request(&raw_id, method, &params) {
                         let req_id_str = json_id_to_string(&raw_id);
                         pending_requests.insert(
                             req_id_str,
@@ -925,6 +993,21 @@ async fn run_codex_turn(
                     continue;
                 };
                 let params = msg.get("params").unwrap_or(&Value::Null);
+                if params["threadId"].as_str().is_some_and(|id| id != thread_id) {
+                    continue;
+                }
+                // A terminal from a previous turn can exit during the next turn or while idle.
+                let item = &params["item"];
+                if persistent
+                    && method == "item/completed"
+                    && item["type"] == "commandExecution"
+                    && let Some(id) = item["id"].as_str()
+                {
+                    jobs.finish(id, item["status"].as_str().unwrap_or("completed"), &events);
+                }
+                if idle || params["turnId"].as_str().is_some_and(|id| id != turn_id) {
+                    continue;
+                }
                 match method {
                     "account/updated" => {
                         crate::usage::report(&events, crate::usage::codex_plan(params));
@@ -963,6 +1046,9 @@ async fn run_codex_turn(
                         }
                     }
                     "item/started" => {
+                        if persistent && item["type"]=="commandExecution" && let Some(id)=item["id"].as_str() {
+                            jobs.start(id,item["command"].as_str().unwrap_or("Shell command"));
+                        }
                         if let Some(summary) = summarize_item_started(params.get("item")) {
                             let _ = events.send(ProviderEvent::ToolActivity { summary });
                         }
@@ -1038,7 +1124,18 @@ async fn run_codex_turn(
                                     .or_else(|| extract_turn_final_text(turn))
                                     .or_else(|| last_agent_text.clone())
                                     .unwrap_or_else(|| streamed_text.clone());
-                                break TurnOutcome::Completed(final_text);
+                                if cancel_requested {break TurnOutcome::Cancelled {force:false};}
+                                if !persistent {break TurnOutcome::Completed(final_text);}
+                                crate::usage::report(&events,std::mem::take(&mut turn_usage).finish());
+                                jobs.publish(&events);
+                                let _=events.send(ProviderEvent::TurnCompleted {final_text});
+                                idle=true;
+                                pending_requests.clear();
+                                streamed_text.clear();
+                                new_message=false;
+                                final_answer_text=None;
+                                last_agent_text=None;
+                                last_error=None;
                             }
                             "interrupted" | "cancelled" => {
                                 break TurnOutcome::Cancelled { force: false };
@@ -1065,7 +1162,18 @@ async fn run_codex_turn(
             }
         }
     };
-    crate::usage::report(&events, turn_usage.finish());
+    if !idle {
+        crate::usage::report(&events, turn_usage.finish());
+    }
+    let cleaned = !jobs.outstanding()
+        || rpc
+            .account_request(
+                Duration::from_secs(3),
+                "thread/backgroundTerminals/clean",
+                json!({"threadId":thread_id}),
+            )
+            .await
+            .is_ok();
 
     let force_shutdown = matches!(outcome, TurnOutcome::Cancelled { force: true });
     let stop_confirmed = shutdown_child(
@@ -1079,12 +1187,11 @@ async fn run_codex_turn(
     .await;
     let stderr_tail = drain_stderr_bounded(stderr_handle, &stderr_buf).await;
 
-    let _ = events.send(classify_terminal_event(
-        outcome,
-        stop_confirmed,
-        pid,
-        &stderr_tail,
-    ));
+    rpc_session::settle(
+        &events,
+        persistent,
+        classify_terminal_event(outcome, stop_confirmed && cleaned, pid, &stderr_tail),
+    );
 }
 
 fn classify_terminal_event(
@@ -1095,7 +1202,7 @@ fn classify_terminal_event(
 ) -> ProviderEvent {
     if !stop_confirmed {
         let base_msg = match outcome {
-            TurnOutcome::Completed(_) => {
+            TurnOutcome::Closed | TurnOutcome::Completed(_) => {
                 format!(
                     "Codex turn completed, but process group {pid} could not be confirmed stopped"
                 )
@@ -1118,6 +1225,7 @@ fn classify_terminal_event(
     }
 
     match outcome {
+        TurnOutcome::Closed => ProviderEvent::SessionClosed,
         TurnOutcome::Completed(final_text) => ProviderEvent::Completed { final_text },
         TurnOutcome::Cancelled { .. } => ProviderEvent::Cancelled,
         TurnOutcome::Failed(message) => ProviderEvent::Failed {
@@ -1127,6 +1235,7 @@ fn classify_terminal_event(
 }
 
 enum TurnOutcome {
+    Closed,
     Completed(String),
     Cancelled { force: bool },
     Failed(String),
@@ -1292,7 +1401,7 @@ async fn setup_codex_turn(
                 tokio::select! {
                     _ = &mut deadline => bail!("Timed out starting Codex compaction"),
                     ctrl = control_rx.recv() => {
-                        if matches!(ctrl, Some(CodexControl::AnswerRequest { .. })) { continue; }
+                        if matches!(ctrl, Some(CodexControl::Answer(..))) { continue; }
                         *cancel_requested = true;
                         bail!("Cancelled starting Codex compaction");
                     }
@@ -1347,10 +1456,36 @@ async fn setup_codex_turn(
         }
     };
 
+    let turn_id = start_turn(
+        req,
+        effective_cwd,
+        &thread_id,
+        rpc,
+        control_rx,
+        cancel_requested,
+        force_killed,
+        timeout,
+    )
+    .await?;
+    Ok((thread_id, turn_id, limits_request))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_turn(
+    req: &DispatchTurnRequest,
+    effective_cwd: &Path,
+    thread_id: &str,
+    rpc: &mut CodexRpcIo,
+    control_rx: &mut mpsc::UnboundedReceiver<CodexControl>,
+    cancel_requested: &mut bool,
+    force_killed: &AtomicBool,
+    timeout: Duration,
+) -> Result<String> {
+    let approval_policy = build_codex_approval_policy(req.approval_policy);
     // 4. Turn start (no OS sandboxing; approval policy controls interactive prompts).
     let sandbox_policy = json!({ "type": "dangerFullAccess" });
     let mut turn_params = Map::new();
-    turn_params.insert("threadId".into(), Value::String(thread_id.clone()));
+    turn_params.insert("threadId".into(), Value::String(thread_id.into()));
     turn_params.insert(
         "cwd".into(),
         Value::String(effective_cwd.to_string_lossy().into_owned()),
@@ -1392,7 +1527,7 @@ async fn setup_codex_turn(
         .context("missing turn.id in Codex turn/start response")?
         .to_owned();
 
-    Ok((thread_id, turn_id, limits_request))
+    Ok(turn_id)
 }
 
 /// Builds the Codex turn input array containing the formatted prompt text and any local image attachments.
