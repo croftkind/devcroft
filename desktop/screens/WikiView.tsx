@@ -7,8 +7,6 @@ import {
   Dialog,
   DiffView,
   Editor,
-  ResizablePanel,
-  ResizablePanelGroup,
   Tree,
   type EditorRef,
   type TreeItem,
@@ -20,11 +18,7 @@ import {
 import { nextCommandId } from "./hostUtils";
 import {
   Icon,
-  SIDEBAR_MAX_WIDTH,
-  SIDEBAR_MIN_WIDTH,
-  appSidebarWidth,
-  setAppSidebarWidth,
-  sidebarResizeHandleClass,
+  type SidebarSlot,
 } from "./workspaceUI";
 import { WikiButton, WikiEditor, wikiAssetPrefix } from "./WikiEditor";
 import { validWikiSlug } from "./wikiLinks";
@@ -96,6 +90,8 @@ export type WikiPageDraft = {
 export type WikiTarget = { slug: string };
 
 export function WikiView(props: {
+  onSidebar: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+  onChoose: () => void;
   target?: WikiTarget;
   drafts: Map<string, WikiPageDraft>;
   visible?: boolean;
@@ -134,7 +130,6 @@ export function WikiView(props: {
   let searchRequest = 0;
   let searchInputRef: InputRef | undefined;
   let treeContainerRef: ViewRef | undefined;
-  let treeClipRef: ViewRef | undefined;
   let bodyContainerRef: ViewRef | undefined;
   let focusWikiRichEditor: (() => void) | undefined;
 
@@ -494,23 +489,11 @@ export function WikiView(props: {
   const mode = computed(() => draft()?.mode);
   const fresh = computed(() => draft()?.fresh ?? false);
   const editing = () => hasDraft() && !locked() && !loading();
-  return (
-    <View class="min-h-0 min-w-0 flex-1 bg-[#101014]">
-      <ResizablePanelGroup
-        axis="horizontal"
-        handleAccessibilityLabel="Resize sidebar"
-        handleClass={sidebarResizeHandleClass}
-        class="min-h-0 min-w-0 flex-1"
-      >
-      <ResizablePanel
-        fixed
-        size={appSidebarWidth()}
-        minSize={SIDEBAR_MIN_WIDTH}
-        maxSize={SIDEBAR_MAX_WIDTH}
-        onResize={({ size }) => setAppSidebarWidth(size)}
-        class="min-h-0 gap-2 border border-transparent bg-[#131317] p-3"
-        style={paneBorderStyle("wiki-tree")}
-      >
+  const sidebar: SidebarSlot = {
+    pane: () => "wiki-tree",
+    create: () => { if (!locked()) void load(""); },
+    render: () => (
+      <View class="min-h-0 flex-1 gap-2 px-2">
         <View
           ref={(node) => { treeContainerRef = node; }}
           focusable
@@ -520,16 +503,17 @@ export function WikiView(props: {
           <Text class="text-[13px] font-semibold text-[#ededf5]">Wiki</Text>
           <WikiButton label="New" onPress={() => { void load(""); }} disabled={locked()} />
         </View>
-        <Input ref={(node) => { searchInputRef = node; }} accessibilityLabel="Search Wiki" class={fieldClass.replace("flex-1", "shrink-0")}
+        <Input ref={(node) => { searchInputRef = node; }} accessibilityLabel="Search Wiki"
+          class="h-[30px] shrink-0 rounded-[9px] bg-[#ffffff10] px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
           placeholder="Search Wiki…" value={query()} onChange={({ value }) => query.set(value)} />
-        <View ref={(node) => { treeClipRef = node; }} class="min-h-0 flex-1">
+        <View class="min-h-0 flex-1">
         {query().trim() ? (
           <Scroll class="min-h-0 flex-1" contentClass="gap-1">
             {matches().map((result) => (
               <View class="items-start gap-0.5">
                 <WikiButton
                   label={result.title}
-                  onPress={() => { void load(result.slug); }}
+                  onPress={() => { props.onChoose(); void load(result.slug); }}
                   disabled={locked()}
                 />
                 <Text class="px-1 font-mono text-[10px] text-[#9393a2]">{result.slug}</Text>
@@ -552,7 +536,7 @@ export function WikiView(props: {
             )}
             onSelectedChange={({ selected: id }) => {
               const slug = entryFromTreeId(id);
-              if (slug && draft()?.slug !== slug) void load(slug);
+              if (slug && draft()?.slug !== slug) { props.onChoose(); void load(slug); }
               selected.set(id);
             }}
             onAction={({ id }) => {
@@ -563,10 +547,18 @@ export function WikiView(props: {
           />
         )}
         </View>
-      </ResizablePanel>
-
-      <ResizablePanel
-        minSize={300}
+      </View>
+    ),
+  };
+  // Wiki stays mounted with unsaved edits while another page owns the sidebar.
+  effect(() => {
+    if (props.visible === false) return;
+    props.onSidebar(sidebar);
+    return () => props.onSidebar(null, sidebar);
+  });
+  return (
+    <View class="min-h-0 min-w-0 flex-1 bg-dev-canvas">
+      <View
         class="min-h-0 min-w-0 flex-1 border border-transparent"
         style={paneBorderStyle("wiki-body")}
       >
@@ -655,8 +647,7 @@ export function WikiView(props: {
         {error() && <Text role="alert" class="shrink-0 text-[12px] text-[#f1a6ad]">{error()}</Text>}
         {notice() && <Text accessibilityLiveRegion="polite" class="shrink-0 text-[11px] text-[#aaaab9]">{notice()}</Text>}
         </View>
-      </ResizablePanel>
-      </ResizablePanelGroup>
+      </View>
 
       {versions() && !conflict() && !confirming() && (
         <Dialog accessibilityLabel="Wiki history" class="absolute inset-0 items-center justify-center"

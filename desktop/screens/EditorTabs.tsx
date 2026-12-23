@@ -41,7 +41,7 @@ export function EditorTabs(props: {
               class="h-full flex-row items-center gap-1.5 pl-2 pr-1"
             >
               <FileLanguageIcon name={name} size={13} />
-              <Text class={`font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-dev-caption"}`}>
+              <Text class={`max-w-[152px] line-clamp-1 font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-dev-caption"}`}>
                 {name}
               </Text>
               {dirty() && <StatusDot color="#e9b343" />}

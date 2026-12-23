@@ -6,7 +6,7 @@ import { formatRelativeTime } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
+import { Icon, Spinner, glassPopupClass, glassStyle } from "./workspaceUI";
 
 type Tab = "inbox" | "running" | "all";
 
@@ -75,7 +75,6 @@ export function WorkspaceInbox(props: {
   currentWorkspaceId: () => string;
   notifications?: NotificationCenter;
   open: boolean;
-  aboveTrigger?: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceName: (id: string) => string;
   onOpenAgent: (target: InboxItemDto | AgentSessionDto) => Promise<void>;
@@ -116,7 +115,10 @@ export function WorkspaceInbox(props: {
         target: session,
       });
     }
-    return rows;
+    const current = props.currentWorkspaceId();
+    return rows.sort((a, b) => Number(b.critical) - Number(a.critical)
+      || Number(b.workspaceId === current) - Number(a.workspaceId === current)
+      || b.createdAtMs - a.createdAtMs);
   });
 
   const allRunning = computed<RunningRow[]>(() =>
@@ -136,11 +138,7 @@ export function WorkspaceInbox(props: {
     props.agentStore.items().filter((item) => item.sourceKind === "attempt_completion"),
   );
 
-  // Inbox trigger indicators strictly reflect OTHER workspaces for agent state, plus global unread updates.
-  const otherBlockedCount = computed(() => {
-    const current = props.currentWorkspaceId();
-    return allAttention().filter((row) => !current || row.workspaceId !== current).length;
-  });
+  const blockedCount = computed(() => allAttention().length);
   const otherFinishedCount = computed(() => {
     const current = props.currentWorkspaceId();
     return allCompleted().filter((item) => !item.readAtMs && (!current || item.workspaceId !== current)).length;
@@ -307,7 +305,7 @@ export function WorkspaceInbox(props: {
 
   const triggerHint = computed(() => {
     const parts: string[] = [];
-    if (otherBlockedCount() > 0) parts.push(`${otherBlockedCount()} stuck`);
+    if (blockedCount() > 0) parts.push(`${blockedCount()} stuck`);
     if (otherFinishedCount() > 0) parts.push(`${otherFinishedCount()} finished`);
     if (otherRunningCount() > 0) parts.push(`${otherRunningCount()} running`);
     if (globalUnreadCount() > 0) parts.push(`${globalUnreadCount()} unread`);
@@ -392,11 +390,11 @@ export function WorkspaceInbox(props: {
 
   return (
     <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }}
-      placement={props.aboveTrigger ? "top" : "right"} align="start" offset={6}
+      placement="bottom" align="end" offset={6}
       popupClass={glassPopupClass}
       popupStyle={{
         ...glassStyle,
-        width: Math.min(344, windowSize().width - 16),
+        width: Math.min(400, windowSize().width - 16),
         height: Math.min(480, Math.max(120, windowSize().height - 88)),
       }}
       trigger={
@@ -404,43 +402,15 @@ export function WorkspaceInbox(props: {
           accessibilityLabel="Inbox"
           accessibilityHint={triggerHint()}
           selected={props.open}
-          style={props.aboveTrigger ? undefined : {
-            ...glassControlStyle,
-            ...(otherBlockedCount() > 0
-              ? { glassTintColor: "#77521866" }
-              : otherFinishedCount() > 0
-                ? { glassTintColor: "#1f564166" }
-                : {}),
-          }}
-          class={props.aboveTrigger
-            ? "h-7 min-w-0 shrink flex-row items-center gap-1 rounded-full border border-transparent px-1.5 hover:bg-[#ffffff0c] selected:bg-[#ffffff14] focus-visible:border-dev-focus"
-            : `${glassControlClass} ${otherBlockedCount() > 0
-              ? "border-[#775218]"
-              : otherFinishedCount() > 0
-                ? "border-[#1f5641]"
-                : ""}`}
+          class={`h-6 flex-row items-center gap-1 rounded-full px-2 hover:bg-[#ffffff12] selected:bg-[#ffffff18] ${blockedCount() ? "bg-[#fb718529]" : ""}`}
         >
-          <Icon
-            name="inbox"
-            size={13}
-            color={otherBlockedCount() > 0 ? "#f6b64b" : otherFinishedCount() > 0 ? "#44c797" : props.aboveTrigger ? sidebarIconColor : undefined}
-          />
-          {props.aboveTrigger && <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#aaaab6]">Inbox</Text>}
-          {props.aboveTrigger && otherBlockedCount() > 0 && (
-            <Text class="shrink-0 rounded-full bg-[#463319] px-1 text-[10px] text-[#f6b64b]">{otherBlockedCount()}</Text>
+          <Icon name="inbox" size={13} color={blockedCount() ? "#fda4af" : otherFinishedCount() ? "#34d399" : "#a1a5b2"} />
+          {blockedCount() + globalUnreadCount() + otherFinishedCount() > 0 && (
+            <Text class={`font-mono text-[11px] ${blockedCount() ? "text-[#fda4af]" : "text-dev-secondary"}`}>
+              {blockedCount() + globalUnreadCount() + otherFinishedCount()}
+            </Text>
           )}
-          {props.aboveTrigger && otherFinishedCount() > 0 && (
-            <Text class="shrink-0 rounded-full bg-[#1a362d] px-1 text-[10px] text-[#62c79f]">{otherFinishedCount()}</Text>
-          )}
-          {props.aboveTrigger && globalUnreadCount() > 0 && (
-            <Text class="rounded bg-[#303036] px-1 text-[10px] font-semibold text-[#dddde5]">{globalUnreadCount()}</Text>
-          )}
-          {otherRunningCount() > 0 && (
-            <View class="shrink-0 flex-row items-center gap-0.5">
-              <Spinner size={props.aboveTrigger ? 8 : 10} color="#71a9fe" />
-              {props.aboveTrigger && <Text class="text-[9px] text-[#71a9fe]">{otherRunningCount()}</Text>}
-            </View>
-          )}
+          {otherRunningCount() > 0 && <Spinner size={9} color="#60a5fa" />}
         </Button>
       }>
       <View class="min-h-0 flex-1">

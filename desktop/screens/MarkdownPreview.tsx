@@ -1,11 +1,11 @@
-import { Scroll, View, signal, type ScrollEvent, type ViewRef } from "nsh";
+import { Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
 import { Button, type TextViewDocument } from "nsh/base";
 import { Text, TextView } from "./fontScale";
 
 type Heading = { title: string; level: number };
 type Section = { document: TextViewDocument; heading?: Heading };
 
-const outlineWidth = 264;
+const outlineWidth = 224;
 const minimumReadingWidth = 404;
 
 function markdownSections(markdown: string): Section[] {
@@ -27,16 +27,35 @@ function markdownSections(markdown: string): Section[] {
   return sections;
 }
 
-export function MarkdownPreview(props: { markdown: string }) {
+interface PreviewProps {
+  markdown: string;
+  scrollRef?: (node: ScrollRef | undefined) => void;
+  onScroll?: (y: number) => void;
+  onSelection?: (text: string, start?: number | null) => void;
+}
+
+export function MarkdownPreview(props: PreviewProps) {
   return <>{() => {
     const sections = markdownSections(props.markdown);
-    return <MarkdownDocument sections={sections} />;
+    return <MarkdownDocument sections={sections} preview={props} />;
   }}</>;
 }
 
-function MarkdownDocument(props: { sections: Section[] }) {
+function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps }) {
   const sections = props.sections;
   const headings = sections.flatMap(({ heading }, index) => heading ? [{ ...heading, index }] : []);
+  // Selection offsets reported by each TextView are local to its section.
+  const offsets: number[] = [];
+  if (props.preview.onSelection) {
+    const full = TextView.plainText(TextView.parse(props.preview.markdown, { html: false, images: false }));
+    let cursor = 0;
+    for (const { document } of sections) {
+      const text = TextView.plainText(document);
+      const start = full.indexOf(text, cursor);
+      offsets.push(start);
+      if (start >= 0) cursor = start + text.length;
+    }
+  }
   const firstHeading = headings[0]?.index;
   const firstLevel = headings.reduce((level, heading) => Math.min(level, heading.level), 6);
   const wide = signal(true);
@@ -47,6 +66,7 @@ function MarkdownDocument(props: { sections: Section[] }) {
   let jumpedTo: number | undefined;
 
   const trackScroll = ({ offset, contentSize, size }: ScrollEvent) => {
+    props.preview.onScroll?.(offset.y);
     const scrollEnd = Math.max(0, contentSize.height - size.height);
     if (jumpedTo !== undefined) {
       const start = headingPositions.get(jumpedTo);
@@ -69,7 +89,7 @@ function MarkdownDocument(props: { sections: Section[] }) {
   return (
     <View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
       onLayout={({ bounds }) => wide.set(bounds.size.width >= outlineWidth + minimumReadingWidth)}>
-      <Scroll accessibilityLabel="Markdown preview" class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5"
+      <Scroll ref={props.preview.scrollRef} accessibilityLabel="Markdown preview" class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5"
         onScroll={trackScroll}>
         <View selectable class="w-full max-w-[740px] gap-5 pb-8 pt-6">
           {sections.map(({ document, heading }, index) => (
@@ -77,18 +97,21 @@ function MarkdownDocument(props: { sections: Section[] }) {
               ref={(node) => targets.set(index, node)}
               onLayout={heading ? ({ bounds }) => headingPositions.set(index, bounds.origin.y) : undefined}
             >
-              <TextView document={document} selectable links="report" />
+              <TextView document={document} selectable links="report"
+                onSelectionChange={props.preview.onSelection ? ({ text, start }) =>
+                  props.preview.onSelection?.(text, start == null || offsets[index] < 0 ? null : offsets[index] + start)
+                  : undefined} />
             </View>
           ))}
         </View>
       </Scroll>
       {headings.length > 0 && (
         <View class={wide()
-          ? "min-h-0 shrink-0 border-l border-[#24242a] bg-[#111115]"
+          ? "min-h-0 shrink-0 bg-dev-canvas px-1 pt-2"
           : "shrink-0 border-t border-[#24242a] bg-[#111115]"}
           style={wide() ? { width: outlineWidth } : undefined}>
           {wide() ? (
-            <Text class="px-3 pb-2 pt-3 text-[11px] font-semibold text-dev-body">On this page</Text>
+            <Text class="mx-2 mb-2 border-b border-dev-divider pb-2 pt-3 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>
           ) : (
             <Button accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
               class="h-8 items-center justify-center px-3 hover:bg-[#1c1c24]">
@@ -103,10 +126,10 @@ function MarkdownDocument(props: { sections: Section[] }) {
                   accessibilityLabel={`Jump to ${title}`}
                   selected={index === currentHeading()}
                   onPress={() => jumpTo(index)}
-                  class="min-w-0 shrink-0 justify-center rounded px-2 py-1.5 hover:bg-[#1c1c24] selected:bg-[#22283a]"
+                  class="min-w-0 shrink-0 justify-center border-l border-dev-divider px-2 py-1 hover:bg-[#ffffff0a] selected:border-[#93c5fd]"
                   style={{ paddingLeft: 8 + (level - firstLevel) * 10 }}
                 >
-                  <Text class="line-clamp-1 text-[11.5px] text-[#c3c3cf]">{title}</Text>
+                  <Text class={`line-clamp-2 text-[11.5px] leading-4 ${index === currentHeading() ? "text-dev-foreground" : "text-dev-caption"}`}>{title}</Text>
                 </Button>
               ))}
             </Scroll>

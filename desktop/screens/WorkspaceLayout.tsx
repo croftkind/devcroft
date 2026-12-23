@@ -55,9 +55,8 @@ import {
   nextCommandId,
   parseRoutingRules,
   shortSha,
-  workspaceAccentColor,
-  workspaceInitials,
 } from "./hostUtils";
+import { preferredExternalEditor } from "./editorPreference";
 import { RepositoriesHome, RepositoryView } from "./RepositoryView";
 import {
   SettingsView,
@@ -79,7 +78,7 @@ import {
 } from "./threadUiHelpers";
 import { WorkspaceConversation, type AddressReviewRequest } from "./WorkspaceConversation";
 import { WorkspaceInbox } from "./WorkspaceInbox";
-import { SessionInspector, SESSION_INSPECTOR_WIDTH, type SessionInspectorSection, type SessionTool } from "./SessionInspector";
+import { SessionInspector, SESSION_INSPECTOR_WIDTH, type SessionTool } from "./SessionInspector";
 import {
   defaultSelectionForInstances,
   effortToWire,
@@ -113,6 +112,7 @@ import {
   registerNormalFocusSink,
   registerShortcutScope,
   setActivePane,
+  showToast,
   sessionTerminalShortcut,
   type JumplistLocation,
   type PaneId,
@@ -143,7 +143,6 @@ import {
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   Spinner,
-  WorkspaceMark,
   appSidebarWidth,
   centerPaneSurfaceClass,
   glassControlClass,
@@ -156,12 +155,10 @@ import {
   rightPaneSurfaceClass,
   segmentedToolbarClass,
   setAppSidebarWidth,
-  sidebarControlSurfaceClass,
-  sidebarIconButtonClass,
+  sidebarFilterClass, paneSurfaceClass, paneGlassStyle,
   sidebarIconColor,
   sidebarResizeHandleClass,
-  sidebarTabClass,
-  sidebarTabsClass,
+
   toolbarButtonClass,
   workspaceSurfaceClass,
   type CenterHeaderSlot,
@@ -239,7 +236,6 @@ const sidebarSessionStatusLabels: Record<SidebarSessionStatus, string> = {
 const hasLiveCheckout = (session: SessionSummaryDto) =>
   session.checkoutReadyCount > 0 && (session.cleanupPhase === "active" || session.cleanupPhase === "confirming");
 
-const shortcutClass = "rounded border border-[#2a2a32] bg-[#1a1a20] px-1 py-0.5 font-mono text-[10px] text-dev-subtle";
 const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-dev-focus";
 const sidebarRowTone = (selected: boolean, cursor: boolean) =>
   cursor
@@ -277,7 +273,7 @@ function UnreadResult(props: { completedAt: number }) {
   return (
     <View style={motion.style}>
       {justFinished() ? <Icon name="checkCircle" size={13} color="#54d9a3" />
-        : <View class="h-2 w-2 rounded-full bg-[#54d9a3]" />}
+        : <Icon name="mail" size={13} color="#34d399" />}
     </View>
   );
 }
@@ -317,7 +313,6 @@ function SidebarConversationRow(props: {
   const secondary = secondaryNote();
   const emphasized = props.selected || props.status === "unread";
   const quiet = props.status === "completed" || props.status === "inactive" || props.status === "archived";
-  const showLeadingStatus = !quiet;
 
   return (
     <View
@@ -335,11 +330,11 @@ function SidebarConversationRow(props: {
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
-            ? "border-transparent bg-[#ffffff18]"
+            ? "border-transparent bg-[#ffffff1c]"
             : props.unread ? "border-transparent bg-[#54d9a312] hover:bg-[#54d9a31c]" : "border-transparent hover:bg-[#ffffff0c]"
       }`}
     >
-      <View class="relative h-5 flex-row items-center gap-1.5">
+      <View class="relative min-h-5 flex-row items-start gap-1.5">
         <Button
           accessibilityLabel={props.entry.title}
           accessibilityHint={props.hasUncommittedChanges
@@ -347,27 +342,25 @@ function SidebarConversationRow(props: {
             : sidebarSessionStatusLabels[props.status]}
           selected={props.selected}
           onPress={props.onPress}
-          class="h-full min-w-0 flex-1 flex-row items-center gap-1.5"
+          class="min-w-0 flex-1 flex-row items-start gap-1.5"
         >
-          {showLeadingStatus && (
-            <View accessibilityElementsHidden class="w-3 shrink-0 items-center justify-center">
-              {props.status === "running" ? (
-                <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
-              ) : props.status === "attention" ? (
-                <Icon name="alert" size={12} color="#d9a441" />
-              ) : props.status === "unread" ? (
-                <UnreadResult completedAt={props.completedAt} />
-              ) : props.status === "approval" ? (
-                <Icon name="hand" size={13} color="#eab854" />
-              ) : props.status === "failed" ? (
-                <Icon name="failed" size={12} color="#e47b80" />
-              ) : (
-                <Icon name="pause" size={12} color="#cf996a" />
-              )}
-            </View>
-          )}
+          <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
+            {props.status === "running" ? (
+              <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
+            ) : props.status === "attention" ? (
+              <Icon name="alert" size={12} color="#d9a441" />
+            ) : props.status === "unread" ? (
+              <UnreadResult completedAt={props.completedAt} />
+            ) : props.status === "approval" ? (
+              <Spinner size={10} color="#fbbf24" />
+            ) : props.status === "failed" ? (
+              <Icon name="failed" size={12} color="#e47b80" />
+            ) : (
+              <Icon name={quiet ? "circle" : "pause"} size={11} color={quiet ? "#535563" : "#cf996a"} />
+            )}
+          </View>
           <Text
-            class={`min-w-0 flex-1 line-clamp-1 text-[13px] ${
+            class={`min-w-0 flex-1 line-clamp-2 text-[12.5px] leading-[17px] ${
               emphasized ? "font-medium text-[#f4f4f8]"
                 : quiet ? "text-[#8e8e9d] group-hover:text-[#dedee8]" : "text-[#dcdce6]"
             }`}
@@ -426,7 +419,7 @@ function SidebarConversationRow(props: {
           accessibilityLabel={`Open ${props.entry.title}`}
           selected={props.selected}
           onPress={props.onPress}
-          class={`min-w-0 flex-row items-center gap-1.5 ${showLeadingStatus ? "pl-[18px]" : ""}`}
+          class="min-w-0 flex-row items-center gap-1.5 pl-[18px]"
         >
           {secondary && (
             <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#898999]"}`}>
@@ -552,7 +545,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sessionMainSummary = signal<ConversationSummaryDto | null>(null);
   const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
   const conversationLoaded = computed(() => activeSnapshot() !== null);
-  const tool = signal<Exclude<SessionTool, "terminal"> | undefined>();
+  const tool = signal<SessionTool | undefined>();
   const toolInitialRepoId = signal<string | undefined>();
   const diffInitialMode = signal<DiffModeOption["id"] | undefined>();
   const diffInitialAttemptId = signal<string | undefined>();
@@ -570,7 +563,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   // --- Shell layout state ---
   const query = signal("");
-  const sidebarSearchOpen = signal(false);
   const headerDialog = signal<HeaderDialog | undefined>();
   const paletteInitialQuery = signal("");
   const codeSearchMode = signal<CodeSearchMode | null>(null);
@@ -608,16 +600,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const createChildDialog = signal<{ preferAlternateProviderId?: string } | null>(null);
   const startReviewDialog = signal<{ targetRepos?: string[] } | null>(null);
   const cleanupDialog = signal<(CleanupTarget & { workspaceId: string }) | null>(null);
-  const renameDialog = signal<{ workspaceId: string; sessionId: string } | null>(null);
+  const renameDialog = signal<{ workspaceId: string; sessionId: string; inline: boolean } | null>(null);
   const renameValue = signal("");
   const renameBusy = signal(false);
   const renameError = signal("");
-  const openRenameSession = (session: SessionSummaryDto) => {
+  const openRenameSession = (session: SessionSummaryDto, inline = false) => {
     const ws = activeWorkspace();
     if (!ws || session.cleanupPhase !== "active") return;
     renameError.set("");
     renameValue.set(session.title);
     renameDialog.set({
+      inline,
       workspaceId: ws.summary.workspaceId,
       sessionId: session.sessionId,
     });
@@ -625,7 +618,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const submitRename = async () => {
     const target = renameDialog();
     const nextTitle = renameValue().trim();
-    if (!target || !nextTitle || renameBusy()) return;
+    if (!target || renameBusy()) return;
+    if (target.inline && (!nextTitle || nextTitle === activeSession()?.summary.title)) {
+      renameDialog.set(null);
+      return;
+    }
+    if (!nextTitle) return;
     renameBusy.set(true);
     renameError.set("");
     try {
@@ -656,8 +654,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const repoTerminalOpen = signal(false);
   const repoTerminalHeight = signal<number | undefined>();
   const defaultTerminalHeight = computed(() => Math.min(460, Math.round(windowSize().height * 0.38)));
-  const sidebarDocked = computed(() => windowSize().width >= 800);
-  const inspectorDocked = computed(() => windowSize().width >= 1140);
+  const sidebarDocked = computed(() => windowSize().width >= 1024);
+  const inspectorDocked = sidebarDocked;
   const sidebarOverride = signal<boolean | undefined>();
   const inspectorOverride = signal<boolean | undefined>();
   const sidebarSlot = signal<SidebarSlot | null>(null);
@@ -690,7 +688,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (page() === "sessions" || page() === "artifacts" || page() === "repositories") return "sidebar";
     return null;
   });
-  const collapsedInspectorSections = signal(new Set<SessionInspectorSection>());
   const repoDirty = signal(false);
   let saveRepoFile: (() => void) | undefined;
   let searchInput: InputRef | undefined;
@@ -885,19 +882,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
   const sessionEditorOpen = computed(() => isSessionSelected() && tool() === "editor");
   const sessionDiffOpen = computed(() => isSessionSelected() && tool() === "diff");
-  const sessionSurfaceOpen = computed(() => sessionEditorOpen() || sessionDiffOpen());
+  const terminalSheet = computed(() => isSessionSelected() && tool() === "terminal");
+  const sessionSurfaceOpen = computed(() => isSessionSelected() && !!tool());
   const sessionInspectorWorkspaceId = computed(() => activeWorkspace()?.summary.workspaceId);
   const onboardingActive = computed(() => !connecting() && !connectionError() && !activeWorkspace() && page() === "sessions");
   const currentGlobalDestination = computed(() => globalDestinations.find(({ id }) => id === page()));
   const workspacePage = computed(() => !currentGlobalDestination() || page() === "sessions");
-  const usesSidebar = computed(() => workspacePage());
   // Keep the transcript and scroll position when only the workspace section changes.
   const keepSessionChat = computed(() =>
     workspacePage() && conversationLoaded() && !sessionDraft() && !sessionSurfaceOpen()
       && !(page() === "artifacts" && showingOrigin()));
   const prSurface = computed(() => page() === "pull-requests" && !!activeWorkspace());
-  const sidebarOpen = computed(() => usesSidebar()
-    && (sidebarOverride() ?? (sidebarDocked() && !onboardingActive())));
+  const sidebarOpen = computed(() => sidebarOverride() ?? (sidebarDocked() && !onboardingActive()));
+  const closeSidebarDrawer = () => { if (!sidebarDocked()) sidebarOverride.set(false); };
   const dirtySessions = signal<{ workspaceId: string; ids: ReadonlySet<string> } | null>(null);
   const dirtyCheckRevision = signal(0);
   const bumpDirtyCheck = () => dirtyCheckRevision.update((n) => n + 1);
@@ -957,23 +954,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     };
   });
   const hasConnection = computed(() => !!connection());
-  const navigationInSidebar = computed(() => sidebarOpen() && sidebarDocked() && !onboardingActive());
-  const utilityRailVisible = computed(() =>
-    !navigationInSidebar() && (sidebarOpen() || !usesSidebar() || onboardingActive()));
-  const workspacePickerInSidebar = computed(() =>
-    navigationInSidebar() && !connecting() && !connectionError());
   const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
-  const chatColumnWidth = computed(() => (
-    windowSize().width - (sidebarOpen() ? appSidebarWidth() : 0)
-      - (inspectorDocked() && inspectorOpen() ? SESSION_INSPECTOR_WIDTH : 0)
-  ));
-  const sessionViewInColumnHeader = computed(() => chatColumnWidth() >= 720);
-  const compactChatToolbar = computed(() => chatColumnWidth() < 450);
+  const canvasWidth = signal(800);
+  // The usage and inbox counters can widen as live data arrives. Reserve equal
+  // space on either side to keep navigation centered without obscuring actions.
+  const utilityWidth = signal(150);
+  const headerSpace = computed(() => {
+    const windowControls = sidebarOpen() && sidebarDocked() ? 0 : Math.max(titleBar().left, platform.os === "macos" ? 72 : 0);
+    return canvasWidth() - windowControls - titleBar().right - 36 - 2 * Math.max(154, utilityWidth());
+  });
+  const compactHeader = computed(() => headerSpace() < 300);
+  const stackedHeader = computed(() => headerSpace() < 156);
   const hostUpdateVisible = computed(() =>
     !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
   );
   const columnTitleBar = computed(() =>
-    workspacePage() && sidebarDocked() && !connecting() && !connectionError() && !onboardingActive() && !hostUpdateVisible(),
+    !connecting() && !connectionError() && !onboardingActive(),
   );
   const sessionColumns = computed(() => isSessionSelected() && columnTitleBar());
   const repoAssistantOverride = signal<boolean>();
@@ -984,7 +980,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
   const floatingChatToolbarHeight = computed(() =>
     sessionColumns() && !sessionSurfaceOpen() && conversationLoaded() && !sessionDraft()
-      ? Math.max(52, titleBar().height) + (sessionViewInColumnHeader() ? 0 : 36)
+      ? Math.max(52, titleBar().height)
       : 0,
   );
   const artifactIndexVisible = computed(() =>
@@ -1003,7 +999,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
     return () => { current = false; };
   });
-  const sessionTerminalVisible = computed(() => isSessionSelected() && sessionTerminalOpen());
+  const sessionTerminalVisible = computed(() => isSessionSelected() && sessionTerminalOpen() && !terminalSheet());
   const focusRingInChatColumn = computed(() => sessionColumns() && !sessionSurfaceOpen() && !sessionTerminalVisible());
   const repoTerminalVisible = computed(() =>
     page() === "repositories" && selectedRepoId() !== null && !!activeWorkspace() && repoTerminalOpen(),
@@ -1764,16 +1760,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     });
   };
 
-  const openWorkspaceInbox = () => batch(() => {
-    if (!navigationInSidebar() && !utilityRailVisible()) sidebarOverride.set(true);
-    headerDialog.set("inbox");
-  });
-
-  effect(() => {
-    if (headerDialog() === "inbox" && !navigationInSidebar() && !utilityRailVisible()) {
-      headerDialog.set(undefined);
-    }
-  });
+  const openWorkspaceInbox = () => headerDialog.set("inbox");
 
   const openNotificationTarget = async (inboxItemId: string) => {
     const findCached = (): { item: InboxItemDto; global: boolean } | undefined => {
@@ -1942,8 +1929,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     tool.set(undefined);
     toolInitialRepoId.set(undefined);
     query.set("");
-    sidebarSearchOpen.set(false);
-    sidebarOverride.set(true);
+    artifactFilter.set("all");
+    sidebarOverride.set(sidebarDocked());
   });
 
   const openTask = (taskId: string) => batch(() => {
@@ -2196,11 +2183,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       () => artifactChatDraft()?.commandId === draft.commandId && page() === "artifacts");
   };
 
-  const compactDraftPicker = computed(() =>
-    columnTitleBar() && !sidebarOpen() && sessionDraft()?.tasks.length === 0 && !taskChoiceError(),
-  );
   const DraftTaskPicker = () => (
-    <View class={compactDraftPicker() ? "flex-row items-center" : "flex-row flex-wrap items-center gap-1.5 border-b border-[#24242c] px-4 py-2"}>
+    <View class="flex-row flex-wrap items-center gap-1.5 border-b border-dev-divider px-4 py-2">
       {(sessionDraft()?.tasks ?? []).map((task) => (
         <Button
           accessibilityLabel={`Remove task #${task.taskNumber}`}
@@ -2413,8 +2397,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const selectTool = (id: SessionTool, repoId?: string) => batch(() => {
-    if (id === "terminal") {
-      sessionTerminalOpen.update((v) => !v);
+    if (id === "terminal" && !repoId) {
+      if (terminalSheet()) returnToSessionChat();
+      else sessionTerminalOpen.update((v) => !v);
       return;
     }
     const closingSame = tool() === id && !repoId;
@@ -2423,13 +2408,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     diffInitialMode.set(undefined);
     diffInitialAttemptId.set(undefined);
     if (!closingSame) sidebarOverride.set(undefined);
-    setActivePane(closingSame ? "center" : id === "diff" ? "diff-body" : "editor-tree");
+    setActivePane(closingSame ? "center" : id === "diff" ? "diff-body" : id === "terminal" ? "terminal" : "editor-tree");
   });
 
   // --- Shortcuts ---
+  const workspaceCommandOpen = signal(false);
   const workspaceMenuOpen = signal(false);
   const modalOpen = () =>
     workspaceMenuOpen()
+    || workspaceCommandOpen()
     || createWorkspaceOpen()
     || addPrOpen()
     || !!createChildDialog()
@@ -2474,27 +2461,35 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       });
     }
   });
-  const collapsibleSearch = computed(() => page() === "sessions" || page() === "artifacts" || page() === "repositories");
+  const hasSidebarFilter = computed(() => page() === "sessions" || page() === "artifacts" || page() === "repositories");
   const focusSearch = () => {
-    if (settingsPage() || !usesSidebar() || page() === "pull-requests") return;
+    if (settingsPage()) return;
+    if (page() === "tools") return toggleHeaderDialog("switcher");
+    if (!workspacePage() || page() === "tasks" || page() === "pull-requests") {
+      sidebarOverride.set(true);
+      setTimeout(() => {
+        const pane = activeSidebarPane();
+        if (pane) getPaneController(pane)?.focusFilter?.();
+      }, 0);
+      return;
+    }
     if (sessionSurfaceOpen()) returnToSessionChat();
-    const input = sidebarOpen() && (!collapsibleSearch() || sidebarSearchOpen()) ? searchInput : undefined;
+    const input = sidebarOpen() ? searchInput : undefined;
     focusSearchOnMount = !input;
-    sidebarSearchOpen.set(true);
     sidebarOverride.set(true);
     input?.focus();
   };
 
-  let zenSavedLayout: { sidebar: boolean | undefined; inspector: boolean | undefined } | null = null;
+  let zenSavedLayout: { page: Page; sidebar: boolean; right: boolean } | undefined;
   const toggleZenMode = () => batch(() => {
-    if (!sidebarOpen() && !inspectorOpen() && zenSavedLayout) {
+    if (zenSavedLayout?.page === page() && !sidebarOpen() && !rightOpen()) {
       sidebarOverride.set(zenSavedLayout.sidebar);
-      inspectorOverride.set(zenSavedLayout.inspector);
-      zenSavedLayout = null;
+      if (zenSavedLayout.right) rightSidebarToggle()?.();
+      zenSavedLayout = undefined;
     } else {
-      zenSavedLayout = { sidebar: sidebarOverride(), inspector: inspectorOverride() };
+      zenSavedLayout = { page: page(), sidebar: sidebarOpen(), right: rightOpen() };
       sidebarOverride.set(false);
-      inspectorOverride.set(false);
+      if (rightOpen()) rightSidebarToggle()?.();
     }
   });
 
@@ -2676,9 +2671,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   const artifactCursorId = signal<string>("");
+  const artifactFilter = signal("all");
   const filteredSidebarArtifacts = computed(() =>
     activeArtifacts().filter((artifact) =>
-      filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`),
+      (artifactFilter() === "all" || artifact.mimeType === artifactFilter()) && filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`),
     ),
   );
   const effectiveArtifactCursorId = computed(() => {
@@ -3110,7 +3106,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "command",
         keywords: ["commands", "palette", "action"],
         defaultShortcut: "mod+shift+p",
-        neovimShortcut: ":",
         run: () => openCommandPalette("> "),
       },
       {
@@ -3164,9 +3159,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Focus sidebar search filter",
         category: "Search",
         icon: "search",
-        defaultShortcut: "mod+f",
+        defaultShortcut: "mod+k",
         neovimShortcut: "/",
-        when: () => usesSidebar() && page() !== "pull-requests",
+        when: () => !settingsPage(),
         run: () => focusSearch(),
       },
       {
@@ -3322,6 +3317,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.sessions",
+        defaultShortcut: "mod+1",
         title: "Go to Sessions",
         category: "Surface",
         icon: "checkCircle",
@@ -3329,6 +3325,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.tasks",
+        defaultShortcut: "mod+2",
         title: "Go to Tasks",
         category: "Surface",
         icon: "checkCircle",
@@ -3337,6 +3334,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.repositories",
+        defaultShortcut: "mod+5",
         title: "Go to Workspace Repositories",
         category: "Surface",
         icon: "folder",
@@ -3345,6 +3343,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.artifacts",
+        defaultShortcut: "mod+3",
         title: "Go to Workspace Artifacts",
         category: "Surface",
         icon: "layers",
@@ -3353,6 +3352,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.pullRequests",
+        defaultShortcut: "mod+4",
         title: "Go to Pull Requests",
         category: "Surface",
         icon: "branch",
@@ -3472,9 +3472,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Session",
         icon: "terminal",
         defaultShortcut: sessionTerminalShortcut,
-        neovimShortcut: "t",
         when: () => isSessionSelected() && Boolean(activeSession()),
-        run: () => sessionTerminalOpen.update((v) => !v),
+        run: () => selectTool("terminal"),
       },
       {
         id: "repo.terminal",
@@ -3483,7 +3482,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Workspace",
         icon: "terminal",
         defaultShortcut: sessionTerminalShortcut,
-        neovimShortcut: "t",
         when: () => page() === "repositories" && selectedRepoId() !== null && Boolean(activeWorkspace()),
         run: () => repoTerminalOpen.update((v) => !v),
       },
@@ -3494,6 +3492,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Workspace",
         icon: "terminal",
         defaultShortcut: terminalShortcut,
+        neovimShortcut: "t",
         when: () => Boolean(activeWorkspace()),
         run: () => toggleHeaderDialog("terminal"),
       },
@@ -3520,7 +3519,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: idx === 1 ? "Switch to Main Thread (1)" : `Switch to Session Thread ${idx}`,
         category: "Thread" as const,
         icon: "bubble" as const,
-        defaultShortcut: `mod+${idx}`,
+        defaultShortcut: `mod+alt+${idx}`,
         when: () => orderedSessionThreadIds().length >= idx,
         run: () => selectSessionThreadByIndex(idx),
       })),
@@ -3531,7 +3530,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         icon: "plus",
         defaultShortcut: "mod+n",
         when: () => Boolean(activeWorkspace()),
-        run: () => openSessionDraft(),
+        run: () => {
+          if (!workspacePage()) sidebarSlot()?.create?.();
+          else if (page() === "tasks") centerHeaderSlot()?.create?.();
+          else if (page() === "pull-requests") addPrOpen.set(true);
+          else openSessionDraft();
+        },
       },
       {
         id: "create.childThread",
@@ -3572,7 +3576,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "panelLeft",
         defaultShortcut: "mod+b",
-        when: () => usesSidebar(),
         run: () => sidebarOverride.set(!sidebarOpen()),
       },
       {
@@ -3580,12 +3583,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Toggle Inspector",
         category: "View",
         icon: "panelRight",
-        defaultShortcut: "mod+alt+b",
+        defaultShortcut: "mod+\\",
         when: () => !!rightSidebarToggle(),
         run: () => { rightSidebarToggle()?.(); },
       },
       {
         id: "view.toggleZen",
+        defaultShortcut: "mod+.",
         title: "Toggle Zen Mode",
         subtitle: "Hide or restore sidebar and inspector",
         category: "View",
@@ -3624,7 +3628,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const id = activePane();
     const pane = getPaneController(id);
     const actions: PaneShortcut[] = [];
-    if (sidebarOpen() && id === activeSidebarPane()) {
+    if (workspacePage() && sidebarOpen() && id === activeSidebarPane()) {
       const tabs = [
         ["c", "Chat", "sessions"], ["t", "Tasks", "tasks"], ["p", "PRs", "pull-requests"],
         ["a", "Artifacts", "artifacts"], ["r", "Repositories", "repositories"],
@@ -3662,6 +3666,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       isSettingsOpen: () => !!settingsPage(),
       activeHeaderDialog: () => headerDialog(),
       onCloseHeaderDialog: (dialog) => closeHeaderDialog(dialog as HeaderDialog),
+      onCommandLine: () => workspaceCommandOpen.set(true),
     }),
   );
 
@@ -3696,7 +3701,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         { id: "start-review", title: "Start Independent Review", detail: "Fresh-context disposable snapshot review", icon: "shield", open: () => startReviewDialog.set({}) },
         { id: "diff", title: "Open Session Diff View", detail: "Against base · Uncommitted · Checkpoints", icon: "code", open: () => selectTool("diff") },
         { id: "editor", title: "Open Lock-Aware Session Editor", detail: "Edit session checkout files", icon: "file", open: () => selectTool("editor") },
-        { id: "session-terminal", title: "Toggle Session Terminal", detail: "Scoped to session checkouts", icon: "terminal", open: () => sessionTerminalOpen.update((v) => !v) },
+        { id: "session-terminal", title: "Toggle Session Terminal", detail: "Scoped to session checkouts", icon: "terminal", open: () => selectTool("terminal") },
       );
     }
     const workspaceId = artifactWorkspaceId();
@@ -3836,7 +3841,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         timelineHeader={showTimelineTitle()
           ? <SessionTitle session={props.session!} />
           : undefined}
-        toolbarInset={showTimelineTitle() ? floatingChatToolbarHeight() : 0}
+        toolbarInset={showTimelineTitle() && !stackedHeader() ? floatingChatToolbarHeight() : 0}
         onTimelineHeaderHiddenChange={showTimelineTitle()
           ? (hidden) => collapsedChatTitle.set(hidden ? convId() : null)
           : undefined}
@@ -4028,9 +4033,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       if (draft) void sendArtifactSession(draft);
     };
     return (
-      <View accessibilityLabel="Artifact chat" class={`min-h-0 w-[340px] max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}>
+      <View accessibilityLabel="Artifact chat" style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}>
         {inspectorDocked() && columnTitleBar() ? (
-          <TitleBar class="h-[52px] shrink-0 items-center gap-2 border-b border-[#24242a] px-2.5">
+          <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-3">
             <Icon name="layers" size={13} color="#aa92ff" />
             <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{title()}</Text>
             <Text class="font-mono text-[11px] text-dev-caption">v{location()?.rev}</Text>
@@ -4046,7 +4052,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </View>
         )}
         <View class="min-h-0 flex-1 items-center justify-center px-6">
-          <View class="w-full max-w-[248px] items-center gap-2">
+          <View class="w-full max-w-[264px] items-center gap-1.5">
             <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="layers" size={16} color="#aa92ff" /></View>
             <Text class="line-clamp-2 text-center text-[13px] font-semibold text-[#eeeef2]">{title()}</Text>
             <Text class="mb-2 text-center text-[12px] leading-[19px] text-[#90909e]">Start a fresh AI session about this artifact. Ask how it works or explore a specific detail.</Text>
@@ -4054,14 +4060,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <Button class={`h-7 w-full flex-row items-center gap-2 rounded-md border px-2 hover:bg-[#26262c] ${index ? "border-[#24242a]" : "justify-center border-[#39393e] bg-[#222227]"}`}
                 onPress={() => updateArtifactDraft({ prompt: ["Explain this artifact.", "Walk me through the architecture in this artifact.", "What edge cases should I consider in this artifact?"][index] })}>
                 <Icon name={index ? "code" : "spark"} size={11} color="#ad9cea" />
-                <Text class="text-[11px] text-[#c5c5cf]">{label}</Text>
+                <Text class="text-[11.5px] text-dev-secondary">{label}</Text>
               </Button>
             ))}
             <View class="mt-2 w-full items-center border-t border-[#24242a] pt-3"><Text class="font-mono text-[10px] text-[#81818f]">v{location()?.rev} · {artifactSessionTitle() || "Workspace"}</Text></View>
           </View>
         </View>
         {!!actionError() && <Text role="alert" class="px-3 text-[11px] text-dev-error">{actionError()}</Text>}
-        <View class="m-2.5 shrink-0 rounded-xl border border-[#38383e] bg-[#18181e] p-2">
+        <View class="m-2.5 shrink-0 rounded-[14px] border border-[#ffffff20] bg-[#ffffff0f] p-2.5">
           {artifactChatDraft() && artifactChatDraft()!.anchor.selection.kind !== "document" && (
             <View class="mb-1 flex-row items-center gap-1">
               <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#b1c5f5]">{artifactChatDraft()!.anchor.selection.quote}</Text>
@@ -4120,7 +4126,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <View
         accessibilityLabel="Artifact session thread"
-        class={`min-h-0 w-[340px] max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+        style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}
       >
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center border-b border-[#24242a] px-2.5">
@@ -4156,22 +4163,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id);
       }}
       onSettings={() => navigate("workspace-settings")}
+      onGlobalSettings={() => navigate("settings")}
       destinations={globalDestinations.filter((destination) => "menuLabel" in destination)
         .map(({ id, menuLabel, description, icon }) => ({ label: menuLabel, description, icon, onSelect: () => navigate(id) }))}
       onNew={() => createWorkspaceOpen.set(true)}
     />
   );
 
-  const WorkspaceSidebarHeader = () => () => workspacePickerInSidebar() && hasConnection() && (
-    columnTitleBar() ? (
-      <TitleBar class="h-[52px] shrink-0 items-center pr-2">
-        <WorkspacePicker />
-      </TitleBar>
-    ) : (
-      <View class="h-9 shrink-0 flex-row items-center px-2">
-        <WorkspacePicker />
-      </View>
-    )
+  const WorkspaceSidebarHeader = () => (
+    <TitleBar class="h-[52px] shrink-0 items-center pr-2 pt-1">
+      <WorkspacePicker />
+      <DevBadge />
+    </TitleBar>
   );
 
   const ThreadsNewButton = (props: { compact?: boolean }) => (
@@ -4218,17 +4221,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <View class="gap-4">
         {groups.map(({ label, items }) => (
           <View class="gap-0.5">
-            <View class="flex-row items-center justify-between px-2.5 pb-1 pt-1">
-              <Text class={label === "Active"
-                ? "text-[10px] font-semibold tracking-[0.08em] text-[#a6a6b6]"
-                : "text-[10px] font-semibold tracking-[0.08em] text-[#6d6d7c]"}>
-                {label.toUpperCase()}
-              </Text>
-              <Text class={label === "Active"
-                ? "rounded-full bg-[#ffffff10] px-1.5 font-mono text-[10px] text-[#b4b4c4]"
-                : "font-mono text-[10px] text-[#5e5e6c]"}>
-                {items.length}
-              </Text>
+            <View class="flex-row items-center gap-1.5 px-2.5 pb-1 pt-1">
+              <Text class="text-[10px] font-semibold tracking-[0.8px] text-dev-subtle">{label.toUpperCase()}</Text>
+              <Text class="font-mono text-[10px] text-dev-placeholder">{items.length}</Text>
             </View>
             {items.map(renderSidebarRow)}
           </View>
@@ -4249,141 +4244,123 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     { id: "repositories", hint: "repos", label: "Workspace Repositories", icon: "folder" },
   ] as const;
 
-  const showingInlineSearch = computed(() => !sessionSurfaceOpen() && collapsibleSearch() && sidebarSearchOpen());
-  const hasWorkspace = computed(() => !!activeWorkspace());
-  const SectionButtons = () => (
-    <View role="toolbar" accessibilityLabel="Workspace sections" class={`${sidebarTabsClass} min-w-0 flex-1`} style={glassStyle}>
-      {workspaceSections.filter(({ id }) => hasWorkspace() || id === "sessions" || id === "repositories")
-        .map(({ id, label, icon }) => (
-          <Button
-            accessibilityLabel={label}
-            class={sidebarTabClass}
-            selected={page() === id}
-            onPress={() => navigate(id)}
-          >
-            <Icon name={icon} size={13} color={page() === id ? "#f0f0f5" : sidebarIconColor} />
-            {id === "sessions" && page() !== id && sessionsHaveAttention() && (
-              <View accessibilityElementsHidden class="pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-[#eab854]" />
-            )}
-          </Button>
-        ))}
-    </View>
-  );
-
-  const WorkspaceSectionTabs = () => (
-    <View class="h-[42px] shrink-0 flex-row items-center gap-1.5 px-2">
-      <SectionButtons />
-      {() => {
-        const customSearch = sidebarSlot()?.searchAction;
-        if (customSearch) return customSearch();
-        if (collapsibleSearch()) {
-          return (
-            <Button accessibilityLabel={sessionSurfaceOpen() ? "Search in Files" : page() === "sessions" ? "Search sessions" : page() === "repositories" ? "Search repository files" : "Search workspace artifacts"}
-              class={sidebarIconButtonClass}
-              style={glassControlStyle}
-              onPress={() => sessionSurfaceOpen() ? actionRegistry.run("search.code") : focusSearch()}>
-              <Icon name="search" size={13} color={sidebarIconColor} />
-            </Button>
-          );
-        }
-        return null;
-      }}
-    </View>
-  );
-
-  const WorkspaceSidebarSearch = () => {
-    const filterLabel = () => page() === "sessions" ? "Filter sessions" : page() === "repositories" ? "Filter files" : undefined;
-    const close = () => {
-      query.set("");
-      sidebarSearchOpen.set(false);
-    };
+  const globalSections = [
+    { id: "general-chats", label: "General Chat", icon: "chat" },
+    { id: "wiki", label: "Knowledge Wiki", icon: "book" },
+    { id: "tools", label: "Tools", icon: "tool" },
+  ] as const;
+  const tabNames = { sessions: "Sessions", tasks: "Tasks", "pull-requests": "PRs", artifacts: "Artifacts",
+    repositories: "Editor", "general-chats": "Chat", wiki: "Wiki", tools: "Tools" };
+  const titleVisible = computed(() => showChatTitlePill() || !!centerHeaderSlot()?.scrolledTitle?.());
+  const scrollToTitle = () => {
+    if (showChatTitlePill()) chatStartRequest.set(activeConversationId());
+    else centerHeaderSlot()?.scrollToTop?.();
+  };
+  const SectionButtons = () => {
+    const reveal = signal(false);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    cleanup(() => clearTimeout(timer));
     return (
-      <View class="shrink-0 flex-row items-center gap-1.5 px-2 py-1.5">
-        <View class={`${sidebarControlSurfaceClass} h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 px-2.5`} style={glassStyle}>
-          <Icon name="search" size={13} color={sidebarIconColor} />
-          <Input
-            ref={(node) => { searchInput = node; }}
-            autoFocus={focusSearchOnMount}
-            class="h-full min-w-0 flex-1 text-[12px] text-[#e9e9ee] placeholder:text-[#a3a3aa]"
-            accessibilityLabel={filterLabel() ?? `Search ${page()}`}
-            placeholder={`${filterLabel() ?? "Search"}…`}
-            autoCorrect={false}
-            value={query()}
-            onFocus={() => { focusSearchOnMount = false; }}
-            onChange={({ value }) => query.set(value)}
-          />
-          {query() && (
-            <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
-          )}
-        </View>
-        {collapsibleSearch() && <IconButton label={page() === "sessions" ? "Close session search" : page() === "repositories" ? "Close file search" : "Close artifact search"} icon="close" size={14} onPress={close} />}
+      <View class="min-w-0 shrink items-center justify-center"
+        onMouseEnter={() => { clearTimeout(timer); if (titleVisible()) reveal.set(true); }}
+        onMouseLeave={() => { timer = setTimeout(() => reveal.set(false), 160); }}>
+        {titleVisible() && !reveal() ? (
+          <Button accessibilityLabel={showChatTitlePill() ? "Go to beginning of chat" : "Scroll to top"}
+            testID={showChatTitlePill() ? "sticky-chat-title" : "sticky-item-title"}
+            class={`${headerPillButtonClass} min-w-0 shrink`} style={{ ...glassControlStyle, maxWidth: Math.min(380, canvasWidth() * 0.42, stackedHeader() ? canvasWidth() : headerSpace()) }}
+            onPress={scrollToTitle}>
+            <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-foreground">
+              {showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}
+            </Text>
+          </Button>
+        ) : (
+          <View role="toolbar" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} h-8 p-[3px] shadow-lg`} style={glassStyle}>
+            {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
+              <Button accessibilityLabel={label} selected={page() === id}
+                class={`relative h-6 items-center justify-center rounded-full hover:bg-[#ffffff10] selected:bg-[#ffffff24] ${compactHeader() ? "w-7" : "px-2"}`}
+                onPress={() => page() === id && titleVisible() ? scrollToTitle() : navigate(id)}>
+                {compactHeader() ? <Icon name={icon} size={13} color={page() === id ? "#f4f5f8" : "#a1a5b2"} /> :
+                  <Text class={`text-[11.5px] font-medium ${page() === id ? "text-dev-foreground" : "text-dev-muted"}`}>{tabNames[id]}</Text>}
+                {id === "sessions" && page() !== id && sessionsHaveAttention() && (
+                  <View accessibilityElementsHidden class="absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-[#fbbf24]" />
+                )}
+              </Button>
+            ))}
+          </View>
+        )}
       </View>
     );
   };
 
-  const WorkspaceSidebarControls = () => () => (
-    showingInlineSearch() ? <WorkspaceSidebarSearch /> : <WorkspaceSectionTabs />
-  );
+  const WorkspaceSidebarControls = () => () => {
+    if (terminalSheet()) return null;
+    if (sessionSurfaceOpen()) return (
+      <View class="h-9 flex-row items-center justify-between px-2">
+        <Text class="text-[11px] font-medium text-dev-muted">Session files</Text>
+        <IconButton label="Search in Files" icon="search" onPress={() => actionRegistry.run("search.code")} />
+      </View>
+    );
+    if (!hasSidebarFilter()) return sidebarSlot()?.searchAction?.() ?? null;
+    const label = page() === "sessions" ? "Filter sessions" : page() === "repositories" ? "Filter files" : "Filter artifacts";
+    return (
+      <View class="shrink-0 flex-row items-center gap-1.5 px-2 pb-2 pt-0.5">
+        <View class={sidebarFilterClass}>
+          <Icon name="search" size={12} color={sidebarIconColor} />
+          <Input ref={(node) => { searchInput = node; }} autoFocus={focusSearchOnMount}
+            class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
+            accessibilityLabel={page() === "artifacts" ? "Search artifacts" : label}
+            placeholder={`${label}…`} autoCorrect={false} value={query()}
+            onFocus={() => { focusSearchOnMount = false; }} onChange={({ value }) => query.set(value)} />
+          {query() ? <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
+            : <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>}
+        </View>
+        {page() === "artifacts" && (
+          <MenuButton accessibilityLabel="Filter artifact format" class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-dev-divider bg-[#ffffff0b]"
+            items={["all", "text/markdown", "text/html"].map((id) => ({ id, label: id === "all" ? "All formats" : artifactFormat(id), checked: id === artifactFilter() }))}
+            onSelect={({ id }) => artifactFilter.set(id)}>
+            <Icon name="sliders" size={13} color={artifactFilter() === "all" ? "#858594" : "#60a5fa"} />
+          </MenuButton>
+        )}
+      </View>
+    );
+  };
 
-  const utilitiesAnchor = signal<ViewRef | undefined>();
-  const WorkspaceUtilities = (utility: { docked?: boolean }) => (
-    <View
-      role="toolbar"
-      accessibilityLabel="Workspace utilities"
-      ref={utilitiesAnchor.set}
-      style={utility.docked ? glassStyle : undefined}
-      class={utility.docked
-        ? "absolute bottom-2.5 left-2.5 right-2.5 z-10 h-9 shrink-0 flex-row items-center justify-between rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-1.5 shadow-lg"
-        : "z-20 w-[44px] shrink-0 items-center justify-end gap-1.5 border-r border-[#303032] bg-dev-chrome pb-2"}
-    >
-      {connection() && (
-        <WorkspaceInbox
-          store={inbox}
-          agentStore={agentActivity}
+  const WorkspaceUtilities = () => (
+    <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center gap-1.5">
+      <Button accessibilityLabel="Open terminal" selected={headerDialog() === "terminal"}
+        class={headerIconButtonClass} style={glassControlStyle} onPress={() => toggleHeaderDialog("terminal")}>
+        <Icon name="terminal" size={14} color="#a1a5b2" />
+      </Button>
+      <View class="h-8 shrink-0 flex-row items-center rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5 shadow-lg" style={glassStyle}>
+        <UsageLimitsPopover open={headerDialog() === "usage"}
+          onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
+          profiles={profiles()} activeProfileId={activeWorkspace()?.summary.profileId}
+          providerInstanceId={activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!).providerInstanceId : draftModelSelection().providerInstanceId}
+          onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
+        <View class="h-3 w-px bg-[#ffffff20]" />
+        <WorkspaceInbox store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
-          workspaceName={workspaceName}
-          notifications={props.notifications}
-          aboveTrigger={utility.docked}
+          workspaceName={workspaceName} notifications={props.notifications}
           open={headerDialog() === "inbox"}
           onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
           onOpenAgent={openAgentConversation}
-          onStopAgent={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)}
-        />
-      )}
-      <View class={utility.docked ? "shrink-0 flex-row items-center" : "shrink-0 items-center gap-1.5"}>
-        <IconButton
-          label="Open terminal"
-          icon="terminal"
-          size={utility.docked ? 13 : 15}
-          color={utility.docked ? sidebarIconColor : undefined}
-          class={utility.docked ? "h-7 w-7" : undefined}
-          selected={headerDialog() === "terminal"}
-          onPress={() => toggleHeaderDialog("terminal")}
-        />
-        <UsageLimitsPopover
-          open={headerDialog() === "usage"}
-          onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-          toolbarAnchor={utility.docked ? utilitiesAnchor() : undefined}
-          profiles={profiles()}
-          activeProfileId={activeWorkspace()?.summary.profileId}
-          aboveTrigger={utility.docked}
-          onManageProfiles={() => {
-            settingsSection.set("Profiles & Providers");
-            navigate("settings");
-          }}
-        />
-        <IconButton label="Settings" icon="settings" size={utility.docked ? 13 : 16}
-          color={utility.docked ? sidebarIconColor : undefined} class={utility.docked ? "h-7 w-7" : undefined}
-          selected={settingsPage() === "settings"} onPress={() => navigate("settings")} />
+          onStopAgent={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)} />
       </View>
     </View>
   );
 
   const returnToSessionChat = () => batch(() => {
+    setActivePane("center");
     tool.set(undefined);
     toolInitialRepoId.set(undefined);
     diffInitialMode.set(undefined);
     diffInitialAttemptId.set(undefined);
+  });
+
+  effect(() => {
+    if (!sessionSurfaceOpen() || headerDialog() || settingsPage() || modalOpen() || isGlobalShortcutBlockedByScope()) return;
+    if (navigationMode() !== "normal") return;
+    return keymap.bind("escape", returnToSessionChat, { when: "notEditing" });
   });
 
   const SessionViewPicker = () => (
@@ -4399,28 +4376,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             class={`${toolbarButtonClass} h-6 px-2`}
           >
             <Icon name={icon} size={12} color={selected() ? "#f0f0f2" : undefined} />
-            {windowSize().width >= 900 && (
+            {!compactHeader() && (
               <Text class={`text-[12px] font-medium ${selected() ? "text-[#f0f0f2]" : "text-[#c6c6cd]"}`}>{title}</Text>
             )}
           </Button>
         );
       })}
     </View>
-  );
-
-  const SessionTitlePill = (props: { chatTitle?: boolean }) => (
-    <Button
-      accessibilityLabel="Go to beginning of chat"
-      testID={props.chatTitle ? "sticky-chat-title" : undefined}
-      class={`${glassControlClass} min-w-0 ${props.chatTitle || windowSize().width >= 1480 ? "max-w-[290px]" : "max-w-[175px]"}`}
-      style={{ ...glassControlStyle, flexShrink: 1 }}
-      onPress={() => batch(() => {
-        chatStartRequest.set(activeConversationId());
-        returnToSessionChat();
-      })}
-    >
-      <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#d2d2da]">{activeSession()?.summary.title}</Text>
-    </Button>
   );
 
   const SessionActions = () => () => {
@@ -4453,23 +4415,45 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const SessionTitle = (props: { session: SessionDto }) => (
-    <View class="min-w-0 gap-1.5 pb-2 pt-1">
-      <Button
-        accessibilityLabel={`Rename session ${props.session.summary.title}`}
-        disabled={props.session.summary.cleanupPhase !== "active"}
-        class="group flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-[#ffffff10]"
-        onPress={() => openRenameSession(props.session.summary)}
-      >
-        <Text class="min-w-0 shrink text-[22px] font-semibold text-[#efeff4]">{props.session.summary.title}</Text>
-        <View class="shrink-0 opacity-0 group-hover:opacity-100"><Icon name="edit" size={13} /></View>
-      </Button>
+    <View class="group min-w-0 gap-1.5 pb-2 pt-1">
+      {renameDialog()?.inline && renameDialog()?.sessionId === props.session.summary.sessionId ? (
+        <>
+          <Input accessibilityLabel="Edit session title" autoFocus readonly={renameBusy()}
+            value={renameValue()} onChange={({ value }) => renameValue.set(value)}
+            submitBehavior="submit" onSubmit={() => void submitRename()}
+            onBlur={() => { if (renameDialog()?.inline) void submitRename(); }}
+            class="h-9 rounded-md border border-dev-focus bg-dev-field px-1.5 text-[22px] font-semibold text-dev-foreground" />
+          {!!renameError() && <Text role="alert" class="text-xs text-dev-error">{renameError()}</Text>}
+        </>
+      ) : (
+        <Button
+          accessibilityLabel={`Rename session ${props.session.summary.title}`}
+          disabled={props.session.summary.cleanupPhase !== "active"}
+          class="group flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-[#ffffff10]"
+          onPress={() => openRenameSession(props.session.summary, true)}
+        >
+          <Text class="min-w-0 shrink text-[22px] font-semibold text-[#efeff4]">{props.session.summary.title}</Text>
+          <View class="shrink-0 opacity-0 group-hover:opacity-100"><Icon name="edit" size={13} /></View>
+        </Button>
+      )}
       <View class="flex-row flex-wrap items-center gap-2">
         {props.session.linkedTasks.map((task) => (
-          <Button accessibilityLabel={`Open session task #${task.taskNumber}`} class={toolbarButtonClass} onPress={() => openTask(task.taskId)}>
-            <Icon name="checkCircle" size={12} />
-            <Text class="text-[11px] text-[#dedee7]">#{task.taskNumber} {task.title}</Text>
+          <Button accessibilityLabel={`Open session task #${task.taskNumber}`} class="h-5 justify-center rounded border border-dev-outline bg-dev-panel px-1" onPress={() => openTask(task.taskId)}>
+            <Text class="font-mono text-[11px] text-dev-secondary">#{task.taskNumber}</Text>
           </Button>
         ))}
+        {!props.session.repos.length && <Text class="font-mono text-[11px] text-dev-subtle">read-only</Text>}
+        {!!props.session.repos[0]?.branchName && (
+          <View class="min-w-0 shrink flex-row items-center gap-1">
+            <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-[11px] text-dev-subtle">{props.session.repos[0].branchName}</Text>
+          </View>
+        )}
+        <View class="flex-1" />
+        <View class="flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+          <SessionViewPicker />
+          <IconButton label="Terminal" icon="terminal" onPress={() => selectTool("terminal")} />
+          <SessionActions />
+        </View>
       </View>
       {sessionColumns() && !sessionSurfaceOpen() && <View class="mt-1.5 h-px bg-[#232326]" />}
     </View>
@@ -4521,8 +4505,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const session = () => activeSession()!;
     return (
       <View accessibilityLabel="Session chat pane"
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-        style={{ width: SESSION_INSPECTOR_WIDTH }}>
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}
+        style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 360 : SESSION_INSPECTOR_WIDTH }}>
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center border-b border-[#202026] px-2.5">
             <ToolThreadPicker />
@@ -4635,35 +4619,21 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <Text class="shrink-0 rounded-full bg-[#332816] px-1.5 py-0.5 text-[9px] font-semibold text-[#f5c86b]">DEV</Text>
   );
 
-  const WindowActions = (props: { balanced?: boolean; compact?: boolean }) => (
-    <View role="toolbar" accessibilityLabel="Window actions"
-      class={`flex-row items-center justify-end gap-1.5 ${props.balanced ? "min-w-0 flex-1" : "shrink-0"}`}>
-      {page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={props.compact} />}
-      {isSessionSelected() && (
-        <>
-          <Button
-            accessibilityLabel="Terminal"
-            selected={sessionTerminalOpen()}
-            onPress={() => selectTool("terminal")}
-            class={windowActionButtonClass}
-            style={glassControlStyle}
-          >
-            <Icon name="terminal" size={14} color={sessionTerminalOpen() ? "#e2e2e9" : undefined} />
-          </Button>
-          <SessionActions />
-          <Button
-            accessibilityLabel="Toggle session inspector"
-            selected={inspectorOpen()}
-            onPress={() => inspectorOverride.set(!inspectorOpen())}
-            class={windowActionButtonClass}
-            style={glassControlStyle}
-          >
-            <Icon name="panelRight" size={15} color={inspectorOpen() ? "#e2e2e9" : undefined} />
-          </Button>
-        </>
-      )}
-    </View>
-  );
+  const rightOpen = () => !!rightSidebarToggle() && (rightPaneSlot()?.open() ?? (page() === "artifacts" ? artifactInspectorOpen()
+    : page() === "repositories" ? repoAssistantOpen() : inspectorOpen()));
+  const RightToggle = () => () => {
+    const toggle = rightSidebarToggle();
+    if (!toggle) return null;
+    const label = page() === "tasks" ? "Toggle task inspector" : page() === "artifacts" ? "Toggle artifact inspector"
+      : page() === "repositories" ? "Toggle repository assistant" : page() === "pull-requests"
+      ? (activePrId() ? "Toggle PR review chat" : "Toggle PR inspector") : "Toggle session inspector";
+    return (
+      <Button accessibilityLabel={label} selected={rightOpen()} class={headerIconButtonClass}
+        style={glassControlStyle} onPress={toggle}>
+        <Icon name="panelRight" size={15} color={rightOpen() ? "#e2e2e9" : undefined} />
+      </Button>
+    );
+  };
 
   const sessionInspectorMainSummary = () => {
     const summary = activeSnapshot()?.summary;
@@ -4681,43 +4651,49 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
+  let repositoryQuestion: InputRef | undefined;
+  const askAboutFile = () => {
+    repoAssistantOverride.set(true);
+    setTimeout(() => repositoryQuestion?.focus(), 0);
+  };
+  const launchEditor = async () => {
+    const repo = selectedWorkspaceRepo();
+    if (!repo) return;
+    try {
+      await HostBridge.openExternalEditor(preferredExternalEditor().target, artifactWorkspaceId(), repo.discoveryRelPath);
+    } catch (error) {
+      showToast(String(error), "error");
+    }
+  };
   const RepositoryHeaderTrailing = () => (
     <>
       {selectedRepoId() !== null && repoDirty() && (
         <Button accessibilityLabel="Save repository file" onPress={() => saveRepoFile?.()}
-          class={headerPillButtonClass} style={glassControlStyle}>
+          class="h-6 justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-panel">
           <Text class="text-[11px] font-medium text-[#74d6af]">Save</Text>
         </Button>
       )}
+      {selectedWorkspaceRepo() && (
+        <Button accessibilityLabel="Open repository in external editor" onPress={launchEditor}
+          class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-panel">
+          <Icon name="externalLink" size={11} color="#7eb6fa" />
+          <Text class="max-w-[110px] line-clamp-1 text-[11px] text-dev-secondary">{preferredExternalEditor().label}</Text>
+        </Button>
+      )}
       <Button accessibilityLabel="Open repository terminal" selected={repoTerminalVisible()}
-        class={windowActionButtonClass} style={glassControlStyle}
+        class="h-6 w-6 items-center justify-center rounded-md hover:bg-[#ffffff10]"
         onPress={() => {
           if (selectedRepoId() !== null) repoTerminalOpen.update((open) => !open);
           else headerDialog.set("terminal");
         }}>
         <Icon name="terminal" size={14} color={repoTerminalVisible() ? "#e2e2e9" : undefined} />
       </Button>
-      <MenuButton accessibilityLabel="Repository actions" class={windowActionButtonClass} style={glassControlStyle}
+      <MenuButton accessibilityLabel="Repository actions" class="h-6 w-6 items-center justify-center rounded-md hover:bg-[#ffffff10]"
         items={[{ id: "all", label: "All Repositories" }, { id: "root", label: "Workspace Root" }]}
         onSelect={({ id }) => selectWorkspaceRepo(id === "root" ? "" : null)}>
         <Icon name="more" size={15} />
       </MenuButton>
-      {!!selectedWorkspaceRepo() && (
-        <Button accessibilityLabel="Toggle repository assistant" selected={repoAssistantOpen()}
-          class={windowActionButtonClass} style={glassControlStyle}
-          onPress={() => repoAssistantOverride.set(!repoAssistantOpen())}>
-          <Icon name="panelRight" size={15} color={repoAssistantOpen() ? "#e2e2e9" : undefined} />
-        </Button>
-      )}
     </>
-  );
-
-  const RepositoryToolbar = () => (
-    <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-      <RepositoryHeaderLeading />
-      <View class="flex-1" />
-      <RepositoryHeaderTrailing />
-    </View>
   );
 
   type RepoDraft = { question?: string; selection?: ThreadModelSelection };
@@ -4755,9 +4731,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
     return (
       <View accessibilityLabel="Repository assistant"
-        class={`min-h-0 w-[340px] max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}>
+        style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}>
         {inspectorDocked() && columnTitleBar() ? (
-          <TitleBar class="h-[52px] shrink-0 items-center gap-2 border-b border-[#24242a] px-2.5">
+          <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-3">
             {assistantHeader()}
           </TitleBar>
         ) : (
@@ -4766,15 +4743,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </View>
         )}
         <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center px-6 py-4">
-          <View class="w-full max-w-[248px] items-center gap-2">
+          <View class="w-full max-w-[264px] items-center gap-1.5">
             <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="fileCode" size={15} color="#aa92ff" /></View>
             <Text class="text-center text-[13px] font-semibold text-[#eeeef2]">{repo()?.repoName} Assistant</Text>
             <Text class="mb-2 text-center text-[12px] leading-[19px] text-[#90909e]">Ask about the repository or trace symbols across files. Review your question in a new session before sending.</Text>
             {() => [path() ? `Explain ${path().split("/").pop()}` : "Explain this repository", "Trace symbol references", "Find edge cases"].map((label, index) => (
-              <Button class={`h-7 w-full flex-row items-center gap-2 rounded-md border px-2 hover:bg-[#26262c] ${index ? "border-[#24242a]" : "border-[#39393e] bg-[#222227]"}`}
+              <Button class={`h-7 w-full flex-row items-center gap-2 rounded-md border px-2 hover:bg-[#26262c] ${index ? "border-dev-divider bg-[#0c0d11]" : "justify-center border-transparent bg-[#ffffff1c]"}`}
                 onPress={() => updateDraft({ question: label })}>
                 <Icon name={index ? "code" : "spark"} size={11} color="#ad9cea" />
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-[#c5c5cf]">{label}</Text>
+                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-secondary">{label}</Text>
               </Button>
             ))}
             <View class="mt-2 w-full items-center border-t border-[#24242a] pt-3">
@@ -4782,8 +4759,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </View>
           </View>
         </Scroll>
-        <View class="m-2.5 shrink-0 rounded-xl border border-[#38383e] bg-[#18181e] p-2">
-          <Input accessibilityLabel="Repository question" multiline value={question()} onChange={({ value }) => updateDraft({ question: value })}
+        <View class="m-2.5 shrink-0 rounded-[14px] border border-[#ffffff20] bg-[#ffffff0f] p-2.5">
+          <Input ref={(node) => { repositoryQuestion = node; }} accessibilityLabel="Repository question" multiline value={question()} onChange={({ value }) => updateDraft({ question: value })}
             placeholder="Ask about this file or repository…" class="h-10 text-[12px] text-dev-foreground placeholder:text-[#777785]" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={model()} onChange={(selection) => updateDraft({ selection })} />
@@ -4811,16 +4788,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         mainSummary={sessionInspectorMainSummary()}
         activeConversationId={activeConversationId()}
         instances={activeProfile()?.providerInstances ?? []}
-        collapsed={collapsedInspectorSections()}
         overlay={!inspectorDocked()}
         columnHeader={sidebarDocked()}
-        onToggleSection={(section) =>
-          collapsedInspectorSections.update((prev) => {
-            const next = new Set(prev);
-            if (!next.delete(section)) next.add(section);
-            return next;
-          })
-        }
+        onNewReview={() => startReviewDialog.set({})}
+        onRepoTerminal={(repo) => selectTool("terminal", repo.workspaceRepoId)}
         onSelectConversation={(targetId) => selectSessionConversation(targetId)}
         onOpenTask={openTask}
         onNewChild={() => createChildDialog.set({})}
@@ -4835,85 +4806,66 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const activeCenterHeader = computed<CenterHeaderSlot>(() => {
-    const slot = centerHeaderSlot();
-    if (slot) return slot;
-    if (isSessionSelected()) {
-      return {
-        floating: () => floatingChatToolbarHeight() > 0,
-        leading: () => (
-          <>
-            {sidebarOpen() && !sessionSurfaceOpen() && <DevBadge />}
-            {sessionSurfaceOpen() && <SessionTitlePill />}
-            {showChatTitlePill() && <SessionTitlePill chatTitle />}
-          </>
-        ),
-        center: () => () => (sessionViewInColumnHeader() ? <SessionViewPicker /> : null),
-        trailing: () => <WindowActions compact={compactChatToolbar()} />,
-        subHeader: () => () => (!sessionViewInColumnHeader() ? (
-          <View class="h-9 shrink-0 flex-row items-center justify-center gap-2">
-            <SessionViewPicker />
-          </View>
-        ) : null),
-      };
-    }
-    if (page() === "repositories" && activeWorkspace()) {
-      return {
-        leading: () => <RepositoryHeaderLeading />,
-        trailing: () => <RepositoryHeaderTrailing />,
-      };
-    }
-    if (page() === "sessions") {
-      return {
-        leading: () => () => sidebarOpen() && (
-          <>
-            <DevBadge />
-            <View class="min-w-0 flex-1">
-              <Text class="text-[12px] font-semibold text-[#efeff4]">
-                {sessionDraft() ? "New Session" : activeWorkspace()?.summary.name}
-              </Text>
-            </View>
-          </>
-        ),
-        trailing: () => (
-          <>
-            {compactDraftPicker() && <DraftTaskPicker />}
-            <WindowActions />
-          </>
-        ),
-      };
-    }
-    return {};
-  });
-
   const CenterPaneHeader = () => {
-    const header = () => activeCenterHeader();
-    const floating = () => !!header().floating?.();
-    const wrap = () => !!header().wrap?.();
-    const hasCenter = () => !!header().center;
+    const slot = centerHeaderSlot;
+    const stacked = stackedHeader;
+    const floating = () => floatingChatToolbarHeight() > 0 && !stacked();
     return (
-      <View
-        class={floating()
-          ? "absolute left-0 right-0 top-0 z-10"
-          : `shrink-0 ${centerPaneSurfaceClass}`}
-        onFocusIn={() => {
-          if (isSessionSelected()) setActivePane("center");
-        }}
-      >
-        <TitleBar class={`${wrap() ? "min-h-[52px] flex-wrap py-2" : "h-[52px]"} shrink-0 items-center gap-2 pr-2.5`}
-          style={{ paddingLeft: sidebarOpen() ? 10 : Math.max(platform.os === "macos" ? 72 : 10, titleBar().left) }}
-        >
-          <View class={`min-w-0 flex-1 flex-row items-center ${sidebarOpen() ? "gap-1.5" : "gap-3"}`}>
+      <View class={floating() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0 bg-dev-canvas"}
+        onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}>
+        <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3 pt-1"
+          style={{ paddingLeft: platform.os === "macos" && !(sidebarOpen() && sidebarDocked()) ? Math.max(12, 72 - titleBar().left) : 12 }}>
+          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
             {!sidebarOpen() && <WorkspacePicker inToolbar />}
-            <SidebarToggle labels={header().sidebarToggleLabel?.()} />
-            {() => header().leading?.()}
+            <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
+            {sessionSurfaceOpen() ? (
+              <Button accessibilityLabel="Go to beginning of chat" class={`${headerPillButtonClass} min-w-0 shrink`} style={glassControlStyle}
+                onPress={() => { chatStartRequest.set(activeConversationId()); returnToSessionChat(); }}>
+                <Icon name="arrowLeft" size={12} /><Text class="line-clamp-1 shrink text-[11px] text-dev-body">{activeSession()?.summary.title}</Text>
+              </Button>
+            ) : page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={compactHeader()} />}
+            {() => slot()?.primary?.()}
           </View>
-          {() => header().center?.()}
-          <View class={`flex-row items-center justify-end gap-1.5 ${hasCenter() ? "min-w-0 flex-1" : "shrink-0"}`}>
-            {() => header().trailing?.()}
+          {!stacked() && <SectionButtons />}
+          <View class="min-w-0 flex-1 flex-row items-center justify-end">
+            <View class="shrink-0 flex-row items-center gap-1.5"
+              onLayout={({ bounds }) => utilityWidth.set(Math.ceil(bounds.size.width))}>
+              {() => slot()?.utilities?.()}
+              <WorkspaceUtilities />
+              <RightToggle />
+            </View>
           </View>
         </TitleBar>
-        {() => header().subHeader?.()}
+        {stacked() && <View class="h-9 items-center"><SectionButtons /></View>}
+        {sessionSurfaceOpen() && (
+          <View class="shrink-0 flex-row items-center justify-between gap-1.5 border-b border-dev-divider px-3 pb-1.5">
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-dev-secondary">
+              {terminalSheet() ? "Session Terminal" : sessionEditorOpen() ? "Session Editor" : "Session Diff"}
+            </Text>
+            <SessionViewPicker />
+            <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1">
+              {!terminalSheet() && <IconButton label="Terminal" icon="terminal" onPress={() => selectTool("terminal")} />}
+              <SessionActions />
+              <IconButton label="Close session tools" icon="close" onPress={returnToSessionChat} />
+            </View>
+          </View>
+        )}
+        {() => {
+          const header = slot();
+          if (page() === "repositories" && activeWorkspace() && selectedRepoId() === null) return (
+            <View class="shrink-0 flex-row items-center gap-1.5 border-b border-dev-divider px-3 pb-1.5">
+              <RepositoryHeaderLeading /><View class="flex-1" /><RepositoryHeaderTrailing />
+            </View>
+          );
+          if (!header?.leading && !header?.center && !header?.trailing) return null;
+          return (
+            <View class="min-h-9 shrink-0 flex-row flex-wrap items-center gap-1.5 border-b border-dev-divider px-3 pb-1.5">
+              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">{header.leading?.()}</View>
+              {header.center?.()}
+              {header.trailing?.()}
+            </View>
+          );
+        }}
       </View>
     );
   };
@@ -5110,7 +5062,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           <>
             <View class="shrink-0 flex-row items-center justify-between px-3 pb-1 pt-2">
               <View class="flex-row items-center gap-1.5">
-                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Explorer</Text>
+                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files</Text>
                 <Text class="font-mono text-[10px] text-[#5e5e6c]">
                   {fileListState?.loading ? "…" : fileCount}
                 </Text>
@@ -5152,6 +5104,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderArtifactsSidebar = (docked: boolean) => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
+      {artifactFilter() !== "all" && (
+        <Button accessibilityLabel="Clear artifact filter" class="mx-2 h-6 flex-row items-center gap-2 rounded-md bg-[#60a5fa16] px-2"
+          onPress={() => artifactFilter.set("all")}>
+          <Text class="flex-1 text-[11px] text-[#98c4f8]">Filtered · {artifactFormat(artifactFilter())}</Text>
+          <Icon name="close" size={10} color="#98c4f8" />
+        </Button>
+      )}
       <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 pt-2 pb-14">
         {() => {
           const list = workspaceArtifacts();
@@ -5177,15 +5136,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   <Button
                     ref={bindMapRef(artifactRowRefs, artifact.artifactId)}
                     accessibilityLabel={artifact.title}
-                    class={`${sidebarRowBase} flex-row items-start gap-2 ${sidebarRowTone(selected(), cursor())}`}
+                    class={`${sidebarRowBase} h-8 flex-row items-center gap-2 ${sidebarRowTone(selected(), cursor())}`}
                     selected={selected()}
                     onPress={() => selectArtifact(artifact)}
                   >
-                    <View class="pt-0.5"><Icon name="layers" size={13} color={selected() ? "#bbaaff" : "#81818f"} /></View>
-                    <View class="min-w-0 flex-1 gap-1">
-                      <Text class="line-clamp-1 text-[12.5px] text-[#e7e7ed]">{artifact.title}</Text>
-                      <Text class="line-clamp-1 font-mono text-[10.5px] text-[#848491]">{artifactFormat(artifact.mimeType)}{selected() && artifactOrigin() ? ` · ${conversationTitle(artifactOrigin()!)}` : ""}</Text>
-                    </View>
+                    <Icon name={artifact.mimeType === "text/markdown" ? "fileCode" : "code"} size={13}
+                      color={artifact.mimeType === "text/markdown" ? "#34d399" : "#38bdf8"} />
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] text-dev-body">{artifact.title}</Text>
                     <Text class="font-mono text-[10.5px] text-[#848491]">v{artifact.latestRev}</Text>
                   </Button>
                 );
@@ -5223,7 +5180,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           return null;
         }}
       </View>
-      {sidebar.docked && <WorkspaceUtilities docked />}
     </View>
   );
 
@@ -5234,30 +5190,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       class="min-h-0 flex-1 bg-[#121214]"
     >
       {!columnTitleBar() && (
-        <>
-          <TitleBar
-            class="shrink-0 items-center gap-2 border-b border-[#2d2d30] bg-dev-chrome px-2"
-            style={{ filter: headerDialogBlur() }}
-          >
-            <View class="min-w-0 flex-1 flex-row items-center gap-1">
-              {workspacePickerInSidebar() ? (
-                <View class="min-w-0 shrink" style={{ width: Math.max(0, appSidebarWidth() - titleBar().left - 12) }} />
-              ) : hasConnection() && <WorkspacePicker inToolbar={usesSidebar() && !sidebarOpen() && !onboardingActive()} />}
-              {usesSidebar() && <SidebarToggle />}
-              {(!usesSidebar() || sidebarOpen() || onboardingActive()) && <DevBadge />}
-              {sessionSurfaceOpen() && <SessionTitlePill />}
-              {showChatTitlePill() && <SessionTitlePill chatTitle />}
-            </View>
-            <WindowActions />
-          </TitleBar>
-          {isSessionSelected() && (
-            <View class="h-9 shrink-0 flex-row items-center justify-center border-b border-[#303032] bg-dev-chrome">
-              <SessionViewPicker />
-            </View>
-          )}
-          <HostUpdateBanner />
-        </>
+        <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-2">
+          {hasConnection() && <WorkspacePicker />}
+          <DevBadge />
+          <View class="flex-1" />
+          {hasConnection() && <WorkspaceUtilities />}
+        </TitleBar>
       )}
+      <HostUpdateBanner />
 
       {() => connectionError() ? (
         <View class="min-h-0 flex-1 items-center justify-center p-6">
@@ -5291,8 +5231,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           <Text class="text-xs text-dev-muted">Connecting to Devcroft Next Host…</Text>
         </View>
       ) : (
-        <View class="relative min-h-0 flex-1 flex-row" style={{ filter: headerDialogBlur() }}>
-          {utilityRailVisible() && <WorkspaceUtilities />}
+        <View class={`relative min-h-0 flex-1 flex-row ${sessionSurfaceOpen() ? "m-3 overflow-hidden rounded-[18px] border border-[#ffffff20] bg-dev-canvas shadow-2xl" : ""}`}
+          style={{ filter: headerDialogBlur() }}>
 
           {() => sidebarOpen() && !sidebarDocked() && (
             <View
@@ -5302,13 +5242,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 const pane = activeSidebarPane();
                 if (pane) setActivePane(pane);
               }}
-              class="absolute bottom-0 left-[44px] top-0 z-10 shrink-0 border-r border-[#303032] bg-dev-sidebar shadow-2xl"
-              style={{ width: appSidebarWidth() }}
+              class={`absolute bottom-2 left-2 top-2 z-30 shrink-0 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl ${paneSurfaceClass}`}
+              style={{ ...paneGlassStyle, width: Math.min(appSidebarWidth(), windowSize().width - 32) }}
             >
               {() => {
                 const pane = activeSidebarPane();
                 return pane ? <PaneFocusRing pane={pane} /> : null;
               }}
+              <View class="h-[52px] flex-row items-center justify-between pl-[72px] pr-2">
+                <WorkspacePicker /><IconButton icon="close" label="Close sidebar" onPress={() => sidebarOverride.set(false)} />
+              </View>
               <SidebarContent docked={false} />
             </View>
           )}
@@ -5326,11 +5269,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class={`min-h-0 border-r ${columnTitleBar() ? "border-[#ffffff10] bg-dev-sidebar" : "border-transparent bg-dev-chrome"}`}
+              class={`min-h-0 border-r border-dev-divider ${paneSurfaceClass}`}
             >
               {() => sidebarOpen() && sidebarDocked() && (
                 <View
                   ref={(node) => { sidebarContainerRef = node; }}
+                  style={paneGlassStyle}
                   focusable
                   class="relative min-h-0 flex-1"
                   onFocusIn={() => {
@@ -5360,42 +5304,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>
                       {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
                       {columnTitleBar() && <CenterPaneHeader />}
-                      {() => !columnTitleBar() && !isSessionSelected() && (
-                        centerHeaderSlot() ? (
-                          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-2.5">
-                            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                              {() => centerHeaderSlot()?.leading?.()}
-                            </View>
-                            {() => centerHeaderSlot()?.center?.()}
-                            <View class="shrink-0 flex-row items-center justify-end gap-1.5">
-                              {() => centerHeaderSlot()?.trailing?.()}
-                            </View>
-                          </View>
-                        ) : (
-                          <View class="h-10 shrink-0 flex-row items-center gap-2 border-b border-[#28282a] px-3">
-                            {() => {
-                              const ws = activeWorkspace();
-                              if (!usesSidebar() || page() === "pull-requests") {
-                                const destination = currentGlobalDestination();
-                                return (
-                                  <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                                    <Icon name={destination?.icon ?? "branch"} size={13} color="#7aa2f7" />
-                                    <Text class="text-[12px] font-semibold text-[#efeff4]">{destination?.label ?? "Pull Requests"}</Text>
-                                  </View>
-                                );
-                              }
-                              if (page() === "repositories" && ws) return <RepositoryToolbar />;
-
-                              return (
-                                <Text class="min-w-0 flex-1 text-[12px] font-semibold text-[#efeff4]">
-                                  {sessionDraft() ? "New Session" : ws?.summary.name ?? "Welcome to Devcroft Next"}
-                                </Text>
-                              );
-                            }}
-                          </View>
-                        )
-                      )}
-
                       <ResizablePanelGroup
                         axis="vertical"
                         class="min-h-0 flex-1"
@@ -5418,6 +5326,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       {wikiMounted() && (
                         <View class={page() === "wiki" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
                           <WikiView
+                            onSidebar={registerSidebar} onChoose={closeSidebarDrawer}
                             target={wikiTarget()}
                             drafts={wikiDrafts}
                             visible={page() === "wiki"}
@@ -5430,10 +5339,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         if (page() === "wiki") return null;
                         const destination = page();
                         const tabs = workspaceTabs();
-                        if (destination === "tools") return <ToolsView />;
+                        if (destination === "tools") return <ToolsView onSidebar={registerSidebar} onChoose={closeSidebarDrawer} />;
                         if (destination === "general-chats") {
                           return (
                             <GeneralChatsView
+                              onSidebar={registerSidebar} onChoose={closeSidebarDrawer}
                               profiles={profiles()}
                               defaultProfileId={activeProfile()?.profileId ?? ""}
                               target={generalChatTarget()}
@@ -5521,6 +5431,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                             <RepositoryView
                               workspaceId={artifactWorkspaceId()}
                               repo={selectedWorkspaceRepo()}
+                              actions={RepositoryHeaderTrailing}
+                              onCenterHeader={registerCenterHeader}
+                              onAsk={selectedWorkspaceRepo() ? askAboutFile : undefined}
                               store={editorStore}
                               onDirtyChange={(dirty, save) => { repoDirty.set(dirty); saveRepoFile = save; }}
                             />
@@ -5535,8 +5448,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               selection={selectedArtifact}
                               metadata={selectedArtifactMetadata}
                               historyVersion={artifactVersion}
-                              inspectorOpen={artifactInspectorOpen()}
-                              onToggleInspector={() => artifactInspectorOverride.set(!artifactInspectorOpen())}
                               onCenterHeader={registerCenterHeader}
                               originControls={ArtifactOriginControls}
                               onMetadataLoaded={(metadata) => loadedArtifactMetadata.set(metadata)}
@@ -5562,6 +5473,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               }}
                               onWorkspaceCreated={(created) => activateWorkspaceState(created)}
                             />
+                          );
+                        }
+
+                        if (terminalSheet()) {
+                          return (
+                            <SessionTerminal open workspaceId={workspaceId} session={activeSession()}
+                              requestedRepo={activeSession()?.repos.find((repo) => repo.workspaceRepoId === toolInitialRepoId())?.repoName}
+                              onClose={returnToSessionChat} />
                           );
                         }
 
@@ -5620,7 +5539,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         if (sessionDraft()) {
                           return (
                             <View class="min-h-0 min-w-0 flex-1">
-                              {!compactDraftPicker() && <DraftTaskPicker />}
+                              <DraftTaskPicker />
                               <ConversationSurface workspaceId={workspaceId} session={null} />
                             </View>
                           );
@@ -5704,8 +5623,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   return (
                     <View
                       accessibilityLabel={slot.label()}
-                      class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${docked ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-                      style={{ width: slot.width?.() ?? 340 }}
+                      class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${docked ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}
+                      style={{ ...paneGlassStyle, width: slot.width?.() ?? 320 }}
                     >
                       {renderRightPaneSlotContent(slot, docked)}
                     </View>
@@ -5723,6 +5642,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
       <NavigationStatusBar
         paneShortcuts={paneShortcuts}
+        branch={page() === "repositories" ? selectedWorkspaceRepo()?.defaultBranch : activeSession()?.repos[0]?.branchName}
+        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
+        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
+        commandOpen={workspaceCommandOpen()}
+        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
+        onCloseCommand={() => workspaceCommandOpen.set(false)}
+        onQuit={() => {
+          if (sessionSurfaceOpen()) returnToSessionChat();
+          else if (sessionTerminalVisible()) sessionTerminalOpen.set(false);
+          else if (repoTerminalVisible()) repoTerminalOpen.set(false);
+          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
+          else navigate("sessions");
+        }}
         registry={actionRegistry}
         settingsOpen={!!settingsPage()}
         onPress={() => batch(() => {
@@ -5956,7 +5888,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
       {() => {
         const target = renameDialog();
-        if (!target) return null;
+        if (!target || target.inline) return null;
         return (
           <Dialog
             accessibilityLabel={"Rename Session"}

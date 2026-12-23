@@ -3,7 +3,7 @@ import { Text, Input } from "./fontScale";
 import { Button, Collapsible, MenuButton, Select } from "nsh/base";
 import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
-import { Icon } from "./workspaceUI";
+import { Icon, inspectorCardClass } from "./workspaceUI";
 
 const actionClass = "h-5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus";
 const actionText = "text-[11px] text-[#7c7c8c]";
@@ -148,7 +148,6 @@ export function SessionPullRequests(props: {
 
   effect(() => {
     const key = scope();
-    const open = props.open;
     const linked = hasLinks();
     const ready = canCreate();
     const running = props.session.summary.runningThreadCount;
@@ -166,9 +165,9 @@ export function SessionPullRequests(props: {
         prDraft.set(false);
         chosenRepo.set("");
       }
-      if (!open || running < previousRunning) initiallyRefreshed = false;
+      if (running < previousRunning) initiallyRefreshed = false;
       previousRunning = running;
-      if (open && (linked || ready) && !initiallyRefreshed) {
+      if ((linked || ready) && !initiallyRefreshed) {
         initiallyRefreshed = true;
         void refresh();
       }
@@ -255,12 +254,13 @@ export function SessionPullRequests(props: {
     } : undefined);
   });
 
-  return () => (hasLinks() || creating() || !!error()) && (
+  return () => (
     <Collapsible
       open={props.open}
-      class="border-b border-[#1e1e24] px-2 py-2"
+      class={inspectorCardClass}
       content={
-        <View class="gap-1 pt-1">
+        <View class="gap-1 border-t border-dev-divider pt-1">
+          {!hasLinks() && !creating() && <Text class="p-2 text-[11px] text-dev-caption">No linked pull requests</Text>}
           {canCreate() && creating() && (
             <View class="gap-1.5 rounded-lg border border-[#32405a] bg-[#111520] px-2 py-2">
               {repos().length > 1 ? (
@@ -361,34 +361,32 @@ export function SessionPullRequests(props: {
         </View>
       }
     >
-      {hasLinks() && (
-        <View class="h-6 flex-row items-center gap-1">
-          <View
-            ref={props.headerRef}
-            role="button"
-            accessibilityLabel="Session pull requests"
-            accessibilityState={{ expanded: props.open }}
-            class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-dev-focus ${
-              props.headerCursor ? "border-dev-cursor bg-[#172136]" : "border-transparent"
-            }`}
-            onPress={props.onToggle}
-          >
-            <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
-            <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
-            <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
-          </View>
-          {props.open && canCreate() && !creating() && (
-            <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
-              <Icon name="plus" size={11} color="#9292a0" />
-            </Button>
-          )}
-          {props.open && (hasLinks() || canCreate()) && (
-            <Button class="h-5 w-5 items-center justify-center rounded hover:bg-dev-card disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
-              <Icon name="refresh" size={11} color="#9292a0" />
-            </Button>
-          )}
+      <View class="h-6 flex-row items-center gap-1">
+        <View
+          ref={props.headerRef}
+          role="button"
+          accessibilityLabel="Session pull requests"
+          accessibilityState={{ expanded: props.open }}
+          class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-dev-focus ${
+            props.headerCursor ? "border-dev-cursor bg-[#172136]" : "border-transparent"
+          }`}
+          onPress={props.onToggle}
+        >
+          <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
+          <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
+          <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
         </View>
-      )}
+        {props.open && canCreate() && !creating() && (
+          <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
+            <Icon name="plus" size={11} color="#9292a0" />
+          </Button>
+        )}
+        {props.open && (hasLinks() || canCreate()) && (
+          <Button class="h-5 w-5 items-center justify-center rounded hover:bg-dev-card disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
+            <Icon name="refresh" size={11} color="#9292a0" />
+          </Button>
+        )}
+      </View>
     </Collapsible>
   );
 }

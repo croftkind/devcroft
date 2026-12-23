@@ -31,7 +31,7 @@ const PRESET_CARDS: {
     title: "Default",
     tagline: "Non-modal desktop shortcuts",
     description:
-      "Familiar macOS/desktop shortcuts (⌘K Command Palette, ⌘P Quick Open, ⌘F Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Task Terminal) with zero modal chrome.",
+      "Familiar macOS/desktop shortcuts (⌘J Command Palette, ⌘P Quick Open, ⌘K Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Task Terminal) with zero modal chrome.",
   },
   {
     id: "neovim",
@@ -46,28 +46,29 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
   const escapeBadge = formatShortcutHint(termEscape);
   if (preset === "neovim") {
     return [
-      { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+k")} · :` },
+      { action: "Workspace Terminal", binding: "t" },
+      { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+j")} · :` },
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Spatial Pane Focus", binding: "⌃H · ⌃J · ⌃K · ⌃L" },
       { action: "Workspace / Inbox / Usage", binding: "w · m · u" },
-      { action: "Session Diff / Editor / Terminal", binding: `d · e · t or ${keymap.label(sessionTerminalShortcut)}` },
-      { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+alt+b")}` },
+      { action: "Session Diff / Editor / Terminal", binding: `d · e · ${keymap.label(sessionTerminalShortcut)}` },
+      { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
       { action: "Terminal Repo / Tab Switch", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+t")}` },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
     ];
   }
   return [
-    { action: "Command Palette", binding: keymap.label("mod+k") },
+    { action: "Command Palette", binding: keymap.label("mod+j") },
     { action: "Command Mode (>)", binding: keymap.label("mod+shift+p") },
     { action: "Keyboard Shortcuts Help", binding: keymap.label(keybindingsHelpShortcut) },
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
-    { action: "Filter in Active Pane", binding: keymap.label("mod+f") },
+    { action: "Filter in Active Pane", binding: keymap.label("mod+k") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
     { action: "Inbox / Usage / Workspace Switcher", binding: "M · U · W" },
     { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+`")}` },
-    { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+alt+b")}` },
+    { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
     { action: "New Session", binding: keymap.label("mod+n") },
   ];
 }

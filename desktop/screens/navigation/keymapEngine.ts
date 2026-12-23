@@ -63,6 +63,13 @@ const CONSUMABLE_KEYS = [
 const PREFIX_BINDINGS: Record<Exclude<NormalPrefix, "">, PrefixBinding[]> = {
   g: [
     { key: "g", keyLabel: "g", label: "Top", actionId: "pane.top" },
+    { key: "c", keyLabel: "c", label: "Sessions", actionId: "nav.sessions" },
+    { key: "t", keyLabel: "t", label: "Tasks", actionId: "nav.tasks" },
+    { key: "p", keyLabel: "p", label: "PRs", actionId: "nav.pullRequests" },
+    { key: "a", keyLabel: "a", label: "Artifacts", actionId: "nav.artifacts" },
+    { key: "r", keyLabel: "r", label: "Editor", actionId: "nav.repositories" },
+    { key: "d", keyLabel: "d", label: "Diff", actionId: "session.diff" },
+    { key: "e", keyLabel: "e", label: "Session editor", actionId: "session.editor" },
   ],
   z: [
     { key: "a", keyLabel: "a", label: "Toggle fold", actionId: "pane.toggleFold" },
@@ -150,6 +157,7 @@ export type KeymapEngineOptions = {
   isSettingsOpen: () => boolean;
   activeHeaderDialog: () => string | undefined;
   onCloseHeaderDialog: (dialog: string) => void;
+  onCommandLine: () => void;
 };
 
 const workspaceShortcuts = [
@@ -170,10 +178,6 @@ function resolvePanelTerminalActionId(registry: ActionRegistry): "session.termin
   if (registry.canRun("session.terminal")) return "session.terminal";
   if (registry.canRun("repo.terminal")) return "repo.terminal";
   return null;
-}
-
-function resolveNormalTerminalActionId(registry: ActionRegistry): "session.terminal" | "repo.terminal" | "workspace.terminal" | null {
-  return resolvePanelTerminalActionId(registry) ?? (registry.canRun("workspace.terminal") ? "workspace.terminal" : null);
 }
 
 function availablePrefixBindings(prefix: Exclude<NormalPrefix, "">, registry: ActionRegistry): PrefixBinding[] {
@@ -330,7 +334,7 @@ export function resolveStatusBarShortcuts(
     }
     if (
       !actions.some((action) => action.key === "t")
-      && resolveNormalTerminalActionId(registry) !== null
+      && registry.canRun("workspace.terminal")
     ) {
       right.push({ key: "t", label: "Terminal" });
     }
@@ -408,7 +412,8 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     if (isRecordingShortcut()) return;
     return keymap.bind(
       {
-        "mod+k": () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
+        "mod+k": () => runGlobalShortcut("search.filterPane"),
+        "mod+j": () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
         "mod+shift+p": () => runGlobalShortcut("palette.commands", { toggleHeaderDialog: "switcher" }),
         [sessionTerminalShortcut]: () => {
           const actionId = resolvePanelTerminalActionId(registry);
@@ -429,20 +434,27 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
           if (canRunGlobalShortcut({ allowInSettings: true })) cyclePaneFocus(1);
         },
         "mod+b": () => runGlobalShortcut("view.toggleSidebar"),
-        "mod+alt+b": () => runGlobalShortcut("view.toggleInspector"),
+        "mod+\\": () => runGlobalShortcut("view.toggleInspector"),
+        "mod+.": () => runGlobalShortcut("view.toggleZen"),
+        "mod+shift+i": () => runGlobalShortcut("nav.inbox", { toggleHeaderDialog: "inbox" }),
         "mod+,": () => runGlobalShortcut("nav.settings"),
         "mod+n": () => runGlobalShortcut("create.session"),
         "mod+shift+d": () => runGlobalShortcut("session.diff"),
         "mod+shift+e": () => runGlobalShortcut("session.editor"),
-        "mod+1": () => runGlobalShortcut("session.thread.1"),
-        "mod+2": () => runGlobalShortcut("session.thread.2"),
-        "mod+3": () => runGlobalShortcut("session.thread.3"),
-        "mod+4": () => runGlobalShortcut("session.thread.4"),
-        "mod+5": () => runGlobalShortcut("session.thread.5"),
-        "mod+6": () => runGlobalShortcut("session.thread.6"),
-        "mod+7": () => runGlobalShortcut("session.thread.7"),
-        "mod+8": () => runGlobalShortcut("session.thread.8"),
-        "mod+9": () => runGlobalShortcut("session.thread.9"),
+        "mod+1": () => runGlobalShortcut("nav.sessions"),
+        "mod+2": () => runGlobalShortcut("nav.tasks"),
+        "mod+3": () => runGlobalShortcut("nav.artifacts"),
+        "mod+4": () => runGlobalShortcut("nav.pullRequests"),
+        "mod+5": () => runGlobalShortcut("nav.repositories"),
+        "mod+alt+1": () => runGlobalShortcut("session.thread.1"),
+        "mod+alt+2": () => runGlobalShortcut("session.thread.2"),
+        "mod+alt+3": () => runGlobalShortcut("session.thread.3"),
+        "mod+alt+4": () => runGlobalShortcut("session.thread.4"),
+        "mod+alt+5": () => runGlobalShortcut("session.thread.5"),
+        "mod+alt+6": () => runGlobalShortcut("session.thread.6"),
+        "mod+alt+7": () => runGlobalShortcut("session.thread.7"),
+        "mod+alt+8": () => runGlobalShortcut("session.thread.8"),
+        "mod+alt+9": () => runGlobalShortcut("session.thread.9"),
         "mod+=": () => registry.run("view.fontZoomIn"),
         "mod+-": () => registry.run("view.fontZoomOut"),
         "mod+0": () => registry.run("view.fontZoomReset"),
@@ -525,7 +537,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     const bindings: Record<string, () => void> = {
       "shift+;": () => {
         clearPrefix();
-        runIfUnblocked("palette.commands");
+        if (!isGlobalBlocked()) options.onCommandLine();
       },
       "shift+/": () => {
         clearPrefix();
@@ -613,10 +625,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         clearPrefix();
         const task = options.paneShortcuts().find((action) => action.key === "t");
         if (task) task.run();
-        else {
-          const actionId = resolveNormalTerminalActionId(registry);
-          if (actionId) runIfUnblocked(actionId);
-        }
+        else runIfUnblocked("workspace.terminal");
       },
       i: () => {
         clearPrefix();

@@ -1,4 +1,4 @@
-import { Scroll, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
+import { type JSX, Scroll, signal, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, type EditorRef } from "nsh/base";
 import type { WorkspaceDto, WorkspaceRepoDto } from "devcroft-next/native";
@@ -6,7 +6,7 @@ import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
 import { FileEditor } from "./FileEditor";
 import { EditorTabs, editorTabBarClass } from "./EditorTabs";
 import { shortSha } from "./hostUtils";
-import { Icon } from "./workspaceUI";
+import { Icon, type CenterHeaderSlot } from "./workspaceUI";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
@@ -120,6 +120,9 @@ export function RepositoryView(props: {
   workspaceId: string;
   repo: WorkspaceRepoDto | null;
   store: EditorStore;
+  actions?: () => JSX.Element;
+  onCenterHeader: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
+  onAsk?: () => void;
   onDirtyChange?: (dirty: boolean, save: () => void) => void;
 }) {
   const targetRepoId = computed(() => props.repo?.workspaceRepoId ?? "");
@@ -181,6 +184,14 @@ export function RepositoryView(props: {
 
   let codeContainerRef: ViewRef | undefined;
   let activeEditorRef: EditorRef | undefined;
+  const scrolled = signal(false);
+  effect(() => { activeBufferKey(); activeBuffer()?.previewOpen; scrolled.set(false); });
+  const header: CenterHeaderSlot = {
+    scrolledTitle: () => scrolled() && activePath() ? `${activePath().split("/").pop()} · ${targetDisplayName()}` : undefined,
+    scrollToTop: () => activeEditorRef?.setScrollOffset({ x: 0, y: 0 }),
+  };
+  props.onCenterHeader(header);
+  cleanup(() => props.onCenterHeader(null, header));
 
   effect(() => registerPane({
     id: "editor-code",
@@ -215,7 +226,7 @@ export function RepositoryView(props: {
       focusable
       onFocusIn={() => setActivePane("editor-code")}
       accessibilityLabel="Repository editor"
-      class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
+      class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-canvas"
       style={paneBorderStyle("editor-code")}
     >
         {() => activeBuffer()?.diskChangedWhileDirty && (
@@ -262,6 +273,7 @@ export function RepositoryView(props: {
         <View class={editorTabBarClass}>
           <EditorTabs store={props.store} scope="workspace_root" workspaceId={props.workspaceId}
             sessionId="" repoId={targetRepoId()} paths={openTabPaths()} activePath={activePath()} />
+          {props.actions?.()}
         </View>
 
         {() => {
@@ -300,6 +312,8 @@ export function RepositoryView(props: {
               buffer={activeBuffer()!}
               location={targetDisplayName()}
               editorLabel="Repository code editor"
+              onAsk={props.onAsk}
+              onScroll={(y) => scrolled.set(y > 44)}
               onTogglePreview={() => props.store.togglePreview(key)}
               onChange={(value) => props.store.updateDraft(key, value)}
               onSave={saveActive}

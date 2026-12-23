@@ -3,7 +3,7 @@ import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type
 import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { Text, Input } from "./fontScale";
-import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Button } from "nsh/base";
 import {
   ThreadHost,
   type ConversationSnapshotDto,
@@ -36,12 +36,8 @@ import {
 } from "./workspaceModels";
 import {
   Icon,
-  SIDEBAR_MAX_WIDTH,
-  SIDEBAR_MIN_WIDTH,
   StatusDot,
-  appSidebarWidth,
-  setAppSidebarWidth,
-  sidebarResizeHandleClass,
+  type SidebarSlot,
 } from "./workspaceUI";
 
 const timelinePageSize = 100;
@@ -82,6 +78,8 @@ function statusDotColor(chat: ConversationSummaryDto): string | undefined {
 }
 
 export function GeneralChatsView(props: {
+  onSidebar: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+  onChoose: () => void;
   profiles: ProfileDto[];
   defaultProfileId: string;
   target?: GeneralChatTarget;
@@ -600,30 +598,19 @@ export function GeneralChatsView(props: {
     });
   });
 
-  return (
-    <ResizablePanelGroup
-      axis="horizontal"
-      handleAccessibilityLabel="Resize sidebar"
-      handleClass={sidebarResizeHandleClass}
-      class="min-h-0 min-w-0 flex-1"
-    >
-      {/* Left sidebar: profile switcher + general chat list */}
-      <ResizablePanel
-        fixed
-        size={appSidebarWidth()}
-        minSize={SIDEBAR_MIN_WIDTH}
-        maxSize={SIDEBAR_MAX_WIDTH}
-        onResize={({ size }) => setAppSidebarWidth(size)}
-        class="min-h-0 bg-[#121217]"
-      >
-        <View class="gap-2 border-b border-[#24242c] p-3">
+  const sidebar: SidebarSlot = {
+    pane: () => "sidebar",
+    create: () => { if (!actionBusy()) void createNewChat(); },
+    render: () => (
+      <>
+        <View class="gap-2 px-2 pb-1">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-[11px] font-semibold uppercase tracking-wide text-[#8b8b99]">
               Profile
             </Text>
             <Button
               accessibilityLabel="New General Chat"
-              class="rounded-md bg-[#222d44] px-2.5 py-1 hover:bg-[#2c3b5a]"
+              class="rounded-full bg-[#ffffff12] px-2.5 py-1 hover:bg-[#ffffff1c]"
               disabled={actionBusy()}
               onPress={() => void createNewChat()}
             >
@@ -657,8 +644,8 @@ export function GeneralChatsView(props: {
           <Input
             ref={(node) => { filterInput = node; }}
             accessibilityLabel="Filter general chats"
-            class="h-8 rounded-md border border-dev-outline bg-[#16161c] px-2 text-[12.5px] text-[#ececf4] placeholder:text-[#7a7a89]"
-            placeholder="Filter chats..."
+            class="h-[30px] rounded-[9px] bg-[#ffffff10] px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
+            placeholder="Filter chats…"
             value={filterQuery()}
             onChange={(e) => filterQuery.set(e.value)}
           />
@@ -692,6 +679,7 @@ export function GeneralChatsView(props: {
                     onPress={() => {
                       actionError.set("");
                       isRenaming.set(false);
+                      props.onChoose();
                       activeConversationId.set(chat.conversationId);
                       void loadSnapshot(chat.profileId || selectedProfileId(), chat.conversationId);
                     }}
@@ -728,11 +716,14 @@ export function GeneralChatsView(props: {
           </View>
         </Scroll>
         </View>
-      </ResizablePanel>
-
-      {/* Main conversation pane */}
-      <ResizablePanel minSize={300} class="min-h-0 min-w-0 flex-1">
-        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#24242c] bg-dev-on-primary px-4 py-2">
+      </>
+    ),
+  };
+  props.onSidebar(sidebar);
+  cleanup(() => props.onSidebar(null, sidebar));
+  return (
+      <View class="min-h-0 min-w-0 flex-1">
+        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-dev-divider bg-dev-canvas px-4 py-2">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             {activeSnapshot() && isRenaming() ? (
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
@@ -868,7 +859,6 @@ export function GeneralChatsView(props: {
             </Button>
           </View>
         )}
-      </ResizablePanel>
-    </ResizablePanelGroup>
+      </View>
   );
 }

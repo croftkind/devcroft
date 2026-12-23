@@ -10,7 +10,7 @@ import {
   type TerminalInfoDto,
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
-import { Icon, IconButton, StatusDot, toolbarButtonClass } from "./workspaceUI";
+import { Icon, IconButton, toolbarButtonClass } from "./workspaceUI";
 import {
   activePane,
   escapeTerminalToNormal,
@@ -242,8 +242,8 @@ export function WorkspaceTerminal(props: {
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-xl border bg-dev-field px-3 shadow-xl"
-        style={{ ...paneBorderStyle("terminal"), borderColor: "#976824", width: Math.min(1140, windowSize().width - 32), height: Math.min(738, windowSize().height - 56) }}
+        class="overflow-hidden rounded-[18px] border bg-dev-canvas px-3 shadow-2xl"
+        style={{ ...paneBorderStyle("terminal"), borderColor: "#ffffff28", width: windowSize().width - 32, height: windowSize().height - 32 }}
       >
         <View class="h-12 shrink-0 flex-row items-center gap-2">
           <Menu align="start" popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
@@ -293,6 +293,7 @@ export function WorkspaceTerminal(props: {
             onPress={() => { termRef?.reset(); termRef?.focus(); }}>
             <Text class="text-[11px] text-[#d8d8e2]">Clear</Text>
           </Button>
+          <Text class="rounded border border-dev-divider px-1 font-mono text-[10px] text-dev-caption">Esc</Text>
           <IconButton label="Close terminal" icon="close" size={13} class="h-6 w-6 rounded-full bg-[#17171a]" onPress={props.onClose} />
         </View>
 
@@ -559,6 +560,7 @@ export function RepositoryTerminal(props: {
 }
 
 export function SessionTerminal(props: {
+  requestedRepo?: string;
   open: boolean;
   workspaceId: string;
   session: SessionDto | null;
@@ -686,6 +688,7 @@ export function SessionTerminal(props: {
 
   effect(() => {
     if (!props.open || !props.workspaceId || !sessionId()) return;
+    const requested = props.requestedRepo;
     void untracked(() => withSessionTabs(async (wsId, tid, key) => {
       const list = await TerminalHost.list(wsId, tid);
       if (sessionKey() !== key) return;
@@ -694,9 +697,10 @@ export function SessionTerminal(props: {
       const eligible = live.filter((tab) => tab.repoName
         ? readyRepos().some((repo) => repo.repoName === tab.repoName)
         : !defaultRepo() && tab.scope === "workspace_root");
-      const existing = eligible.find((tab) => tab.terminalId === previous?.terminalId)
-        ?? eligible.find((tab) => tab.repoName === defaultRepo());
-      const selected = existing ?? await createSessionTab(wsId, tid, defaultRepo(), eligible.length + 1);
+      const target = requested && readyRepos().some((repo) => repo.repoName === requested) ? requested : undefined;
+      const existing = target ? eligible.find((tab) => tab.repoName === target)
+        : eligible.find((tab) => tab.terminalId === previous?.terminalId) ?? eligible.find((tab) => tab.repoName === defaultRepo());
+      const selected = existing ?? await createSessionTab(wsId, tid, target ?? defaultRepo(), eligible.length + 1);
       const available = existing ? eligible : [...eligible, selected];
       batch(() => {
         terminalsBySession.update((prev) => ({ ...prev, [key]: available }));

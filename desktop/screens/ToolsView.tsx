@@ -1,10 +1,10 @@
 import { Buffer } from "buffer";
 import { Text, scaleFont } from "./fontScale";
-import { Clipboard, Picker, View, batch, computed, effect, signal, type ViewRef } from "nsh";
+import { cleanup, Clipboard, Picker, View, batch, computed, effect, signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { Button, DiffView, Editor, Tree, type EditorDiagnostic, type EditorRef, type TreeItem } from "nsh/base";
-import { toolbarButtonClass } from "./workspaceUI";
+import { Icon, toolbarButtonClass, type SidebarSlot } from "./workspaceUI";
 
 const editorClass = "min-h-0 min-w-0 flex-1 overflow-hidden rounded-lg border border-[#292931] bg-[#101014]";
 const labelClass = "text-[11px] font-semibold text-[#a3a3b0]";
@@ -348,11 +348,74 @@ function Base64Tool() {
   );
 }
 
-const tools = ["JSON Formatter", "Diff Checker", "Base64"] as const;
+function JwtInspector() {
+  const token = signal("");
+  const data = computed(() => {
+    if (!token().trim()) return null;
+    try {
+      const parts = token().trim().split(".");
+      if (parts.length !== 3 || parts.some((part) => !/^[a-zA-Z0-9_-]*$/.test(part))) throw new Error();
+      const [header, payload] = parts.slice(0, 2).map((part) => JSON.parse(decodeBase64(part, true)));
+      if (![header, payload].every((value) => value && typeof value === "object" && !Array.isArray(value))) throw new Error();
+      const expiry = typeof payload.exp === "number" ? new Date(payload.exp * 1000) : undefined;
+      return { header: JSON.stringify(header, null, 2), payload: JSON.stringify(payload, null, 2),
+        signature: parts[2], expires: expiry && Number.isFinite(expiry.getTime()) ? expiry.toISOString() : undefined };
+    } catch {
+      return null;
+    }
+  });
+  return (
+    <View class="min-h-0 flex-1 gap-2">
+      <View class="h-24">
+        <Editor accessibilityLabel="JWT input" class={editorClass} softWrap lineNumbers={false}
+          placeholder="Paste a JWT" fontSize={scaleFont(12)} onChange={({ value }) => token.set(value)} />
+      </View>
+      <Status message={token().trim() && !data() ? "Enter a three-part JWT with a JSON header and payload." : "Decoded locally. Signature and claims are unverified."}
+        error={!!token().trim() && !data()} />
+      {data() && (
+        <>
+          <View class="min-h-0 flex-1 flex-row gap-3">
+            {(["header", "payload"] as const).map((key) => (
+              <View class="min-w-0 flex-1 gap-1.5">
+                <Text class={labelClass}>{key === "header" ? "Header" : "Payload"}</Text>
+                <Editor accessibilityLabel={`JWT ${key}`} class={editorClass} value={data()?.[key] ?? ""}
+                  language="json" readOnly softWrap lineNumbers={false} fontSize={scaleFont(12)} />
+              </View>
+            ))}
+          </View>
+          <Text class={labelClass}>Expiry · {data()?.expires ?? "No valid expiry claim"}</Text>
+          <Text class="line-clamp-2 font-mono text-[11px] text-dev-muted">Signature · {data()?.signature || "Empty"}</Text>
+        </>
+      )}
+    </View>
+  );
+}
 
-export function ToolsView() {
+const tools = ["JSON Formatter", "Diff Checker", "Base64", "JWT Inspector"] as const;
+
+export function ToolsView(props: {
+  onSidebar: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+  onChoose: () => void;
+}) {
   const selected = signal<(typeof tools)[number]>("JSON Formatter");
   let containerRef: ViewRef | undefined;
+
+  const sidebar: SidebarSlot = {
+    render: () => (
+      <View class="gap-0.5 px-2">
+        <Text class="px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-dev-caption">Utilities</Text>
+        {tools.map((tool) => (
+          <Button selected={selected() === tool} onPress={() => { selected.set(tool); props.onChoose(); }}
+            class="h-8 flex-row items-center gap-2 rounded-[9px] px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c]">
+            <Icon name={tool === "JSON Formatter" ? "fileCode" : tool === "Diff Checker" ? "branch" : tool === "JWT Inspector" ? "shield" : "code"} size={13} color="#83b6f9" />
+            <Text class="text-[12.5px] text-dev-body">{tool}</Text>
+          </Button>
+        ))}
+      </View>
+    ),
+  };
+  props.onSidebar(sidebar);
+  cleanup(() => props.onSidebar(null, sidebar));
 
   const stepTool = (delta: number) => {
     const idx = tools.indexOf(selected());
@@ -382,17 +445,14 @@ export function ToolsView() {
     <View
       ref={(node) => { containerRef = node; }}
       focusable
-      class="min-h-0 min-w-0 flex-1 gap-3 border border-transparent bg-[#0a0a0c] p-4"
+      class="min-h-0 min-w-0 flex-1 gap-3 border border-transparent bg-dev-canvas p-4"
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
-      <View class="shrink-0 flex-row flex-wrap gap-1.5 border-b border-[#24242a] pb-3">
-        {tools.map((tool) => (
-          <ToolButton label={tool} selected={selected() === tool} onPress={() => selected.set(tool)} />
-        ))}
-      </View>
+      <Text class="text-[20px] font-semibold text-dev-foreground">{selected()}</Text>
       <View class={selected() === "JSON Formatter" ? "min-h-0 flex-1" : "hidden"}><JsonFormatter /></View>
       <View class={selected() === "Diff Checker" ? "min-h-0 flex-1" : "hidden"}><DiffChecker /></View>
+      <View class={selected() === "JWT Inspector" ? "min-h-0 flex-1" : "hidden"}><JwtInspector /></View>
       <View class={selected() === "Base64" ? "min-h-0 flex-1" : "hidden"}><Base64Tool /></View>
     </View>
   );

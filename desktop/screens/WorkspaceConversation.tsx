@@ -603,12 +603,12 @@ function TimelineEntry(props: {
         class={`w-full items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-[#6499fc] p-1" : ""} ${props.compact ? "py-1.5" : "py-2"}`}
       >
         {anchors().length > 0 && (
-          <View class="max-w-[85%]">
+          <View class={props.compact ? "max-w-[90%]" : "max-w-[72%]"}>
             <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />
           </View>
         )}
         <If when={hasContent()}>
-          <View testID={`user-bubble-${props.item.itemId}`} class="max-w-[85%] rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5" style={{ borderCurve: "continuous" }}>
+          <View testID={`user-bubble-${props.item.itemId}`} class={`${props.compact ? "max-w-[90%]" : "max-w-[72%]"} rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5`} style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}
@@ -916,7 +916,7 @@ export function WorkspaceConversation(props: {
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
-  toolPane?: "editor" | "diff";
+  toolPane?: "editor" | "diff" | "terminal";
   focusRingInColumn?: boolean;
   timelineHeader?: JSX.Element;
   toolbarInset?: number;
@@ -1006,12 +1006,10 @@ export function WorkspaceConversation(props: {
   const chatColumnClass = () => {
     if (props.sidePane) return "w-full max-w-[780px] self-center px-2.5";
     // Include the 20px gutters on each side of the reading column.
-    return windowSize().width >= 1600
-      ? "w-full max-w-[840px] self-center px-5"
-      : "w-full max-w-[780px] self-center px-5";
+    return "w-full max-w-[780px] self-center px-5";
   };
   const reportTimelineHeaderVisibility = () =>
-    props.onTimelineHeaderHiddenChange?.(timelineHeaderHeight > 0 && scrollOffset >= timelineHeaderHeight + 12);
+    props.onTimelineHeaderHiddenChange?.(timelineHeaderHeight > 0 && scrollOffset > 44);
 
   effect(() => {
     conversationId();
@@ -1643,6 +1641,7 @@ export function WorkspaceConversation(props: {
     if (isSessionChild()) {
       return `Steer "${props.snapshot?.summary.title || "Child thread"}"...`;
     }
+    if (props.toolPane === "terminal") return "Ask Main about this terminal…";
     if (props.toolPane) return props.toolPane === "diff" ? "Ask Main about this diff…" : "Ask Main about this file…";
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
@@ -2213,8 +2212,10 @@ export function WorkspaceConversation(props: {
         )}
         <View
           testID="conversation-composer"
-          class="gap-0.5 rounded-[13px] border border-[#393940] bg-[linear-gradient(to_bottom,#1e1e23,#111115)] px-3 pb-1.5 pt-2 shadow-lg"
-          style={{ borderCurve: "continuous", borderTopColor: "#434349" }}
+          class={`gap-0.5 border border-[#ffffff24] px-3.5 pb-2 pt-2.5 ${props.sidePane
+            ? "rounded-[14px] bg-[#ffffff0f]"
+            : "rounded-[22px] bg-[linear-gradient(to_bottom,#30323bd9,#191b22eb)] shadow-xl"}`}
+          style={props.sidePane ? { borderCurve: "continuous" } : { ...glassStyle, borderTopColor: "#ffffff44" }}
         >
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips

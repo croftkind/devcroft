@@ -7,8 +7,9 @@ import type { PaneId } from "./navigation/navigationStore";
 export interface SidebarSlot {
   /** Pane ID for keyboard navigation focus ring & focus tracking (none when omitted). */
   pane?: () => PaneId | null;
-  /** Optional trailing search/filter action rendered beside the workspace section tabs. */
+  /** Filter or search control rendered below the workspace picker. */
   searchAction?: () => JSX.Element;
+  create?: () => void;
   /** Sidebar body rendered inside the shared sidebar. */
   render: () => JSX.Element;
 }
@@ -16,18 +17,18 @@ export interface SidebarSlot {
 export interface CenterHeaderSlot {
   /** Accessibility labels for the shared sidebar toggle button (defaults to "Hide sidebar" / "Show sidebar"). */
   sidebarToggleLabel?: () => { hide: string; show: string };
-  /** Controls rendered immediately after the shared workspace picker & sidebar toggle. */
+  /** Contextual creation or back action next to the sidebar toggle. */
+  primary?: () => JSX.Element;
+  create?: () => void;
+  utilities?: () => JSX.Element;
+  scrolledTitle?: () => string | undefined;
+  scrollToTop?: () => void;
+  /** Item-specific controls below workspace navigation. */
   leading?: () => JSX.Element;
   /** Optional centered control (e.g., Session view picker or Artifact preview/source toggle). */
   center?: () => JSX.Element;
   /** Trailing action buttons rendered on the right edge of the center header. */
   trailing?: () => JSX.Element;
-  /** Optional secondary bar rendered directly below the 52px header bar. */
-  subHeader?: () => JSX.Element;
-  /** True when the header floats transparently over scrolling center content (active session chat). */
-  floating?: () => boolean;
-  /** True when the TitleBar allows wrapping on narrow widths. */
-  wrap?: () => boolean;
 }
 
 export interface RightPaneSlot {
@@ -63,10 +64,15 @@ export interface RightPaneSlot {
 export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
-export const rightPaneSurfaceClass = "border-l border-dev-divider bg-dev-sidebar";
+export const paneSurfaceClass = "bg-[linear-gradient(to_bottom,#22262ef5,#181a21f5,#15171df5)]";
+export const paneGlassStyle = { backdropFilter: "blur(40px)" } satisfies ViewStyle;
+export const rightPaneSurfaceClass = `border-l border-dev-divider ${paneSurfaceClass}`;
+export const inspectorCardClass = "overflow-hidden rounded-[12px] border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
+export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
+export const sidebarFilterClass = "h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] bg-[#ffffff10] px-2.5";
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
-export const glassControlClass = `${toolbarButtonClass} border-dev-toolbar-outline bg-dev-toolbar`;
+export const glassControlClass = `${toolbarButtonClass} border-dev-toolbar-outline bg-[linear-gradient(to_bottom,#343842dc,#1b1e25df)] shadow-lg`;
 export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0`;
 export const headerPillButtonClass = `${glassControlClass} h-8`;
 export const glassPillClass = "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-2.5";
@@ -76,15 +82,15 @@ export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0
 export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] selected:bg-[#ffffff20] focus-visible:border-dev-focus";
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] selected:bg-[#ffffff20] focus-visible:border-dev-focus`;
 export const sidebarIconColor = "#7e7e8c";
-export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#222224b3] shadow-xl";
-export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(20px)", borderCurve: "continuous" } satisfies ViewStyle;
+export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
+export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(36px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
 export const sidebarResizeHandleClass = "bg-[#242426] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
 const SIDEBAR_WIDTH_KEY = "devcroft.ui.sidebarWidth";
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 480;
-const _sidebarWidth = signal(258);
+const _sidebarWidth = signal(304);
 
 void Storage.getItem(SIDEBAR_WIDTH_KEY)
   .then((raw) => {

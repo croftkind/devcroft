@@ -12,7 +12,7 @@ import {
   parseUsage,
 } from "./providerUsage";
 import { providerMeta } from "./workspaceModels";
-import { Icon, IconButton, WorkspaceBadge, glassPopupClass, glassStyle, sidebarIconColor } from "./workspaceUI";
+import { Icon, WorkspaceBadge, glassPopupClass, glassStyle } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
@@ -23,8 +23,7 @@ const LOW_CAPACITY_THRESHOLD = 20;
 export function UsageLimitsPopover(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  aboveTrigger?: boolean;
-  toolbarAnchor?: ViewRef;
+  providerInstanceId?: string;
   profiles: ProfileDto[];
   activeProfileId?: string;
   onManageProfiles: () => void;
@@ -155,23 +154,15 @@ export function UsageLimitsPopover(props: {
     };
   });
 
-  const hasLowCapacity = computed(() => {
-    const now = nowMs();
-    const all = summaries();
-    for (const profile of props.profiles) {
-      const entries = all[profile.profileId]?.entries ?? [];
-      for (const entry of entries) {
-        if (entry.status !== "observed") continue;
-        const usage = parseUsage(entry.summaryJson);
-        for (const win of usage.windows ?? []) {
-          if (win.usedPercent == null || !Number.isFinite(win.usedPercent)) continue;
-          if (win.resetsAtMs != null && win.resetsAtMs <= now) continue;
-          const remaining = Math.min(100, Math.max(0, 100 - win.usedPercent));
-          if (remaining <= LOW_CAPACITY_THRESHOLD) return true;
-        }
-      }
-    }
-    return false;
+  const provider = computed(() => {
+    const profile = props.profiles.find((p) => p.profileId === props.activeProfileId) ?? props.profiles[0];
+    const instance = profile?.providerInstances.find((i) => i.providerInstanceId === props.providerInstanceId)
+      ?? profile?.providerInstances[0];
+    const entry = profile && summaries()[profile.profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId);
+    const windows = entry?.status === "observed" ? parseUsage(entry.summaryJson).windows ?? [] : [];
+    const remaining = windows.flatMap((win) => win.usedPercent == null || !Number.isFinite(win.usedPercent)
+      || (win.resetsAtMs != null && win.resetsAtMs <= nowMs()) ? [] : [100 - win.usedPercent]);
+    return { instance, percent: remaining.length ? Math.round(Math.max(0, Math.min(100, ...remaining))) : null };
   });
 
   const lastUpdatedLabel = computed(() => {
@@ -189,22 +180,21 @@ export function UsageLimitsPopover(props: {
         props.onOpenChange(next);
         if (next) nowMs.set(Date.now());
       }}
-      placement={props.aboveTrigger ? "top" : "right"}
-      anchor={props.toolbarAnchor}
-      align={props.aboveTrigger ? "start" : "end"}
+      placement="bottom" align="end"
       offset={10}
       popupClass={glassPopupClass}
       popupStyle={{ ...glassStyle, width: Math.min(372, windowSize().width - 16) }}
       trigger={
-        <IconButton
-          label="Usage & Limits"
-          icon="barChart"
-          size={props.aboveTrigger ? 13 : 16}
-          color={props.aboveTrigger ? sidebarIconColor : undefined}
-          class={props.aboveTrigger ? "h-7 w-7" : undefined}
-          selected={open()}
-          badgeColor={hasLowCapacity() ? "#eba33a" : undefined}
-        />
+        <Button accessibilityLabel="Usage & Limits" selected={open()}
+          class="h-6 flex-row items-center gap-1 rounded-full px-2 hover:bg-[#ffffff10] selected:bg-[#ffffff18]">
+          {provider().instance ? <ProviderIcon provider={provider().instance!.provider} size={13} /> : <Icon name="barChart" size={13} />}
+          {() => {
+            const n = provider().percent;
+            return n == null ? null : (
+              <Text class={`font-mono text-[11px] ${n <= 10 ? "text-[#fda4af]" : n <= 25 ? "text-[#fbbf24]" : "text-dev-foreground"}`}>{n}%</Text>
+            );
+          }}
+        </Button>
       }
     >
       <View testID="usage-limits-popover">

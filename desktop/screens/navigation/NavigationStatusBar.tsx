@@ -1,9 +1,9 @@
-import { Overlay, Scroll, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Overlay, Scroll, Text, View, cleanup, keymap, signal, windowSize } from "nsh";
+import { Button, Input } from "nsh/base";
 import type { ActionRegistry } from "./actionRegistry";
 import { resolveStatusBarShortcuts, type PaneShortcut } from "./keymapEngine";
 import { navigationModeStyle } from "./modeStyle";
-import { feedbackToast, isNeovimPreset, pendingKeys, type StatusBarShortcut } from "./navigationStore";
+import { focusNormalSink, setNavigationMode, showToast, activePane, feedbackToast, isNeovimPreset, pendingKeys, type StatusBarShortcut } from "./navigationStore";
 
 const TOAST_TONES = {
   info: { bg: "#151a26", border: "#324566", text: "#c7d6f2" },
@@ -11,10 +11,58 @@ const TOAST_TONES = {
   error: { bg: "#261417", border: "#6e3239", text: "#f2a8ac" },
 };
 
+const commands: Record<string, string> = {
+  chat: "nav.sessions", tasks: "nav.tasks", prs: "nav.pullRequests", artifacts: "nav.artifacts",
+  repos: "nav.repositories", diff: "session.diff", editor: "session.editor", term: "workspace.terminal",
+  focus: "view.toggleZen", settings: "nav.settings", ws: "nav.workspaces", help: "help.keybindings",
+};
+
+function CommandLine(props: { registry: ActionRegistry; close: () => void; quit: () => void }) {
+  const command = signal("");
+  const suggestion = () => [...Object.keys(commands), "q"].find((word) => word.startsWith(command()));
+  const dismiss = () => {
+    props.close();
+    setNavigationMode("normal");
+    focusNormalSink();
+  };
+  const execute = () => {
+    const name = command().trim();
+    dismiss();
+    if (!name) return;
+    if (name === "q") return props.quit();
+    const id = Object.hasOwn(commands, name) ? commands[name] : undefined;
+    if (!id) showToast(`Unknown command · :${name}`, "error");
+    else if (!props.registry.canRun(id)) showToast(`:${name} is unavailable here`);
+    else props.registry.run(id);
+  };
+  cleanup(keymap.bind({
+    escape: dismiss,
+    tab: () => { const completion = suggestion(); if (completion) command.set(completion); },
+  }, { when: "always", overFocused: true }));
+  return (
+    <View class="min-w-0 flex-1 flex-row items-center gap-1">
+      <Text class="font-mono text-[12px] text-dev-foreground">:</Text>
+      <Input accessibilityLabel="Vim workspace command" autoFocus autoCorrect={false} autoCapitalize="none"
+        class="h-5 min-w-0 flex-1 font-mono text-[12px] text-dev-foreground" value={command()}
+        onChange={({ value }) => command.set(value)} onBlur={props.close} submitBehavior="submit" onSubmit={execute} />
+      {!!suggestion() && suggestion() !== command() && (
+        <Text class="font-mono text-[10px] text-dev-caption">Tab → :{suggestion()}</Text>
+      )}
+    </View>
+  );
+}
+
 export function NavigationStatusBar(props: {
   registry: ActionRegistry;
   paneShortcuts: () => PaneShortcut[];
   settingsOpen: boolean;
+  viewLabel?: string;
+  branch?: string;
+  onHelp: () => void;
+  commandOpen: boolean;
+  onCommands: () => void;
+  onCloseCommand: () => void;
+  onQuit: () => void;
   onPress: () => void;
 }) {
   return () => {
@@ -23,6 +71,9 @@ export function NavigationStatusBar(props: {
     if (!showBar && !toast) return null;
 
     const style = showBar ? navigationModeStyle() : null;
+    const pane = activePane();
+    const area = pane === "terminal" ? "Terminal" : pane === "inspector" || pane === "pr-chat" ? "Right"
+      : ["sidebar", "diff-files", "editor-tree", "wiki-tree", "settings-nav"].includes(pane) ? "Sidebar" : "Main";
     const pending = showBar ? pendingKeys() : "";
     const shortcuts = showBar
       ? resolveStatusBarShortcuts(props.registry, props.settingsOpen, props.paneShortcuts())
@@ -33,7 +84,7 @@ export function NavigationStatusBar(props: {
         {showBar && style && shortcuts && (
           <View
             testID="navigation-status-bar"
-            class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-[#202026] bg-[#09090d] px-2"
+            class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-[#202026] bg-[#101012] px-2"
           >
             <Button
               accessibilityLabel={`Navigation mode: ${style.label}`}
@@ -50,10 +101,25 @@ export function NavigationStatusBar(props: {
                 <Text class="font-mono text-[10px] text-[#e4e4ee]">{pending}</Text>
               ) : null}
             </Button>
-            <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-2">
-              {shortcuts.left.map(renderShortcut)}
-            </Scroll>
-            {shortcuts.right.length ? (
+            {props.commandOpen ? (
+              <CommandLine registry={props.registry} close={props.onCloseCommand} quit={props.onQuit} />
+            ) : (
+              <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-2">
+                {shortcuts.left.map(renderShortcut)}
+                {!props.settingsOpen && !!props.viewLabel && shortcuts.right.map(renderShortcut)}
+              </Scroll>
+            )}
+            {!props.settingsOpen && props.viewLabel ? (
+              <View class="shrink-0 flex-row items-center gap-2">
+                {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-[10px] text-[#676b79]">{props.branch}</Text>}
+                <View class="flex-row items-center gap-1.5 border-l border-dev-divider pl-2">
+                  <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: { Main: "#60a5fa", Sidebar: "#a78bfa", Right: "#34d399", Terminal: "#fbbf24" }[area] }} />
+                  <Text class="font-mono text-[10.5px] text-dev-caption">{area} · {props.viewLabel}</Text>
+                </View>
+                <Button accessibilityLabel="Open commands" class="h-5 w-4 items-center justify-center" onPress={props.onCommands}><Text class="font-mono text-xs text-dev-caption">:</Text></Button>
+                <Button accessibilityLabel="Open keyboard shortcuts" class="h-5 w-4 items-center justify-center" onPress={props.onHelp}><Text class="font-mono text-xs text-dev-caption">?</Text></Button>
+              </View>
+            ) : shortcuts.right.length ? (
               <View class="shrink-0 flex-row items-center gap-2 border-l border-[#303038] pl-2">
                 {shortcuts.right.map(renderShortcut)}
               </View>

@@ -6,7 +6,7 @@ import { Icon, type IconName } from "../workspaceUI";
 import type { ActionRegistry, AppAction } from "./actionRegistry";
 import { registerShortcutScope, type KeybindingPreset } from "./navigationStore";
 
-export const commandPaletteShortcut = "mod+k";
+export const commandPaletteShortcut = "mod+j";
 
 export type PaletteFilterMode = "all" | "threads" | "prs" | "wiki" | "commands";
 

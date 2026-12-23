@@ -1,16 +1,17 @@
-import { Scroll, View, batch, cleanup, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import { View, batch, cleanup, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { Text, TextView, scaleFont } from "./fontScale";
 import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
+import { MarkdownPreview } from "./MarkdownPreview";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
 import {
-  Icon, glassControlStyle, glassStyle, headerIconButtonClass, headerPillButtonClass,
-  segmentedToolbarClass, toolbarButtonClass, type CenterHeaderSlot,
+  Icon, glassControlStyle, headerPillButtonClass,
+  toolbarButtonClass, type CenterHeaderSlot,
 } from "./workspaceUI";
 
 export function artifactFormat(mimeType: string) {
@@ -29,8 +30,6 @@ export function ArtifactView(props: {
   selection: () => ArtifactLocation | null;
   metadata: () => ArtifactSummaryDto | undefined;
   historyVersion: () => number;
-  inspectorOpen: boolean;
-  onToggleInspector?: () => void;
   onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
   originControls?: () => JSX.Element;
   onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
@@ -52,6 +51,7 @@ export function ArtifactView(props: {
   let artifactContainerRef: ViewRef | undefined;
   let bodyScroll: ScrollRef | undefined;
   let bodyScrollY = 0;
+  let sourceEditor: EditorRef | undefined;
 
   effect(() => {
     return registerPane({
@@ -177,12 +177,16 @@ export function ArtifactView(props: {
   };
   const selectedRevision = () => history().find((revision) => revision.rev === rev());
 
+  const scrolled = signal(false);
+  effect(() => { currentBody(); mode(); scrolled.set(false); });
   const centerHeaderSlot: CenterHeaderSlot = {
+    scrolledTitle: () => scrolled() ? `${metadata()?.title} · v${rev()}` : undefined,
+    scrollToTop: () => sourceVisible() ? sourceEditor?.setScrollOffset({ x: 0, y: 0 }) : bodyScroll?.scrollTo({ y: 0, animated: true }),
     leading: () => (
       <View class="min-w-0 shrink">
         <MenuButton
           accessibilityLabel="Revision history"
-          class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle}
+          class="min-w-0 max-w-full flex-row items-center gap-2 rounded-md px-1 py-1 hover:bg-[#ffffff0a]"
           disabled={!history().length}
           items={history().map((revision, index) => ({
             id: String(revision.rev),
@@ -199,16 +203,23 @@ export function ArtifactView(props: {
             if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
           }}
         >
-          <Icon name="layers" size={13} color="#aa92ff" />
-          <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#efeff4]">{metadata()?.title ?? "Artifact"}</Text>
+          <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? "#34d399" : "#aa92ff"} />
+          <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-dev-foreground">{metadata()?.title ?? "Artifact"}</Text>
           <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>
+          {metadata()?.archived ? (
+            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-muted">
+              {artifactFormat(metadata()!.mimeType)} · Archived · {selectedRevision()?.summary}
+            </Text>
+          ) : selectedRevision() && (
+            <Text class="line-clamp-1 font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(selectedRevision()!.createdAtMs)}</Text>
+          )}
         </MenuButton>
       </View>
     ),
     center: () => () => (currentBody() && canPreview() ? (
-      <View role="toolbar" accessibilityLabel="Artifact display mode" class={segmentedToolbarClass} style={glassStyle}>
+      <View role="toolbar" accessibilityLabel="Artifact display mode" class="shrink-0 flex-row items-center rounded-lg border border-dev-divider bg-[#ffffff08] p-0.5">
         <Button
-          class={`${toolbarButtonClass} h-6`}
+          class={`${toolbarButtonClass} h-5 rounded-md px-2`}
           selected={!sourceVisible()}
           onPress={() => changeMode("preview")}
         >
@@ -216,7 +227,7 @@ export function ArtifactView(props: {
           <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
         </Button>
         <Button
-          class={`${toolbarButtonClass} h-6`}
+          class={`${toolbarButtonClass} h-5 rounded-md px-2`}
           selected={sourceVisible()}
           onPress={() => changeMode("source")}
         >
@@ -227,15 +238,14 @@ export function ArtifactView(props: {
     ) : null),
     trailing: () => (
       <>
+        <Button accessibilityLabel={selected() ? "Attach selection" : "Reference in chat"}
+          class={toolbarButtonClass} disabled={!currentBody()} onPress={attach}>
+          <Icon name="clip" size={12} color="#69a7ff" />
+          {!!selected() && <Text class="text-[11px] text-[#c8d7ff]">Attach selection</Text>}
+        </Button>
         {() => props.originControls?.()}
         {metadata() && !metadata()?.archived && (
           <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
-        )}
-        {props.onToggleInspector && (
-          <Button accessibilityLabel="Toggle artifact inspector" class={headerIconButtonClass}
-            style={glassControlStyle} selected={props.inspectorOpen} onPress={props.onToggleInspector}>
-            <Icon name="panelRight" size={15} color={props.inspectorOpen ? "#e2e2e9" : undefined} />
-          </Button>
         )}
       </>
     ),
@@ -248,27 +258,10 @@ export function ArtifactView(props: {
       ref={(node) => { artifactContainerRef = node; }}
       focusable
       accessibilityLabel="Artifact viewer"
-      class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
+      class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-canvas"
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
-      <View class="h-[34px] shrink-0 flex-row items-center gap-2 border-b border-[#212126] px-3">
-        <View class="min-w-0 flex-1">
-          {metadata() && (
-            <Text class="line-clamp-1 text-[11px] text-[#9696a3]">
-              {metadata()!.archived ? `${artifactFormat(metadata()!.mimeType)} · Archived · ` : ""}
-              {selectedRevision()?.summary || artifactFormat(metadata()!.mimeType)}
-            </Text>
-          )}
-        </View>
-        <Button class={toolbarButtonClass} disabled={!currentBody()} onPress={attach}>
-          <Icon name="clip" size={12} color="#69a7ff" />
-          <Text class="text-[11px] font-medium text-[#c8d7ff]">
-            {selected()
-              ? "Attach selection" : "Reference in chat"}
-          </Text>
-        </Button>
-      </View>
       {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">{attachError()}</Text>}
       {previewRangeUnavailable() && (
         <Text class="px-3 py-2 text-[12px] text-[#9696a3]">Select this passage in Source to attach it.</Text>
@@ -301,6 +294,7 @@ export function ArtifactView(props: {
         if (sourceVisible()) {
           const reveal = target?.kind === "markdown" ? revealMarkdownRange(value.content, target) : null;
           const revealInEditor = (editor: EditorRef) => {
+            sourceEditor = editor;
             if (reveal) editor.setSelections([reveal]);
           };
           return (
@@ -312,8 +306,9 @@ export function ArtifactView(props: {
               )}
               <Editor
                 ref={revealInEditor}
+                onScroll={({ offset }) => scrolled.set(offset.y > 44)}
                 accessibilityLabel="Artifact source"
-                class="min-h-0 flex-1 bg-dev-field"
+                class="min-h-0 flex-1 bg-dev-canvas"
                 value={value.content}
                 language={markdown() ? "artifact.md" : "artifact.html"}
                 fontSize={scaleFont(12)}
@@ -343,28 +338,15 @@ export function ArtifactView(props: {
           />;
         }
         return (
-          <Scroll
-            ref={(node) => { bodyScroll = node; }}
-            onScroll={({ offset }) => {
-              bodyScrollY = offset.y;
-            }}
-            class="min-h-0 flex-1"
-            contentClass="items-center px-5 py-6"
-          >
-            <TextView
-              markdown={value.content}
-              options={{ html: false, images: false }}
-              links="report"
-              selectable
-              class="w-full max-w-[740px]"
-              onSelectionChange={({ text, start }) => {
-                if (currentBody() !== value || sourceVisible()) return;
-                const range = markdownPreviewRange(value.content, renderedText(), text, start);
-                selected.set(range);
-                previewRangeUnavailable.set(!!text.trim() && !range);
-              }}
-            />
-          </Scroll>
+          <MarkdownPreview markdown={value.content}
+            scrollRef={(node) => { bodyScroll = node; }}
+            onScroll={(y) => { bodyScrollY = y; scrolled.set(y > 44); }}
+            onSelection={(text, start) => {
+              if (currentBody() !== value || sourceVisible()) return;
+              const range = markdownPreviewRange(value.content, renderedText(), text, start);
+              selected.set(range);
+              previewRangeUnavailable.set(!!text.trim() && !range);
+            }} />
         );
       }}
     </View>

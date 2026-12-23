@@ -2,6 +2,7 @@ import { type JSX, View, cleanup, computed, signal } from "nsh";
 import { Button, Editor, type EditorRef } from "nsh/base";
 import type { EditorBuffer } from "./editorStore";
 import { Input, Text, scaleFont } from "./fontScale";
+import { Icon } from "./workspaceUI";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { createVimEditorController } from "./navigation/vimEditor";
 
@@ -15,8 +16,10 @@ export function FileEditor(props: {
   belowHeader?: JSX.Element;
   onTogglePreview: () => void;
   onChange: (value: string) => void;
+  onAsk?: () => void;
   onSave?: () => Promise<boolean> | boolean;
   onClose?: () => void;
+  onScroll?: (y: number) => void;
   onEditorRef?: (ref: EditorRef | undefined) => void;
 }) {
   const name = computed(() => props.buffer.relPath.split("/").pop() ?? "");
@@ -92,7 +95,7 @@ export function FileEditor(props: {
 
   return (
     <>
-      <View class="min-h-[27px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-dev-field px-3">
+      <View class="min-h-[33px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-dev-canvas px-3">
         <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
           <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{props.location}</Text>
           <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
@@ -101,10 +104,14 @@ export function FileEditor(props: {
         <Text class={`shrink-0 font-mono text-[10px] ${props.readOnly ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
           {props.readOnly ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Writable"}
         </Text>
-        {props.buffer.scope === "session_repo" && (
-          <Text class="shrink-0 font-mono text-[10px] text-[#777785]">
-            {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
-          </Text>
+        <Text class="shrink-0 font-mono text-[10px] text-[#858594]">
+          {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
+        </Text>
+        {props.onAsk && (
+          <Button accessibilityLabel="Ask about file" onPress={props.onAsk}
+            class="h-6 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-[#ffffff08]">
+            <Icon name="bubble" size={11} color="#8fbdf1" /><Text class="text-[11px] text-[#bed2ed]">Ask</Text>
+          </Button>
         )}
         {isMarkdown() && (
           <Button
@@ -118,16 +125,17 @@ export function FileEditor(props: {
       </View>
       {props.belowHeader}
       {previewOpen() && <MarkdownPreview markdown={props.buffer.content} />}
-      <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-dev-field pt-1.5"}>
+      <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-dev-canvas pt-1.5"}>
         <Editor
           ref={(node) => {
             editorRef = node;
             props.onEditorRef?.(node);
           }}
           accessibilityLabel={`${props.editorLabel}: ${name()}`}
-          class="min-h-0 flex-1 bg-dev-field"
+          class="min-h-0 flex-1 bg-dev-canvas"
           value={props.buffer.content}
           language={name()}
+          onScroll={({ offset }) => props.onScroll?.(offset.y)}
           readOnly={props.readOnly || previewOpen()}
           fontSize={scaleFont(props.buffer.scope === "session_repo" ? 12 : 13)}
           lineHeight={21}
@@ -136,9 +144,9 @@ export function FileEditor(props: {
           activeLine={!props.readOnly}
           search={searchQuery() ? { query: searchQuery() } : null}
           classes={{
-            gutter: "bg-dev-field px-3",
+            gutter: "bg-dev-canvas px-3",
             lineNumber: "text-[#545462]",
-            content: "bg-dev-field px-2",
+            content: "bg-dev-canvas px-2",
           }}
           onChange={({ value }) => props.onChange(value)}
           onFocus={() => vim.onFocus()}

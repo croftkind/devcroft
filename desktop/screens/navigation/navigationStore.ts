@@ -65,7 +65,7 @@ export type JumplistLocation = {
   page: string;
   entryId?: string;
   conversationId?: string;
-  tool?: "diff" | "editor";
+  tool?: "diff" | "editor" | "terminal";
   toolRepoId?: string;
   diffMode?: string;
   diffAttemptId?: string;

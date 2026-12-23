@@ -7,7 +7,7 @@ import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navi
 import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, type IconName } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
-const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-[#ffffff13] hover:bg-[#ffffff13]";
+const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-[#2b6ef2] hover:bg-[#2b6ef2]";
 const sectionTitle = "text-[10px] font-semibold uppercase tracking-[0.8px] text-[#81818f]";
 
 export function WorkspaceSwitcher(props: {
@@ -19,6 +19,7 @@ export function WorkspaceSwitcher(props: {
   onSelect: (workspaceId: string) => void;
   onNew: () => void;
   onSettings: () => void;
+  onGlobalSettings: () => void;
   destinations: readonly { label: string; description: string; icon: IconName; onSelect: () => void }[];
 }) {
   const open = props.openState;
@@ -164,6 +165,13 @@ export function WorkspaceSwitcher(props: {
             </View>
           </MenuItem>
         ))}
+        <MenuSeparator class="my-1 h-px bg-[#ffffff19]" />
+        <MenuItem accessibilityLabel="Settings" class={`${actionRow} h-7`}
+          onSelect={() => { open.set(false); props.onGlobalSettings(); }}>
+          <Icon name="settings" size={13} />
+          <Text class="flex-1 text-[12px] text-dev-foreground">Global Settings</Text>
+          <Text class="font-mono text-[11px] text-dev-muted">⌘,</Text>
+        </MenuItem>
       </Menu>
     </View>
   );

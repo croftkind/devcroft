@@ -16,7 +16,7 @@ import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navig
 import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationStore";
 import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
-import { Text, Input, appFontScale, scaleFont } from "./fontScale";
+import { Text, TextView, Input, appFontScale, scaleFont } from "./fontScale";
 import { FileLanguageIcon } from "./FileIcon";
 import { applyContextUpdate } from "./providerUsage";
 import {
@@ -71,12 +71,11 @@ import {
   Icon,
   IconButton,
   glassControlStyle,
-  glassPillClass,
   glassPopupClass,
   glassStyle,
   headerIconButtonClass,
   headerPillButtonClass,
-  sidebarIconButtonClass,
+  sidebarFilterClass, inspectorBodyClass, inspectorCardClass,
   type CenterHeaderSlot,
   type RightPaneSlot,
   type SidebarSlot,
@@ -118,6 +117,7 @@ type FileRefs = {
   jump: (range?: PrFileLineRange) => void;
   revealHunk?: (index: number) => Promise<void>;
   toggleCollapse?: () => void;
+  setCollapsed: (value: boolean) => void;
   selectLines?: (range: DiffLineRange | null) => void;
 };
 
@@ -490,9 +490,9 @@ export function PullRequestView(props: {
     return pr && currentDiff ? JSON.stringify([pr.pullRequestId, currentDiff.baseOid, currentDiff.headOid]) : "";
   });
   const viewedFiles = computed(() => viewedByRevision().get(revisionKey()));
-  const chatDocked = computed(() => props.width >= 1000);
-  const sidebarDocked = computed(() => props.width >= 800);
-  const chatOpen = computed(() => chatDocked() ? chatOverride() ?? props.width >= 1100 : chatDrawerOpen());
+  const chatDocked = computed(() => props.width >= 1024);
+  const sidebarDocked = computed(() => props.width >= 1024);
+  const chatOpen = computed(() => chatDocked() ? chatOverride() ?? true : chatDrawerOpen());
   const selectionIsCurrent = (scope: number) => !disposed && scope === reviewScope;
 
   const setChatOpen = (open: boolean) => {
@@ -536,16 +536,17 @@ export function PullRequestView(props: {
   const lineComments = computed(() => githubComments().filter((comment) => comment.filePath && comment.line > 0));
   const commentsByFile = computed(() => groupByFile(lineComments()));
   const draftsByFile = computed(() => groupByFile(activeDrafts()));
-  const unresolvedThreads = computed(() => {
+  const openThreads = (comments: PrGitHubCommentDto[]) => {
     const threads = new Map<string, PrGitHubCommentDto>();
-    for (const comment of lineComments()) {
+    for (const comment of comments) {
       if (comment.resolved) continue;
       const id = comment.threadId || comment.commentId;
       const previous = threads.get(id);
       if (!previous || comment.createdAtMs < previous.createdAtMs) threads.set(id, comment);
     }
     return [...threads.values()];
-  });
+  };
+  const unresolvedThreads = computed(() => openThreads(lineComments()));
   const unresolvedByFile = computed(() => groupByFile(unresolvedThreads()));
   const totals = computed(() => diffTotals(diff()?.files ?? []));
 
@@ -808,7 +809,15 @@ export function PullRequestView(props: {
     }
   };
 
+  const descriptionOpen = signal(true);
+  const reviewScrolled = signal(false);
+  const allCollapsed = signal(false);
+  let nextThread = 0;
   const resetReview = (prId: string) => {
+    reviewScrolled.set(false);
+    descriptionOpen.set(true);
+    allCollapsed.set(false);
+    nextThread = 0;
     if (!prId) ++detailGen;
     ++reviewScope;
     ++convGen;
@@ -925,7 +934,8 @@ export function PullRequestView(props: {
         }
       },
       focusFilter: () => {
-        prSearchInput?.focus();
+        props.onSidebarOpen(true);
+        setTimeout(() => prSearchInput?.focus(), 0);
         return true;
       },
     });
@@ -1932,6 +1942,158 @@ export function PullRequestView(props: {
     if (view.id === "merged") includeMerged.set(true);
   });
 
+  let lastPress: { id: string; time: number } | undefined;
+  const selectPreview = (id: string) => {
+    const time = Date.now();
+    prCursorId.set(id);
+    if (lastPress?.id === id && time - lastPress.time < 400) {
+      lastPress = undefined;
+      void loadPrDetail(id);
+    } else {
+      lastPress = { id, time };
+      setChatOpen(true);
+    }
+  };
+
+  const PrInspector = () => {
+    const preview = computed(() => navigablePrs().find((pr) => pr.pullRequestId === effectivePrCursorId()));
+    const files = signal<PrDiffFileDto[]>([]);
+    const threads = signal<PrGitHubCommentDto[]>([]);
+    const error = signal("");
+    const pending = signal(false);
+    effect(() => {
+      const id = preview()?.pullRequestId;
+      const ws = workspaceId();
+      files.set([]);
+      threads.set([]);
+      error.set("");
+      if (!id) return;
+      let current = true;
+      pending.set(true);
+      void Promise.allSettled([
+        ContentHost.getPullRequestDiff(ws, id),
+        ContentHost.listPullRequestComments(ws, id),
+      ]).then(([changes, comments]) => {
+        if (!current) return;
+        if (changes.status === "fulfilled") files.set(changes.value.files);
+        if (comments.status === "fulfilled") threads.set(openThreads(comments.value.filter((c) => c.filePath && c.line > 0)));
+        if (changes.status === "rejected" || comments.status === "rejected") error.set("Some review details could not be loaded.");
+        pending.set(false);
+      });
+      return () => { current = false; };
+    });
+
+    const open = async (id: string, path?: string, range?: PrFileLineRange) => {
+      await loadPrDetail(id);
+      if (!disposed && id === selectedPrId() && path) jumpToFile(path, range);
+    };
+    const Section = (section: { title: string; count: string | number; children: JSX.Element }) => {
+      const expanded = signal(true);
+      return (
+        <View class={inspectorCardClass}>
+          <Button accessibilityLabel={`PR inspector ${section.title}`} accessibilityState={{ expanded: expanded() }}
+            class="h-7 flex-row items-center gap-1.5 px-2 hover:bg-[#ffffff0a]" onPress={() => expanded.update((v) => !v)}>
+            <Icon name={expanded() ? "chevron" : "right"} size={10} />
+            <Text class="text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">{section.title}</Text>
+            <Text class="font-mono text-[10px] text-dev-muted">{section.count}</Text>
+          </Button>
+          {expanded() && <View class="gap-1 px-1.5 pb-1.5">{section.children}</View>}
+        </View>
+      );
+    };
+    return () => {
+      const pr = preview();
+      if (!pr) return (
+        <View class="gap-2 px-3 py-2">
+          <Text class="text-[12px] text-dev-muted">Select a pull request to see its details.</Text>
+          <Button class={controlClass} onPress={props.onOpenWatchRules}><Text class={controlText}>Manage watch rules</Text></Button>
+        </View>
+      );
+      const badge = stateBadgeMeta(pr.state, pr.isDraft);
+      const checks = parseChecks(pr.checksJson);
+      const id = pr.pullRequestId;
+      return (
+        <Scroll class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>
+          <View class={`${inspectorCardClass} gap-2 p-2.5`}>
+            <View class="flex-row items-center gap-1.5">
+              <Icon name="branch" color={badge.color} size={12} />
+              <Text class="flex-1 font-mono text-[11px] text-dev-muted">#{pr.prNumber} · {badge.label} · {formatRelativeTime(pr.updatedAtMs)}</Text>
+              <IconButton label="Toggle watch selected PR" icon="eye" selected={pr.watched} color={pr.watched ? "#60a5fa" : "#7c808e"}
+                disabled={!!watchBusy()[id]} onPress={() => void toggleWatched(pr)} />
+            </View>
+            <Text class="text-[13px] font-semibold leading-[18px] text-dev-foreground">{pr.title}</Text>
+            <View class="flex-row items-center gap-2">
+              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-muted">{pr.repoName} · @{pr.author}</Text>
+              <DiffTotals additions={pr.additions} deletions={pr.deletions} />
+            </View>
+            <Text class="line-clamp-1 font-mono text-[10.5px] text-dev-subtle">{pr.headRef} → {pr.baseRef}</Text>
+            {!!pr.labels.length && <View class="flex-row flex-wrap gap-1">{pr.labels.map((label) => (
+              <Text class="rounded border border-dev-divider bg-dev-panel px-1 font-mono text-[10px] text-dev-caption">{label}</Text>
+            ))}</View>}
+            {!!pr.body && <Text class="line-clamp-3 text-[11.5px] leading-[17px] text-dev-muted">{pr.body}</Text>}
+            <View class="flex-row items-center gap-1.5">
+              <Button accessibilityLabel="Open Review" class="h-7 flex-1 flex-row items-center justify-center gap-1 rounded-lg bg-[#ffffff1c] hover:bg-[#ffffff26]"
+                onPress={() => void open(id)}>
+                <Text class="text-[12px] font-medium text-dev-foreground">Open Review</Text><Icon name="right" size={11} />
+              </Button>
+              {pr.state === "open" && !pr.isDraft && (
+                <Button accessibilityLabel="Review approval" class={controlClass} onPress={() => {
+                  void open(id);
+                  reviewBarOpen.set(true);
+                }}><Icon name="check" size={12} /><Text class={controlText}>Approve</Text></Button>
+              )}
+            </View>
+          </View>
+          {!!checks.length && (
+            <Section title="Checks" count={`${checks.filter((c) => c.status === "passed").length}/${checks.length}`}>
+              {checks.map((check) => (
+                <View class="h-6 flex-row items-center gap-1.5">
+                  <Icon name={check.status === "passed" ? "check" : check.status === "pending" ? "refresh" : "close"} size={11} color={checkColors[check.status]} />
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-body">{check.name}</Text>
+                  <Text class="font-mono text-[10px] text-dev-subtle">{check.durationSeconds != null ? `${check.durationSeconds}s` : checkLabels[check.status]}</Text>
+                </View>
+              ))}
+            </Section>
+          )}
+          {pending() && <Text class="p-2 text-[11px] text-dev-muted">Loading review details…</Text>}
+          {!!error() && <Text class="p-2 text-[11px] text-dev-error">{error()}</Text>}
+          {!!threads().length && (
+            <Section title="Open Threads" count={threads().length}>
+              {threads().map((comment) => (
+                <Button class="gap-1 rounded-md px-1 py-1.5 hover:bg-[#ffffff0e]"
+                  onPress={() => void open(id, comment.filePath, { side: toDiffSide(comment.side), startLine: comment.line, endLine: comment.line })}>
+                  <Text class="line-clamp-1 font-mono text-[10px] text-[#fbbf24]">{comment.filePath}:{comment.line}</Text>
+                  <Text class={controlText}>{comment.author}</Text>
+                  <Text class="line-clamp-2 text-[11px] leading-[16px] text-dev-caption">{comment.body}</Text>
+                </Button>
+              ))}
+            </Section>
+          )}
+          {!!files().length && (
+            <Section title="Changed Files" count={files().length}>
+              {files().map((file) => (
+                <Button class="flex-row items-center gap-2 rounded-md px-1 py-1.5 hover:bg-[#ffffff0e]" onPress={() => void open(id, file.path)}>
+                  <Icon name="fileCode" size={12} />
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <Text class="line-clamp-1 font-mono text-[11px] text-dev-body">{file.path.split("/").pop()}</Text>
+                    <Text class="line-clamp-1 font-mono text-[10px] text-dev-subtle">{file.path.split("/").slice(0,-1).join("/")}</Text>
+                  </View>
+                  <DiffTotals additions={file.additions} deletions={file.deletions} />
+                </Button>
+              ))}
+            </Section>
+          )}
+          {(!!pr.sessionId || !!pr.taskIds.length) && (
+            <Section title="Linked Work" count={pr.taskIds.length + Number(!!pr.sessionId)}>
+              {props.workspace.sessions.filter((item) => item.sessionId === pr.sessionId).map((item) => <Text class={controlText}>{item.title}</Text>)}
+              {pr.taskIds.map((task) => <Text class={controlText}>{task}</Text>)}
+            </Section>
+          )}
+        </Scroll>
+      );
+    };
+  };
+
   const renderIndexSidebar = () => (
     <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-3 px-1.5 py-2.5">
           <View class="gap-0.5">
@@ -1941,7 +2103,7 @@ export function PullRequestView(props: {
                 accessibilityLabel={`Filter PRs: ${view.id}`}
                 selected={activeView().id === view.id}
                 onPress={() => selectView(view)}
-                class="h-[30px] flex-row items-center gap-2 rounded-md px-2 hover:bg-[#1a1a21] selected:bg-[#26262d]"
+                class="h-7 flex-row items-center gap-2 rounded-[9px] px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c]"
               >
                 <Icon name={view.icon} size={12} color={view.color} />
                 <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${activeView().id === view.id ? "font-medium text-[#f0f0f5]" : "text-[#b6b6c4]"}`}>
@@ -1963,7 +2125,7 @@ export function PullRequestView(props: {
                     accessibilityLabel={`Filter PR repo ${repo.repoName}`}
                     selected={active}
                     onPress={() => repoFilter.set(active ? "" : repo.workspaceRepoId)}
-                    class="h-[30px] flex-row items-center gap-2 rounded-md px-2 hover:bg-[#1a1a21] selected:bg-[#26262d]"
+                    class="h-7 flex-row items-center gap-2 rounded-[9px] px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c]"
                   >
                     <Icon name="folder" size={12} color={active ? "#7aa2f7" : "#7c7c8a"} />
                     <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] ${active ? "font-medium text-[#f0f0f5]" : "text-[#a9a9b7]"}`}>
@@ -1994,6 +2156,8 @@ export function PullRequestView(props: {
         </Scroll>
   );
 
+  let listScroll: ScrollRef | undefined;
+  const listScrolled = signal(false);
   const renderPrDashboard = () => {
     return (
       <View
@@ -2008,22 +2172,6 @@ export function PullRequestView(props: {
             <View class="flex-row items-center gap-1.5 border-r border-[#24242b] pr-2">
               <Text class="text-[12px] font-medium text-dev-foreground">{activeView().label}</Text>
               <Text class="font-mono text-[11px] text-[#757584]">{visiblePrs().length}</Text>
-            </View>
-            <View class="h-6 w-[220px] flex-row items-center gap-1.5 rounded-md border border-[#24242b] bg-[#121216] px-2">
-              <Icon name="search" size={12} color="#797987" />
-              <Input
-                ref={(node) => { prSearchInput = node; }}
-                accessibilityLabel="Search pull requests"
-                value={search()}
-                onChange={({ value }) => search.set(value)}
-                placeholder="Search PRs, #id, branch…"
-                autoCorrect={false}
-                autoCapitalize="none"
-                class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
-              />
-              {search() ? (
-                <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
-              ) : null}
             </View>
             <Popover placement="bottom" align="start" offset={6}
               open={listOptions() === "filter"}
@@ -2124,7 +2272,9 @@ export function PullRequestView(props: {
           <Text role="alert" class="border-b border-[#4a262c] bg-[#241316] px-4 py-2 text-[11.5px] text-dev-error">{listError()}</Text>
         )}
 
-        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1">
+        <Scroll accessibilityLabel="Pull request list" class="min-h-0 flex-1"
+          ref={(node) => { listScroll = node; }}
+          onScroll={({ offset }) => listScrolled.set(offset.y > 44)}>
           <View class="w-full">
             {visiblePrs().length === 0 ? (
               <View class="items-center gap-2 rounded-xl border border-[#22222a] bg-[#111115] px-6 py-10">
@@ -2163,19 +2313,19 @@ export function PullRequestView(props: {
                           const decision = reviewDecisionMeta(pr.reviewDecision);
                           const checks = parseChecks(pr.checksJson);
                           const rollup = checksRollup(checks);
-                          const isCursor = () => isPaneFocused("pr-list") && effectivePrCursorId() === pr.pullRequestId;
+                          const isCursor = () => effectivePrCursorId() === pr.pullRequestId;
                           return (
                             <View
                               ref={(node) => {
                                 if (node) prRowRefs.set(pr.pullRequestId, node);
                                 else prRowRefs.delete(pr.pullRequestId);
                               }}
-                              class={`min-h-[60px] min-w-0 flex-row flex-wrap items-center gap-3 border-b px-4 py-2 hover:bg-[#121217] ${isCursor() ? "border-dev-cursor bg-dev-cursor-fill" : "border-[#19191e] bg-dev-canvas"}`}
+                              class={`min-h-[55px] min-w-0 flex-row flex-wrap items-center gap-2 border-b px-4 py-2 hover:bg-[#ffffff0e] ${isCursor() ? "border-dev-divider bg-[#ffffff12]" : "border-[#19191e] bg-dev-canvas"}`}
                             >
                               <Button
                                 accessibilityLabel={`Open PR #${pr.prNumber} ${pr.title}`}
                                 selected={isCursor()}
-                                onPress={() => void loadPrDetail(pr.pullRequestId)}
+                                onPress={() => selectPreview(pr.pullRequestId)}
                                 class="min-w-[220px] flex-1 gap-1"
                               >
                                 <View class="min-w-0 flex-row items-center gap-2">
@@ -2186,19 +2336,9 @@ export function PullRequestView(props: {
                                   <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">
                                     {pr.title}
                                   </Text>
-                                  {pr.labels.slice(0, 2).map((label) => (
-                                    <Text class="max-w-[90px] shrink line-clamp-1 font-mono text-[10.5px] text-[#727282]">{label}</Text>
-                                  ))}
                                 </View>
 
                                 <View class="min-w-0 flex-row flex-wrap items-center gap-2 pl-16">
-                                  {pr.headRef ? (
-                                    <View class="min-w-0 shrink flex-row items-center gap-1">
-                                      <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-subtle">
-                                        {pr.headRef}
-                                      </Text>
-                                    </View>
-                                  ) : null}
                                   {pr.author ? (
                                     <Text class="font-mono text-[11px] text-dev-caption">@{pr.author}</Text>
                                   ) : null}
@@ -2221,7 +2361,7 @@ export function PullRequestView(props: {
                               </Button>
 
                               <View class="min-w-0 flex-row flex-wrap items-center gap-2">
-                                <View class="w-[98px] items-end">
+                                <View class="w-9 items-end">
                                   {pr.unresolvedThreads > 0
                                     ? <Text class="font-mono text-[11px] text-[#edbc51]">{pr.unresolvedThreads} unresolved</Text>
                                     : <Text class="text-[11px] text-[#555563]">—</Text>}
@@ -2234,7 +2374,7 @@ export function PullRequestView(props: {
                                     </>
                                   )}
                                 </View>
-                                <View class="min-w-[80px] items-end">
+                                <View class="min-w-[62px] items-end">
                                   <DiffTotals additions={pr.additions} deletions={pr.deletions} />
                                 </View>
                                 <Button
@@ -2494,6 +2634,7 @@ export function PullRequestView(props: {
           refs.card?.reveal({ animated: false });
         }
       },
+      setCollapsed: collapsed.set,
       toggleCollapse() {
         if (!collapsed()) refs.diff = undefined;
         collapsed.update((value) => !value);
@@ -2828,9 +2969,22 @@ export function PullRequestView(props: {
       class="min-h-0 min-w-0 flex-1 bg-dev-canvas"
       onScroll={({ offset }) => {
         diffOffset = offset.y;
+        reviewScrolled.set(offset.y > 44);
       }}
     >
-      <View class="min-w-0 gap-2.5 p-2.5">
+      <View class="min-w-0 gap-2.5 px-4 py-2.5">
+        {!!selectedPr()?.body && (
+          <View class="overflow-hidden rounded-[10px] border border-dev-divider bg-[#111216]">
+            <Button accessibilityLabel="Toggle PR description" class="h-8 flex-row items-center gap-2 px-3" onPress={() => descriptionOpen.update((v) => !v)}>
+              <Icon name={descriptionOpen() ? "chevron" : "right"} size={11} />
+              <Text class="text-[12px] font-medium text-dev-body">Description</Text>
+              <Text class="font-mono text-[10.5px] text-dev-subtle">@{selectedPr()?.author}</Text>
+            </Button>
+            {descriptionOpen() && <View class="border-t border-dev-divider p-3">
+              <TextView markdown={selectedPr()!.body} options={{ html: false, images: false }} selectable links="report" />
+            </View>}
+          </View>
+        )}
         {showGeneralComments() && generalComments().length > 0 && (
           <View class="gap-1.5">
             {generalComments().map((comment) => (
@@ -3074,6 +3228,38 @@ export function PullRequestView(props: {
 
     return (
       <View class="min-h-0 min-w-0 flex-1">
+        <View class="shrink-0 gap-2 border-b border-dev-divider px-4 pb-2 pt-1">
+          {!reviewScrolled() && (
+            <View class="gap-1.5">
+              <View class="flex-row items-start gap-2">
+                <Text class="pt-1 font-mono text-[15px] text-dev-caption">#{pr.prNumber}</Text>
+                <Text class="min-w-0 flex-1 line-clamp-2 text-[19px] font-semibold text-dev-foreground">{pr.title}</Text>
+              </View>
+              <View class="min-w-0 flex-row items-center gap-2">
+                <Icon name="branch" size={13} color={badge.color} /><Text class={controlText}>{badge.label}</Text>
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-muted">{pr.repoName}  ·  @{pr.author}  ·  {pr.headRef} → {pr.baseRef}</Text>
+                <DiffTotals additions={totals().additions} deletions={totals().deletions} />
+                <Text class="text-[11px] text-dev-subtle">{diff()?.files.length ?? 0} files</Text>
+              </View>
+            </View>
+          )}
+          <View class="flex-row flex-wrap items-center gap-1.5">
+            {!!unresolvedThreads().length && (
+              <Button class="h-6 justify-center rounded-md border border-[#fbbf2433] bg-[#fbbf2414] px-2" onPress={() => {
+                const comment = unresolvedThreads()[nextThread++ % unresolvedThreads().length];
+                jumpToFile(comment.filePath, { side: toDiffSide(comment.side), startLine: comment.line, endLine: comment.line });
+              }}>
+                <Text class="text-[11px] text-[#fbbf24]">Next unresolved  {unresolvedThreads().length}</Text>
+              </Button>
+            )}
+            <Button class="h-6 justify-center px-1" onPress={() => {
+              allCollapsed.update((value) => !value);
+              for (const file of fileRefs.values()) file.setCollapsed(allCollapsed());
+            }}><Text class={controlText}>{allCollapsed() ? "Expand all" : "Collapse all"}</Text></Button>
+            <View class="flex-1" />
+            <ReviewActions />
+          </View>
+        </View>
         {renderReviewSubHeader()}
         <View
           ref={(node) => { prDiffContainerRef = node; }}
@@ -3091,55 +3277,29 @@ export function PullRequestView(props: {
     sidebarToggleLabel: () => (selectedPrId()
       ? { hide: "Hide changed files", show: "Show changed files" }
       : { hide: "Hide pull request views", show: "Show pull request views" }),
-    wrap: () => !!selectedPrId() && !!selectedPr(),
-    leading: () => () => {
-      if (!selectedPrId()) {
-        return (
-          <View class={`${glassPillClass} gap-2`} style={glassStyle}>
-            <Icon name="branch" size={12} color="#62ba59" />
-            <Text class="text-[12px] font-medium text-[#efeff4]">Pull Requests</Text>
-          </View>
-        );
-      }
-      const pr = selectedPr();
-      if (!pr) return null;
-      return (
-        <View class={`${glassPillClass} min-w-[150px] flex-1`} style={glassStyle}>
-          <Button
-            accessibilityLabel="Back to pull requests"
-            onPress={() => {
-              resetReview("");
-            }}
-            class="h-6 shrink-0 flex-row items-center gap-1 border-r border-[#373740] pr-2"
-          >
-            <Icon name="arrowLeft" size={11} color="#9b9ba9" />
-            <Text class="text-[11px] text-[#b2b2bf]">All PRs</Text>
-          </Button>
-          <Text class="shrink-0 font-mono text-[11px] text-[#93939e]">#{pr.prNumber}</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#eeeef2]">{pr.title}</Text>
-          <DiffTotals additions={totals().additions} deletions={totals().deletions} />
-        </View>
-      );
-    },
-    trailing: () => () => {
-      if (!selectedPrId()) {
-        return (
-          <>
-            {props.onAddPullRequest && (
-              <Button accessibilityLabel="Add PR" onPress={props.onAddPullRequest}
-                class={headerPillButtonClass} style={glassControlStyle}>
-                <Icon name="plus" size={12} color="#7caaf8" />
-                <Text class="text-[12px] font-medium text-[#efeff4]">Add PR</Text>
-              </Button>
-            )}
-            <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle}
-              items={[{ id: "sync", label: syncing() ? "Syncing…" : "Sync pull requests" }, { id: "rules", label: "Watch Rules" }]}
-              onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
-              <Icon name="more" size={15} />
-            </MenuButton>
-          </>
-        );
-      }
+    primary: () => () => selectedPrId() ? (
+      <Button accessibilityLabel="Back to pull requests" onPress={() => resetReview("")} class={headerPillButtonClass} style={glassControlStyle}>
+        <Icon name="arrowLeft" size={12} /><Text class={controlText}>All PRs</Text>
+      </Button>
+    ) : props.onAddPullRequest && (
+      <Button accessibilityLabel="Add PR" onPress={props.onAddPullRequest} class={headerPillButtonClass} style={glassControlStyle}>
+        <Icon name="plus" size={12} /><Text class="text-[12px] font-medium text-dev-foreground">Add PR</Text>
+      </Button>
+    ),
+    utilities: () => () => !selectedPrId() && (
+      <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle}
+        items={[{ id: "sync", label: syncing() ? "Syncing…" : "Sync pull requests" }, { id: "rules", label: "Watch Rules" }]}
+        onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
+        <Icon name="more" size={15} />
+      </MenuButton>
+    ),
+    scrolledTitle: () => selectedPrId()
+      ? reviewScrolled() && selectedPr() ? `#${selectedPr()!.prNumber} ${selectedPr()!.title}` : undefined
+      : listScrolled() ? `Pull Requests · ${props.workspace.summary.name}` : undefined,
+    scrollToTop: () => (selectedPrId() ? diffScroll : listScroll)?.scrollTo({ y: 0, animated: true }),
+  };
+
+  const ReviewActions = () => () => {
       const pr = selectedPr();
       if (!pr) return null;
       const badge = stateBadgeMeta(pr.state, pr.isDraft);
@@ -3196,10 +3356,10 @@ export function PullRequestView(props: {
             accessibilityLabel="Open submit review bar"
             selected={reviewBarOpen()}
             onPress={() => reviewBarOpen.update((value) => !value)}
-            class="h-8 shrink-0 flex-row items-center gap-1 rounded-full bg-[#f3f3f5] px-2.5 hover:bg-white"
+            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-outline bg-[#ffffff12] px-2 hover:bg-[#ffffff1a]"
           >
-            <Icon name="check" size={13} color="#19191e" />
-            <Text class="text-[11px] font-semibold text-[#19191e]">
+            <Icon name="check" size={13} color="#e8eaf0" />
+            <Text class="text-[11px] font-medium text-dev-foreground">
               {badge.label === "Open" || badge.label === "Draft" ? "Approve PR" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
             </Text>
           </Button>
@@ -3207,32 +3367,32 @@ export function PullRequestView(props: {
             onPress={() => reviewOptions.update((open) => !open)}>
             <Icon name="more" size={14} />
           </Button>
-          <Button accessibilityLabel="Toggle PR review chat" selected={chatOpen()} class={headerIconButtonClass} style={glassControlStyle}
-            onPress={() => setChatOpen(!chatOpen())}>
-            <Icon name="panelRight" size={15} color={chatOpen() ? "#e2e2e9" : undefined} />
-          </Button>
         </>
       );
-    },
   };
   props.onCenterHeader?.(centerHeaderSlot);
   cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
 
   const rightPaneSlot: RightPaneSlot = {
-    available: () => !!selectedPrId() && !!selectedPr(),
+    available: () => !selectedPrId() || !!selectedPr(),
     toggle: () => setChatOpen(!chatOpen()),
     open: () => rightPaneSlot.available() && chatOpen(),
     docked: chatDocked,
-    label: () => "PR review chat",
-    width: () => 380,
+    label: () => selectedPrId() ? "PR review chat" : "Pull request inspector",
+    width: () => 320,
     resizable: {
-      size: () => Math.min(340, Math.max(294, Math.round(props.width * 0.23))),
+      size: () => selectedPrId() && props.width >= 1280 ? 340 : 320,
       minSize: 255,
       maxSize: 640,
       handleLabel: "Resize PR review chat",
     },
-    headerBorder: () => true,
     header: () => () => {
+      if (!selectedPrId()) return (
+        <>
+          <Text class="flex-1 text-[13px] font-semibold text-dev-foreground">Pull Request</Text>
+          {!chatDocked() && <IconButton label="Close PR inspector" icon="close" onPress={() => setChatOpen(false)} />}
+        </>
+      );
       const pr = selectedPr();
       if (!pr) return null;
       return (
@@ -3246,7 +3406,7 @@ export function PullRequestView(props: {
         </>
       );
     },
-    render: () => () => renderChat(),
+    render: () => () => selectedPrId() ? renderChat() : <PrInspector />,
   };
   props.onRightPane?.(rightPaneSlot);
   cleanup(() => props.onRightPane?.(null, rightPaneSlot));
@@ -3254,23 +3414,32 @@ export function PullRequestView(props: {
   const sidebarSlot: SidebarSlot = {
     pane: () => (selectedPrId() ? "diff-files" : "pr-list"),
     searchAction: () => () => selectedPrId() ? (
-      <Button accessibilityLabel="Search changed files" selected={fileSearchOpen()}
-        class={sidebarIconButtonClass}
-        style={glassControlStyle}
-        onPress={() => {
+      <View class="h-9 flex-row items-center justify-between px-3">
+        <Text class="text-[11px] font-semibold tracking-[0.8px] text-dev-muted">PR #{selectedPr()?.prNumber}</Text>
+        <IconButton label="Search changed files" icon="search" selected={fileSearchOpen()} onPress={() => {
           if (fileSearchOpen()) fileSearch.set("");
           fileSearchOpen.update((open) => !open);
-        }}>
-        <Icon name="search" size={13} />
-      </Button>
-    ) : (
-      <IconButton icon="search" label="Focus pull request search" size={13}
-        class={sidebarIconButtonClass}
-        style={glassControlStyle}
-        onPress={() => {
-          if (!sidebarDocked()) props.onSidebarOpen(false);
-          prSearchInput?.focus();
         }} />
+      </View>
+    ) : (
+      <View class="shrink-0 flex-row px-2 pb-2 pt-0.5">
+            <View class={sidebarFilterClass}>
+              <Icon name="search" size={12} color="#797987" />
+              <Input
+                ref={(node) => { prSearchInput = node; }}
+                accessibilityLabel="Search pull requests"
+                value={search()}
+                onChange={({ value }) => search.set(value)}
+                placeholder="Filter pull requests…"
+                autoCorrect={false}
+                autoCapitalize="none"
+                class="h-full min-w-0 flex-1 text-[11.5px] text-[#e5e5ec] placeholder:text-[#777782]"
+              />
+              {search() ? (
+                <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
+              ) : <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>}
+            </View>
+      </View>
     ),
     render: () => () => selectedPrId() ? renderFileNavigator() : renderIndexSidebar(),
   };

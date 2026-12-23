@@ -16,8 +16,8 @@ import { messageMarkdownClasses } from "./RichMessage";
 import { pullRequestCheckSummary } from "./SessionPullRequests";
 import {
   Icon, IconButton, Spinner, StatusDot,
-  glassControlStyle, glassPillClass, glassStyle, headerIconButtonClass, headerPillButtonClass,
-  sidebarIconButtonClass, toolbarButtonClass,
+  glassControlStyle, headerPillButtonClass,
+  sidebarIconButtonClass, toolbarButtonClass, inspectorCardClass, inspectorBodyClass, sidebarFilterClass,
   type CenterHeaderSlot, type RightPaneSlot, type SidebarSlot,
 } from "./workspaceUI";
 
@@ -72,10 +72,12 @@ function subtaskCount(task: TaskDetailDto) {
 }
 
 function TaskSection(props: { title: string; count: string | number; action?: JSX.Element; children?: JSX.Element }) {
-  const open = signal(true);
+  const populated = computed(() => props.count !== 0);
+  const open = signal(populated());
+  effect(() => open.set(populated()));
   return (
-    <Collapsible open={open()} class="border-b border-[#1e1e24] px-2 py-2"
-      content={<View class="gap-1 pt-1">{props.children}</View>}>
+    <Collapsible open={open()} class={`${inspectorCardClass} ${populated() ? "" : "bg-[#0c0d11a6]"}`}
+      content={<View class="gap-0.5 border-t border-dev-divider py-1">{props.children}</View>}>
       <View class="min-h-6 flex-row items-center gap-1">
         <Button accessibilityLabel={`Task inspector ${props.title}`} accessibilityState={{ expanded: open() }}
           class="min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md px-1 hover:bg-[#17171e]"
@@ -132,7 +134,7 @@ export function TasksView(props: {
   const artifacts = signal<ArtifactSummaryDto[]>([]);
   const pullRequests = signal<PullRequestDto[]>([]);
   const inspectorOverride = signal<boolean | undefined>();
-  const inspectorDocked = () => props.width >= 1140;
+  const inspectorDocked = () => props.width >= 1024;
   const inspectorOpen = () => inspectorOverride() ?? inspectorDocked();
   const listError = signal("");
   const detailError = signal("");
@@ -142,7 +144,7 @@ export function TasksView(props: {
   const refresh = signal(0);
   const confirmDelete = signal(false);
   const workspaceId = () => props.workspace.summary.workspaceId;
-  const sidebarDocked = () => props.width >= 800;
+  const sidebarDocked = () => props.width >= 1024;
   const current = computed(() => detail()?.summary.taskId === props.taskId ? detail() : null);
   const displayedTaskId = computed(() => current()?.summary.taskId);
   const editable = () => !!current() && !current()?.summary.archivedAtMs && !busy();
@@ -338,9 +340,18 @@ export function TasksView(props: {
 
   const TaskListBody = () => (
     <View accessibilityLabel="Task list" class="min-h-0 flex-1">
-      {filtersOpen() && <View class="gap-2 px-3 py-2">
-        <Input ref={(node) => { taskSearch = node; }} autoFocus accessibilityLabel="Search tasks" placeholder="Search tasks…" value={search()}
-          onChange={({ value }) => search.set(value)} class={`${fieldClass} h-8`} />
+      <View class="shrink-0 flex-row items-center gap-1.5 px-2 pb-2 pt-0.5">
+        <View class={sidebarFilterClass}>
+          <Icon name="search" size={12} />
+          <Input ref={(node) => { taskSearch = node; }} accessibilityLabel="Search tasks" placeholder="Filter tasks…" value={search()}
+            onChange={({ value }) => search.set(value)} class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle" />
+          <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>
+        </View>
+        <IconButton icon="sliders" label="Search tasks and filters" size={13} selected={filtersOpen()}
+          badgeColor={status() !== "all" ? "#80aaff" : undefined} class={sidebarIconButtonClass}
+          onPress={() => { filtersOpen.update((open) => !open); taskSearch?.focus(); }} />
+      </View>
+      {filtersOpen() && <View class="px-3 pb-2">
         <View class="flex-row items-center gap-2">
           <MenuButton accessibilityLabel="Filter task status" class={toolbarButtonClass}
             items={statusFilters.map((entry) => ({ ...entry, checked: status() === entry.id }))}
@@ -367,15 +378,15 @@ export function TasksView(props: {
               })}>
               <Icon name={collapsed().has(id) ? "right" : "chevron"} size={10} color="#70707c" />
               <Icon name={id === "done" ? "checkCircle" : "circle"} size={12} color={taskStatusColors[taskStateToLabel(id)]} />
-              <Text class="text-[11px] font-medium text-[#9898a5]">{label}</Text>
+              <Text class="text-[10px] font-semibold uppercase tracking-[0.8px] text-dev-subtle">{label}</Text>
               <Text class="font-mono text-[10px] text-[#676775]">{rows.length}</Text>
             </Button>
             {!collapsed().has(id) && rows.map((task) => (
               <Button accessibilityLabel={`Open task ${rowLabel(task)}`} selected={props.taskId === task.taskId}
-                class="h-8 min-w-0 flex-row items-center gap-2 rounded-[10px] px-2 hover:bg-[#1b1b22] selected:bg-[#26262d]"
+                class="min-h-8 min-w-0 flex-row items-start gap-2 rounded-[10px] px-2 py-1.5 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c]"
                 onPress={() => openTask(task.taskId)}>
                 <TaskProgress task={task} />
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-medium text-[#dbdbe2]"
+                <Text class="min-w-0 flex-1 line-clamp-2 text-[12.5px] leading-[17px] font-medium text-[#dbdbe2]"
                   style={task.status === "done" ? { textDecorationLine: "line-through", color: "#858594" } : undefined}>{task.title}</Text>
                 {runningTasks().has(task.taskId) && <View accessibilityLabel="Agent running"><StatusDot color="#79a9ff" /></View>}
               </Button>
@@ -390,20 +401,12 @@ export function TasksView(props: {
     id: "sidebar",
     isVisible: () => props.sidebarOpen,
     focusFilter: () => {
-      if (filtersOpen()) taskSearch?.focus();
-      else filtersOpen.set(true);
+      taskSearch?.focus();
       return true;
     },
   }));
   const sidebarSlot: SidebarSlot = {
     pane: () => "sidebar",
-    searchAction: () => (
-      <IconButton icon="search" label="Search tasks and filters" size={13} selected={filtersOpen()}
-        badgeColor={search() || status() !== "all" ? "#80aaff" : undefined}
-        class={sidebarIconButtonClass}
-        style={glassControlStyle}
-        onPress={() => filtersOpen.update((open) => !open)} />
-    ),
     render: () => <TaskListBody />,
   };
   props.onSidebar?.(sidebarSlot);
@@ -579,54 +582,10 @@ export function TasksView(props: {
 
   const centerHeaderSlot: CenterHeaderSlot = {
     sidebarToggleLabel: () => ({ hide: "Hide task list", show: "Show task list" }),
-    leading: () => () => {
-      const task = displayedTaskId() ? current() : null;
-      if (!task) return null;
-      const summary = task.summary;
-      return (
-        <>
-          {!!summary.parentTaskId && (
-            <Button accessibilityLabel="Back to parent task" class={headerIconButtonClass} style={glassControlStyle}
-              onPress={() => openTask(summary.parentTaskId)}>
-              <Icon name="arrowLeft" size={14} />
-            </Button>
-          )}
-          <View class={`${glassPillClass} min-w-0 shrink`} style={glassStyle}>
-            <Text class="font-mono text-[11px] text-[#90909e]">#{summary.taskNumber}</Text>
-            {showToolbarTitle() && (
-              <Text class="min-w-0 shrink line-clamp-1 text-[12px] text-[#b2b2bf]">{summary.title}</Text>
-            )}
-          </View>
-        </>
-      );
-    },
-    trailing: () => () => {
-      const task = displayedTaskId() ? current() : null;
-      if (!task) return <NewTaskButton />;
-      const summary = task.summary;
-      return (
-        <>
-          <MenuButton accessibilityLabel="Task status" disabled={!editable()} class={pill} style={glassControlStyle}
-            items={statuses.map((entry) => ({ ...entry, checked: summary.status === entry.id }))}
-            onSelect={({ id }) => void update(summary.taskId, { status: id })}>
-            <StatusDot color={taskStatusColors[taskStateToLabel(summary.status)]} />
-            <Text class={labelClass}>{taskStateToLabel(summary.status)}</Text>
-            <Icon name="chevron" size={10} />
-          </MenuButton>
-          {!!summary.archivedAtMs && <Text class={mutedClass}>Archived</Text>}
-          <NewTaskButton />
-          <MenuButton accessibilityLabel="Task actions" class={headerIconButtonClass} style={glassControlStyle} disabled={busy()}
-            items={[{ id: "archive", label: summary.archivedAtMs ? "Restore task" : "Archive task" }, { id: "delete", label: "Delete task" }]}
-            onSelect={({ id }) => id === "archive" ? archiveTask() : confirmDelete.set(true)}>
-            <Icon name="more" size={15} />
-          </MenuButton>
-          <Button accessibilityLabel="Toggle task inspector" class={headerIconButtonClass} style={glassControlStyle}
-            selected={inspectorOpen()} onPress={() => inspectorOverride.set(!inspectorOpen())}>
-            <Icon name="panelRight" size={15} color={inspectorOpen() ? "#e2e2e9" : undefined} />
-          </Button>
-        </>
-      );
-    },
+    primary: () => <NewTaskButton />,
+    create: newTask,
+    scrolledTitle: () => showToolbarTitle() && current() ? rowLabel(current()!.summary) : undefined,
+    scrollToTop: () => detailScroll?.scrollTo({ y: 0, animated: true }),
   };
   props.onCenterHeader?.(centerHeaderSlot);
   cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
@@ -637,7 +596,8 @@ export function TasksView(props: {
     open: () => rightPaneSlot.available() && inspectorOpen(),
     docked: inspectorDocked,
     label: () => "Task inspector",
-    width: () => 316,
+    width: () => 320,
+    header: () => <Text class="text-[13px] font-semibold text-dev-foreground">Task</Text>,
     render: () => () => {
       const task = () => current()!;
       if (!current()) return null;
@@ -656,43 +616,7 @@ export function TasksView(props: {
               <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
             </View>
           )}
-          <Scroll class="min-h-0 flex-1" contentClass="pb-3" scrollbar={false}>
-            <TaskSection title="Subtasks" count={subtaskCount(task())} action={editable() ? (
-              <Button accessibilityLabel="Add subtask" class={toolbarButtonClass} onPress={addSubtask}><Text class={mutedClass}>+ Add</Text></Button>
-            ) : undefined}>
-              <View class="flex-row items-center gap-2 pb-1">
-                <View class="h-[3px] flex-1 overflow-hidden rounded-full bg-[#25252d]">
-                  <View class="h-full rounded-full bg-[#74a4fc]" style={{ width: `${percent()}%` }} />
-                </View>
-                <Text class="font-mono text-[10px] text-[#82828f]">{percent()}%</Text>
-              </View>
-              <Button selected={!activeSection()} class="h-7 flex-row items-center gap-2 rounded-md px-1.5 selected:bg-[#24242c] hover:bg-[#1c1c23]" onPress={() => jumpToSection("")}>
-                <Icon name="checkCircle" size={12} /><Text class={labelClass}>Overview</Text>
-              </Button>
-              {task().subtasks.map((subtask) => (
-                <View class={`min-w-0 flex-row items-start gap-1.5 rounded-md px-1.5 py-1.5 hover:bg-[#1a1a21] ${activeSection() === subtask.taskId ? "bg-[#24242c]" : ""}`}>
-                  <View class="pt-0.5"><SubtaskCheck subtask={subtask} /></View>
-                  <Button accessibilityLabel={`View subtask ${rowLabel(subtask)}`} selected={activeSection() === subtask.taskId}
-                    class="min-w-0 flex-1 gap-1" onPress={() => jumpToSection(subtask.taskId)}>
-                    <Text class="text-[12px] leading-[17px] text-[#dfdfe5]" style={subtask.status === "done" ? { color: "#717180", textDecorationLine: "line-through" } : undefined}>{subtask.title}</Text>
-                    <View class="flex-row flex-wrap gap-2">
-                      {!!criteria(subtask.taskId) && <Text class={`font-mono text-[10px] ${subtask.status === "done" ? "text-[#60c999]" : "text-[#82828f]"}`}>{criteria(subtask.taskId)} criteria</Text>}
-                      {linkedPrs(subtask.taskId).map((pr) => <Text class="font-mono text-[10px] text-[#82828f]">PR #{pr.prNumber}</Text>)}
-                    </View>
-                  </Button>
-                </View>
-              ))}
-              {archivedSubtasks().map((subtask) => (
-                <Button accessibilityLabel={`View archived subtask ${rowLabel(subtask)}`}
-                  class="min-w-0 flex-row items-center gap-1.5 rounded-md py-1.5 hover:bg-[#1a1a21]"
-                  onPress={() => openTask(subtask.taskId)}>
-                  <Icon name="archive" size={12} color="#777785" />
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-caption">{subtask.title}</Text>
-                  <Text class={mutedClass}>Archived</Text>
-                </Button>
-              ))}
-              {!task().subtasks.length && !archivedSubtasks().length && <Text class={mutedClass}>No subtasks.</Text>}
-            </TaskSection>
+          <Scroll class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>
             <TaskSection title="Sessions" count={task().sessions.length} action={editable() ? (
               <View class="flex-row items-center gap-1">
                 <MenuButton accessibilityLabel="Link session to task" class={toolbarButtonClass} disabled={!unlinkedSessions().length}
@@ -767,6 +691,42 @@ export function TasksView(props: {
               ))}
               {!task().artifacts.length && <Text class={mutedClass}>No linked artifacts.</Text>}
             </TaskSection>
+            <TaskSection title="Subtasks" count={subtaskCount(task())} action={editable() ? (
+              <Button accessibilityLabel="Add subtask" class={toolbarButtonClass} onPress={addSubtask}><Text class={mutedClass}>+ Add</Text></Button>
+            ) : undefined}>
+              <View class="flex-row items-center gap-2 pb-1">
+                <View class="h-[3px] flex-1 overflow-hidden rounded-full bg-[#25252d]">
+                  <View class="h-full rounded-full bg-[#74a4fc]" style={{ width: `${percent()}%` }} />
+                </View>
+                <Text class="font-mono text-[10px] text-[#82828f]">{percent()}%</Text>
+              </View>
+              <Button selected={!activeSection()} class="h-7 flex-row items-center gap-2 rounded-md px-1.5 selected:bg-[#24242c] hover:bg-[#1c1c23]" onPress={() => jumpToSection("")}>
+                <Icon name="checkCircle" size={12} /><Text class={labelClass}>Overview</Text>
+              </Button>
+              {task().subtasks.map((subtask) => (
+                <View class={`min-w-0 flex-row items-start gap-1.5 rounded-md px-1.5 py-1.5 hover:bg-[#1a1a21] ${activeSection() === subtask.taskId ? "bg-[#24242c]" : ""}`}>
+                  <View class="pt-0.5"><SubtaskCheck subtask={subtask} /></View>
+                  <Button accessibilityLabel={`View subtask ${rowLabel(subtask)}`} selected={activeSection() === subtask.taskId}
+                    class="min-w-0 flex-1 gap-1" onPress={() => jumpToSection(subtask.taskId)}>
+                    <Text class="text-[12px] leading-[17px] text-[#dfdfe5]" style={subtask.status === "done" ? { color: "#717180", textDecorationLine: "line-through" } : undefined}>{subtask.title}</Text>
+                    <View class="flex-row flex-wrap gap-2">
+                      {!!criteria(subtask.taskId) && <Text class={`font-mono text-[10px] ${subtask.status === "done" ? "text-[#60c999]" : "text-[#82828f]"}`}>{criteria(subtask.taskId)} criteria</Text>}
+                      {linkedPrs(subtask.taskId).map((pr) => <Text class="font-mono text-[10px] text-[#82828f]">PR #{pr.prNumber}</Text>)}
+                    </View>
+                  </Button>
+                </View>
+              ))}
+              {archivedSubtasks().map((subtask) => (
+                <Button accessibilityLabel={`View archived subtask ${rowLabel(subtask)}`}
+                  class="min-w-0 flex-row items-center gap-1.5 rounded-md py-1.5 hover:bg-[#1a1a21]"
+                  onPress={() => openTask(subtask.taskId)}>
+                  <Icon name="archive" size={12} color="#777785" />
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-caption">{subtask.title}</Text>
+                  <Text class={mutedClass}>Archived</Text>
+                </Button>
+              ))}
+              {!task().subtasks.length && !archivedSubtasks().length && <Text class={mutedClass}>No subtasks.</Text>}
+            </TaskSection>
           </Scroll>
         </>
       );
@@ -828,12 +788,35 @@ export function TasksView(props: {
                 </View>
                 {!!mutationError() && <Text role="alert" class="text-[12px] text-dev-error-label">{mutationError()}</Text>}
                 <View class="flex-row items-center justify-between">
-                  <Text class="font-mono text-[11px] text-[#727281]">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
+                  {!!summary().parentTaskId && <IconButton label="Back to parent task" icon="arrowLeft" onPress={() => openTask(summary().parentTaskId)} />}
+                  <Text class="font-mono text-[11px] text-dev-caption">#{summary().taskNumber}</Text>
+                  <MenuButton accessibilityLabel="Task status" disabled={!editable()} class="h-6 flex-row items-center gap-1.5 rounded-md px-1 hover:bg-[#ffffff0e]"
+                    items={statuses.map((entry) => ({ ...entry, checked: summary().status === entry.id }))}
+                    onSelect={({ id }) => void update(summary().taskId, { status: id })}>
+                    <StatusDot color={taskStatusColors[taskStateToLabel(summary().status)]} />
+                    <Text class={labelClass}>{taskStateToLabel(summary().status)}</Text>
+                    <Icon name="chevron" size={10} />
+                  </MenuButton>
+                  {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
+                  {summary().progress.checklistTotal > 0 && (
+                    <View class="mx-2 shrink-0 flex-row items-center gap-1.5">
+                      <Text class="font-mono text-[10.5px] text-dev-caption">{summary().progress.checklistDone}/{summary().progress.checklistTotal} criteria</Text>
+                      <View class="h-[3px] w-10 overflow-hidden rounded-full bg-[#ffffff18]">
+                        <View class="h-full rounded-full bg-[#60a5fa]" style={{ width: 40 * summary().progress.checklistDone / summary().progress.checklistTotal }} />
+                      </View>
+                    </View>
+                  )}
+                  <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#727281]">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
                   {editable() && descriptionDraft() === null && (
                     <Button accessibilityLabel="Edit description" class="h-5 flex-row items-center gap-1 rounded hover:bg-[#19191e]" onPress={() => descriptionDraft.set(task().description)}>
                       <Icon name="edit" size={11} /><Text class={mutedClass}>Edit</Text>
                     </Button>
                   )}
+                  <MenuButton accessibilityLabel="Task actions" class="h-6 w-6 items-center justify-center rounded hover:bg-[#ffffff0e]" disabled={busy()}
+                    items={[{ id: "archive", label: summary().archivedAtMs ? "Restore task" : "Archive task" }, { id: "delete", label: "Delete task" }]}
+                    onSelect={({ id }) => id === "archive" ? archiveTask() : confirmDelete.set(true)}>
+                    <Icon name="more" size={15} />
+                  </MenuButton>
                 </View>
                 {descriptionDraft() !== null ? (
                   <View class="gap-2">
@@ -852,7 +835,11 @@ export function TasksView(props: {
                 ) : <Text class={mutedClass}>No description.</Text>}
                 <View class="mt-3 flex-row items-center gap-2 border-t border-[#1d1d21] pt-4">
                   <Text class="text-[13px] font-medium text-[#b7b7c3]">Subtasks</Text>
-                  <Text class="flex-1 font-mono text-[11px] text-[#737381]">{subtaskCount(task())}</Text>
+                  <Text class="font-mono text-[11px] text-[#737381]">{subtaskCount(task())}</Text>
+                  <View class="h-[3px] w-[52px] overflow-hidden rounded-full bg-[#ffffff14]">
+                    <View class="h-full rounded-full bg-[#60a5fa]" style={{ width: `${100 * task().subtasks.filter((item) => item.status === "done").length / Math.max(1, task().subtasks.length)}%` }} />
+                  </View>
+                  <View class="flex-1" />
                   {!!task().subtasks.length && (
                     <Button class="p-1" onPress={() => expanded.set(expanded().size ? new Set() : new Set(task().subtasks.map((item) => item.taskId)))}>
                       <Text class={mutedClass}>{expanded().size ? "Collapse all" : "Expand all"}</Text>
