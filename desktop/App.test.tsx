@@ -1632,7 +1632,7 @@ test("background turns share one stop action and attribute proactive replies by 
   await app.press("label:Stop background work");
   await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.stopBackgroundWork"
     && call.args[1] === "ws-1" && call.args[3] === "att-1"));
-  await app.press("label:Diff");
+  await app.keyboard.press("mod+shift+d");
   await app.waitFor("Provisional diff · Background work can still change files in this checkout.");
 });
 
@@ -1843,7 +1843,7 @@ test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows s
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Session editor");
   await app.waitFor("label:Write lock warning");
   await app.waitFor("label:Folder src");
@@ -1887,10 +1887,14 @@ test("workspace tabs remain in the toolbar when switching between chat, diff and
       width, height: 900, platform: "macos",
       modules: { "devcroft-next/native": buildNativeMocks(createFixtureState()) },
     });
-    await app.waitFor("label:Session view");
+    await app.waitFor("label:Workspace sections");
+    expect(app.shows("label:Session view")).toBe(false);
+    expect(app.shows("label:Terminal")).toBe(false);
+    expect(app.shows("label:Session actions")).toBe(false);
     const initial = app.layout("label:Workspace sections")!;
     for (const view of ["Diff", "Editor", "Chat"]) {
-      await app.press(`label:${view}`);
+      if (view === "Diff") await app.keyboard.press("mod+shift+d");
+      else await app.press(`label:${view}`);
       await app.waitFor(view === "Chat" ? "label:Conversation messages" : `label:Session ${view.toLowerCase()}`);
       const current = app.layout("label:Workspace sections")!;
       expect(Math.abs(current.x - initial.x)).toBeLessThan(24);
@@ -1910,7 +1914,7 @@ test("opens grouped SessionDiff and switches between Against base, Uncommitted, 
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Diff");
+  await app.keyboard.press("mod+shift+d");
   await app.waitFor("label:Session diff");
   await app.waitFor("label:Diff file limiter.rs");
 
@@ -2199,7 +2203,7 @@ test("session title opens the beginning of paginated chat from Diff", async () =
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
   await app.waitFor("Load earlier messages");
-  await app.press("label:Diff");
+  await app.keyboard.press("mod+shift+d");
   await app.press("label:Go to beginning of chat");
   await app.waitFor("text:Chat entry 1");
   expect(app.shows("Load earlier messages")).toBe(false);
@@ -2268,7 +2272,7 @@ test("auto-reloads clean SessionEditor buffer on lock release and shows conflict
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Session editor");
   await app.waitFor("label:Folder src");
   await app.press("label:Folder src");
@@ -2341,7 +2345,7 @@ test("opens a local session draft and creates the session with its first message
   await app.press("label:Turn approval policy");
   await app.press("label:Auto-edit");
   await app.press("label:Send message");
-  await app.waitFor("label:Session actions");
+  await app.waitFor("label:Rename session audit quotas");
   const creates = state.calls.filter(({ name }) => name === "WorkspaceHost.createSession");
   expect(creates.length).toBe(1);
   expect(creates[0].args.slice(1, 5)).toEqual(["ws-1", ["ticket-7"], "pi-codex-1", "audit quotas"]);
@@ -2518,9 +2522,9 @@ test("creates a linked task with a description from the session inspector", asyn
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Inspector actions");
   expect(app.shows("label:Repositories")).toBe(true);
-  expect(app.accessibility("label:Session pull requests")?.expanded).toBe(false);
-  expect(app.accessibility("label:Artifacts")?.expanded).toBe(false);
-  expect(app.accessibility("label:Tasks")?.expanded).toBe(false);
+  expect(app.shows("label:Session pull requests")).toBe(false);
+  expect(app.shows("label:Artifacts")).toBe(false);
+  expect(app.shows("label:Tasks")).toBe(false);
   await app.press("label:Inspector actions");
   await app.chooseMenuItem("Create linked task");
   await app.type("label:New task title", "Check limits");
@@ -2592,10 +2596,9 @@ test("supports exploratory sessions before and after their first checkout", asyn
 
   await app.press("Architecture exploration");
   await app.waitFor("label:Threads & Reviews");
-  await app.waitUntil(() => app.accessibility("label:Repositories")?.expanded === false);
-  await app.press("label:Repositories");
-  await app.waitFor("Check out api");
-  await app.press("label:Diff");
+  await app.waitUntil(() => !app.shows("label:Repositories"));
+  await app.waitFor("label:Inspector actions");
+  await app.keyboard.press("mod+shift+d");
   await app.waitFor("No repositories checked out.");
   await app.press("label:Chat");
   await app.keyboard.press("mod+/");
@@ -2603,7 +2606,7 @@ test("supports exploratory sessions before and after their first checkout", asyn
   expect(state.terminals[0].cwd).toBe("/tmp/ws/repos");
   await app.keyboard.press("mod+/");
 
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.press("label:Check out to edit");
   await app.chooseMenuItem("web");
   await app.waitFor("label:Editor repository");
@@ -2625,12 +2628,7 @@ test("toggles the session terminal and switches between session checkout shells"
   });
 
   await app.waitFor("Add rate limiting");
-  await app.waitFor("label:Terminal");
-  const terminalAction = app.layout("label:Terminal")!;
-  const sessionActions = app.layout("label:Session actions")!;
-  expect(terminalAction.width).toBe(sessionActions.width);
-  expect(terminalAction.height).toBe(sessionActions.height);
-  await app.press("label:Terminal");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Session terminal panel");
   await app.waitFor("label:Session terminal tab api #1");
   await app.waitFor("label:Session terminal agent lock badge");
@@ -2964,8 +2962,8 @@ test("archive task dialog previews dirty repo warnings before confirming", async
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Session actions");
-  await app.press("label:Archive Session");
+  await app.hover("label:Add rate limiting");
+  await app.press("label:Archive Add rate limiting");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Confirm Archive Session");
   expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[1] === true)).toBe(true);
@@ -3139,15 +3137,15 @@ test("cancelling Archive or Delete cleanup dialog calls CancelSessionCleanup to 
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Session actions");
-  await app.press("label:Archive Session");
+  await app.hover("label:Add rate limiting");
+  await app.press("label:Archive Add rate limiting");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Cancel cleanup");
-  await app.waitFor("label:Session actions");
+  await app.waitFor("label:Add rate limiting");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(1);
 
-  await app.press("label:Session actions");
-  await app.press("label:Delete Session");
+  await app.hover("label:Add rate limiting");
+  await app.press("label:Delete Add rate limiting");
   await app.waitFor("All session checkouts are clean with no local-only commits.");
   await app.press("label:Cancel cleanup");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(2);
@@ -3175,15 +3173,9 @@ test("deletes a task from its status menu with opt-in artifact cleanup", async (
     modules: { "devcroft-next/native": mocks },
   });
 
-  await app.press("label:Session actions");
-  await app.waitFor("label:Archive Session");
-  expect(app.shows("label:Add child thread")).toBe(false);
-  expect(app.shows("label:Start Review")).toBe(false);
-  expect(app.shows("label:Inspector new child thread")).toBe(false);
-  expect(app.shows("label:Inspector start review")).toBe(false);
-  expect(app.shows("label:Archive session")).toBe(false);
-  expect(app.shows("label:Delete session")).toBe(false);
-  await app.press("label:Delete Session");
+  await app.waitFor("Add rate limiting");
+  await app.hover("label:Add rate limiting");
+  await app.press("label:Delete Add rate limiting");
   await app.waitFor("1 uncommitted file · 2 local commits");
   await app.waitFor("Generated design notes");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").map((c) => c.args)).toEqual([
@@ -3220,7 +3212,7 @@ test("keepDraft rebases savedContent onto disk version in both SessionEditor and
 
   // 1. SessionEditor scope: saved "A" -> type "C" ("CA") -> disk becomes "CA" (sha-CA) -> Keep draft rebases savedContent to "CA" -> no longer Modified!
   await app.waitFor("Add rate limiting");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Folder src");
   await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
@@ -3436,7 +3428,7 @@ test("discards stale SessionDiff responses when switching diff modes out of orde
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Diff");
+  await app.keyboard.press("mod+shift+d");
   await app.waitFor("label:Diff file limiter.rs");
 
   // Trigger a slow Against base refresh via file_saved, then switch to Uncommitted before it resolves.
@@ -3567,7 +3559,7 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Open file GUIDE.MD");
   expect(app.shows("label:Show Markdown preview")).toBe(false);
   await app.press("label:Open file GUIDE.MD");
@@ -4787,9 +4779,11 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("label:Threads & Reviews")).toBe(true);
   expect(app.shows("label:Repository card: api")).toBe(true);
   expect(app.shows("label:Repository card: web")).toBe(true);
-  expect(app.shows("label:Review: api")).toBe(true);
+  expect(app.shows("label:Review: api")).toBe(false);
   expect(app.shows("label:Diff: web")).toBe(true);
-  expect(app.shows("label:Review: web")).toBe(true);
+  expect(app.shows("label:Editor: web")).toBe(true);
+  expect(app.shows("label:Terminal: web")).toBe(true);
+  expect(app.shows("label:Review: web")).toBe(false);
   expect(app.shows("label:Open in external IDE: api")).toBe(false);
   expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
@@ -5010,7 +5004,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
 
   // Open limiter.rs in Task 1's editor.
   await app.waitFor("Add rate limiting");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Session editor");
   await app.waitFor("label:Folder src");
   await app.press("label:Folder src");
@@ -5023,7 +5017,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Refactor auth middleware");
   await app.press("label:Refactor auth middleware");
   await app.waitFor("Refactor auth middleware");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Folder src");
   await app.press("label:Folder src");
   await app.waitFor("label:Open file auth.rs");
@@ -5034,7 +5028,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   // Switch back to Task 1 and reopen Editor — Task 1's limiter.rs tab is preserved instantaneously.
   await app.press("label:Go to beginning of chat");
   await app.press("label:Add rate limiting");
-  await app.press("label:Editor");
+  await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Tab limiter.rs");
   expect(app.shows("label:Tab auth.rs")).toBe(false);
 });
@@ -7213,8 +7207,10 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
   const statusBar = app.layout("id:navigation-status-bar")!;
-  expect(statusBar.x).toBe(0);
-  expect(statusBar.width).toBe(1280);
+  const sidebar = app.layout("label:Filter sessions")!;
+  const inspector = app.layout("label:Session inspector")!;
+  expect(statusBar.x).toBeGreaterThan(sidebar.x + sidebar.width);
+  expect(statusBar.x + statusBar.width).toBe(inspector.x);
   expect(statusBar.height).toBe(24);
   expect(statusBar.y + statusBar.height).toBe(820);
   expect(app.layout("label:Navigation mode: NORMAL")!.y).toBeGreaterThan(statusBar.y);
@@ -7624,8 +7620,10 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> Shift+r opens Rename Session dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut R: Rename");
+  const statusBar = app.layout("id:navigation-status-bar")!;
   const help = app.layout("label:Open keyboard shortcuts")!;
-  expect(help.x + help.width).toBeGreaterThan(1420);
+  expect(help.x + help.width).toBeGreaterThan(statusBar.x + statusBar.width - 20);
+  expect(help.x + help.width).toBeLessThanOrEqual(statusBar.x + statusBar.width);
   expect(app.layout("label:Shortcut R: Rename")!.x).toBeLessThan(help.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("shift+r");
@@ -10347,7 +10345,7 @@ test("all workspace and session tabs share one persistent sidebar with identical
     expectSharedSidebar();
 
     // Switch across Session sub-tabs (Diff, Editor, Chat)
-    await app.press("label:Diff");
+    await app.keyboard.press("mod+shift+d");
     await app.waitFor("label:Diff changed files");
     expectSharedSidebar();
     await app.waitFor("label:Search in Files");

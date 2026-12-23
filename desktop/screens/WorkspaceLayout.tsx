@@ -4429,11 +4429,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <Button
           accessibilityLabel={`Rename session ${props.session.summary.title}`}
           disabled={props.session.summary.cleanupPhase !== "active"}
-          class="group flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-[#ffffff10]"
+          class="flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-[#ffffff10]"
           onPress={() => openRenameSession(props.session.summary, true)}
         >
           <Text class="min-w-0 shrink text-[22px] font-semibold text-[#efeff4]">{props.session.summary.title}</Text>
-          <View class="shrink-0 opacity-0 group-hover:opacity-100"><Icon name="edit" size={13} /></View>
+          <View class="shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"><Icon name="edit" size={13} /></View>
         </Button>
       )}
       <View class="flex-row flex-wrap items-center gap-2">
@@ -4448,12 +4448,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-[11px] text-dev-subtle">{props.session.repos[0].branchName}</Text>
           </View>
         )}
-        <View class="flex-1" />
-        <View class="flex-row items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
-          <SessionViewPicker />
-          <IconButton label="Terminal" icon="terminal" onPress={() => selectTool("terminal")} />
-          <SessionActions />
-        </View>
       </View>
       {sessionColumns() && !sessionSurfaceOpen() && <View class="mt-1.5 h-px bg-[#232326]" />}
     </View>
@@ -4799,7 +4793,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenPullRequest={(pullRequestId) => void openPullRequest(workspaceId, pullRequestId)}
         onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
         onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
-        onStartRepoReview={(repo) => startReviewDialog.set({ targetRepos: [repo.repoName] })}
         onUpdateRepoBase={(repo, baseRef) => updateSessionRepoBase(repo.workspaceRepoId, baseRef)}
         onClose={() => inspectorOverride.set(false)}
       />
@@ -5595,6 +5588,28 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       />
                     </ResizablePanel>
                       </ResizablePanelGroup>
+                      <NavigationStatusBar
+                        paneShortcuts={paneShortcuts}
+                        branch={page() === "repositories" ? selectedWorkspaceRepo()?.defaultBranch : activeSession()?.repos[0]?.branchName}
+                        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
+                        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
+                        commandOpen={workspaceCommandOpen()}
+                        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
+                        onCloseCommand={() => workspaceCommandOpen.set(false)}
+                        onQuit={() => {
+                          if (sessionSurfaceOpen()) returnToSessionChat();
+                          else if (sessionTerminalVisible()) sessionTerminalOpen.set(false);
+                          else if (repoTerminalVisible()) repoTerminalOpen.set(false);
+                          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
+                          else navigate("sessions");
+                        }}
+                        registry={actionRegistry}
+                        settingsOpen={!!settingsPage()}
+                        onPress={() => batch(() => {
+                          settingsSection.set("Keybindings");
+                          navigate("settings");
+                        })}
+                      />
                     </View>
                   </ResizablePanel>
                   <ResizablePanel
@@ -5639,29 +5654,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </ResizablePanelGroup>
         </View>
       )}
-
-      <NavigationStatusBar
-        paneShortcuts={paneShortcuts}
-        branch={page() === "repositories" ? selectedWorkspaceRepo()?.defaultBranch : activeSession()?.repos[0]?.branchName}
-        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
-        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
-        commandOpen={workspaceCommandOpen()}
-        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
-        onCloseCommand={() => workspaceCommandOpen.set(false)}
-        onQuit={() => {
-          if (sessionSurfaceOpen()) returnToSessionChat();
-          else if (sessionTerminalVisible()) sessionTerminalOpen.set(false);
-          else if (repoTerminalVisible()) repoTerminalOpen.set(false);
-          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
-          else navigate("sessions");
-        }}
-        registry={actionRegistry}
-        settingsOpen={!!settingsPage()}
-        onPress={() => batch(() => {
-          settingsSection.set("Keybindings");
-          navigate("settings");
-        })}
-      />
 
       {settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />

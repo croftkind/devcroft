@@ -254,13 +254,14 @@ export function SessionPullRequests(props: {
     } : undefined);
   });
 
-  return () => (
+  return () => {
+    if (!hasLinks() && !creating() && !error()) return null;
+    return (
     <Collapsible
       open={props.open}
       class={inspectorCardClass}
       content={
         <View class="gap-1 border-t border-dev-divider pt-1">
-          {!hasLinks() && !creating() && <Text class="p-2 text-[11px] text-dev-caption">No linked pull requests</Text>}
           {canCreate() && creating() && (
             <View class="gap-1.5 rounded-lg border border-[#32405a] bg-[#111520] px-2 py-2">
               {repos().length > 1 ? (
@@ -388,5 +389,6 @@ export function SessionPullRequests(props: {
         )}
       </View>
     </Collapsible>
-  );
+    );
+  };
 }
