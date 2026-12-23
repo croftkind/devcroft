@@ -801,11 +801,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     (activeWorkspace()?.repos ?? []).filter((r) => !r.removedAtMs),
   );
 
-  const sharedDefaultBranch = computed(() => {
-    const branches = new Set(activeRepos().map((repo) => repo.defaultBranch));
-    return branches.size === 1 ? activeRepos()[0]?.defaultBranch : undefined;
-  });
-
   const sidebarEntries = computed<SidebarEntry[]>(() => {
     const ws = activeWorkspace();
     if (!ws) return [];
@@ -4334,8 +4329,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <View class="h-8 shrink-0 flex-row items-center rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5 shadow-lg" style={glassStyle}>
         <UsageLimitsPopover open={headerDialog() === "usage"}
           onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-          profiles={profiles()} activeProfileId={activeWorkspace()?.summary.profileId}
-          providerInstanceId={activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!).providerInstanceId : draftModelSelection().providerInstanceId}
+          profiles={profiles()} activeProfileId={activeProfile()?.profileId}
+          selection={activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!) : draftModelSelection()}
           onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
         <View class="h-3 w-px bg-[#ffffff20]" />
         <WorkspaceInbox store={inbox} agentStore={agentActivity}
@@ -4784,7 +4779,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         instances={activeProfile()?.providerInstances ?? []}
         overlay={!inspectorDocked()}
         columnHeader={sidebarDocked()}
-        onNewReview={() => startReviewDialog.set({})}
         onRepoTerminal={(repo) => selectTool("terminal", repo.workspaceRepoId)}
         onSelectConversation={(targetId) => selectSessionConversation(targetId)}
         onOpenTask={openTask}
@@ -5658,10 +5652,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       <WorkspaceTerminal
-        repoNames={activeRepos().map((repo) => repo.repoName)}
-        defaultBranch={sharedDefaultBranch()}
+        repos={activeRepos()}
         open={headerDialog() === "terminal"}
-        workspace={activeWorkspace()?.summary ?? null}
+        workspace={activeWorkspace()}
         onClose={() => closeHeaderDialog("terminal")}
       />
 

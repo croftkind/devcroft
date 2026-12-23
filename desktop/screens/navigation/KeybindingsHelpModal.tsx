@@ -73,7 +73,7 @@ function buildModalModeSections(preset: KeybindingPreset, termEscape: string): S
     {
       title: "Dialogs & Popovers",
       rows: makeRows([
-        ["Inbox · Switch tab / Move / Open", "Tab or h/l · j/k · Enter"],
+        ["Inbox · Move / Open", "j/k · Enter"],
         ["Inbox · Mark read / Mark all read / Stop agent", "r · Shift+R · x"],
         ["Usage · Refresh / Move / Fold / Manage profiles", "r · j/k · o · p"],
         ["Model Picker · Model / Effort / Provider / Refresh", "j/k · h/l · p · r"],

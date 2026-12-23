@@ -1,7 +1,7 @@
 import { Scroll, View, computed, effect, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
-import { Button, Collapsible, MenuButton } from "nsh/base";
+import { Button, Collapsible, MenuButton, Tooltip } from "nsh/base";
 import {
   ContentHost,
   TaskHost,
@@ -90,6 +90,14 @@ function isSameLocalBranch(candidateRef: string, currentBranch: string): boolean
     ? trimmed.slice("refs/heads/".length)
     : trimmed;
   return normalizedLocal === currentBranch;
+}
+
+function repoActionTooltip(label: string) {
+  return (
+    <Tooltip delay={250} class="rounded-md border border-[#353741] bg-[#1c1e26] px-1.5 py-1">
+      <Text class="text-[11px] text-[#e6e6ee]">{label}</Text>
+    </Tooltip>
+  );
 }
 
 function RepoCard(props: {
@@ -207,7 +215,7 @@ function RepoCard(props: {
           size={12}
         />
         <Text class={`${rowText} font-medium`}>{props.repo.repoName}</Text>
-        <View class="shrink-0 flex-row items-center gap-1">
+        <View class="shrink-0 flex-row items-center gap-1 group-hover:opacity-0 group-focus-within:opacity-0">
           {props.repo.linesAdded > 0 && <Text class={`${mono} text-[#58b78f]`}>+{props.repo.linesAdded}</Text>}
           {props.repo.linesDeleted > 0 && <Text class={`${mono} text-[#e16764]`}>-{props.repo.linesDeleted}</Text>}
         </View>
@@ -304,28 +312,28 @@ function RepoCard(props: {
         </Text>
       )}
 
-      <View class="absolute right-1 top-1 flex-row items-center gap-1 rounded-full border border-dev-outline bg-[#15171d] px-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
+      <View class="pointer-events-none absolute right-1 top-1 flex-row items-center gap-0.5 rounded-md bg-[#15171d] opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
         <Button
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
-          tooltip="Diff"
+          tooltip={repoActionTooltip("Diff")}
           onPress={() => props.onOpenDiff(props.repo)}
-          class="h-6 w-6 items-center justify-center rounded-full hover:bg-dev-card focus-visible:border-dev-focus"
+          class="h-5 w-5 items-center justify-center rounded-md hover:bg-[#2b2d35] focus-visible:border-dev-focus"
         >
           <Icon name="code" size={13} />
         </Button>
         <Button
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
-          tooltip="Editor"
+          tooltip={repoActionTooltip("Editor")}
           onPress={() => props.onOpenEditor(props.repo)}
-          class="h-6 w-6 items-center justify-center rounded-full hover:bg-dev-card focus-visible:border-dev-focus"
+          class="h-5 w-5 items-center justify-center rounded-md hover:bg-[#2b2d35] focus-visible:border-dev-focus"
         >
           <Icon name="fileCode" size={13} />
         </Button>
         <Button
           accessibilityLabel={`Terminal: ${props.repo.repoName}`}
-          tooltip="Terminal"
+          tooltip={repoActionTooltip("Terminal")}
           onPress={() => props.onTerminal(props.repo)}
-          class="h-6 w-6 items-center justify-center rounded-full hover:bg-dev-card focus-visible:border-dev-focus"
+          class="h-5 w-5 items-center justify-center rounded-md hover:bg-[#2b2d35] focus-visible:border-dev-focus"
         >
           <Icon name="terminal" size={13} />
         </Button>
@@ -432,7 +440,6 @@ export function SessionInspector(props: {
   onSelectConversation: (conversationId: string) => void;
   onOpenTask: (taskId: string) => void;
   onNewChild?: () => void;
-  onNewReview: () => void;
   onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
   artifactVersion: number;
   onCheckoutRepo: (repoId: string) => Promise<void>;
@@ -894,13 +901,6 @@ export function SessionInspector(props: {
               </Text>
               <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
             </View>
-            {editable() && hasRepos() && (
-              <Button accessibilityLabel="Review session" onPress={props.onNewReview}
-                class="h-5 shrink-0 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card">
-                <Icon name="shield" size={10} />
-                <Text class="text-[10.5px] text-dev-caption">Review</Text>
-              </Button>
-            )}
             {editable() && props.onNewChild && (
               <Button
                 accessibilityLabel="New Child Thread"

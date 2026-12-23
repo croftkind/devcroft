@@ -1536,7 +1536,7 @@ function buildNativeMocks(state: MockState) {
         workspaceId,
         sessionId,
         repoName,
-        cwd: `${sessionId && !fallsBack ? `/tmp/ws/sessions/${sessionId}/repos` : "/tmp/ws/repos"}${repoName ? `/${repoName}` : ""}`,
+        cwd: _cwd || `${sessionId && !fallsBack ? `/tmp/ws/sessions/${sessionId}/repos` : "/tmp/ws/repos"}${repoName ? `/${repoName}` : ""}`,
         cols,
         rows,
         label,
@@ -1561,7 +1561,7 @@ function buildNativeMocks(state: MockState) {
     },
     "TerminalHost.list": async (workspaceId: string, sessionId: string) =>
       state.terminals.filter(
-        (t) => t.workspaceId === workspaceId && (sessionId ? t.sessionId === sessionId : t.scope === "workspace_root"),
+        (t) => (!workspaceId || t.workspaceId === workspaceId) && (!sessionId || t.sessionId === sessionId),
       ),
     "TerminalHost.close": async (terminalId: string) => {
       record("TerminalHost.close", [terminalId]);
@@ -1764,7 +1764,11 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("PR checks passed");
   await app.waitFor("Approve workspace test run");
   await app.waitFor("Turn completed");
-  const updatesHeading = app.layout("UNREAD")!;
+  await app.waitFor("2 urgent · 1 running");
+  await app.waitFor("label:Open next");
+  const updatesHeading = app.layout("Updates")!;
+  expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Action required")!.y);
+  expect(updatesHeading.y).toBeGreaterThan(app.layout("Run workspace checks")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Approve workspace test run")!.y);
   expect(app.layout("Turn completed")!.y).toBeGreaterThan(updatesHeading.y);
   expect(app.shows("RECENTLY FINISHED")).toBe(false);
@@ -1781,16 +1785,15 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     payloadJson: JSON.stringify({ item: notification, unreadCount: 0 }),
     resnapshotRequired: false,
   });
-  await app.waitUntil(() => !app.shows("PR checks passed"));
+  await app.waitFor("label:Mark PR checks passed as unread");
   expect(app.shows("Turn completed")).toBe(true);
 
-  await app.press("label:Running tab");
-  await app.waitFor("RECENTLY FINISHED");
+  expect(app.shows("label:Running tab")).toBe(false);
   expect(app.layout("label:Inbox notifications")!.height).toBe(inboxScrollHeight);
-  expect(app.shows("Current workspace approval")).toBe(false);
+  expect(app.shows("Current workspace approval")).toBe(true);
   await app.hover("label:Jump to thread: Run workspace checks");
   await app.waitFor("label:Stop Run workspace checks");
-  expect(app.shows("PR checks passed")).toBe(false);
+  expect(app.shows("PR checks passed")).toBe(true);
   await app.press("label:Stop Run workspace checks");
   await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.cancelAttempt" &&
     call.args[1] === "ws-inbox" && call.args[3] === "att-other"));
@@ -1798,7 +1801,8 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("label:Jump to thread: Previous run");
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
-  await app.press("label:Inbox tab");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("m");
   await app.waitFor("label:Review: Approve workspace test run");
   // The current workspace comes first within the approval group.
   expect(app.layout("Current workspace approval")!.y).toBeLessThan(app.layout("Approve workspace test run")!.y);
@@ -1813,6 +1817,48 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.press("label:Jump to thread: Turn completed");
   await app.waitFor("id:inbox-conversation-target >> text:Adding token bucket limiter in src/limiter.rs.");
   expect(app.shows("The result is ready.")).toBe(false);
+});
+
+test("Inbox prioritizes uncertain locks and PR reviews and expands running agents in place", async () => {
+  const state = createFixtureState();
+  const lock: InboxItemDto = {
+    inboxItemId: "lock", workspaceId: "ws-1", sessionId: "session-1", conversationId: "conv-session-1",
+    sourceKind: "uncertain_attempt", sourceId: "att-1", severity: "error", title: "Check repository lock",
+    body: "Inspect the run", readAtMs: 0, resolvedAtMs: 0, createdAtMs: 10, updatedAtMs: 10,
+  };
+  const review = { ...lock, inboxItemId: "review", sourceKind: "pull_request_update",
+    sourceId: "pr-1:review_requested:abcdef", severity: "attention", title: "Review PR #1", createdAtMs: 20 };
+  const sessions = [1, 2, 3, 4].map((id) => ({
+    workspaceId: "ws-1", sessionId: "session-1", conversationId: "conv-session-1", title: `Running job ${id}`,
+    attemptId: `job-${id}`, status: "running", providerInstanceId: "pi-codex-1", model: "gpt-6",
+    lockedRepos: [], createdAtMs: Date.now(),
+  }));
+  const opened: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "InboxHost.list": async (global: boolean) => ({ items: global ? [review] : [lock], unreadCount: 1, highWaterSeq: 1 }),
+      "InboxHost.listAgentSessions": async () => ({ sessions, attention: [lock] }),
+      "InboxHost.markRead": async (_cmd: string, id: string) => {
+        opened.push(id);
+        return { ...lock, readAtMs: 30 };
+      },
+    } },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Inbox");
+  await app.waitFor("2 urgent · 4 running");
+  expect(app.layout(lock.title)!.y).toBeLessThan(app.layout(review.title)!.y);
+  expect(app.shows("Updates")).toBe(false);
+  expect(app.shows("Running job 4")).toBe(false);
+  await app.press("Show 1 more running");
+  await app.waitFor("Running job 4");
+  await app.press("Show fewer running");
+  expect(app.shows("Running job 4")).toBe(false);
+  await app.press("label:Open next");
+  await app.waitUntil(() => !app.shows("label:Inbox notifications"));
+  expect(opened).toEqual(["lock"]);
 });
 
 test("renders uncertain attempt resolution banner and releases locks via ResolveUncertainAttempt", async () => {
@@ -2660,16 +2706,58 @@ test("toggles the session terminal and switches between session checkout shells"
   await app.keyboard.press("mod+`");
   await app.waitFor("label:Workspace Terminal");
   expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
-  await app.press("label:Workspace terminal repository");
-  await app.press("label:Workspace Terminal >> text:api");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  await app.press("label:Workspace terminal checkout");
+  await app.waitFor("CANONICAL");
+  await app.waitFor("SESSION CHECKOUTS");
+  await app.press("label:Terminal checkout: Add rate limiting");
+  await app.waitFor("label:Workspace terminal tab api #1");
+  await app.waitFor("/tmp/ws/sessions/session-1/repos/api");
+  await app.press("label:Workspace terminal checkout");
+  await app.press("default");
   await app.waitFor("label:Workspace terminal tab api-1");
   await app.press("label:Workspace terminal repository");
-  await app.press("label:Workspace Terminal >> text:web");
+  await app.waitFor("REPOSITORIES");
+  await app.waitFor("SCOPES");
+  await app.press("label:Terminal repository: web");
   await app.waitFor("label:Workspace terminal tab web-1");
   await app.press("label:Workspace terminal repository");
-  await app.press("label:Workspace Terminal >> text:api");
+  await app.press("label:Terminal repository: api");
   await app.waitFor("label:Workspace terminal tab api-1");
-  expect(state.terminals.length).toBe(5);
+  expect(state.terminals.length).toBe(4);
+  await app.press("label:Workspace terminal repository");
+  await app.press("Workspace Root");
+  await app.waitFor("label:Workspace terminal tab ws-1");
+  expect(app.shows("label:Workspace terminal checkout")).toBe(false);
+  await app.press("label:Workspace terminal repository");
+  await app.press("Global Shell");
+  await app.waitFor("label:Workspace terminal tab global-1");
+  await app.waitFor("label:Workspace terminal tab global-1 >> text:~");
+  expect(state.terminals[5].workspaceId).toBe("");
+  await app.press("label:Close terminal");
+  await app.press("label:Open terminal");
+  await app.waitFor("label:Workspace terminal tab global-1");
+  expect(state.terminals.length).toBe(6);
+});
+
+test("global terminal opens a fresh shell in the selected session checkout", async () => {
+  const state = createFixtureState();
+  state.workspaces[0].repos[1].defaultBranch = "stable";
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Open terminal");
+  await app.press("label:Workspace terminal repository");
+  await app.waitFor("label:Terminal repository: web >> text:+1");
+  await app.press("label:Terminal repository: web");
+  await app.waitFor("label:Workspace terminal checkout >> text:stable");
+  await app.press("label:Workspace terminal checkout");
+  await app.press("label:Terminal checkout: Add rate limiting");
+  await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
+  expect(state.calls.filter((call) => call.name === "TerminalHost.open").at(-1)?.args.slice(0, 4))
+    .toEqual(["session_scoped", "ws-1", "session-1", "web"]);
 });
 
 test("Completed replies keep progress updates collapsed until opened", async () => {
@@ -2939,16 +3027,13 @@ test("docks a resizable terminal below the selected repository editor and reuses
   expect(app.shows(panel)).toBe(false);
 
   await app.press("label:Open terminal");
-  await app.waitFor("label:Workspace terminal tab ws-1");
-  await app.waitFor("Session persists when hidden");
-  await app.waitFor("ls -1");
-  await app.waitFor("git status");
-  await app.waitFor("pwd");
-  expect(app.shows("label:Workspace terminal tab api")).toBe(false);
+  await app.waitFor("label:Workspace terminal tab api");
+  await app.waitFor("label:Clear terminal screen");
+  expect(app.shows("ls -1")).toBe(false);
+  expect(app.shows("Session persists when hidden")).toBe(false);
   expect(state.calls.filter((call) => call.name === "TerminalHost.open").map(({ args }) => args.slice(0, 4))).toEqual([
     ["workspace_root", "ws-1", "", "api"],
     ["workspace_root", "ws-1", "", "web"],
-    ["workspace_root", "ws-1", "", ""],
   ]);
 });
 
@@ -3951,6 +4036,14 @@ test("new workspace chat can send a selected live Antigravity model", async () =
     defaultEffort: "",
   });
   const mocks = buildNativeMocks(state);
+  const getUsageSummary = async () => [{
+    providerInstanceId: "pi-antigravity-1", status: "observed", updatedAtMs: Date.now(),
+    summaryJson: JSON.stringify({ windows: [
+      { group: "Claude and GPT models", durationMinutes: 300, usedPercent: 81 },
+      { group: "Gemini Models", durationMinutes: 10080, usedPercent: 95 },
+      { group: "Gemini Models", durationMinutes: 300, usedPercent: 8 },
+    ] }),
+  }];
   const listModels = mocks["HostBridge.listProviderModels"];
   mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
     if (args[1] !== "antigravity") return listModels(...args);
@@ -3962,6 +4055,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
       models: [
         { slug: "gemini-4-neon", displayName: "Gemini 4 Neon", isDefault: true, efforts: ["low", "xhigh"] },
         { slug: "gemini-4-carbon", displayName: "Gemini 4 Carbon", isDefault: false, efforts: ["low"] },
+        { slug: "claude-opus", displayName: "Claude Opus", isDefault: false, efforts: ["low"] },
         { slug: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", isDefault: false, efforts: [] },
       ].map(({ efforts, ...model }) => ({
         ...model,
@@ -3975,7 +4069,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
     width: 1440,
     height: 900,
     platform: "macos",
-    modules: { "devcroft-next/native": mocks },
+    modules: { "devcroft-next/native": { ...mocks, "HostBridge.getUsageSummary": getUsageSummary } },
   });
 
   await app.waitFor("Add rate limiting");
@@ -3989,8 +4083,13 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   await app.waitFor("label:Gemini 4 Neon");
   await app.waitFor("label:Gemini 4 Carbon");
   await app.waitFor("label:Refresh Antigravity Personal models");
+  await app.press("label:Claude Opus");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Usage & Limits >> text:19%");
+  await app.press("label:Model");
   await app.press("label:Gemini 4 Carbon");
   await app.keyboard.press("escape");
+  await app.waitFor("label:Usage & Limits >> text:92%");
   await app.type("label:Message", "Explore the workspace");
   await app.press("label:Send message");
   const queued = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
@@ -4059,7 +4158,7 @@ test("workspace shortcuts open inbox, usage and switcher outside text inputs", a
   });
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("m");
-  await app.waitFor("label:Inbox tab");
+  await app.waitFor("label:Inbox notifications");
   await app.keyboard.press("escape");
   await app.keyboard.press("u");
   await app.waitFor("id:usage-limits-popover");
@@ -4761,6 +4860,9 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
 
   // 2. Right Inspector shows Main, Child (with queued badge), and Review threads.
   await app.waitFor("label:Threads & Reviews");
+  expect(app.shows("label:Review session")).toBe(false);
+  expect(app.shows("label:New Child Thread")).toBe(true);
+  expect(app.shows("label:Inspector actions")).toBe(true);
   expect(app.shows("label:Inspector thread: Main Thread")).toBe(true);
   expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
@@ -5767,6 +5869,37 @@ test("Milestone 4.1 shell switches global destinations and workspaces", async ()
   await app.waitFor("No sessions yet.");
 });
 
+test("usage badge refreshes live quota every minute with the popup closed", async () => {
+  let used = 20;
+  let observed = 0;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos",
+    clock: { time: Date.now() },
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(createFixtureState()),
+      "HostBridge.getUsageSummary": async (_profileId: string, refreshCodex: boolean) => {
+        if (refreshCodex) observed = used;
+        return [{
+          providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
+          summaryJson: JSON.stringify({ windows: [{ durationMinutes: 300, usedPercent: observed }] }),
+        }];
+      },
+    } },
+  });
+
+  await app.waitFor("label:Usage & Limits >> text:80%");
+  used = 35;
+  await app.wait(60_000);
+  await app.waitFor("label:Usage & Limits >> text:65%");
+  await app.press("label:Usage & Limits");
+  await app.waitFor("65% left");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
+  used = 52;
+  await app.wait(60_000);
+  await app.waitFor("label:Usage & Limits >> text:48%");
+});
+
 test("composer quota follows the selected provider account and hides unavailable windows", async () => {
   const state = createFixtureState();
   const now = Date.now();
@@ -5803,10 +5936,13 @@ test("composer quota follows the selected provider account and hides unavailable
   });
 
   await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Usage & Limits >> text:58%");
   await app.press("label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
-  await app.waitFor("Remaining capacity per rolling window");
+  await app.waitFor("Preview cap");
+  await app.waitFor("· Current");
+  await app.waitFor("1 profile");
   await app.waitFor("3 banked resets");
   await app.waitFor("No expiration");
   await app.waitFor("Expiration unavailable");
@@ -5825,9 +5961,12 @@ test("composer quota follows the selected provider account and hides unavailable
   fiveHourUsedPercent = 100;
   await app.press("label:Refresh usage and limits");
   await app.waitFor("0% left");
+  await app.waitFor("label:Usage & Limits >> text:0%");
   await app.wait(60_000);
   await app.waitUntil(() => !app.shows("0% left"));
   await app.waitFor("2 banked resets");
+  expect(app.shows("label:Usage & Limits >> text:0%")).toBe(false);
+  expect(app.shows("label:Usage & Limits >> text:70%")).toBe(false);
   expect(app.shows("70% left")).toBe(true);
 });
 
@@ -7512,7 +7651,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("label:Shortcut u: Usage");
   expect(app.shows("label:Shortcut :: Commands")).toBe(false);
   await app.keyboard.press("m");
-  await app.waitFor("label:Inbox tab");
+  await app.waitFor("label:Inbox notifications");
   await app.keyboard.press("escape");
   await app.keyboard.press("u");
   await app.waitFor("id:usage-limits-popover");
@@ -8087,9 +8226,9 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   expect(narrowStatusBar.width).toBe(720);
   expect(narrowStatusBar.y + narrowStatusBar.height).toBe(800);
   await narrowApp.keyboard.press("m");
-  await narrowApp.waitFor("label:Inbox tab");
+  await narrowApp.waitFor("label:Inbox notifications");
   await narrowApp.keyboard.press("escape");
-  await narrowApp.waitUntil(() => !narrowApp.shows("label:Inbox tab"));
+  await narrowApp.waitUntil(() => !narrowApp.shows("label:Inbox notifications"));
   await narrowApp.waitFor("label:Show sidebar");
   await narrowApp.keyboard.press("mod+b");
   await narrowApp.waitFor("label:Filter sessions");
@@ -8458,11 +8597,12 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Session terminal panel"));
 
-  // 5. Inbox dialog ('m'): shows tab, move, mark read, mark all read, close; dispatches r, R, tab, esc.
+  // 5. Inbox dialog ('m'): navigates running agents and updates in priority order.
   await app.keyboard.press("m");
-  await app.waitFor("label:Inbox tab");
+  await app.waitFor("label:Inbox notifications");
   await app.waitFor("CI checks green on api");
-  await app.waitFor("label:Shortcut tab: Tab");
+  await app.waitFor("label:Shortcut x: Stop");
+  await app.keyboard.press("j");
   await app.waitFor("label:Shortcut j/k: Move");
   await app.waitFor("label:Shortcut r: Mark read");
   await app.waitFor("label:Shortcut R: Mark all read");
@@ -8479,7 +8619,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
     payloadJson: JSON.stringify({ item: { ...unreadOne }, unreadCount: 1 }),
     resnapshotRequired: false,
   });
-  await app.waitUntil(() => !app.shows("CI checks green on api"));
+  await app.waitFor("label:Mark CI checks green on api as unread");
 
   // Press 'R' (Shift+r) to mark all remaining unread messages as read.
   await app.keyboard.press("shift+r");
@@ -8493,12 +8633,13 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
   });
   await app.waitUntil(() => !app.shows("label:Shortcut R: Mark all read"));
 
-  // Press 'tab' to switch to Running tab and see 'x: Stop' for the selected running agent.
-  await app.keyboard.press("tab");
+  // Move up from updates to the running agent.
+  await app.keyboard.press("k");
+  await app.keyboard.press("k");
   await app.waitFor("Run cargo test");
   await app.waitFor("label:Shortcut x: Stop");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Inbox tab"));
+  await app.waitUntil(() => !app.shows("label:Inbox notifications"));
 
   // 6. Usage dialog ('u'): shows refresh, fold, profiles, close; pressing 'r' refreshes usage.
   await app.keyboard.press("u");
@@ -10457,6 +10598,7 @@ test("stacked PR repo cards show base and current branch, allow updating base br
     state.calls.filter((call) => call.name === "WorkspaceHost.updateSessionRepoBase")[2]?.args,
   ).toEqual(["ws-1", "session-1", "repo-api", "main"]);
 
+  await app.hover("label:Repository card: api");
   await app.press("label:Diff: api");
   await app.waitFor("label:Session diff");
   expect(app.shows("main → feat/part-2")).toBe(true);
@@ -10680,13 +10822,24 @@ test("narrow PR headers separate navigation from the action buttons", async () =
   }
 });
 
-test("repository hover action opens the requested checkout in session tools", async () => {
+test("repository actions show tooltips on hover and open the requested checkout", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1506, height: 860, platform: "macos",
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
-  await app.waitFor("label:Terminal: web");
+  await app.waitFor("label:Repository card: web");
+  expect(app.viewStyle("label:Diff: web")!.effectiveOpacity).toBe(0);
+  await app.hover("label:Repository card: web");
+  expect(app.viewStyle("label:Diff: api")!.effectiveOpacity).toBe(0);
+  for (const action of ["Diff", "Editor", "Terminal"]) {
+    expect(app.viewStyle(`label:${action}: web`)!.effectiveOpacity).toBe(1);
+    const before = app.count(`text:${action}`);
+    await app.hover(`label:${action}: web`);
+    await app.waitUntil(() => app.count(`text:${action}`) === before + 1);
+    await app.hover("label:Repository card: web");
+    await app.waitUntil(() => app.count(`text:${action}`) === before);
+  }
   await app.press("label:Terminal: web");
   await app.waitFor("label:Session terminal tab web #1");
   expect(state.terminals[0].cwd).toBe("/tmp/ws/sessions/session-1/repos/web");
