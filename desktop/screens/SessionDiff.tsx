@@ -1,4 +1,4 @@
-import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, windowSize, type ScrollRef, type ViewRef } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Input, Text, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuItem, type DiffLineRange, type DiffViewRef } from "nsh/base";
 import {
@@ -479,6 +479,7 @@ export function SessionDiff(props: {
     scroll?.scrollTo({ y: Math.max(0, diffScrollY + dy), animated: false });
   };
 
+  let filterInputRef: InputRef | undefined;
   effect(() => {
     const unregFiles = registerPane({
       id: "diff-files",
@@ -496,6 +497,10 @@ export function SessionDiff(props: {
       },
       activate: () => {
         focusPane("diff-body");
+      },
+      focusFilter: () => {
+        filterInputRef?.focus();
+        return true;
       },
     });
     const unregBody = registerPane({
@@ -574,7 +579,7 @@ export function SessionDiff(props: {
     >
       <View class="mx-2 my-1 h-7 shrink-0 flex-row items-center gap-1 rounded-lg border border-[#29292e] bg-[#19191c] px-2">
         <Icon name="search" size={12} color="#737381" />
-        <Input accessibilityLabel="Filter changed files" placeholder="Filter changed files…" value={filter()}
+        <Input ref={(node) => { filterInputRef = node; }} accessibilityLabel="Filter changed files" placeholder="Filter changed files…" value={filter()}
           onChange={({ value }) => filter.set(value)} autoCorrect={false} autoCapitalize="none"
           class="h-full min-w-0 flex-1 text-[11.5px] text-dev-body placeholder:text-dev-subtle" />
         {filter() && <IconButton label="Clear file filter" icon="close" size={10} onPress={() => filter.set("")} />}

@@ -55,6 +55,8 @@ function buildModalModeSections(preset: KeybindingPreset, termEscape: string): S
         ["Move cursor / scroll down & up", "j / k", "Supports numeric counts (e.g. 3j, 5k)"],
         ["Half-page down / up", "⌃D / ⌃U"],
         ["Jump to top / bottom", "gg / G"],
+        ["Go to tab / surface", "gc · gt · gp · ga · gr · gd · ge", "Sessions · Tasks · PRs · Artifacts · Editor · Diff · Session Editor"],
+        ["Command line", ":", ":sessions :tasks :prs :artifacts :editor :diff :term :focus :ws :settings :wiki :general :tools :q"],
         ["Workspace switcher / Inbox / Usage", "w / m / u"],
         ["Spatial pane focus", "⌃H / ⌃J / ⌃K / ⌃L"],
         ["Collapse / expand or move pane", "h / l"],
@@ -62,7 +64,7 @@ function buildModalModeSections(preset: KeybindingPreset, termEscape: string): S
         ["Focus primary input (INSERT)", "i"],
         ["Return to NORMAL from INSERT", "Esc"],
         ["Filter active pane", "/"],
-        ["Sidebar · Chat / Tasks / PRs / Artifacts / Repositories / Search", "c / t / p / a / r / s"],
+        ["Sidebar · Sessions / Tasks / PRs / Artifacts / Editor / Search", "c / t / p / a / r / s"],
         ["Sidebar · Diff / Rename / Archive session", "d / Shift+R / x"],
         ["Session · Chat / Diff / Editor / Model / New session", "c / d / e / Shift+M / n"],
         ["Tasks · New task / New subtask", "n / s"],
@@ -84,7 +86,7 @@ function buildModalModeSections(preset: KeybindingPreset, termEscape: string): S
     {
       title: "Terminal Mode (Ghostty PTY)",
       rows: makeRows([
-        ["Switch repository", `${keymap.label("mod+shift+[")} / ${keymap.label("mod+shift+]")}`],
+        ["Switch repository / checkout", `${keymap.label("mod+shift+[")} / ${keymap.label("mod+shift+]")} · ${keymap.label("mod+shift+b")}`],
         ["New tab / Switch tab / Close tab", `${keymap.label("mod+t")} · ${keymap.label("mod+alt+[")}/${keymap.label("mod+alt+]")} · ${keymap.label("mod+shift+w")}`],
         ["Clear terminal screen", keymap.label("mod+shift+k")],
         ["Authentic Neovim terminal escape", "⌃\\ ⌃n", "Also accepts ⌃\\ n; other keys forward \\x1c raw"],

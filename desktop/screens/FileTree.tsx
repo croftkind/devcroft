@@ -1,14 +1,37 @@
-import { View, signal } from "nsh";
+import { View, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import type { JSX } from "nsh/jsx-runtime";
 import { Icon } from "./workspaceUI";
 
-type Branch<T> = {
+export type Branch<T> = {
   folders: Folder<T>[];
   files: { name: string; file: T }[];
 };
 
-type Folder<T> = Branch<T> & { name: string; path: string };
+export type Folder<T> = Branch<T> & { name: string; path: string };
+
+export type FlatFileTreeNode<T> =
+  | { kind: "folder"; key: string; path: string; name: string }
+  | { kind: "file"; key: string; path: string; name: string; file: T };
+
+export function flattenFileTree<T>(
+  branch: Branch<T>,
+  expansion: FolderExpansion,
+  pathFor: (file: T) => string,
+  out: FlatFileTreeNode<T>[] = [],
+): FlatFileTreeNode<T>[] {
+  for (const folder of branch.folders) {
+    out.push({ kind: "folder", key: `folder:${folder.path}`, path: folder.path, name: folder.name });
+    if (expansion.isOpen(folder.path)) {
+      flattenFileTree(folder, expansion, pathFor, out);
+    }
+  }
+  for (const { file, name } of branch.files) {
+    const path = pathFor(file);
+    out.push({ kind: "file", key: `file:${path}`, path, name, file });
+  }
+  return out;
+}
 
 export function buildFileTree<T>(
   files: readonly T[],
@@ -97,6 +120,8 @@ export function FileTree<T>(props: {
   folderLabel: string;
   selectedFolder?: string;
   onSelectFolder?: (path: string) => void;
+  cursorKey?: () => string;
+  onRowRef?: (key: string, node: ViewRef | undefined) => void;
   renderFile: (file: T, name: string) => JSX.Element;
 }) {
   return (
@@ -104,9 +129,12 @@ export function FileTree<T>(props: {
       {props.branch.folders.map((folder) => {
         const open = () => props.expansion.isOpen(folder.path);
         const selected = () => props.selectedFolder === folder.path;
+        const folderKey = `folder:${folder.path}`;
+        const cursor = () => props.cursorKey?.() === folderKey;
         return (
           <View class="min-w-0 gap-0.5">
             <View
+              ref={(node) => props.onRowRef?.(folderKey, node)}
               role="button"
               accessibilityLabel={`${props.folderLabel} ${folder.path}`}
               accessibilityState={{ expanded: open(), selected: selected() }}
@@ -115,12 +143,16 @@ export function FileTree<T>(props: {
                 props.onSelectFolder?.(folder.path);
               }}
               class={`h-7 min-w-0 flex-row items-center gap-1 rounded-md border px-1 hover:bg-[#17171e] ${
-                selected() ? "border-[#2b3857] bg-[#171f31]" : "border-transparent"
+                selected()
+                  ? "border-[#2b3857] bg-[#171f31]"
+                  : cursor()
+                    ? "border-[#4b679e] bg-[#192030]"
+                    : "border-transparent"
               }`}
             >
               <Icon name={open() ? "chevron" : "right"} size={10} color="#6a6a78" />
-              <Icon name="folder" size={12} color={selected() ? "#7aa2f7" : "#858591"} />
-              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-[#a2a2ae]"}`}>
+              <Icon name="folder" size={12} color={selected() || cursor() ? "#7aa2f7" : "#858591"} />
+              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-[#eaedf7]" : "text-[#a2a2ae]"}`}>
                 {folder.name}
               </Text>
             </View>
@@ -132,6 +164,8 @@ export function FileTree<T>(props: {
                   folderLabel={props.folderLabel}
                   selectedFolder={props.selectedFolder}
                   onSelectFolder={props.onSelectFolder}
+                  cursorKey={props.cursorKey}
+                  onRowRef={props.onRowRef}
                   renderFile={props.renderFile}
                 />
               </View>

@@ -1,7 +1,8 @@
 import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input } from "../fontScale";
 import { Button, Dialog } from "nsh/base";
-import { ContentHost, WikiHost, type PullRequestDto } from "devcroft-next/native";
+import { ContentHost, TaskHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft-next/native";
+import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import { Icon, type IconName } from "../workspaceUI";
 import type { ActionRegistry, AppAction } from "./actionRegistry";
 import { registerShortcutScope, type KeybindingPreset } from "./navigationStore";
@@ -23,7 +24,7 @@ export type PaletteEntry = {
 
 export type PaletteGroup = {
   title: string;
-  kind: "destination" | "thread" | "pr" | "wiki" | "command";
+  kind: "destination" | "thread" | "task" | "pr" | "wiki" | "command";
   entries: PaletteEntry[];
 };
 
@@ -52,6 +53,11 @@ function prStatusBadge(pr: PullRequestDto): { label: string; color: string } {
   return { label: "Open", color: "#6cd09d" };
 }
 
+function taskStatusBadge(task: TaskSummaryDto): { label: string; color: string } {
+  const label = taskStateToLabel(task.status);
+  return { label, color: taskStatusColors[label] ?? "#8c8c9a" };
+}
+
 export function CommandPalette(props: {
   groups: PaletteGroup[];
   registry: ActionRegistry;
@@ -62,11 +68,13 @@ export function CommandPalette(props: {
   onClose: () => void;
   onOpenWiki?: (slug: string) => void;
   onOpenPullRequest?: (workspaceId: string, pullRequestId: string) => void;
+  onOpenTask?: (taskId: string) => void;
 }) {
   const query = signal(props.initialQuery ?? "");
   const selected = signal(0);
   const wikiResult = signal<{ key: string; entries: PaletteEntry[] }>({ key: "", entries: [] });
   const prEntries = signal<PaletteEntry[]>([]);
+  const taskEntries = signal<PaletteEntry[]>([]);
 
   const parsed = computed(() => parseQuery(query()));
   const wikiQueryKey = computed(() => {
@@ -106,6 +114,36 @@ export function CommandPalette(props: {
               open: () => openPr(wsId, pr.pullRequestId),
             };
           }),
+        );
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  });
+
+  // Load workspace tasks once when palette opens for a workspace
+  effect(() => {
+    const wsId = props.workspaceId;
+    const openTask = props.onOpenTask;
+    taskEntries.set([]);
+    if (!wsId || !openTask) return;
+    let active = true;
+    void TaskHost.list(wsId, false)
+      .then((tasks) => {
+        if (!active) return;
+        taskEntries.set(
+          tasks
+            .filter((task) => !task.archivedAtMs && !task.parentTaskId)
+            .map((task) => ({
+              id: `task:${task.taskId}`,
+              title: `#${task.taskNumber} ${task.title}`,
+              detail: task.progress?.checklistTotal
+                ? `${task.progress.checklistDone}/${task.progress.checklistTotal} criteria`
+                : "Task",
+              icon: "checkCircle",
+              status: taskStatusBadge(task),
+              keywords: [String(task.taskNumber), `#${task.taskNumber}`, task.status, taskStateToLabel(task.status)],
+              open: () => openTask(task.taskId),
+            })),
         );
       })
       .catch(() => {});
@@ -177,6 +215,10 @@ export function CommandPalette(props: {
       return entries.length ? { ...group, entries } : null;
     };
 
+    const taskGroup: PaletteGroup | null = taskEntries().length
+      ? { title: "Tasks", kind: "task", entries: taskEntries() }
+      : null;
+
     const prGroup: PaletteGroup | null = prEntries().length
       ? { title: "Pull Requests", kind: "pr", entries: prEntries() }
       : null;
@@ -211,6 +253,10 @@ export function CommandPalette(props: {
       .map(filterGroup)
       .filter((g): g is PaletteGroup => g !== null);
     const out: PaletteGroup[] = [...local];
+    if (taskGroup) {
+      const filteredTasks = filterGroup(taskGroup);
+      if (filteredTasks) out.push(filteredTasks);
+    }
     if (prGroup) {
       const filteredPrs = filterGroup(prGroup);
       if (filteredPrs) out.push(filteredPrs);

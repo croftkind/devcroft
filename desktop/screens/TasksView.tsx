@@ -1,4 +1,4 @@
-import { registerPane } from "./navigation/paneRegistry";
+import { isPaneFocused, registerPane } from "./navigation/paneRegistry";
 import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { CreateTaskDialog } from "./CreateTaskDialog";
@@ -332,6 +332,50 @@ export function TasksView(props: {
   };
   let taskSearch: InputRef | undefined;
   let taskPane: ViewRef | undefined;
+  let taskCommentInput: InputRef | undefined;
+  let taskDetailScrollY = 0;
+
+  type TaskSidebarItem =
+    | { kind: "group"; key: string; groupId: string }
+    | { kind: "task"; key: string; taskId: string };
+  const taskSidebarItems = computed<TaskSidebarItem[]>(() => {
+    const out: TaskSidebarItem[] = [];
+    for (const group of taskGroups()) {
+      out.push({ kind: "group", key: `group:${group.id}`, groupId: group.id });
+      if (!collapsed().has(group.id)) {
+        for (const task of group.rows) {
+          out.push({ kind: "task", key: `task:${task.taskId}`, taskId: task.taskId });
+        }
+      }
+    }
+    return out;
+  });
+  const taskSidebarCursor = signal<string>("");
+  const effectiveTaskSidebarCursor = computed(() => {
+    const items = taskSidebarItems();
+    const cur = taskSidebarCursor();
+    if (cur && items.some((item) => item.key === cur)) return cur;
+    if (props.taskId && items.some((item) => item.key === `task:${props.taskId}`)) return `task:${props.taskId}`;
+    return items[0]?.key ?? "";
+  });
+  const taskSidebarRowRefs = new Map<string, ViewRef>();
+  const setTaskSidebarCursorByIndex = (nextIdx: number) => {
+    const items = taskSidebarItems();
+    if (!items.length) return;
+    const clamped = Math.max(0, Math.min(items.length - 1, nextIdx));
+    const target = items[clamped];
+    if (!target) return;
+    taskSidebarCursor.set(target.key);
+    taskSidebarRowRefs.get(target.key)?.reveal({ vertical: "nearest", animated: false });
+  };
+  const toggleTaskGroup = (id: string) => {
+    collapsed.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const NewTaskButton = () => (
     <Button accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle}
@@ -370,32 +414,44 @@ export function TasksView(props: {
         {!loading() && !listError() && !visibleTasks().length && (
           <Text class="px-2 py-2 text-[12px] text-[#9393a3]">{status() === "all" && !search() ? "No tasks yet." : "No matching tasks."}</Text>
         )}
-        {taskGroups().map(({ id, label, rows }) => (
+        {taskGroups().map(({ id, label, rows }) => {
+          const groupKey = `group:${id}`;
+          const groupCursor = () => isPaneFocused("sidebar") && effectiveTaskSidebarCursor() === groupKey;
+          return (
           <View class="gap-0.5">
-            <Button accessibilityLabel={`Toggle ${label} tasks`} class="h-6 flex-row items-center gap-1 rounded px-1 hover:bg-[#19191f]"
-              onPress={() => collapsed.update((prev) => {
-                const next = new Set(prev);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
-                return next;
-              })}>
+            <Button
+              ref={(node) => { if (node) taskSidebarRowRefs.set(groupKey, node); else taskSidebarRowRefs.delete(groupKey); }}
+              accessibilityLabel={`Toggle ${label} tasks`}
+              class={`h-6 flex-row items-center gap-1 rounded border px-1 hover:bg-[#19191f] ${
+                groupCursor() ? "border-[#4b679e] bg-[#192030]" : "border-transparent"
+              }`}
+              onPress={() => toggleTaskGroup(id)}>
               <Icon name={collapsed().has(id) ? "right" : "chevron"} size={10} color="#70707c" />
               <Icon name={id === "done" ? "checkCircle" : "circle"} size={12} color={taskStatusColors[taskStateToLabel(id)]} />
               <Text class="text-[10px] font-semibold uppercase tracking-[0.8px] text-dev-subtle">{label}</Text>
               <Text class="font-mono text-[10px] text-[#676775]">{rows.length}</Text>
             </Button>
-            {!collapsed().has(id) && rows.map((task) => (
-              <Button accessibilityLabel={`Open task ${rowLabel(task)}`} selected={props.taskId === task.taskId}
-                class="min-h-8 min-w-0 flex-row items-start gap-1.5 rounded-[10px] px-2 py-1.5 hover:bg-[#ffffff0e] selected:bg-[#ffffff24]"
+            {!collapsed().has(id) && rows.map((task) => {
+              const rowKey = `task:${task.taskId}`;
+              const rowCursor = () => isPaneFocused("sidebar") && effectiveTaskSidebarCursor() === rowKey;
+              return (
+              <Button
+                ref={(node) => { if (node) taskSidebarRowRefs.set(rowKey, node); else taskSidebarRowRefs.delete(rowKey); }}
+                accessibilityLabel={`Open task ${rowLabel(task)}`} selected={props.taskId === task.taskId}
+                class={`min-h-8 min-w-0 flex-row items-start gap-1.5 rounded-[10px] border px-2 py-1.5 hover:bg-[#ffffff0e] selected:bg-[#ffffff24] ${
+                  rowCursor() && props.taskId !== task.taskId ? "border-[#4b679e] bg-[#192030]" : "border-transparent"
+                }`}
                 onPress={() => openTask(task.taskId)}>
                 <TaskProgress task={task} />
                 <Text class="min-w-0 flex-1 line-clamp-2 text-[12.5px] leading-[17px] font-medium text-[#dbdbe2]"
                   style={task.status === "done" ? { textDecorationLine: "line-through", color: "#858594" } : undefined}>{task.title}</Text>
                 {runningTasks().has(task.taskId) && <View accessibilityLabel="Agent running"><StatusDot color="#79a9ff" /></View>}
               </Button>
-            ))}
+              );
+            })}
           </View>
-        ))}
+          );
+        })}
       </Scroll>
     </View>
   );
@@ -403,6 +459,39 @@ export function TasksView(props: {
   effect(() => registerPane({
     id: "sidebar",
     isVisible: () => props.sidebarOpen,
+    move: (delta) => {
+      const items = taskSidebarItems();
+      const idx = Math.max(0, items.findIndex((item) => item.key === effectiveTaskSidebarCursor()));
+      setTaskSidebarCursorByIndex(idx + delta);
+    },
+    top: () => setTaskSidebarCursorByIndex(0),
+    bottom: () => setTaskSidebarCursorByIndex(taskSidebarItems().length - 1),
+    collapse: () => {
+      const cur = taskSidebarItems().find((item) => item.key === effectiveTaskSidebarCursor());
+      if (cur?.kind === "group" && !collapsed().has(cur.groupId)) {
+        toggleTaskGroup(cur.groupId);
+        return true;
+      }
+      return false;
+    },
+    expand: () => {
+      const cur = taskSidebarItems().find((item) => item.key === effectiveTaskSidebarCursor());
+      if (cur?.kind === "group" && collapsed().has(cur.groupId)) {
+        toggleTaskGroup(cur.groupId);
+        return true;
+      }
+      return false;
+    },
+    activate: () => {
+      const cur = taskSidebarItems().find((item) => item.key === effectiveTaskSidebarCursor());
+      if (!cur) return;
+      if (cur.kind === "group") {
+        toggleTaskGroup(cur.groupId);
+      } else {
+        openTask(cur.taskId);
+        setActivePane("center");
+      }
+    },
     focusFilter: () => {
       taskSearch?.focus();
       return true;
@@ -582,6 +671,26 @@ export function TasksView(props: {
   effect(() => registerPane({
     id: "center",
     focusTarget: () => taskPane,
+    move: (delta) => {
+      taskDetailScrollY = Math.max(0, taskDetailScrollY + delta * 72);
+      detailScroll?.scrollTo({ y: taskDetailScrollY, animated: false });
+    },
+    halfPage: (dir) => {
+      taskDetailScrollY = Math.max(0, taskDetailScrollY + dir * 260);
+      detailScroll?.scrollTo({ y: taskDetailScrollY, animated: false });
+    },
+    top: () => {
+      taskDetailScrollY = 0;
+      detailScroll?.scrollTo({ y: 0, animated: false });
+    },
+    bottom: () => {
+      detailScroll?.scrollToEnd({ animated: false });
+    },
+    primaryInput: () => {
+      if (!taskCommentInput) return false;
+      taskCommentInput.focus();
+      return true;
+    },
     itemShortcutLabels: { n: "New task", s: "New subtask" },
     canItemAction: { n: () => !busy() && !creating(), s: () => editable() && !creating() },
     itemActions: { n: newTask, s: () => { if (editable() && !creating()) addSubtask(); } },
@@ -629,6 +738,78 @@ export function TasksView(props: {
     </MenuButton>
   );
 
+  let taskInspectorRef: ViewRef | undefined;
+  let taskInspectorScroll: ScrollRef | undefined;
+  let taskInspectorScrollY = 0;
+  const taskInspectorCursor = signal<string>("");
+  const taskInspectorRowRefs = new Map<string, ViewRef>();
+  const taskInspectorItems = computed(() => {
+    const task = current();
+    if (!task) return [] as { key: string; activate: () => void }[];
+    return [
+      ...task.sessions.map((session) => ({
+        key: `session:${session.sessionId}`,
+        activate: () => props.onOpenSession(session.sessionId),
+      })),
+      ...task.pullRequests.map((pr) => ({
+        key: `pr:${pr.pullRequestId}`,
+        activate: () => props.onOpenPullRequest(pr.pullRequestId),
+      })),
+      ...task.artifacts.map((artifact) => ({
+        key: `artifact:${artifact.artifactId}`,
+        activate: () => props.onOpenArtifact(artifact.artifactId, artifact.latestRev),
+      })),
+    ];
+  });
+  const effectiveTaskInspectorCursor = computed(() => {
+    const items = taskInspectorItems();
+    const cur = taskInspectorCursor();
+    if (cur && items.some((item) => item.key === cur)) return cur;
+    return items[0]?.key ?? "";
+  });
+
+  effect(() => {
+    if (!displayedTaskId() || !inspectorOpen()) return;
+    return registerPane({
+      id: "inspector",
+      isVisible: () => !!displayedTaskId() && inspectorOpen(),
+      focusTarget: () => taskInspectorRef,
+      move: (delta) => {
+        const items = taskInspectorItems();
+        if (!items.length) {
+          taskInspectorScrollY = Math.max(0, taskInspectorScrollY + delta * 72);
+          taskInspectorScroll?.scrollTo({ y: taskInspectorScrollY, animated: false });
+          return;
+        }
+        const idx = Math.max(0, items.findIndex((item) => item.key === effectiveTaskInspectorCursor()));
+        const next = items[Math.max(0, Math.min(items.length - 1, idx + delta))];
+        if (next) {
+          taskInspectorCursor.set(next.key);
+          taskInspectorRowRefs.get(next.key)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      halfPage: (dir) => {
+        taskInspectorScrollY = Math.max(0, taskInspectorScrollY + dir * 220);
+        taskInspectorScroll?.scrollTo({ y: taskInspectorScrollY, animated: false });
+      },
+      top: () => {
+        const first = taskInspectorItems()[0];
+        if (first) taskInspectorCursor.set(first.key);
+        taskInspectorScrollY = 0;
+        taskInspectorScroll?.scrollTo({ y: 0, animated: false });
+      },
+      bottom: () => {
+        const items = taskInspectorItems();
+        const last = items[items.length - 1];
+        if (last) taskInspectorCursor.set(last.key);
+        taskInspectorScroll?.scrollToEnd({ animated: false });
+      },
+      activate: () => {
+        taskInspectorItems().find((item) => item.key === effectiveTaskInspectorCursor())?.activate();
+      },
+    });
+  });
+
   const rightPaneSlot: RightPaneSlot = {
     available: () => !!displayedTaskId(),
     toggle: () => inspectorOverride.set(!inspectorOpen()),
@@ -641,13 +822,19 @@ export function TasksView(props: {
       const task = () => current()!;
       if (!current()) return null;
       return (
-        <>
+        <View
+          ref={(node) => { taskInspectorRef = node; }}
+          focusable
+          onFocusIn={() => setActivePane("inspector")}
+          class="relative min-h-0 flex-1"
+        >
+          <PaneFocusRing pane="inspector" />
           {!inspectorDocked() && (
             <View class="shrink-0 flex-row justify-end px-2 py-1">
               <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
             </View>
           )}
-          <Scroll class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>
+          <Scroll ref={(node) => { taskInspectorScroll = node; }} onScroll={({ offset }) => { taskInspectorScrollY = offset.y; }} class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>
             <TaskSection title="Sessions" count={task().sessions.length} action={editable() ? <LinkSessions /> : undefined}>
               {task().sessions.map((session) => {
                 const info = props.workspace.sessions.find((entry) => entry.sessionId === session.sessionId);
@@ -658,8 +845,13 @@ export function TasksView(props: {
                 const count = info?.checkoutReadyCount;
                 const repos = count ? `${count} repo${count === 1 ? "" : "s"}` : info ? "read-only" : "";
                 const meta = [state, repos, formatRelativeTime(info?.updatedAtMs ?? 0)].filter(Boolean).join(" · ");
+                const rowKey = `session:${session.sessionId}`;
+                const rowCursor = () => isPaneFocused("inspector") && effectiveTaskInspectorCursor() === rowKey;
                 return (
-                  <View class={`${cardClass} pr-2`}>
+                  <View
+                    ref={(node) => { if (node) taskInspectorRowRefs.set(rowKey, node); else taskInspectorRowRefs.delete(rowKey); }}
+                    class={`${cardClass} border pr-2 ${rowCursor() ? "border-[#4b679e] bg-[#192030]" : "border-transparent"}`}
+                  >
                     <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2 py-1" onPress={() => props.onOpenSession(session.sessionId)}>
                       <StatusDot color={attention ? "#eab854" : state === "Running" ? "#79a9ff" : "#838393"} />
                       <View class="min-w-0 flex-1 gap-0.5">
@@ -677,8 +869,13 @@ export function TasksView(props: {
               {task().pullRequests.map((pr) => {
                 const info = pullRequests().find((entry) => entry.pullRequestId === pr.pullRequestId);
                 const state = info?.isDraft ? "Draft" : pr.state.charAt(0).toUpperCase() + pr.state.slice(1).toLowerCase();
+                const rowKey = `pr:${pr.pullRequestId}`;
+                const rowCursor = () => isPaneFocused("inspector") && effectiveTaskInspectorCursor() === rowKey;
                 return (
-                  <View class={`${cardClass} pr-2`}>
+                  <View
+                    ref={(node) => { if (node) taskInspectorRowRefs.set(rowKey, node); else taskInspectorRowRefs.delete(rowKey); }}
+                    class={`${cardClass} border pr-2 ${rowCursor() ? "border-[#4b679e] bg-[#192030]" : "border-transparent"}`}
+                  >
                     <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2 py-1" onPress={() => props.onOpenPullRequest(pr.pullRequestId)}>
                       <Icon name="branch" size={13} color={state === "Open" ? "#63cd9c" : "#838393"} />
                       <View class="min-w-0 flex-1">
@@ -696,8 +893,14 @@ export function TasksView(props: {
               })}
             </TaskSection>
             <TaskSection title="Artifacts" count={task().artifacts.length} action={editable() ? <LinkArtifacts /> : undefined}>
-              {task().artifacts.map((artifact) => (
-                <View class={`${cardClass} pr-2`}>
+              {task().artifacts.map((artifact) => {
+                const rowKey = `artifact:${artifact.artifactId}`;
+                const rowCursor = () => isPaneFocused("inspector") && effectiveTaskInspectorCursor() === rowKey;
+                return (
+                <View
+                  ref={(node) => { if (node) taskInspectorRowRefs.set(rowKey, node); else taskInspectorRowRefs.delete(rowKey); }}
+                  class={`${cardClass} border pr-2 ${rowCursor() ? "border-[#4b679e] bg-[#192030]" : "border-transparent"}`}
+                >
                   <Button class="min-w-0 flex-1 flex-row items-center gap-2 px-2 py-1" onPress={() => props.onOpenArtifact(artifact.artifactId, artifact.latestRev)}>
                     <Icon name={artifact.mimeType.includes("html") ? "code" : "layers"} size={13} color="#858594" />
                     <Text class={`${labelClass} min-w-0 flex-1 line-clamp-1`}>{artifact.title}</Text>
@@ -706,10 +909,11 @@ export function TasksView(props: {
                   {editable() && <IconButton label={`Unlink artifact ${artifact.title}`} icon="close" size={12} class={unlinkClass}
                     onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact(nextCommandId("unlink-artifact"), ws, taskId, artifact.artifactId, artifact.relation))} />}
                 </View>
-              ))}
+                );
+              })}
             </TaskSection>
           </Scroll>
-        </>
+        </View>
       );
     },
   };
@@ -732,6 +936,7 @@ export function TasksView(props: {
       <Scroll accessibilityLabel="Task detail" ref={(node) => { detailScroll = node; }}
         onScroll={({ offset }) => {
           scrollY = offset.y;
+          taskDetailScrollY = offset.y;
           showToolbarTitle.set(scrollY >= headingHeight);
         }}
         class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5 pb-8">
@@ -889,7 +1094,7 @@ export function TasksView(props: {
                   })}
                   {!summary().archivedAtMs && (
                     <View class="gap-2 rounded-[10px] border border-[#222229] bg-[#0e0e13] p-2.5">
-                      <Input accessibilityLabel="Task comment" placeholder="Leave a note…" class="min-h-[38px] text-[13px] text-[#e0e0e8] placeholder:text-[#656574]"
+                      <Input ref={(node) => { taskCommentInput = node; }} accessibilityLabel="Task comment" placeholder="Leave a note…" class="min-h-[38px] text-[13px] text-[#e0e0e8] placeholder:text-[#656574]"
                         multiline value={comment()} readonly={busy()} onChange={({ value }) => comment.set(value)}
                         onFocus={() => commentFocused.set(true)} onBlur={() => commentFocused.set(false)} />
                       <View class="flex-row items-center justify-between">

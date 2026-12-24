@@ -1,5 +1,5 @@
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate } from "./providerUsage";
 import {
@@ -48,7 +48,7 @@ import { GeneralChatsView, type GeneralChatTarget } from "./GeneralChatsView";
 import { OnboardingView } from "./OnboardingView";
 import { createEditorStore, bufferKeyFor, repoKeyFor } from "./editorStore";
 import { EditorFileList } from "./EditorFileList";
-import { createFolderExpansion } from "./FileTree";
+import { buildFileTree, createFolderExpansion, flattenFileTree } from "./FileTree";
 import { createInboxStore, type InboxStore } from "./inboxStore";
 import type { NotificationCenter } from "./notificationCenter";
 import {
@@ -2529,7 +2529,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       }, 0);
       return;
     }
-    if (sessionSurfaceOpen()) returnToSessionChat();
+    if (sessionSurfaceOpen()) {
+      sidebarOverride.set(true);
+      setTimeout(() => {
+        getPaneController("diff-files")?.focusFilter?.();
+      }, 0);
+      return;
+    }
     const input = sidebarOpen() ? searchInput : undefined;
     focusSearchOnMount = !input;
     sidebarOverride.set(true);
@@ -2742,6 +2748,37 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return list[0]?.artifactId ?? "";
   });
 
+  const repoFileCursorKey = signal<string>("");
+  const repoFileRowRefs = new Map<string, ViewRef>();
+  const repoTreeNodes = computed(() => {
+    if (selectedRepoId() === null) return [];
+    const rKey = repoExplorerKey();
+    const state = editorStore.fileListsByRepo()[rKey];
+    const q = query().trim().toLowerCase();
+    const entries = state?.entries ?? [];
+    const files = entries.filter(
+      (entry) => !entry.isDir && (!q || entry.relPath.toLowerCase().includes(q)),
+    );
+    const emptyFolders = entries
+      .filter((entry) => entry.isDir && (!q || entry.relPath.toLowerCase().includes(q)))
+      .map((entry) => entry.relPath);
+    const branch = buildFileTree(files, (entry) => entry.relPath, emptyFolders, !!editorCheckout());
+    const expansion = {
+      isOpen: (path: string) => (q ? true : repoFolderExpansion.isOpen(path)),
+      toggle: (path: string) => repoFolderExpansion.toggle(path),
+    };
+    return flattenFileTree(branch, expansion, (entry) => entry.relPath);
+  });
+  const effectiveRepoFileCursorKey = computed(() => {
+    const nodes = repoTreeNodes();
+    if (!nodes.length) return "";
+    const cur = repoFileCursorKey();
+    if (cur && nodes.some((node) => node.key === cur)) return cur;
+    const activePath = editorStore.activeTabByRepo()[repoExplorerKey()];
+    if (activePath && nodes.some((node) => node.key === `file:${activePath}`)) return `file:${activePath}`;
+    return nodes[0]?.key ?? "";
+  });
+
   const settingsNavigationSections = computed(() => settingsPage() === "settings" ? globalSettingsSectionMeta : workspaceSettingsSectionMeta);
 
   let sidebarContainerRef: ViewRef | undefined;
@@ -2823,6 +2860,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         isVisible: () => sidebarOpen() && !prSurface() && (page() === "sessions" || page() === "artifacts" || page() === "repositories"),
         focusTarget: () => sidebarContainerRef,
         move: (delta) => {
+          if (page() === "repositories") {
+            const nodes = repoTreeNodes();
+            if (!nodes.length) return;
+            const cur = effectiveRepoFileCursorKey();
+            const idx = Math.max(0, nodes.findIndex((node) => node.key === cur));
+            const next = nodes[Math.max(0, Math.min(nodes.length - 1, idx + delta))];
+            if (next) {
+              repoFileCursorKey.set(next.key);
+              setPaneCursor("sidebar", next.key);
+              revealSidebarRow(repoFileRowRefs, next.key);
+            }
+            return;
+          }
           if (page() === "artifacts") {
             const list = filteredSidebarArtifacts();
             if (!list.length) return;
@@ -2848,6 +2898,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           }
         },
         top: () => {
+          if (page() === "repositories") {
+            const first = repoTreeNodes()[0];
+            if (first) {
+              repoFileCursorKey.set(first.key);
+              setPaneCursor("sidebar", first.key);
+              revealSidebarRow(repoFileRowRefs, first.key);
+            }
+            return;
+          }
           if (page() === "artifacts") {
             const first = filteredSidebarArtifacts()[0];
             if (first) {
@@ -2865,6 +2924,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           }
         },
         bottom: () => {
+          if (page() === "repositories") {
+            const nodes = repoTreeNodes();
+            const last = nodes[nodes.length - 1];
+            if (last) {
+              repoFileCursorKey.set(last.key);
+              setPaneCursor("sidebar", last.key);
+              revealSidebarRow(repoFileRowRefs, last.key);
+            }
+            return;
+          }
           if (page() === "artifacts") {
             const list = filteredSidebarArtifacts();
             const last = list[list.length - 1];
@@ -2883,7 +2952,39 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             revealSidebarRow(sidebarRowRefs, last.id);
           }
         },
+        collapse: () => {
+          if (page() !== "repositories") return false;
+          const node = repoTreeNodes().find((entry) => entry.key === effectiveRepoFileCursorKey());
+          if (node?.kind === "folder" && repoFolderExpansion.isOpen(node.path)) {
+            repoFolderExpansion.toggle(node.path);
+            return true;
+          }
+          return false;
+        },
+        expand: () => {
+          if (page() !== "repositories") return false;
+          const node = repoTreeNodes().find((entry) => entry.key === effectiveRepoFileCursorKey());
+          if (node?.kind === "folder" && !repoFolderExpansion.isOpen(node.path)) {
+            repoFolderExpansion.toggle(node.path);
+            return true;
+          }
+          return false;
+        },
         activate: () => {
+          if (page() === "repositories") {
+            const wsId = activeWorkspace()?.summary.workspaceId;
+            const node = repoTreeNodes().find((entry) => entry.key === effectiveRepoFileCursorKey());
+            if (!wsId || !node) return;
+            if (node.kind === "folder") {
+              repoFolderExpansion.toggle(node.path);
+              return;
+            }
+            const targetRepoId = selectedWorkspaceRepo()?.workspaceRepoId ?? "";
+            editorStore.openFile(editorScope(), wsId, editorSessionId(), targetRepoId, node.path);
+            closeSidebarDrawer();
+            focusPane("editor-code");
+            return;
+          }
           if (page() === "artifacts") {
             const wsId = artifactWorkspaceId();
             const list = filteredSidebarArtifacts();
@@ -3391,7 +3492,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {
         id: "nav.repositories",
         defaultShortcut: "mod+5",
-        title: "Go to Workspace Repositories",
+        title: "Go to Editor",
+        subtitle: "Workspace repositories & files",
+        keywords: ["repositories", "repos", "files", "code", "editor"],
         category: "Surface",
         icon: "folder",
         when: () => Boolean(activeWorkspace()),
@@ -3399,7 +3502,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.artifacts",
-        defaultShortcut: "mod+3",
+        defaultShortcut: "mod+4",
         title: "Go to Workspace Artifacts",
         category: "Surface",
         icon: "layers",
@@ -3408,7 +3511,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       },
       {
         id: "nav.pullRequests",
-        defaultShortcut: "mod+4",
+        defaultShortcut: "mod+3",
         title: "Go to Pull Requests",
         category: "Surface",
         icon: "branch",
@@ -3480,21 +3583,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Open Workspace Switcher",
         category: "Navigation",
         icon: "grid",
-        defaultShortcut: "w",
+        defaultShortcut: "mod+shift+o",
+        neovimShortcut: "w",
         when: hasConnection,
-        run: () => workspaceMenuOpen.set(true),
+        run: () => workspaceMenuOpen.update((open) => !open),
       },
       {
         id: "nav.usage",
         title: "Toggle Usage and Limits",
         category: "Navigation",
         icon: "barChart",
-        defaultShortcut: "u",
+        defaultShortcut: "mod+shift+u",
+        neovimShortcut: "u",
         run: () => toggleHeaderDialog("usage"),
       },
       {
         id: "nav.inbox",
-        defaultShortcut: "m",
+        defaultShortcut: "mod+shift+i",
+        neovimShortcut: "m",
         title: "Toggle Inbox",
         category: "Navigation",
         icon: "inbox",
@@ -3585,7 +3691,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Create",
         icon: "plus",
         defaultShortcut: "mod+n",
-        when: () => Boolean(activeWorkspace()),
+        when: () => Boolean(activeWorkspace()) || !workspacePage(),
         run: () => {
           if (!workspacePage()) sidebarSlot()?.create?.();
           else if (page() === "tasks") centerHeaderSlot()?.create?.();
@@ -3686,8 +3792,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const actions: PaneShortcut[] = [];
     if (workspacePage() && sidebarOpen() && id === activeSidebarPane()) {
       const tabs = [
-        ["c", "Chat", "sessions"], ["t", "Tasks", "tasks"], ["p", "PRs", "pull-requests"],
-        ["a", "Artifacts", "artifacts"], ["r", "Repositories", "repositories"],
+        ["c", "Sessions", "sessions"], ["t", "Tasks", "tasks"], ["p", "PRs", "pull-requests"],
+        ["a", "Artifacts", "artifacts"], ["r", "Editor", "repositories"],
       ] as const;
       for (const [key, label, destination] of tabs) {
         if (page() === destination && !sessionSurfaceOpen()) continue;
@@ -3720,6 +3826,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       registry: actionRegistry,
       isModalOpen: modalOpen,
       isSettingsOpen: () => !!settingsPage(),
+      onCloseSettings: () => settingsPage.set(undefined),
+      isGlobalSpace: () => !workspacePage(),
       activeHeaderDialog: () => headerDialog(),
       onCloseHeaderDialog: (dialog) => closeHeaderDialog(dialog as HeaderDialog),
       onCommandLine: () => workspaceCommandOpen.set(true),
@@ -4106,9 +4214,41 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       const draft = artifactChatDraft();
       if (draft) void sendArtifactSession(draft);
     };
+    let containerRef: ViewRef | undefined;
+    let questionInput: InputRef | undefined;
+    const questionFocused = signal(false);
+    effect(() => registerPane({
+      id: "inspector",
+      focusTarget: () => containerRef,
+      primaryInput: () => {
+        if (!questionInput) return false;
+        questionInput.focus();
+        return true;
+      },
+    }));
+    effect(() => {
+      if (!questionFocused()) return;
+      const unbind = keymap.bind("mod+enter", submit, { when: "always", overFocused: true });
+      const unregScope = registerShortcutScope({
+        id: "artifact-question-input",
+        blocksGlobal: false,
+        shortcuts: () => ({
+          left: [{ key: keymap.label("mod+enter"), label: "Send" }],
+          right: [{ key: "esc", label: "Normal" }],
+        }),
+      });
+      return () => { unbind(); unregScope(); };
+    });
     return (
-      <View accessibilityLabel="Artifact chat" style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}>
+      <View
+        ref={(node) => { containerRef = node; }}
+        focusable
+        onFocusIn={() => setActivePane("inspector")}
+        accessibilityLabel="Artifact chat"
+        style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
+        class={`relative min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}
+      >
+        <PaneFocusRing pane="inspector" />
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-3">
             <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? "#34d399" : "#aa92ff"} />
@@ -4151,7 +4291,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               }} />
             </View>
           )}
-          <Input accessibilityLabel="Artifact question" multiline readonly={actionBusy()} value={prompt()} onChange={({ value }) => updateArtifactDraft({ prompt: value })}
+          <Input ref={(node) => { questionInput = node; }} accessibilityLabel="Artifact question" multiline readonly={actionBusy()} value={prompt()} onChange={({ value }) => updateArtifactDraft({ prompt: value })}
+            onFocus={() => questionFocused.set(true)} onBlur={() => questionFocused.set(false)}
             placeholder="Ask about this artifact…" class="h-10 text-[12px] text-dev-foreground placeholder:text-[#777785]" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={selection()} onChange={(selection) => updateArtifactDraft({ selection })} />
@@ -4337,7 +4478,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <View class="min-w-0 shrink items-center justify-center"
         onMouseEnter={() => { clearTimeout(timer); if (titleVisible()) reveal.set(true); }}
-        onMouseLeave={() => { timer = setTimeout(() => reveal.set(false), 160); }}>
+        onMouseLeave={() => { timer = setTimeout(() => reveal.set(false), 160); }}
+        onFocusIn={() => { clearTimeout(timer); if (titleVisible()) reveal.set(true); }}
+        onFocusOut={() => { timer = setTimeout(() => reveal.set(false), 160); }}>
         {titleVisible() && !reveal() ? (
           <Button accessibilityLabel={showChatTitlePill() ? "Go to beginning of chat" : "Scroll to top"}
             testID={showChatTitlePill() ? "sticky-chat-title" : "sticky-item-title"}
@@ -4574,8 +4717,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       accessibilityLabel={settingsPage() === "settings" ? "Global Settings dialog" : "Workspace Settings dialog"}
       animation="fade"
       backdropClass="bg-[#00000099]"
-      class="absolute inset-0 items-center justify-center"
-      closeOnEscape={navigationPreset() !== "neovim" || navigationMode() === "normal"}
+      class="absolute inset-x-0 top-0 items-center justify-center"
+      style={{ bottom: navigationPreset() === "neovim" ? 24 : 0 }}
+      closeOnEscape={navigationPreset() !== "neovim"}
       onOpenChange={({ open }) => { if (!open) settingsPage.set(undefined); }}
     >
       <View class="overflow-hidden rounded-xl border border-[#303034] bg-dev-field shadow-2xl"
@@ -4775,6 +4919,47 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         modelSelections.update((all) => ({ ...all, [draftComposerId]: chosen }));
       });
     };
+    let assistantContainerRef: ViewRef | undefined;
+    let assistantScrollRef: ScrollRef | undefined;
+    let assistantScrollY = 0;
+    const questionFocused = signal(false);
+    effect(() => registerPane({
+      id: "inspector",
+      focusTarget: () => assistantContainerRef,
+      move: (delta) => {
+        assistantScrollY = Math.max(0, assistantScrollY + delta * 72);
+        assistantScrollRef?.scrollTo({ y: assistantScrollY, animated: false });
+      },
+      halfPage: (dir) => {
+        assistantScrollY = Math.max(0, assistantScrollY + dir * 240);
+        assistantScrollRef?.scrollTo({ y: assistantScrollY, animated: false });
+      },
+      top: () => {
+        assistantScrollY = 0;
+        assistantScrollRef?.scrollTo({ y: 0, animated: false });
+      },
+      bottom: () => {
+        assistantScrollRef?.scrollToEnd({ animated: false });
+      },
+      primaryInput: () => {
+        if (!repositoryQuestion) return false;
+        repositoryQuestion.focus();
+        return true;
+      },
+    }));
+    effect(() => {
+      if (!questionFocused()) return;
+      const unbind = keymap.bind("mod+enter", prepare, { when: "always", overFocused: true });
+      const unregScope = registerShortcutScope({
+        id: "repository-question-input",
+        blocksGlobal: false,
+        shortcuts: () => ({
+          left: [{ key: keymap.label("mod+enter"), label: "Prepare" }],
+          right: [{ key: "esc", label: "Normal" }],
+        }),
+      });
+      return () => { unbind(); unregScope(); };
+    });
     const assistantHeader = () => (
       <>
         <Icon name="folder" size={12} color="#7aa2f7" />
@@ -4784,9 +4969,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       </>
     );
     return (
-      <View accessibilityLabel="Repository assistant"
+      <View
+        ref={(node) => { assistantContainerRef = node; }}
+        focusable
+        onFocusIn={() => setActivePane("inspector")}
+        accessibilityLabel="Repository assistant"
         style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}>
+        class={`relative min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-2 right-2 top-2 z-20 overflow-hidden rounded-2xl border border-dev-outline shadow-2xl"}`}
+      >
+        <PaneFocusRing pane="inspector" />
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-3">
             {assistantHeader()}
@@ -4796,7 +4987,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             {assistantHeader()}
           </View>
         )}
-        <Scroll class="min-h-0 flex-1" contentClass="grow items-center justify-center px-6 py-4">
+        <Scroll ref={(node) => { assistantScrollRef = node; }} onScroll={({ offset }) => { assistantScrollY = offset.y; }} class="min-h-0 flex-1" contentClass="grow items-center justify-center px-6 py-4">
           <View class="w-full max-w-[264px] items-center gap-1.5">
             <View class="h-7 w-7 items-center justify-center rounded-lg border border-[#292930] bg-[#19191f]"><Icon name="fileCode" size={15} color="#aa92ff" /></View>
             <Text class="text-center text-[13px] font-semibold text-[#eeeef2]">{repo()?.repoName} Assistant</Text>
@@ -4821,6 +5012,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </View>
           )}
           <Input ref={(node) => { repositoryQuestion = node; }} accessibilityLabel="Repository question" multiline value={question()} onChange={({ value }) => updateDraft({ question: value })}
+            onFocus={() => questionFocused.set(true)} onBlur={() => questionFocused.set(false)}
             placeholder="Ask about this file or repository…" class="h-10 text-[12px] text-dev-foreground placeholder:text-[#777785]" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={model()} onChange={(selection) => updateDraft({ selection })} />
@@ -5190,6 +5382,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             {editorCheckout() ? <CheckoutFiles workspaceId={wsId} sessionId={editorSessionId()} repo={editorCheckout()!}
               repoKey={rKey} store={editorStore} expansion={repoFolderExpansion} filter={query()}
               refreshToken={diffRefreshToken()} actionsOpen={explorerActions()}
+              cursorKey={() => isPaneFocused("sidebar") ? effectiveRepoFileCursorKey() : ""}
+              onRowRef={(key, node) => { if (node) repoFileRowRefs.set(key, node); else repoFileRowRefs.delete(key); }}
               onOpen={() => { setActivePane("sidebar"); closeSidebarDrawer(); }}
             /> : <EditorFileList
               state={fileListState}
@@ -5197,6 +5391,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               repository
               filter={query()}
               activePath={activeFilePath}
+              cursorKey={() => isPaneFocused("sidebar") ? effectiveRepoFileCursorKey() : ""}
+              onRowRef={(key, node) => { if (node) repoFileRowRefs.set(key, node); else repoFileRowRefs.delete(key); }}
               isDirty={(path) => {
                 const buffer = editorStore.buffers()[bufferKeyFor("workspace_root", wsId, "", targetRepoId, path)];
                 return !!buffer && buffer.content !== buffer.savedContent;
@@ -5689,27 +5885,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       />
                     </ResizablePanel>
                       </ResizablePanelGroup>
-                      <NavigationStatusBar
-                        paneShortcuts={paneShortcuts}
-                        branch={page() === "repositories" ? editorBranch() : activeSession()?.repos[0]?.branchName}
-                        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
-                        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
-                        commandOpen={workspaceCommandOpen()}
-                        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
-                        onCloseCommand={() => workspaceCommandOpen.set(false)}
-                        onQuit={() => {
-                          if (sessionSurfaceOpen()) returnToSessionChat();
-                          else if (repoTerminalVisible()) repoTerminalOpen.set(false);
-                          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
-                          else navigate("sessions");
-                        }}
-                        registry={actionRegistry}
-                        settingsOpen={!!settingsPage()}
-                        onPress={() => batch(() => {
-                          settingsSection.set("Keybindings");
-                          navigate("settings");
-                        })}
-                      />
                     </View>
                   </ResizablePanel>
                   <ResizablePanel
@@ -5756,6 +5931,30 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       )}
 
+      {!connectionError() && !connecting() && (
+        <NavigationStatusBar
+          paneShortcuts={paneShortcuts}
+          branch={page() === "repositories" ? editorBranch() : activeSession()?.repos[0]?.branchName}
+          viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
+          onHelp={() => toggleHeaderDialog("keybindingsHelp")}
+          commandOpen={workspaceCommandOpen()}
+          onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
+          onCloseCommand={() => workspaceCommandOpen.set(false)}
+          onQuit={() => {
+            if (sessionSurfaceOpen()) returnToSessionChat();
+            else if (repoTerminalVisible()) repoTerminalOpen.set(false);
+            else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
+            else navigate("sessions");
+          }}
+          registry={actionRegistry}
+          settingsOpen={!!settingsPage()}
+          onPress={() => batch(() => {
+            settingsSection.set("Keybindings");
+            navigate("settings");
+          })}
+        />
+      )}
+
       {settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       <WorkspaceTerminal
@@ -5776,6 +5975,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           repoNameById={Object.fromEntries((activeWorkspace()?.repos ?? []).map((r) => [r.workspaceRepoId, r.repoName]))}
           initialQuery={paletteInitialQuery()}
           onOpenWiki={openWikiEntry}
+          onOpenTask={openTask}
           onOpenPullRequest={(wsId, prId) => { void openPullRequest(wsId, prId); }}
           onClose={() => closeHeaderDialog("switcher")}
         />

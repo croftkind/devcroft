@@ -155,6 +155,8 @@ export type KeymapEngineOptions = {
   registry: ActionRegistry;
   isModalOpen: () => boolean;
   isSettingsOpen: () => boolean;
+  onCloseSettings?: () => void;
+  isGlobalSpace?: () => boolean;
   activeHeaderDialog: () => string | undefined;
   onCloseHeaderDialog: (dialog: string) => void;
   onCommandLine: () => void;
@@ -396,9 +398,9 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     }
   });
 
-  // 0. Quick workspace utility shortcuts (both presets, when not editing and unblocked)
+  // 0. Quick workspace utility shortcuts (Neovim NORMAL mode only, when not editing and unblocked)
   effect(() => {
-    if (isGlobalBlocked() || navigationMode() !== "normal" || getFocusedTerminalRef()) return;
+    if (navigationPreset() !== "neovim" || isGlobalBlocked() || navigationMode() !== "normal" || getFocusedTerminalRef()) return;
     if (_pendingPrefix()) return;
     const bindings: Record<string, () => void> = {};
     for (const { key, actionId } of workspaceShortcuts) {
@@ -437,14 +439,16 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+\\": () => runGlobalShortcut("view.toggleInspector"),
         "mod+.": () => runGlobalShortcut("view.toggleZen"),
         "mod+shift+i": () => runGlobalShortcut("nav.inbox", { toggleHeaderDialog: "inbox" }),
+        "mod+shift+u": () => runGlobalShortcut("nav.usage", { toggleHeaderDialog: "usage" }),
+        "mod+shift+o": () => runGlobalShortcut("nav.workspaces"),
         "mod+,": () => runGlobalShortcut("nav.settings"),
         "mod+n": () => runGlobalShortcut("create.session"),
         "mod+shift+d": () => runGlobalShortcut("session.diff"),
         "mod+shift+e": () => runGlobalShortcut("session.editor"),
-        "mod+1": () => runGlobalShortcut("nav.sessions"),
-        "mod+2": () => runGlobalShortcut("nav.tasks"),
-        "mod+3": () => runGlobalShortcut("nav.artifacts"),
-        "mod+4": () => runGlobalShortcut("nav.pullRequests"),
+        "mod+1": () => runGlobalShortcut(options.isGlobalSpace?.() ? "nav.generalChats" : "nav.sessions"),
+        "mod+2": () => runGlobalShortcut(options.isGlobalSpace?.() ? "nav.wiki" : "nav.tasks"),
+        "mod+3": () => runGlobalShortcut(options.isGlobalSpace?.() ? "nav.tools" : "nav.pullRequests"),
+        "mod+4": () => runGlobalShortcut("nav.artifacts"),
         "mod+5": () => runGlobalShortcut("nav.repositories"),
         "mod+alt+1": () => runGlobalShortcut("session.thread.1"),
         "mod+alt+2": () => runGlobalShortcut("session.thread.2"),
@@ -481,6 +485,8 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       overFocused: true,
     });
   });
+
+  let justExitedInsert = false;
 
   // 3. Neovim NORMAL mode bindings ({ when: "notEditing" })
   effect(() => {
@@ -652,7 +658,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
       "shift+n": () => runPaneAction("N"),
       "]": () => startPrefix("]"),
       "[": () => startPrefix("["),
-      escape: () => clearPrefix(),
+      escape: () => {
+        if (justExitedInsert) return;
+        if (_pendingPrefix() || numericCount()) clearPrefix();
+        else if (isSettingsOpen()) options.onCloseSettings?.();
+      },
     };
 
     for (const digit of ["1", "2", "3", "4", "5", "6", "7", "8", "9"]) {
@@ -691,6 +701,8 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     return keymap.bind(
       "escape",
       () => {
+        justExitedInsert = true;
+        queueMicrotask(() => { justExitedInsert = false; });
         const vimEditor = getFocusedVimEditor();
         if (vimEditor) {
           vimEditor.escapeFromInsert();

@@ -57,7 +57,7 @@ const SPATIAL_NEIGHBORS: Record<PaneId, Partial<Record<PaneDirection, PaneId[]>>
     down: ["terminal"],
   },
   inspector: {
-    left: ["center", "diff-body", "editor-code", "sidebar"],
+    left: ["center", "diff-body", "editor-code", "pr-list", "sidebar"],
     down: ["terminal"],
   },
   terminal: {
@@ -82,7 +82,7 @@ const SPATIAL_NEIGHBORS: Record<PaneId, Partial<Record<PaneDirection, PaneId[]>>
   },
   "pr-list": {
     left: ["sidebar"],
-    right: ["pr-diff", "pr-chat"],
+    right: ["pr-diff", "pr-chat", "inspector"],
   },
   "pr-diff": {
     left: ["diff-files", "pr-list"],

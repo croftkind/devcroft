@@ -1,4 +1,4 @@
-import { View, computed, effect, signal, untracked } from "nsh";
+import { View, computed, effect, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button } from "nsh/base";
 import { WorkspaceHost, type SessionRepoDto } from "devcroft-next/native";
@@ -16,6 +16,8 @@ export function CheckoutFiles(props: {
   store: EditorStore;
   expansion: FolderExpansion;
   refreshToken: number;
+  cursorKey?: () => string;
+  onRowRef?: (key: string, node: ViewRef | undefined) => void;
   onOpen: () => void;
   actionsOpen: boolean;
 }) {
@@ -321,6 +323,8 @@ export function CheckoutFiles(props: {
         activePath={selectedFolder() ? "" : activePath()}
         selectedFolder={selectedFolder()}
         onSelectFolder={(path) => selectedFolder.set(path)}
+        cursorKey={props.cursorKey}
+        onRowRef={props.onRowRef}
         isDirty={(path) => {
           const repo = props.repo;
           if (!repo) return false;

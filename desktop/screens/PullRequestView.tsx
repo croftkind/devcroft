@@ -14,6 +14,7 @@ import {
 } from "nsh";
 import { focusPane, isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { clearActiveDiffVisual, setActivePane } from "./navigation/navigationStore";
+import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { createDiffVisualController } from "./navigation/vimDiff";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text, TextView, Input, appFontScale, scaleFont } from "./fontScale";
@@ -899,8 +900,76 @@ export function PullRequestView(props: {
     return files[0]?.path ?? "";
   });
 
-  // Register Pull Request list (dashboard only), review changed-files sidebar, and diff panes
+  const prSidebarCursor = signal<string>("");
+  const prSidebarRowRefs = new Map<string, ViewRef>();
+  const prSidebarItems = computed(() => {
+    const out: { key: string; activate: () => void }[] = [
+      ...prViews.map((view) => ({
+        key: `view:${view.id}`,
+        activate: () => { selectView(view); focusPane("pr-list"); },
+      })),
+      ...activeRepos().map((repo) => ({
+        key: `repo:${repo.workspaceRepoId}`,
+        activate: () => {
+          const active = repoFilter() === repo.workspaceRepoId;
+          repoFilter.set(active ? "" : repo.workspaceRepoId);
+          focusPane("pr-list");
+        },
+      })),
+    ];
+    if (props.onOpenWatchRules) {
+      out.push({ key: "watch-rules", activate: () => props.onOpenWatchRules?.() });
+    }
+    return out;
+  });
+  const effectivePrSidebarCursor = computed(() => {
+    const items = prSidebarItems();
+    const cur = prSidebarCursor();
+    if (cur && items.some((item) => item.key === cur)) return cur;
+    const activeKey = `view:${activeView().id}`;
+    if (items.some((item) => item.key === activeKey)) return activeKey;
+    return items[0]?.key ?? "";
+  });
+
+  // Register Pull Request Home sidebar, list (dashboard only), review changed-files sidebar, and diff panes
   effect(() => {
+    const unregHomeSidebar = registerPane({
+      id: "sidebar",
+      isVisible: () => !selectedPrId() && props.sidebarOpen,
+      move: (delta) => {
+        const items = prSidebarItems();
+        if (!items.length) return;
+        const idx = Math.max(0, items.findIndex((item) => item.key === effectivePrSidebarCursor()));
+        const next = items[Math.max(0, Math.min(items.length - 1, idx + delta))];
+        if (next) {
+          prSidebarCursor.set(next.key);
+          prSidebarRowRefs.get(next.key)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      top: () => {
+        const first = prSidebarItems()[0];
+        if (first) {
+          prSidebarCursor.set(first.key);
+          prSidebarRowRefs.get(first.key)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      bottom: () => {
+        const items = prSidebarItems();
+        const last = items[items.length - 1];
+        if (last) {
+          prSidebarCursor.set(last.key);
+          prSidebarRowRefs.get(last.key)?.reveal({ vertical: "nearest", animated: false });
+        }
+      },
+      activate: () => {
+        prSidebarItems().find((item) => item.key === effectivePrSidebarCursor())?.activate();
+      },
+      focusFilter: () => {
+        props.onSidebarOpen(true);
+        setTimeout(() => prSearchInput?.focus(), 0);
+        return true;
+      },
+    });
     const unregList = registerPane({
       id: "pr-list",
       isVisible: () => !selectedPrId(),
@@ -1095,6 +1164,7 @@ export function PullRequestView(props: {
     });
     return () => {
       prDiffVisual.dispose();
+      unregHomeSidebar();
       unregList();
       unregDiffFiles();
       unregDiff();
@@ -2004,6 +2074,35 @@ export function PullRequestView(props: {
       await loadPrDetail(id);
       if (!disposed && id === selectedPrId() && path) jumpToFile(path, range);
     };
+    let inspectorContainerRef: ViewRef | undefined;
+    let inspectorScrollRef: ScrollRef | undefined;
+    let inspectorScrollY = 0;
+    effect(() => registerPane({
+      id: "inspector",
+      isVisible: () => !selectedPrId() && chatOpen(),
+      focusTarget: () => inspectorContainerRef,
+      move: (delta) => {
+        inspectorScrollY = Math.max(0, inspectorScrollY + delta * 72);
+        inspectorScrollRef?.scrollTo({ y: inspectorScrollY, animated: false });
+      },
+      halfPage: (dir) => {
+        inspectorScrollY = Math.max(0, inspectorScrollY + dir * 240);
+        inspectorScrollRef?.scrollTo({ y: inspectorScrollY, animated: false });
+      },
+      top: () => {
+        inspectorScrollY = 0;
+        inspectorScrollRef?.scrollTo({ y: 0, animated: false });
+      },
+      bottom: () => {
+        inspectorScrollRef?.scrollToEnd({ animated: false });
+      },
+      activate: () => {
+        const pr = preview();
+        if (pr) {
+          void open(pr.pullRequestId).then(() => focusPane("pr-diff"));
+        }
+      },
+    }));
     const workRow = "min-w-0 flex-row items-start gap-2 rounded-md px-1 py-1 hover:bg-[#ffffff0e]";
     const workTitle = "min-w-0 line-clamp-1 text-[12px] text-dev-body";
     const workMeta = "line-clamp-1 font-mono text-[10px] text-dev-subtle";
@@ -2025,7 +2124,13 @@ export function PullRequestView(props: {
     return () => {
       const pr = preview();
       if (!pr) return (
-        <View class="gap-2 px-3 py-2">
+        <View
+          ref={(node) => { inspectorContainerRef = node; }}
+          focusable
+          onFocusIn={() => setActivePane("inspector")}
+          class="relative min-h-0 flex-1 gap-2 px-3 py-2"
+        >
+          <PaneFocusRing pane="inspector" />
           <Text class="text-[12px] text-dev-muted">Select a pull request to see its details.</Text>
           <Button class={controlClass} onPress={props.onOpenWatchRules}><Text class={controlText}>Manage watch rules</Text></Button>
         </View>
@@ -2038,7 +2143,14 @@ export function PullRequestView(props: {
         || session.linkedTasks.some((task) => pr.taskIds.includes(task.taskId)));
       const linkedCount = pr.taskIds.length + sessions.length;
       return (
-        <Scroll class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>
+        <View
+          ref={(node) => { inspectorContainerRef = node; }}
+          focusable
+          onFocusIn={() => setActivePane("inspector")}
+          class="relative min-h-0 flex-1"
+        >
+          <PaneFocusRing pane="inspector" />
+        <Scroll ref={(node) => { inspectorScrollRef = node; }} onScroll={({ offset }) => { inspectorScrollY = offset.y; }} class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>
           <View class={`${inspectorCardClass} gap-2 p-2.5`}>
             <View class="flex-row items-center gap-1.5">
               <Icon name="branch" color={badge.color} size={12} />
@@ -2141,6 +2253,7 @@ export function PullRequestView(props: {
             </Section>
           )}
         </Scroll>
+        </View>
       );
     };
   };
@@ -2149,12 +2262,18 @@ export function PullRequestView(props: {
     <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-3 px-1.5 py-2.5">
           <View class="gap-0.5">
             <Text class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Views</Text>
-            {prViews.map((view) => (
+            {prViews.map((view) => {
+              const rowKey = `view:${view.id}`;
+              const rowCursor = () => isPaneFocused("sidebar") && effectivePrSidebarCursor() === rowKey;
+              return (
               <Button
+                ref={(node) => { if (node) prSidebarRowRefs.set(rowKey, node); else prSidebarRowRefs.delete(rowKey); }}
                 accessibilityLabel={`Filter PRs: ${view.id}`}
                 selected={activeView().id === view.id}
                 onPress={() => selectView(view)}
-                class="h-7 flex-row items-center gap-2 rounded-[9px] px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c]"
+                class={`h-7 flex-row items-center gap-2 rounded-[9px] border px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c] ${
+                  rowCursor() && activeView().id !== view.id ? "border-[#4b679e] bg-[#192030]" : "border-transparent"
+                }`}
               >
                 <Icon name={view.icon} size={12} color={view.color} />
                 <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${activeView().id === view.id ? "font-medium text-[#f0f0f5]" : "text-[#b6b6c4]"}`}>
@@ -2162,7 +2281,8 @@ export function PullRequestView(props: {
                 </Text>
                 <Text class="font-mono text-[10.5px] text-[#6d6d7b]">{prs().filter(view.matches).length}</Text>
               </Button>
-            ))}
+              );
+            })}
           </View>
 
           {activeRepos().length > 0 && (
@@ -2171,12 +2291,17 @@ export function PullRequestView(props: {
               {activeRepos().map((repo) => {
                 const active = repoFilter() === repo.workspaceRepoId;
                 const count = prs().filter((p) => p.workspaceRepoId === repo.workspaceRepoId).length;
+                const rowKey = `repo:${repo.workspaceRepoId}`;
+                const rowCursor = () => isPaneFocused("sidebar") && effectivePrSidebarCursor() === rowKey;
                 return (
                   <Button
+                    ref={(node) => { if (node) prSidebarRowRefs.set(rowKey, node); else prSidebarRowRefs.delete(rowKey); }}
                     accessibilityLabel={`Filter PR repo ${repo.repoName}`}
                     selected={active}
                     onPress={() => repoFilter.set(active ? "" : repo.workspaceRepoId)}
-                    class="h-7 flex-row items-center gap-2 rounded-[9px] px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c]"
+                    class={`h-7 flex-row items-center gap-2 rounded-[9px] border px-2 hover:bg-[#ffffff0e] selected:bg-[#ffffff1c] ${
+                      rowCursor() && !active ? "border-[#4b679e] bg-[#192030]" : "border-transparent"
+                    }`}
                   >
                     <Icon name="folder" size={12} color={active ? "#7aa2f7" : "#7c7c8a"} />
                     <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] ${active ? "font-medium text-[#f0f0f5]" : "text-[#a9a9b7]"}`}>
@@ -2192,9 +2317,14 @@ export function PullRequestView(props: {
           {props.onOpenWatchRules && (
             <View class="border-t border-[#1f1f26] pt-2">
               <Button
+                ref={(node) => { if (node) prSidebarRowRefs.set("watch-rules", node); else prSidebarRowRefs.delete("watch-rules"); }}
                 accessibilityLabel="Open PR watch rules"
                 onPress={props.onOpenWatchRules}
-                class="h-7 flex-row items-center gap-2 rounded-lg px-2 hover:bg-[#16161c]"
+                class={`h-7 flex-row items-center gap-2 rounded-lg border px-2 hover:bg-[#16161c] ${
+                  isPaneFocused("sidebar") && effectivePrSidebarCursor() === "watch-rules"
+                    ? "border-[#4b679e] bg-[#192030]"
+                    : "border-transparent"
+                }`}
               >
                 <Icon name="eye" size={12} color="#7c7c8a" />
                 <Text class="min-w-0 flex-1 text-[11.5px] text-[#9a9aa8]">
@@ -3477,7 +3607,7 @@ export function PullRequestView(props: {
   cleanup(() => props.onRightPane?.(null, rightPaneSlot));
 
   const sidebarSlot: SidebarSlot = {
-    pane: () => (selectedPrId() ? "diff-files" : "pr-list"),
+    pane: () => (selectedPrId() ? "diff-files" : "sidebar"),
     searchAction: () => () => selectedPrId() ? (
       <View class="h-9 flex-row items-center justify-between px-3">
         <Text class="text-[11px] font-semibold tracking-[0.8px] text-dev-muted">PR #{selectedPr()?.prNumber}</Text>

@@ -91,9 +91,9 @@ export function WorkspaceTerminal(props: {
     };
   });
 
-  const menu = signal<"repo" | "branch" | null>(null);
+  const menu = signal<"repo" | "branch" | "tab" | null>(null);
   effect(() => { if (!props.open) menu.set(null); });
-  const { checkouts, fetching, failed } = checkoutOptions(() => props.workspace, () => props.open && !!menu());
+  const { checkouts, fetching, failed } = checkoutOptions(() => props.workspace, () => props.open);
   const branches = computed(() => checkouts().filter((r) => r.workspaceRepoId === repo()?.workspaceRepoId));
   const canonical = () => repo()?.defaultBranch || "Canonical";
   const menuClass = "rounded-[10px] border border-[#ffffff26] bg-[#191b22] p-1.5 shadow-xl";
@@ -202,6 +202,19 @@ export function WorkspaceTerminal(props: {
     const idx = Math.max(0, options.indexOf(globalShell() ? null : repoName()));
     choose(options[(idx + delta + options.length) % options.length]);
   };
+  const cycleCheckout = () => {
+    const currentRepo = repo();
+    const list = branches();
+    if (!currentRepo || !list.length) return;
+    const targets: { sessionId: string; branch: string }[] = [
+      { sessionId: "", branch: "" },
+      ...list.map((r) => ({ sessionId: r.session.summary.sessionId, branch: r.branchName || "detached" })),
+    ];
+    const currentSessionId = terminalTarget().sessionId;
+    const idx = Math.max(0, targets.findIndex((t) => t.sessionId === currentSessionId));
+    const next = targets[(idx + 1) % targets.length];
+    if (next) choose(currentRepo.repoName, next.sessionId, next.branch);
+  };
   const cycleTab = (delta: 1 | -1) => {
     const list = terminals();
     if (list.length <= 1) return;
@@ -209,6 +222,20 @@ export function WorkspaceTerminal(props: {
     const next = list[(idx + delta + list.length) % list.length];
     if (next) activeId.set(next.terminalId);
   };
+
+  effect(() => {
+    if (!props.open || !menu()) return;
+    return registerShortcutScope({
+      id: "workspace-terminal-menu",
+      shortcuts: () => ({
+        left: [
+          { key: "↑/↓", label: "Move" },
+          { key: "↵", label: "Select" },
+        ],
+        right: [{ key: "esc", label: "Close" }],
+      }),
+    });
+  });
 
   effect(() => {
     if (!props.open) return;
@@ -219,6 +246,9 @@ export function WorkspaceTerminal(props: {
         const left: StatusBarShortcut[] = [];
         if (repoOptions().length > 1) {
           left.push({ key: bracketPairLabel("mod+shift+[", "mod+shift+]"), label: "Repo" });
+        }
+        if (repo() && branches().length > 0) {
+          left.push({ key: keymap.label("mod+shift+b"), label: "Checkout" });
         }
         left.push({ key: keymap.label("mod+t"), label: "New tab" });
         if (terminals().length > 1) {
@@ -244,6 +274,7 @@ export function WorkspaceTerminal(props: {
       {
         "mod+shift+[": () => cycleRepo(-1),
         "mod+shift+]": () => cycleRepo(1),
+        "mod+shift+b": () => cycleCheckout(),
         "mod+t": () => { void openNewTab(); },
         "mod+alt+[": () => cycleTab(-1),
         "mod+alt+]": () => cycleTab(1),
@@ -271,7 +302,8 @@ export function WorkspaceTerminal(props: {
       accessibilityLabel="Workspace Terminal"
       open={props.open}
       animation="fade"
-      class="absolute inset-0"
+      class="absolute inset-x-0 top-0"
+      style={{ bottom: isNeovimPreset() ? 24 : 0 }}
       backdropClass="bg-[#00000099]"
       onOpen={() => termRef?.focus()}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
@@ -279,8 +311,8 @@ export function WorkspaceTerminal(props: {
       <View
         class="absolute overflow-hidden rounded-[18px] border bg-[#0d0e10] shadow-2xl"
         style={{
-          ...paneBorderStyle("terminal"),
           borderColor: "#ffffff28",
+          ...paneBorderStyle("terminal"),
           top: platform.os === "macos" ? Math.max(52, titleBar().height) : 12,
           bottom: 12,
           left: 10,
@@ -366,6 +398,7 @@ export function WorkspaceTerminal(props: {
           <View class="h-3 w-px bg-[#252528]" />
           <View class="min-w-0 flex-1">
             <Menu align="start" popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl" popupStyle={{ width: 220 }}
+              onOpenChange={({ open }) => menu.set(open ? "tab" : null)}
               trigger={
                 <View role="button" accessibilityLabel={`Workspace terminal tab ${activeTerminal()?.label || activeId()}`}
                   class="h-6 flex-row items-center gap-1 rounded hover:bg-[#19191d]">

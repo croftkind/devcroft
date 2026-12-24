@@ -50,12 +50,13 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
       { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+j")} · :` },
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
+      { action: "Go to Tab (Sessions · Tasks · PRs · Artifacts · Editor)", binding: "gc · gt · gp · ga · gr" },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Spatial Pane Focus", binding: "⌃H · ⌃J · ⌃K · ⌃L" },
       { action: "Workspace / Inbox / Usage", binding: "w · m · u" },
       { action: "Session Diff / Editor / Terminal", binding: `d · e · ${keymap.label(sessionTerminalShortcut)}` },
-      { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
-      { action: "Terminal Repo / Tab Switch", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+t")}` },
+      { action: "Sidebar / Inspector / Focus Mode", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")} · ${keymap.label("mod+.")}` },
+      { action: "Terminal Repo / Checkout / Tab", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+shift+b")} · ${keymap.label("mod+t")}` },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
     ];
   }
@@ -65,11 +66,12 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
     { action: "Keyboard Shortcuts Help", binding: keymap.label(keybindingsHelpShortcut) },
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+k") },
+    { action: "Switch Tabs (Sessions · Tasks · PRs · Artifacts · Editor)", binding: `${keymap.label("mod+1")} – ${keymap.label("mod+5")}` },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
-    { action: "Inbox / Usage / Workspace Switcher", binding: "M · U · W" },
+    { action: "Inbox / Usage / Workspace Switcher", binding: `${keymap.label("mod+shift+i")} · ${keymap.label("mod+shift+u")} · ${keymap.label("mod+shift+o")}` },
     { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+`")}` },
-    { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
-    { action: "New Session", binding: keymap.label("mod+n") },
+    { action: "Sidebar / Inspector / Focus Mode", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")} · ${keymap.label("mod+.")}` },
+    { action: "New Session / Item", binding: keymap.label("mod+n") },
   ];
 }
 
