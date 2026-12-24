@@ -34,7 +34,7 @@
         "dev-error": "#f09a9e",
         "dev-error-label": "#f2a8ac",
         "dev-toolbar": "#292c34d6",
-        "dev-toolbar-outline": "#ffffff26",
+        "dev-toolbar-outline": "#ffffff18",
         "dev-cache": "#34d399",
         "dev-event": "#16171b",
         "dev-event-outline": "#2d2e33",
@@ -48,7 +48,7 @@
     }
   },
   "window": {
-    "titleBar": { "style": "hidden", "height": 50 },
+    "titleBar": { "style": "hidden", "height": 52 },
     "defaultSize": { "width": 1440, "height": 900 },
     "minSize": { "width": 540, "height": 420 }
   },

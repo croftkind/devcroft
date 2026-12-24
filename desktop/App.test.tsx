@@ -1853,17 +1853,18 @@ test("closed Inbox shows live running totals across workspaces alongside attenti
   const changed = () => app.host.send("devcroft:inbox_event", {
     seq: 0, scope: "inbox", kind: "agent_sessions_changed", payloadJson: "{}", resnapshotRequired: false,
   });
-  await app.waitFor("4 running");
+  await app.waitFor("label:4 running");
+  expect(app.texts().includes("4 running")).toBe(false);
   const texts = app.texts();
-  expect(texts[texts.indexOf("4 running") - 1]).toBe("1");
+  expect(texts.some((text, i) => text === "4" && texts[i - 1] === "1")).toBe(true);
   expect(app.shows("Running now")).toBe(false);
   active = sessions.slice(3);
   await changed();
-  await app.waitFor("1 running");
+  await app.waitFor("label:1 running");
   active = sessions.slice(4);
   await changed();
-  await app.waitUntil(() => !app.shows("1 running"));
-  expect(app.shows("0 running")).toBe(false);
+  await app.waitUntil(() => !app.shows("label:1 running"));
+  expect(app.shows("label:0 running")).toBe(false);
   expect(app.shows("Running now")).toBe(false);
 });
 
@@ -2552,7 +2553,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
     ],
     artifacts: [{ artifactId: "plan", title: "Rollout plan", latestRev: 3, relation: "related", mimeType: "text/markdown" }],
     pullRequests: [{ pullRequestId: "pr-1", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74,
-      title: "Roll out limits", state: "open", author: "", baseRef: "", headRef: "", watched: false,
+      title: "Roll out limits", state: "open", isDraft: false, author: "", baseRef: "", headRef: "", watched: false,
       checksJson: "[]", syncedAtMs: 0, url: "" }],
   };
   const app = await open("./App.tsx", {
@@ -2773,6 +2774,7 @@ test("shows only top-level linked tasks in the session inspector", async () => {
   });
 
   await app.waitFor("label:Open linked task #7");
+  await app.waitFor(`#7 ${parent.title}`);
   expect(app.shows("label:Open linked task #8")).toBe(false);
 });
 
@@ -4309,7 +4311,7 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
       },
     },
   });
-  await app.waitFor("label:Shortcut M: Model");
+  await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("m");
   await app.waitFor("label:Update 3");
@@ -4663,7 +4665,29 @@ test("ignores stale out-of-order model discovery response after forced refresh",
   expect(cached?.models.map((m) => m.slug)).toEqual(["new-model"]);
 });
 
-test("session sidebar moves viewed results to Recent and refreshes uncommitted changes", async () => {
+test("session sidebar groups quiet sessions by local calendar day", async () => {
+  const state = createFixtureState();
+  const workspace = state.workspaces[0];
+  const today = new Date();
+  for (const days of [0, 1, 7, 8]) {
+    workspace.sessions.push({
+      ...workspace.sessions[1], sessionId: `quiet-${days}`, title: `Quiet session ${days}`,
+      updatedAtMs: new Date(today.getFullYear(), today.getMonth(), today.getDate() - days).getTime(),
+    });
+  }
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("OLDER");
+  const rows = ["ACTIVE", "TODAY", "Quiet session 0", "YESTERDAY", "Quiet session 1",
+    "PREVIOUS 7 DAYS", "Quiet session 7", "OLDER", "Quiet session 8"];
+  for (let i = 1; i < rows.length; i++) {
+    expect(app.layout(rows[i])!.y).toBeGreaterThan(app.layout(rows[i - 1])!.y);
+  }
+});
+
+test("session sidebar moves viewed results to Today and refreshes uncommitted changes", async () => {
   const state = createFixtureState();
   const workspace = state.workspaces[0];
   const original = workspace.sessions[0];
@@ -4714,7 +4738,7 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
     },
   });
   await app.waitFor("ACTIVE");
-  await app.waitFor("RECENT");
+  await app.waitFor("TODAY");
   await app.waitFor("uncommitted changes");
   await app.setLifecycle("inactive");
   await app.press(`label:${title}`);
@@ -4723,7 +4747,7 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
   expect(app.shows("ACTIVE")).toBe(true);
   await app.setLifecycle("active");
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
-  expect(app.shows("RECENT")).toBe(true);
+  expect(app.shows("TODAY")).toBe(true);
   await app.hover(`label:${title}`);
   await app.press("label:Mark as unread");
   await app.waitFor("ACTIVE");
@@ -7579,8 +7603,8 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
   const statusBar = app.layout("id:navigation-status-bar")!;
-  expect(statusBar.x).toBe(0);
-  expect(statusBar.width).toBe(1280);
+  expect(statusBar.x).toBeGreaterThan(0);
+  expect(statusBar.width).toBeLessThan(1280);
   expect(statusBar.height).toBe(24);
   expect(statusBar.y + statusBar.height).toBe(820);
   expect(app.layout("label:Navigation mode: NORMAL")!.y).toBeGreaterThan(statusBar.y);
@@ -7872,7 +7896,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
     },
   });
   await app.waitFor("Add rate limiting");
-  await app.waitFor("label:Shortcut n: New session");
+  await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("mod+\\");
   await app.waitUntil(() => !app.shows("label:Session inspector"));
   await app.keyboard.press("mod+\\");
@@ -7882,9 +7906,8 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("WORKSPACES");
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+b");
-  await app.waitFor("label:Shortcut w: Workspace");
-  await app.waitFor("label:Shortcut m: Inbox");
-  await app.waitFor("label:Shortcut u: Usage");
+  expect(app.shows("label:Shortcut w: Workspace")).toBe(false);
+  await app.waitFor("label:Open keyboard shortcuts");
   expect(app.shows("label:Shortcut :: Commands")).toBe(false);
   await app.keyboard.press("m");
   await app.waitFor("label:Inbox notifications");
@@ -7892,7 +7915,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.keyboard.press("u");
   await app.waitFor("id:usage-limits-popover");
   await app.keyboard.press("escape");
-  await app.waitFor("label:Shortcut M: Model");
+  await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("shift+m");
   await app.waitFor("PROVIDER");
   await app.keyboard.press("escape");
@@ -7904,7 +7927,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("label:Shortcut p: PRs");
   await app.keyboard.press("c");
   await app.keyboard.press("ctrl+h");
-  await app.waitFor("label:Shortcut d: Diff");
+  await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("d");
   await app.waitFor("label:Session diff");
   await app.waitFor("label:Shortcut c: Chat");
@@ -7916,9 +7939,9 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.keyboard.press("r");
   await app.waitFor("label:Shortcut c: Sessions");
   await app.keyboard.press("a");
-  await app.waitFor("label:Shortcut r: Editor");
+  await app.waitFor("label:Shortcut c: Sessions");
   await app.keyboard.press("p");
-  await app.waitFor("label:Shortcut a: Artifacts");
+  await app.waitFor("label:Shortcut t: Tasks");
   await app.keyboard.press("t");
   await app.waitFor("label:Tasks view");
   await app.keyboard.press("ctrl+l");
@@ -7943,7 +7966,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.keyboard.press("c");
   await app.waitFor("label:Shortcut t: Tasks");
   await app.keyboard.press("ctrl+l");
-  await app.waitFor("label:Shortcut n: New session");
+  await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("n");
   await app.waitFor("label:Attach Task");
 });
@@ -7994,12 +8017,14 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
 
   // 1. Spatial pane traversal: center -> Ctrl-h -> sidebar -> Shift+r opens Rename Session dialog; d opens Task Diff.
   await app.keyboard.press("ctrl+h");
-  await app.waitFor("label:Shortcut R: Rename");
+  await app.waitFor("label:Shortcut s: Search");
   const statusBar = app.layout("id:navigation-status-bar")!;
   const help = app.layout("label:Open keyboard shortcuts")!;
+  expect(statusBar.x).toBeGreaterThan(0);
+  expect(statusBar.x + statusBar.width).toBeLessThanOrEqual(app.layout("label:Session inspector")!.x);
   expect(help.x + help.width).toBeGreaterThan(statusBar.x + statusBar.width - 20);
   expect(help.x + help.width).toBeLessThanOrEqual(statusBar.x + statusBar.width);
-  expect(app.layout("label:Shortcut R: Rename")!.x).toBeLessThan(help.x);
+  expect(app.layout("label:Shortcut s: Search")!.x).toBeLessThan(help.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("shift+r");
   await app.waitFor("Rename Session");
@@ -8024,7 +8049,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut i: Insert");
   expect(app.layout("label:Open keyboard shortcuts")!.x).toBe(help.x);
-  expect(app.shows("label:Shortcut R: Rename")).toBe(false);
+  expect(app.shows("label:Shortcut s: Search")).toBe(false);
   await app.keyboard.press("i");
   await app.waitFor("label:Navigation mode: INSERT");
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
@@ -10055,7 +10080,7 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
-  await app.waitFor("RECENT");
+  await app.waitFor("TODAY");
   await app.waitFor("Architecture exploration");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
 
@@ -10083,7 +10108,7 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
     } }),
   });
   await app.waitFor("Architecture exploration (ready)");
-  await app.waitUntil(() => !app.shows("RECENT"));
+  await app.waitUntil(() => !app.shows("TODAY"));
   await app.clock!.runFor(120);
   expect(wsGetCount).toBe(1);
   expect(getSessionCount).toBe(0);
@@ -10570,6 +10595,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
 
   // Sessions: toggle sidebar closed and open via TitleBar control
   await app.waitFor("Add rate limiting");
+  expect(app.layout("label:Workspace")!.x).toBeGreaterThanOrEqual(76);
   await app.waitFor("label:Hide sidebar");
   await app.press("label:Hide sidebar");
   await app.waitFor("label:Show sidebar");

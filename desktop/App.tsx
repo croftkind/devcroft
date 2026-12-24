@@ -63,7 +63,7 @@ function App() {
     <Window
       id="main"
       title={devMode() ? "Devcroft Next [DEV]" : "Devcroft Next"}
-      titleBar={{ style: "hidden", height: 50 }}
+      titleBar={{ style: "hidden", height: 52 }}
       defaultSize={{ width: 1440, height: 900 }}
       minSize={{ width: 540, height: 420 }}
       restoreBounds

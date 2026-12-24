@@ -23,7 +23,7 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot, inspectorBodyClass, inspectorCardClass, rightPaneSurfaceClass, paneGlassStyle } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, inspectorBodyClass, sessionSectionClass, rightPaneSurfaceClass, paneGlassStyle } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -812,7 +812,7 @@ export function SessionInspector(props: {
       onFocusIn={() => setActivePane("inspector")}
     >
       <PaneFocusRing pane="inspector" />
-      <View class="h-[52px] shrink-0 flex-row items-center justify-between px-3 pt-1">
+      <View class="h-[52px] shrink-0 flex-row items-center justify-between px-3">
         <Text class="text-[13px] font-semibold text-dev-foreground">Session</Text>
         {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
       </View>
@@ -826,9 +826,9 @@ export function SessionInspector(props: {
       >
         <Collapsible
           open={threadsOpen()}
-          class={inspectorCardClass}
+          class={sessionSectionClass}
           content={
-            <View class="gap-0.5 border-t border-dev-divider py-1">
+            <View class="gap-0.5 py-1">
               <ThreadRow
                 id={props.session.mainConversationId}
                 title="Main"
@@ -923,9 +923,9 @@ export function SessionInspector(props: {
         {hasRepos() && (
           <Collapsible
             open={reposOpen()}
-            class={inspectorCardClass}
+            class={sessionSectionClass}
             content={
-              <View class="gap-0.5 border-t border-dev-divider py-1">
+              <View class="gap-0.5 py-1">
                 {checkedOutRepos().map((repo) => (
                   <RepoCard
                     repo={repo}
@@ -994,9 +994,9 @@ export function SessionInspector(props: {
         {hasArtifacts() && (
           <Collapsible
             open={artifactsOpen()}
-            class={inspectorCardClass}
+            class={sessionSectionClass}
             content={
-              <View class="gap-0.5 border-t border-dev-divider py-1">
+              <View class="gap-0.5 py-1">
                 {artifacts().map((art) => (
                   <ArtifactInspectorRow
                     artifact={art}
@@ -1029,9 +1029,9 @@ export function SessionInspector(props: {
         {showTasks() && (
           <Collapsible
             open={tasksOpen()}
-            class={inspectorCardClass}
+            class={sessionSectionClass}
             content={
-              <View class="gap-1 border-t border-dev-divider pt-1">
+              <View class="gap-1 pt-1">
                 {linkChoices() !== null && (
                   <View class="gap-1 rounded-md border border-[#282833] p-1">
                     {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
@@ -1054,13 +1054,14 @@ export function SessionInspector(props: {
                   const status = taskStateToLabel(task.status);
                   return (
                     <View ref={bindRowRef(`task:${task.taskId}`)}
-                      class={`min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}>
+                      class={`group min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}>
                       <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
                         accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
                         <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
-                        <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: "#828291" } : undefined}>{task.title}</Text>
+                        <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: "#828291" } : undefined}>#{task.taskNumber} {task.title}</Text>
                       </Button>
                       {editable() && <IconButton
+                        class="h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                         label={`Unlink task #${task.taskNumber}`}
                         icon="close"
                         size={10}

@@ -33,7 +33,7 @@ const SUMMARY_COLUMNS: &str = "
 
 const PR_COLUMNS: &str = "
     p.pull_request_id, p.workspace_repo_id, r.repo_name, p.pr_number, p.title, p.author,
-    p.state, p.base_ref, p.head_ref, p.watched, p.checks_json, p.url, p.synced_at_ms";
+    p.state, p.base_ref, p.head_ref, p.watched, p.checks_json, p.url, p.synced_at_ms, p.is_draft";
 
 pub struct TaskManager {
     registry: Arc<WorkspaceRegistry>,
@@ -651,7 +651,8 @@ fn pull_request_row(row: &Row<'_>) -> rusqlite::Result<TaskPullRequestLink> {
         checks_json: row.get(10)?,
         url: row.get(11)?,
         synced_at_ms: row.get(12)?,
-        created_at_ms: row.get(13)?,
+        is_draft: row.get(13)?,
+        created_at_ms: row.get(14)?,
     })
 }
 

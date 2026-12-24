@@ -182,7 +182,7 @@ function ToolCallRow(props: {
           <Icon name="check" size={11} color="#4ec493" />
         ) : null}
         {hasDetails() && (
-          <Icon name={expanded() ? "chevronUp" : "chevron"} size={11} color="#6f7282" />
+          <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color="#6f7282" />
         )}
       </Button>
       {expanded() && hasDetails() && (
@@ -216,7 +216,7 @@ function ExploreGroupRow(props: { tools: ToolCallStep[]; nowMs: number }) {
       >
         <Icon name="search" size={11.5} color="#8c8fa0" />
         <Text class="text-[12px] text-[#9b9eae]">{summarizeExploreGroup(props.tools)}</Text>
-        <Icon name={expanded() ? "chevronUp" : "chevron"} size={11} color="#6f7282" />
+        <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color="#6f7282" />
       </Button>
       {expanded() && (
         <View class="ml-3 gap-0.5 border-l border-[#282834] pl-2.5">
@@ -252,7 +252,7 @@ function ThoughtRow(props: { step: ThoughtStep; nowMs: number }) {
         {!expanded() && preview() ? (
           <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#7e8091]">{preview()}</Text>
         ) : <View class="flex-1" />}
-        <Icon name={expanded() ? "chevronUp" : "chevron"} size={11} color="#6f7282" />
+        <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color="#6f7282" />
       </Button>
       {expanded() && props.step.text.trim() ? (
         <View class="ml-5 rounded-lg border border-[#2a2738] bg-[#13121c] px-2.5 py-2">
@@ -332,7 +332,7 @@ export function TurnActivityRail(props: {
           onPress={() => expanded.set(!expanded())}
           class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#202029] focus-visible:bg-[#252530]"
         >
-          <Icon name={expanded() ? "chevronUp" : "chevron"} size={12} color="#9898ac" />
+          <Icon name={expanded() ? "chevron" : "chevronRight"} size={12} color="#9898ac" />
           <Text class={`text-[12px] ${expanded() ? "font-medium text-[#b4b6c5]" : "font-normal text-dev-metadata"}`}>
             {summary()}
           </Text>
@@ -363,7 +363,7 @@ export function TurnActivityRail(props: {
               onPress={() => showAllLive.set(true)}
               class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-[#1b1b24]"
             >
-              <Icon name="chevron" size={11} color="#858899" />
+              <Icon name="chevronRight" size={11} color="#858899" />
               <Text class="text-[11.5px] text-[#8a8d9e]">
                 {hiddenCount()} earlier {hiddenCount() === 1 ? "step" : "steps"}
               </Text>
@@ -375,7 +375,7 @@ export function TurnActivityRail(props: {
               onPress={() => showAllLive.set(false)}
               class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-[#1b1b24]"
             >
-              <Icon name="chevronUp" size={11} color="#858899" />
+              <Icon name="chevron" size={11} color="#858899" />
               <Text class="text-[11.5px] text-[#8a8d9e]">Hide earlier steps</Text>
             </Button>
           )}

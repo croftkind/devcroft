@@ -68,6 +68,7 @@ export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const paneSurfaceClass = "bg-[linear-gradient(to_bottom,#22262ef5,#181a21f5,#15171df5)]";
 export const paneGlassStyle = { backdropFilter: "blur(40px)" } satisfies ViewStyle;
 export const rightPaneSurfaceClass = `border-l border-dev-divider ${paneSurfaceClass}`;
+export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
 export const inspectorCardClass = "overflow-hidden rounded-[12px] border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
 export const sidebarFilterClass = "h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] bg-[#ffffff10] px-2.5";
@@ -86,7 +87,7 @@ export const sidebarIconColor = "#7e7e8c";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(36px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
-export const sidebarResizeHandleClass = "bg-[#242426] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
 const SIDEBAR_WIDTH_KEY = "devcroft.ui.sidebarWidth";
 export const SIDEBAR_MIN_WIDTH = 200;
@@ -128,6 +129,7 @@ const iconPaths = {
   search: "M16 10a6 6 0 1 0-12 0 6 6 0 0 0 12 0ZM15 15l5 5",
   lock: "M5 10h14v10H5ZM8 10V7a4 4 0 0 1 8 0v3",
   chevron: "m6 9 6 6 6-6",
+  chevronRight: "m9 6 6 6-6 6",
   chevronUp: "m18 15-6-6-6 6",
   right: "m9 6 6 6-6 6",
   barChart: "M6 20V14M12 20V6M18 20V10",

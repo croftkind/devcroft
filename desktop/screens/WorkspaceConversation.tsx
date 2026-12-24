@@ -611,7 +611,7 @@ function TimelineEntry(props: {
           </View>
         )}
         <If when={hasContent()}>
-          <View testID={`user-bubble-${props.item.itemId}`} class={`${props.compact ? "max-w-[90%]" : "max-w-[72%]"} rounded-[20px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5`} style={{ borderCurve: "continuous" }}>
+          <View testID={`user-bubble-${props.item.itemId}`} class={`${props.compact ? "max-w-[90%]" : "max-w-[72%]"} rounded-[16px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5`} style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}
@@ -795,12 +795,12 @@ function TimelineEntry(props: {
       <View class="flex-row items-center justify-between gap-2 pt-0.5">
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
           {footerTime() ? (
-            <Text class="shrink-0 font-mono text-[11px] text-dev-metadata">
+            <Text class="shrink-0 font-mono text-[11px] text-dev-muted">
               {footerTime()}
             </Text>
           ) : null}
           {replySettings() ? (
-            <Text class="font-mono text-[11px] text-dev-metadata">{replySettings()}</Text>
+            <Text class="font-mono text-[11px] text-dev-muted">{replySettings()}</Text>
           ) : null}
           {() => {
             const cp = turnCheckpoints();
@@ -853,7 +853,7 @@ function TimelineEntry(props: {
                     class="max-w-full flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 hover:border-[#2e2e38] hover:bg-[#17171d] selected:border-[#343440] selected:bg-dev-card focus-visible:border-dev-focus"
                   >
                     {hasIn && (
-                      <Text class="font-mono text-[11px] text-dev-metadata">
+                      <Text class="font-mono text-[11px] text-dev-muted">
                         {formatCompactTokens(b.totalInputTokens!)} in
                       </Text>
                     )}
@@ -861,7 +861,7 @@ function TimelineEntry(props: {
                       <Text class="font-mono text-[11px] text-dev-subtle">·</Text>
                     )}
                     {hasOut && (
-                      <Text class="font-mono text-[11px] text-dev-metadata">
+                      <Text class="font-mono text-[11px] text-dev-muted">
                         {formatCompactTokens(b.outputTokens!)} out
                       </Text>
                     )}
@@ -874,7 +874,7 @@ function TimelineEntry(props: {
                       </Text>
                     )}
                     {!hasIn && !hasOut && b.totalTokens != null && (
-                      <Text class="font-mono text-[11px] text-dev-metadata">
+                      <Text class="font-mono text-[11px] text-dev-muted">
                         {formatCompactTokens(b.totalTokens)} tokens
                       </Text>
                     )}
@@ -2100,7 +2100,7 @@ export function WorkspaceConversation(props: {
       >
         {showEmptyState() && props.emptyState}
         <View
-          class={showEmptyState() ? "hidden" : `${chatColumnClass()} gap-2 pb-4 ${props.sidePane ? "pt-1" : "pt-3"}`}
+          class={showEmptyState() ? "hidden" : `${chatColumnClass()} gap-2 ${props.sidePane ? "pb-4 pt-1" : "pb-10 pt-3"}`}
           style={props.toolbarInset && !toolbarAboveNotices() ? { paddingTop: props.toolbarInset + 12 } : undefined}
           onLayout={({ bounds: { size: { height } } }) => {
             viewportRevision.update(n => n + 1);
@@ -2272,6 +2272,10 @@ export function WorkspaceConversation(props: {
           )))}
         </View>
       </Scroll>
+      {!showEmptyState() && !props.sidePane && (
+        <View class="pointer-events-none -mt-8 h-8 shrink-0"
+          style={{ backgroundImage: `linear-gradient(to top, ${token("dev-conversation")}, transparent)` }} />
+      )}
 
       {props.toolbarInset && !toolbarAboveNotices() && !showEmptyState() ? (
         <View
@@ -2442,10 +2446,10 @@ export function WorkspaceConversation(props: {
         )}
         <View
           testID="conversation-composer"
-          class={`gap-0.5 border border-[#ffffff24] px-3.5 pb-2 pt-2.5 ${props.sidePane
+          class={`gap-0.5 border border-[#ffffff16] px-3.5 pb-2 pt-2.5 ${props.sidePane
             ? "rounded-[14px] bg-[#ffffff0f]"
             : "rounded-[22px] bg-[linear-gradient(to_bottom,#30323bd9,#191b22eb)] shadow-xl"}`}
-          style={props.sidePane ? { borderCurve: "continuous" } : { ...glassStyle, borderTopColor: "#ffffff44" }}
+          style={props.sidePane ? { borderCurve: "continuous" } : { ...glassStyle, borderTopColor: "#ffffff2a" }}
         >
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
@@ -2571,7 +2575,9 @@ export function WorkspaceConversation(props: {
                     <Button
                       accessibilityLabel="Turn approval policy"
                       selected={approvalMenuOpen()}
-                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-dev-focus"
+                      class={`h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border px-2 focus-visible:border-dev-focus ${currentApprovalOption().value === "never"
+                        ? "border-[#eab85438] bg-[#eab85412] hover:bg-[#eab85420] selected:bg-[#eab85426]"
+                        : "border-transparent hover:bg-dev-hover selected:border-[#343440] selected:bg-[#1b1b22]"}`}
                     >
                       <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
                       {!props.toolPane && (
@@ -2668,6 +2674,7 @@ export function WorkspaceConversation(props: {
                 context={composerContext()}
                 onCompact={canCompact() ? props.onCompact : undefined}
               />
+              {!!composerContext()?.capacityTokens && <View class="h-3.5 w-px shrink-0 bg-dev-divider" />}
               <WorkspaceModelPicker
                 openState={modelPickerOpen}
                 instances={props.instances}

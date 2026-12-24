@@ -379,7 +379,10 @@ export function WorkspaceInbox(props: {
           <Icon name="inbox" size={13} color={allAttention().length ? "#fda4af" : "#a1a5b2"} />
           {badge() > 0 && <Text class="font-mono text-[11px] text-dev-secondary">{badge()}</Text>}
           {allRunning().length > 0 && (
-            <Text class="ml-1 font-mono text-[11px] text-[#71a9fe]">{allRunning().length} running</Text>
+            <View class="ml-0.5 flex-row items-center gap-0.5">
+              <Spinner size={10} color="#71a9fe" label={`${allRunning().length} running`} />
+              <Text class="font-mono text-[11px] text-[#71a9fe]">{allRunning().length}</Text>
+            </View>
           )}
         </Button>
       }>

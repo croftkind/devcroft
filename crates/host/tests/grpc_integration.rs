@@ -7729,7 +7729,7 @@ fi
     let response = |head: &str, checks: Value| {
         json!({
             "number": 42, "url": "https://github.com/Example-Org/api/pull/42",
-            "title": "Add CI", "author": {"login": "test-user"}, "state": "OPEN",
+            "title": "Add CI", "author": {"login": "test-user"}, "state": "OPEN", "isDraft": true,
             "baseRefName": "main", "headRefName": "checks",
             "baseRefOid": "a".repeat(40), "headRefOid": head.repeat(40),
             "statusCheckRollup": checks,
@@ -7907,6 +7907,7 @@ fi
         .pull_requests
         .remove(0);
     assert_eq!(task_pr.pull_request_id, id);
+    assert!(task_pr.is_draft);
     let listing = ListPullRequestsRequest {
         workspace_id: workspace_id.clone(),
         ..Default::default()

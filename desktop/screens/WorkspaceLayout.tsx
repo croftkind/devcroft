@@ -355,12 +355,12 @@ function SidebarConversationRow(props: {
               <Spinner size={10} color="#fbbf24" />
             ) : props.status === "failed" ? (
               <Icon name="failed" size={12} color="#e47b80" />
-            ) : (
-              <Icon name={quiet ? "circle" : "pause"} size={11} color={quiet ? "#535563" : "#cf996a"} />
-            )}
+            ) : !quiet ? (
+              <Icon name="pause" size={11} color="#cf996a" />
+            ) : null}
           </View>
           <Text
-            class={`min-w-0 flex-1 line-clamp-2 text-[12.5px] leading-[17px] ${
+            class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
               emphasized ? "font-medium text-[#f4f4f8]"
                 : quiet ? "text-[#8e8e9d] group-hover:text-[#dedee8]" : "text-[#dcdce6]"
             }`}
@@ -955,8 +955,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // The usage and inbox counters can widen as live data arrives. Reserve equal
   // space on either side to keep navigation centered without obscuring actions.
   const utilityWidth = signal(150);
+  const windowControlInset = () => Math.max(titleBar().left,
+    platform.os === "macos" && windowState()?.mode !== "fullScreen" ? 76 : 0);
   const headerSpace = computed(() => {
-    const windowControls = sidebarOpen() && sidebarDocked() ? 0 : Math.max(titleBar().left, platform.os === "macos" ? 72 : 0);
+    const windowControls = sidebarOpen() && sidebarDocked() ? 0 : windowControlInset();
     return canvasWidth() - windowControls - titleBar().right - 36 - 2 * Math.max(154, utilityWidth());
   });
   const compactHeader = computed(() => headerSpace() < 300);
@@ -2725,19 +2727,33 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // --- Sidebar & Settings-Nav PaneControllers ---
   const filterText = (value: string) => value.toLowerCase().includes(query().trim().toLowerCase());
 
+  const sidebarDay = signal(new Date());
+  effect(() => {
+    const tomorrow = new Date(sidebarDay().getTime());
+    tomorrow.setHours(24, 0, 0, 0);
+    const timer = setTimeout(() => sidebarDay.set(new Date()), tomorrow.getTime() - Date.now());
+    cleanup(() => clearTimeout(timer));
+  });
   const sidebarGroups = computed(() => {
     const statuses = sidebarStatusById();
     const active: SidebarEntry[] = [];
-    const recent: SidebarEntry[] = [];
+    const today = sidebarDay();
+    const midnight = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
+    const buckets = [
+      { label: "Today", since: midnight(0), items: [] as SidebarEntry[] },
+      { label: "Yesterday", since: midnight(1), items: [] as SidebarEntry[] },
+      { label: "Previous 7 Days", since: midnight(7), items: [] as SidebarEntry[] },
+      { label: "Older", since: -Infinity, items: [] as SidebarEntry[] },
+    ];
     for (const entry of sidebarEntries()) {
       if (!filterText(entry.title)
         && !entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))) continue;
       const status = statuses.get(entry.id);
       const group = status === "running" || status === "approval" || status === "attention" || status === "unread"
-        ? active : recent;
+        ? active : buckets.find(({ since }) => entry.updatedAtMs >= since)!.items;
       group.push(entry);
     }
-    return [{ label: "Active", items: active }, { label: "Recent", items: recent }];
+    return [{ label: "Active", items: active }, ...buckets];
   });
   const filteredSidebarEntries = computed(() => sidebarGroups().flatMap(({ items }) => items));
 
@@ -4417,7 +4433,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   const WorkspaceSidebarHeader = () => (
-    <TitleBar class="h-[52px] shrink-0 items-center pr-2 pt-1">
+    <TitleBar class="h-[52px] shrink-0 items-center pr-2" style={{ paddingLeft: Math.max(8, windowControlInset()) }}>
       <WorkspacePicker />
       <DevBadge />
     </TitleBar>
@@ -4635,7 +4651,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const SessionTitle = (props: { session: SessionDto }) => (
-    <View class="group min-w-0 gap-1.5 pb-2 pt-1">
+    <View class="group min-w-0 gap-1.5 pb-2 pt-4">
       {renameDialog()?.inline && renameDialog()?.sessionId === props.session.summary.sessionId ? (
         <>
           <Input accessibilityLabel="Edit session title" autoFocus readonly={renameBusy()}
@@ -4659,13 +4675,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <View class="flex-row flex-wrap items-center gap-2">
         {props.session.linkedTasks.map((task) => (
           <Button accessibilityLabel={`Open session task #${task.taskNumber}`} class="h-5 justify-center rounded border border-dev-outline bg-dev-panel px-1" onPress={() => openTask(task.taskId)}>
-            <Text class="font-mono text-[11px] text-dev-secondary">#{task.taskNumber}</Text>
+            <Text class="font-mono text-[11px] text-dev-body">#{task.taskNumber}</Text>
           </Button>
         ))}
-        {!props.session.repos.length && <Text class="font-mono text-[11px] text-dev-subtle">read-only</Text>}
+        {!props.session.repos.length && <Text class="font-mono text-[11px] text-dev-muted">read-only</Text>}
         {!!props.session.repos[0]?.branchName && (
           <View class="min-w-0 shrink flex-row items-center gap-1">
-            <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-[11px] text-dev-subtle">{props.session.repos[0].branchName}</Text>
+            <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-[11px] text-dev-muted">{props.session.repos[0].branchName}</Text>
           </View>
         )}
       </View>
@@ -5094,8 +5110,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <View class={floating() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0 bg-dev-canvas"}
         onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}>
-        <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3 pt-1"
-          style={{ paddingLeft: platform.os === "macos" && !(sidebarOpen() && sidebarDocked()) ? Math.max(12, 72 - titleBar().left) : 12 }}>
+        <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
+          style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : Math.max(12, windowControlInset()) }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
             {!sidebarOpen() && <WorkspacePicker inToolbar />}
             <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
@@ -5916,6 +5932,27 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       />
                     </ResizablePanel>
                       </ResizablePanelGroup>
+                      <NavigationStatusBar
+                        paneShortcuts={paneShortcuts}
+                        branch={page() === "repositories" ? editorBranch() : activeSession()?.repos[0]?.branchName}
+                        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
+                        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
+                        commandOpen={workspaceCommandOpen()}
+                        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
+                        onCloseCommand={() => workspaceCommandOpen.set(false)}
+                        onQuit={() => {
+                          if (sessionSurfaceOpen()) returnToSessionChat();
+                          else if (repoTerminalVisible()) repoTerminalOpen.set(false);
+                          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
+                          else navigate("sessions");
+                        }}
+                        registry={actionRegistry}
+                        settingsOpen={!!settingsPage()}
+                        onPress={() => batch(() => {
+                          settingsSection.set("Keybindings");
+                          navigate("settings");
+                        })}
+                      />
                     </View>
                   </ResizablePanel>
                   <ResizablePanel
@@ -5960,30 +5997,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </ResizablePanelGroup>
           </View>
         </View>
-      )}
-
-      {!connectionError() && !connecting() && (
-        <NavigationStatusBar
-          paneShortcuts={paneShortcuts}
-          branch={page() === "repositories" ? editorBranch() : activeSession()?.repos[0]?.branchName}
-          viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
-          onHelp={() => toggleHeaderDialog("keybindingsHelp")}
-          commandOpen={workspaceCommandOpen()}
-          onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
-          onCloseCommand={() => workspaceCommandOpen.set(false)}
-          onQuit={() => {
-            if (sessionSurfaceOpen()) returnToSessionChat();
-            else if (repoTerminalVisible()) repoTerminalOpen.set(false);
-            else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++prTargetNonce });
-            else navigate("sessions");
-          }}
-          registry={actionRegistry}
-          settingsOpen={!!settingsPage()}
-          onPress={() => batch(() => {
-            settingsSection.set("Keybindings");
-            navigate("settings");
-          })}
-        />
       )}
 
       {settingsPage() && <SettingsDialog />}

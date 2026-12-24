@@ -3,7 +3,7 @@ import { Text, Input } from "./fontScale";
 import { Button, Collapsible, MenuButton, Select } from "nsh/base";
 import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
-import { Icon, inspectorCardClass } from "./workspaceUI";
+import { Icon, sessionSectionClass } from "./workspaceUI";
 
 const actionClass = "h-5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus";
 const actionText = "text-[11px] text-[#7c7c8c]";
@@ -46,6 +46,16 @@ function PullRequestCard(props: {
   onError: (message: string) => void;
 }) {
   const details = signal(false);
+  const state = () => props.pr.isDraft && props.pr.state.toLowerCase() === "open" ? "draft" : props.pr.state;
+  const stateColor = () => {
+    switch (state().toLowerCase()) {
+      case "open": return checkColors.passed;
+      case "draft":
+      case "pending": return checkColors.pending;
+      case "merged": return "#b29be8";
+      default: return "#9898a6";
+    }
+  };
   const checks = computed(() => readChecks(props.pr.checksJson));
   const rollup = computed(() => summarizeChecks(checks()));
   const label = () => rollup() ? `CI ${rollup()}` : "No CI checks";
@@ -65,7 +75,7 @@ function PullRequestCard(props: {
         class="min-w-0 flex-row items-center gap-1.5 rounded focus-visible:border-dev-focus"
         onPress={props.onOpenReview ?? openOnGitHub}
       >
-        <Icon name="branch" size={11} color={props.pr.state.toLowerCase() === "open" ? "#58b78f" : "#888895"} />
+        <Icon name="branch" size={11} color={stateColor()} />
         <Text class="font-mono text-[11px] text-[#90909c]">#{props.pr.prNumber}</Text>
         <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e4e4ec]">{props.pr.title}</Text>
       </Button>
@@ -83,7 +93,7 @@ function PullRequestCard(props: {
           )}
           <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#80808e]">{props.pr.repoName}</Text>
         </Button>
-        <Text class="font-mono text-[10px] text-[#dcab44]">{props.pr.state}</Text>
+        <Text class="font-mono text-[10px]" style={{ color: stateColor() }}>{state()}</Text>
         {!!props.pr.url && (
           <Button class="h-4 w-4 items-center justify-center rounded hover:bg-[#25252c]" accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
             <Icon name="externalLink" size={10} color="#818190" />
@@ -259,9 +269,9 @@ export function SessionPullRequests(props: {
     return (
     <Collapsible
       open={props.open}
-      class={inspectorCardClass}
+      class={sessionSectionClass}
       content={
-        <View class="gap-1 border-t border-dev-divider pt-1">
+        <View class="gap-1 pt-1">
           {canCreate() && creating() && (
             <View class="gap-1.5 rounded-lg border border-[#32405a] bg-[#111520] px-2 py-2">
               {repos().length > 1 ? (

@@ -221,7 +221,7 @@ export function WorkspaceModelPicker(props: {
           class={providerTriggerClass()}
         >
           <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={13} />
-          {!props.compact && (
+          {!isComposer() && !props.compact && (
             <>
               <Text class="shrink-0 text-[12px] text-[#8d8d9b]">
                 {activeInstance()?.displayName || activeProvider().name}

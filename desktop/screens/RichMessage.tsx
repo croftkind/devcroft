@@ -28,17 +28,18 @@ const codeType = "font-mono text-[13px]";
 const inlineCode = `rounded border-0 bg-dev-inline-code px-1 py-0.5 ${codeType}`;
 
 const markdownTableClasses = {
-  tableGrid: "overflow-hidden rounded-[8px] border-[#29292e]",
+  tableGrid: "overflow-hidden rounded-[8px] border-dev-divider",
   tableHead: "bg-[#191a1e]",
-  tableCell: "border-[#29292e] px-[12px] py-[10px]",
-  tableHeaderCell: "text-dev-secondary",
+  tableCell: "font-normal tabular-nums border-dev-divider px-[12px] py-[10px]",
+  tableHeaderCell: "font-semibold text-dev-secondary",
 };
 
 export const messageMarkdownClasses = {
   ...markdownTableClasses,
   root: `gap-2 ${bodyType}`,
   paragraph: `${paragraphType} text-[#d8d8e0]`,
-  orderedList: "gap-1.5",
+  list: "gap-1",
+  listItemContent: "gap-1",
   listMarker: `${bodyType} text-[#a4a4b2]`,
   code: `${inlineCode} text-[#d6d6e0]`,
   blockquote: "border-l-2 border-[#363640] pl-3",
@@ -56,7 +57,8 @@ const userMessageMarkdownClasses = {
   ...markdownTableClasses,
   root: `gap-1.5 ${bodyType}`,
   paragraph: `${paragraphType} text-dev-message-text`,
-  orderedList: "gap-1",
+  list: "gap-1",
+  listItemContent: "gap-1",
   listMarker: `${bodyType} text-[#c7dafc]`,
   code: `${inlineCode} text-[#e1e8fa]`,
   blockquote: "border-l-2 border-[#4d74ba] pl-3",

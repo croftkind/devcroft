@@ -89,7 +89,7 @@ export function NavigationStatusBar(props: {
         {showBar && style && shortcuts && (
           <View
             testID="navigation-status-bar"
-            class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-[#202026] bg-[#101012] px-2"
+            class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-dev-divider bg-[#101012] px-2"
           >
             <Button
               accessibilityLabel={`Navigation mode: ${style.label}`}
@@ -118,7 +118,7 @@ export function NavigationStatusBar(props: {
               <View class="shrink-0 flex-row items-center gap-2">
                 {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-[10px] text-[#676b79]">{props.branch}</Text>}
                 <View class="flex-row items-center gap-1.5 border-l border-dev-divider pl-2">
-                  <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: { Main: "#60a5fa", Sidebar: "#a78bfa", Right: "#34d399", Terminal: "#fbbf24" }[area] }} />
+                  <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
                   <Text class="font-mono text-[10.5px] text-dev-caption">{area} · {props.viewLabel}</Text>
                 </View>
                 <Button accessibilityLabel="Open commands" class="h-5 w-4 items-center justify-center" onPress={props.onCommands}><Text class="font-mono text-xs text-dev-caption">:</Text></Button>

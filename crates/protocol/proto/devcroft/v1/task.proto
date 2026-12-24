@@ -68,6 +68,7 @@ message TaskPullRequestLink {
   string url = 12;
   int64 synced_at_ms = 13;
   int64 created_at_ms = 14;
+  bool is_draft = 15;
 }
 
 message TaskSessionLink {

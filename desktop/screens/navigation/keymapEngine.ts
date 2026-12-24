@@ -309,41 +309,36 @@ export function resolveStatusBarShortcuts(
   }
 
   const pane = getPaneController(activePane());
-  const left: StatusBarShortcut[] = [...actions];
+  const left: StatusBarShortcut[] = [];
   const right: StatusBarShortcut[] = [];
-
-  if (pane?.move) left.push({ key: "j/k", label: "Move" });
-  if (pane?.collapse || pane?.expand) left.push({ key: "h/l", label: "Fold" });
-  if (pane?.activate) left.push({ key: "o", label: "Open" });
-  if (pane?.focusFilter && !actions.some((action) => action.key === "s")) left.push({ key: "/", label: "Filter" });
   if (pane?.primaryInput) left.push({ key: "i", label: "Insert" });
+  if (settingsOpen) {
+    right.push({ key: "⌃h/l", label: "Pane" }, { key: "esc", label: "Close" });
+  } else if (!actions.some(({ key }) => key === "t") && registry.canRun("workspace.terminal")) {
+    right.push({ key: "t", label: "Terminal" });
+  }
+
+  // A focused approval takes precedence over general session actions.
+  const items: StatusBarShortcut[] = [];
   for (const [key, label] of Object.entries(pane?.itemShortcutLabels ?? {})) {
     if (!actions.some((action) => action.key === key) && pane?.itemActions?.[key] && (pane.canItemAction?.[key]?.() ?? true)) {
-      left.push({ key, label });
+      items.push({ key, label });
     }
   }
+  if (pane?.primaryInput) left.push(...items);
+  if (pane?.move) left.push({ key: "j/k", label: "Move" });
+  const search = actions.find(({ key }) => key === "s");
+  if (search) left.push(search);
+  else if (pane?.focusFilter) left.push({ key: "/", label: "Filter" });
+  left.push(...actions.filter((action) => action !== search));
+  if (!pane?.primaryInput) left.push(...items);
+  if (pane?.activate) left.push({ key: "o", label: "Open" });
+  if (pane?.collapse || pane?.expand) left.push({ key: "h/l", label: "Fold" });
   if (pane?.nextChange) left.push({ key: "]c/[c", label: "Hunk" });
   if (pane?.nextFile) left.push({ key: "]f/[f", label: "File" });
   if (pane?.toggleFold) left.push({ key: "za", label: "Fold" });
-  if (pane?.top) left.push({ key: "gg", label: "Top" });
-  if (pane?.bottom) left.push({ key: "G", label: "Bottom" });
 
-  if (settingsOpen) {
-    right.push({ key: "⌃h/l", label: "Pane" }, { key: "esc", label: "Close" });
-  } else {
-    for (const shortcut of workspaceShortcuts) {
-      if (registry.canRun(shortcut.actionId)) right.push(shortcut);
-    }
-    if (
-      !actions.some((action) => action.key === "t")
-      && registry.canRun("workspace.terminal")
-    ) {
-      right.push({ key: "t", label: "Terminal" });
-    }
-    right.push({ key: "?", label: "Help" });
-  }
-
-  return { left, right };
+  return { left: left.slice(0, 5 - right.length), right };
 }
 
 /**
