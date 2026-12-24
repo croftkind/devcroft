@@ -2513,13 +2513,17 @@ impl Orchestrator {
                 return;
             }
             runtime.request_force_kill();
-            if let Some((pid, _)) = runtime.process_info()
+            if !runtime
+                .wait_provider_stopped(Duration::from_millis(FORCE_KILL_SETTLE_WAIT_MS))
+                .await
+                && let Some((pid, _)) = runtime.process_info()
                 && pid > 0
             {
-                let _ =
-                    terminate_process_group(pid, Duration::from_millis(FORCE_KILL_SETTLE_WAIT_MS));
+                let _ = tokio::task::spawn_blocking(move || {
+                    terminate_process_group(pid, Duration::from_millis(FORCE_KILL_SETTLE_WAIT_MS))
+                })
+                .await;
             }
-            tokio::time::sleep(Duration::from_millis(FORCE_KILL_SETTLE_WAIT_MS)).await;
             if runtime.is_settled() {
                 return;
             }
@@ -2785,11 +2789,17 @@ impl Orchestrator {
             .filter(|&p| p > 0)
             .map(|p| (p as u32, db_start_ms))
             .or_else(|| live_pid.map(|(p, s)| (p, Some(s))));
-        if let Some((pid, start_ms)) = pid_to_check
-            && is_attempt_process_still_alive(pid, start_ms)
-        {
-            let _ = terminate_process_group(pid, Duration::from_millis(500));
-            if is_attempt_process_still_alive(pid, start_ms) {
+        if let Some((pid, start_ms)) = pid_to_check {
+            let still_alive = tokio::task::spawn_blocking(move || {
+                if !is_attempt_process_still_alive(pid, start_ms) {
+                    return false;
+                }
+                let _ = terminate_process_group(pid, Duration::from_millis(500));
+                is_attempt_process_still_alive(pid, start_ms)
+            })
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("process check worker: {err}")))?;
+            if still_alive {
                 return Err(HostError::FailedPrecondition(format!(
                     "provider process group {pid} for uncertain general attempt '{attempt_id}' is still alive"
                 )));
@@ -3043,7 +3053,7 @@ impl Orchestrator {
         )?;
 
         if !deduplicated {
-            runtime.answer_request(&native_request_id, &decision, &answer_json)?;
+            let _ = runtime.answer_request(&native_request_id, &decision, &answer_json);
             let _ = self
                 .inbox
                 .resolve_live_source("", "runtime_request", &runtime_request_id);

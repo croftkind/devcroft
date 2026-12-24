@@ -175,28 +175,44 @@ export function TasksView(props: {
     }
   };
 
+  let lastListWs = "";
+  let lastListRefresh = -1;
   effect(() => {
     const ws = workspaceId();
     const selectedAtStart = untracked(() => props.taskId);
     props.revision;
-    refresh();
+    const rev = refresh();
     let active = true;
-    listError.set("");
-    void TaskHost.list(ws, true).then((list) => {
+    const isImmediate = ws !== lastListWs || rev !== lastListRefresh;
+    lastListWs = ws;
+    lastListRefresh = rev;
+    const load = () => {
       if (!active) return;
-      batch(() => {
-        tasks.set(list);
+      listError.set("");
+      void TaskHost.list(ws, true).then((list) => {
+        if (!active) return;
+        batch(() => {
+          tasks.set(list);
+          loading.set(false);
+          if (selectedAtStart === props.taskId && !list.some((task) => task.taskId === selectedAtStart)) {
+            props.onSelect(list.find((task) => !task.parentTaskId && !task.archivedAtMs)?.taskId ?? "");
+          }
+        });
+      }, (error) => {
+        if (!active) return;
+        listError.set(String(error));
         loading.set(false);
-        if (selectedAtStart === props.taskId && !list.some((task) => task.taskId === selectedAtStart)) {
-          props.onSelect(list.find((task) => !task.parentTaskId && !task.archivedAtMs)?.taskId ?? "");
-        }
       });
-    }, (error) => {
-      if (!active) return;
-      listError.set(String(error));
-      loading.set(false);
-    });
-    return () => { active = false; };
+    };
+    if (isImmediate) {
+      load();
+      return () => { active = false; };
+    }
+    const timer = setTimeout(load, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   });
 
   effect(() => {
@@ -207,23 +223,39 @@ export function TasksView(props: {
     if (taskId) void loadDetail(ws, taskId);
   });
 
+  let lastLinkWs = "";
+  let lastLinkRefresh = -1;
   effect(() => {
     const ws = workspaceId();
     props.revision;
-    refresh();
+    const rev = refresh();
     let active = true;
-    linkOptionsError.set("");
-    void Promise.allSettled([
-      ContentHost.listArtifacts(ws), ContentHost.listPullRequests(ws, "", false, "", "", false, ""),
-    ]).then(([artifactResult, prResult]) => {
+    const isImmediate = ws !== lastLinkWs || rev !== lastLinkRefresh;
+    lastLinkWs = ws;
+    lastLinkRefresh = rev;
+    const loadLinks = () => {
       if (!active) return;
-      if (artifactResult.status === "fulfilled") artifacts.set(artifactResult.value.filter((artifact) => !artifact.archived));
-      if (prResult.status === "fulfilled") pullRequests.set(prResult.value);
-      if (artifactResult.status === "rejected" || prResult.status === "rejected") {
-        linkOptionsError.set("Could not load artifacts or pull requests.");
-      }
-    });
-    return () => { active = false; };
+      linkOptionsError.set("");
+      void Promise.allSettled([
+        ContentHost.listArtifacts(ws), ContentHost.listPullRequests(ws, "", false, "", "", false, ""),
+      ]).then(([artifactResult, prResult]) => {
+        if (!active) return;
+        if (artifactResult.status === "fulfilled") artifacts.set(artifactResult.value.filter((artifact) => !artifact.archived));
+        if (prResult.status === "fulfilled") pullRequests.set(prResult.value);
+        if (artifactResult.status === "rejected" || prResult.status === "rejected") {
+          linkOptionsError.set("Could not load artifacts or pull requests.");
+        }
+      });
+    };
+    if (isImmediate) {
+      loadLinks();
+      return () => { active = false; };
+    }
+    const timer = setTimeout(loadLinks, 150);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   });
 
   effect(() => {
@@ -286,8 +318,66 @@ export function TasksView(props: {
     }
   };
 
-  const update = (taskId: string, changes: TaskUpdateDto, onDone?: () => void) =>
-    run((ws) => TaskHost.update(nextCommandId("update-task"), ws, taskId, changes), onDone);
+  const update = (taskId: string, changes: TaskUpdateDto, onDone?: () => void) => {
+    const prevTasks = untracked(tasks);
+    const prevDetail = untracked(detail);
+    const nextStatus = typeof changes.status === "string" ? changes.status : undefined;
+    const nextTitle = typeof changes.title === "string" ? changes.title : undefined;
+    const nextDesc = typeof changes.description === "string" ? changes.description : undefined;
+    batch(() => {
+      if (nextStatus !== undefined || nextTitle !== undefined) {
+        tasks.update((list) =>
+          list.map((t) =>
+            t.taskId === taskId
+              ? {
+                  ...t,
+                  ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+                  ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+                }
+              : t,
+          ),
+        );
+      }
+      if (prevDetail) {
+        if (prevDetail.summary.taskId === taskId) {
+          detail.set({
+            ...prevDetail,
+            ...(nextDesc !== undefined ? { description: nextDesc } : {}),
+            summary: {
+              ...prevDetail.summary,
+              ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+              ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+            },
+          });
+        } else if (prevDetail.subtasks.some((s) => s.taskId === taskId)) {
+          detail.set({
+            ...prevDetail,
+            subtasks: prevDetail.subtasks.map((s) =>
+              s.taskId === taskId
+                ? {
+                    ...s,
+                    ...(nextStatus !== undefined ? { status: nextStatus } : {}),
+                    ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+                    ...(nextDesc !== undefined ? { description: nextDesc } : {}),
+                  }
+                : s,
+            ),
+          });
+        }
+      }
+    });
+    return run(async (ws) => {
+      try {
+        await TaskHost.update(nextCommandId("update-task"), ws, taskId, changes);
+      } catch (err) {
+        batch(() => {
+          tasks.set(prevTasks);
+          detail.set(prevDetail);
+        });
+        throw err;
+      }
+    }, onDone);
+  };
 
   const createTask = (title: string, description: string) => {
     const asSubtask = creating() === "subtask";

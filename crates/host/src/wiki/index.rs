@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS wiki_meta (schema_version INTEGER NOT NULL);
 INSERT INTO wiki_meta SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM wiki_meta);
 ";
 
+pub(super) fn sync_existing(
+    connection: &mut Connection,
+    entries: &[WikiEntry],
+) -> Result<(), HostError> {
+    sync_entries(connection, entries)
+}
+
 pub(super) fn synchronized(root: &Path, entries: &[WikiEntry]) -> Result<Connection, HostError> {
     let path = root.join(INDEX_NAME);
     let open = || -> Result<Connection, HostError> {

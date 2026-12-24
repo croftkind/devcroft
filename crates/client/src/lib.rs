@@ -10,9 +10,9 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -37,7 +37,10 @@ pub use checklist::checklist_items;
 pub use paths::{DataDirResolution, Paths, save_data_dir_selection, save_data_dir_selection_at};
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HOST_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -116,7 +119,10 @@ impl HostClient {
         let endpoint = Endpoint::try_from("http://[::]:50051")
             .context("construct local gRPC endpoint")?
             .http2_max_header_list_size(2 * 1024 * 1024)
-            .connect_timeout(IO_TIMEOUT);
+            .connect_timeout(IO_TIMEOUT)
+            .http2_keep_alive_interval(HTTP2_KEEPALIVE_INTERVAL)
+            .keep_alive_timeout(HTTP2_KEEPALIVE_TIMEOUT)
+            .keep_alive_while_idle(true);
 
         let channel = match endpoint
             .connect_with_connector(service_fn(move |_: Uri| {
@@ -338,9 +344,39 @@ pub fn file_sha256_hex(path: &Path) -> Option<String> {
     Some(format!("{:x}", hasher.finalize()))
 }
 
+struct CachedBinaryHash {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    sha256: String,
+}
+
+static HOST_BINARY_HASH_CACHE: OnceLock<Mutex<Option<CachedBinaryHash>>> = OnceLock::new();
+
 pub fn expected_host_binary_sha256() -> Option<String> {
     let helper = host_executable().ok()?;
-    file_sha256_hex(&helper)
+    let meta = fs::metadata(&helper).ok()?;
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    let cache = HOST_BINARY_HASH_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.path == helper
+        && cached.len == len
+        && cached.modified == modified
+    {
+        return Some(cached.sha256.clone());
+    }
+    let sha256 = file_sha256_hex(&helper)?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(CachedBinaryHash {
+            path: helper,
+            len,
+            modified,
+            sha256: sha256.clone(),
+        });
+    }
+    Some(sha256)
 }
 
 fn open_host_log_stdio(paths: &Paths) -> (Stdio, Stdio) {

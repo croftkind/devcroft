@@ -142,7 +142,8 @@ impl ProviderAdapter for ClaudeAdapter {
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
         let binary = self.resolve_binary()?;
-        let (mut cmd, reuse_key, resumed_session_id) = build_turn_command(&binary, &req)?;
+        let (mut cmd, reuse_key, resumed_session_id, system_prompt_file) =
+            build_turn_command(&binary, &req)?;
         let mut child = cmd.spawn().context("launch Claude CLI")?;
         let pid = child.id().context("Claude process has no PID")?;
         let os_start_ms = process_start_time_ms(pid);
@@ -169,6 +170,7 @@ impl ProviderAdapter for ClaudeAdapter {
             req,
             reuse_key,
             resumed_session_id,
+            system_prompt_file,
             child,
             pid,
             ClaudeStream::new(stdin, stdout),
@@ -318,7 +320,12 @@ async fn read_bounded_line(
 fn build_turn_command(
     binary: &Path,
     req: &DispatchTurnRequest,
-) -> Result<(Command, String, Option<String>)> {
+) -> Result<(
+    Command,
+    String,
+    Option<String>,
+    Option<tempfile::NamedTempFile>,
+)> {
     let cwd = canonical_or_normalized(&req.cwd);
     let settings = json!({
         "sandbox": {
@@ -379,9 +386,20 @@ fn build_turn_command(
     if let Some(session_id) = resumed_session_id.as_deref() {
         cmd.arg("--resume").arg(session_id);
     }
-    if !req.launch_context.developer_instructions.trim().is_empty() {
-        cmd.arg("--append-system-prompt")
-            .arg(req.launch_context.developer_instructions.trim());
+    let mut system_prompt_file = None;
+    let dev_instructions = req.launch_context.developer_instructions.trim();
+    if !dev_instructions.is_empty() {
+        use std::io::Write as _;
+        let mut tmp = tempfile::Builder::new()
+            .prefix("devcroft-claude-prompt-")
+            .suffix(".md")
+            .tempfile()
+            .context("create Claude system prompt file")?;
+        tmp.write_all(dev_instructions.as_bytes())
+            .context("write Claude system prompt file")?;
+        tmp.flush().context("flush Claude system prompt file")?;
+        cmd.arg("--append-system-prompt-file").arg(tmp.path());
+        system_prompt_file = Some(tmp);
     }
     if let Some(ws_repos) = req.launch_context.env_vars.get("DEVCROFT_WORKSPACE_REPOS") {
         let ws_repos_path = canonical_or_normalized(Path::new(ws_repos));
@@ -400,7 +418,7 @@ fn build_turn_command(
     let env = ScrubbedEnv::build(&req.account, &req.launch_context.env_vars);
     env.apply_to_tokio_command(&mut cmd);
 
-    Ok((cmd, reuse_key, resumed_session_id))
+    Ok((cmd, reuse_key, resumed_session_id, system_prompt_file))
 }
 
 fn build_mcp_config(servers: &[McpServerSpec], launch_env: &BTreeMap<String, String>) -> Value {
@@ -976,6 +994,7 @@ async fn run_turn(
     req: DispatchTurnRequest,
     reuse_key: String,
     resumed_session_id: Option<String>,
+    _system_prompt_file: Option<tempfile::NamedTempFile>,
     mut child: Child,
     pid: u32,
     mut stream: ClaudeStream,
@@ -1060,7 +1079,11 @@ async fn run_turn(
                                 force = true;
                                 return Ok(ProviderEvent::Cancelled);
                             }
-                            Some(Control::Cancel { force: false }) | None => continue,
+                            Some(Control::Cancel { force: false }) => continue,
+                            None => {
+                                force = true;
+                                return Ok(ProviderEvent::Cancelled);
+                            }
                             Some(Control::Answer { id, .. }) => {
                                 if let Some(req_item) = pending_requests.remove(&id) {
                                     let _ = stream.send(&build_deny_response(&req_item.request_id, "Turn cancelled")).await;
@@ -1107,7 +1130,10 @@ async fn run_turn(
                                 }
                                 continue;
                             }
-                            None => continue,
+                            None => {
+                                force = true;
+                                return Ok(ProviderEvent::Cancelled);
+                            }
                         }
                     }
                     msg = stream.next() => msg?,

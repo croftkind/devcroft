@@ -7,6 +7,12 @@ const validLocator = (value) =>
   value.quote.trim().length > 0 && new TextEncoder().encode(value.quote).length <= 1024;
 
 if (window === parent) {
+  window.__devcroftReveal = (nextLocator) => {
+    const frame = document.getElementById("artifact-frame");
+    if (frame?.contentWindow) {
+      frame.contentWindow.postMessage({ channel, token, kind: "reveal_request", locator: nextLocator ?? null }, "*");
+    }
+  };
   addEventListener("message", (event) => {
     const frame = document.getElementById("artifact-frame");
     const msg = event.data;
@@ -26,6 +32,32 @@ if (window === parent) {
 } else if (location.href === "devcroft-artifact://document/index.html") {
   const send = (message) => parent.postMessage({ channel, token, ...message }, "*");
   const text = (element) => normalize(element.innerText ?? element.textContent ?? "");
+  let highlightedElement = null;
+  const applyReveal = (targetLocator) => {
+    if (highlightedElement) {
+      highlightedElement.style.outline = "";
+      highlightedElement.style.outlineOffset = "";
+      highlightedElement = null;
+    }
+    if (!targetLocator) return;
+    let element = document.body;
+    for (const index of targetLocator.path) element = element?.children[index];
+    const found = Boolean(element && text(element).includes(targetLocator.quote));
+    if (found) {
+      element.scrollIntoView({ block: "center" });
+      element.style.outline = "2px solid #5679f5";
+      element.style.outlineOffset = "-2px";
+      highlightedElement = element;
+    }
+    send({ kind: "reveal", found });
+  };
+  addEventListener("message", (event) => {
+    const msg = event.data;
+    if (event.source !== parent || !msg || msg.channel !== channel || msg.token !== token) return;
+    if (msg.kind === "reveal_request") {
+      applyReveal(msg.locator && validLocator(msg.locator) ? msg.locator : null);
+    }
+  });
   const locate = (element, quote) => {
     if (!element || !document.body?.contains(element) || !quote) return null;
     const path = [];
@@ -59,15 +91,6 @@ if (window === parent) {
   document.addEventListener("keyup", select, { capture: true, passive: true });
   addEventListener("load", () => {
     send({ kind: "ready" });
-    if (!locator) return;
-    let element = document.body;
-    for (const index of locator.path) element = element?.children[index];
-    const found = Boolean(element && text(element).includes(locator.quote));
-    if (found) {
-      element.scrollIntoView({ block: "center" });
-      element.style.outline = "2px solid #5679f5";
-      element.style.outlineOffset = "-2px";
-    }
-    send({ kind: "reveal", found });
+    applyReveal(locator);
   }, { once: true });
 }

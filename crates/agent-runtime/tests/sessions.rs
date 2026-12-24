@@ -634,3 +634,196 @@ async fn antigravity_missing_session_close_emits_session_stop_unconfirmed() {
         ProviderEvent::SessionStopUnconfirmed { .. }
     ));
 }
+
+#[tokio::test]
+async fn antigravity_forced_shutdown_confirms_stop_without_session_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let agy_home = dir.path().join("agy-home");
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+    let adapter = mock_antigravity(
+        dir.path(),
+        r#"    elif method == "session/close":
+        raise AssertionError("session/close must not be called on forced shutdown")"#,
+    );
+    let mut req = start(&repo_dir, ProviderDriver::Antigravity);
+    req.account.home_dir = Some(agy_home);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter.start_session(req, tx).unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    loop {
+        if matches!(next(&mut rx).await, ProviderEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    handle.shutdown(true).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}
+
+#[tokio::test]
+async fn claude_large_developer_instructions_uses_prompt_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("prompt_len.txt");
+    let script = dir.path().join("claude-large");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+assert "--append-system-prompt" not in sys.argv
+idx = sys.argv.index("--append-system-prompt-file")
+prompt_path = sys.argv[idx + 1]
+content = open(prompt_path, "r").read()
+open({marker:?}, "w").write(str(len(content)))
+def send(**kw): print(json.dumps(kw), flush=True)
+init = json.loads(input())
+send(type="control_response", response=dict(subtype="success", request_id=init["request_id"], response={{}}))
+user = json.loads(input())
+send(type="system", subtype="init", session_id="sid-large")
+send(type="result", subtype="success", result="ok-large")
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let adapter = ClaudeAdapter::with_binary(&script);
+    let huge = "A".repeat(512 * 1024);
+    let req = DispatchTurnRequest {
+        attempt_id: "att-large".into(),
+        conversation_id: "conv-large".into(),
+        provider_instance_id: "pi-large".into(),
+        account: ProfileAccountConfig::for_driver(ProviderDriver::Claude),
+        cwd: dir.path().to_path_buf(),
+        approval_policy: ApprovalPolicy::Never,
+        model: None,
+        effort: None,
+        prompt: "hello".into(),
+        attachments: vec![],
+        launch_context: MaterializedLaunchContext {
+            developer_instructions: huge.clone(),
+            ..Default::default()
+        },
+        resume_session: None,
+        mcp_servers: vec![],
+        options_json: String::new(),
+        ephemeral: false,
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let _handle = adapter.dispatch_turn(req, tx).unwrap();
+    let mut completed = false;
+    while let Ok(Some(evt)) = timeout(Duration::from_secs(5), rx.recv()).await {
+        if let ProviderEvent::Completed { final_text } = evt {
+            assert_eq!(final_text, "ok-large");
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), huge.len().to_string());
+}
+
+#[tokio::test]
+async fn claude_dispatch_handle_drop_exits_cleanly_in_active_and_cancelling_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude-drop");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+def send(**kw): print(json.dumps(kw), flush=True)
+init = json.loads(input())
+send(type="control_response", response=dict(subtype="success", request_id=init["request_id"], response={}))
+_user = json.loads(input())
+send(type="system", subtype="init", session_id="sid-drop")
+time.sleep(30)
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let adapter = ClaudeAdapter::with_binary(&script);
+
+    for cancel_first in [false, true] {
+        let req = DispatchTurnRequest {
+            attempt_id: "att-drop".into(),
+            conversation_id: "conv-drop".into(),
+            provider_instance_id: "pi-drop".into(),
+            account: ProfileAccountConfig::for_driver(ProviderDriver::Claude),
+            cwd: dir.path().to_path_buf(),
+            approval_policy: ApprovalPolicy::Never,
+            model: None,
+            effort: None,
+            prompt: "hello".into(),
+            attachments: vec![],
+            launch_context: Default::default(),
+            resume_session: None,
+            mcp_servers: vec![],
+            options_json: String::new(),
+            ephemeral: false,
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = adapter.dispatch_turn(req, tx).unwrap();
+        let mut pid = 0u32;
+        while let Ok(Some(evt)) = timeout(Duration::from_secs(5), rx.recv()).await {
+            match evt {
+                ProviderEvent::ProcessStarted { process_pid, .. } => pid = process_pid,
+                ProviderEvent::Acknowledged { .. } => break,
+                _ => {}
+            }
+        }
+        assert_ne!(pid, 0);
+        if cancel_first {
+            handle.cancel().unwrap();
+        }
+        drop(handle);
+
+        let terminal = timeout(Duration::from_secs(5), async {
+            loop {
+                match rx.recv().await {
+                    Some(
+                        evt @ (ProviderEvent::Cancelled
+                        | ProviderEvent::Failed { .. }
+                        | ProviderEvent::StopUnconfirmed { .. }),
+                    ) => break evt,
+                    Some(_) => continue,
+                    None => panic!("channel closed without terminal event"),
+                }
+            }
+        })
+        .await
+        .expect("dropping handle must terminate Claude turn without spinning");
+        assert!(
+            matches!(terminal, ProviderEvent::Cancelled),
+            "got {terminal:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn persistent_session_handle_drop_stops_claude_and_antigravity_without_spinning() {
+    // 1. Claude persistent session drop in idle state
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut rx) = launch(dir.path(), "import time\ntime.sleep(30)").await;
+    drop(handle);
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+
+    // 2. Antigravity persistent session drop in idle state
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let agy_home = dir.path().join("agy-home");
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+    let adapter = mock_antigravity(dir.path(), "");
+    let mut req = start(&repo_dir, ProviderDriver::Antigravity);
+    req.account.home_dir = Some(agy_home);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter.start_session(req, tx).unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    loop {
+        if matches!(next(&mut rx).await, ProviderEvent::TurnCompleted { .. }) {
+            break;
+        }
+    }
+    drop(handle);
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}

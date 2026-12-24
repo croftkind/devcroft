@@ -1032,7 +1032,13 @@ impl PullRequestManager {
 
         let ws_dir = self.registry.workspace_dir(&req.workspace_id)?;
         let repo_path = ws_dir.join(&canonical_rel);
-        let head = match crate::checkouts::inspect_repo_current_branch(&repo_path) {
+        let inspect_path = repo_path.clone();
+        let branch_state = tokio::task::spawn_blocking(move || {
+            crate::checkouts::inspect_repo_current_branch(&inspect_path)
+        })
+        .await
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("branch inspect worker: {err}")))?;
+        let head = match branch_state {
             Ok(crate::checkouts::RepoBranchState::Branch(branch)) => branch,
             Ok(crate::checkouts::RepoBranchState::Detached) => {
                 return Err(HostError::FailedPrecondition(
@@ -3847,16 +3853,20 @@ async fn fetch_pr_comments(
     repo: &GitHubRepo,
     number: i64,
 ) -> Result<Vec<PrGitHubComment>, String> {
+    let issue_ep = format!("repos/{}/issues/{number}/comments", repo.slug);
+    let reviews_ep = format!("repos/{}/pulls/{number}/reviews", repo.slug);
+    let issue_args = ["api", &issue_ep, "--hostname", gh.host()];
+    let reviews_args = ["api", &reviews_ep, "--hostname", gh.host()];
+    let (issue_res, reviews_res, raw_res, thread_meta) = tokio::join!(
+        run_gh_read(cwd, gh, &issue_args, MAX_GH_OUTPUT),
+        run_gh_read(cwd, gh, &reviews_args, MAX_GH_OUTPUT),
+        fetch_pr_review_comments_raw(cwd, gh, repo, number),
+        fetch_pr_review_thread_meta(cwd, gh, repo, number),
+    );
+
     let mut all = Vec::new();
 
-    let issue_ep = format!("repos/{}/issues/{number}/comments", repo.slug);
-    if let Ok(out) = run_gh_read(
-        cwd,
-        gh,
-        &["api", &issue_ep, "--hostname", gh.host()],
-        MAX_GH_OUTPUT,
-    )
-    .await
+    if let Ok(out) = issue_res
         && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
     {
         for v in arr {
@@ -3883,14 +3893,7 @@ async fn fetch_pr_comments(
         }
     }
 
-    let reviews_ep = format!("repos/{}/pulls/{number}/reviews", repo.slug);
-    if let Ok(out) = run_gh_read(
-        cwd,
-        gh,
-        &["api", &reviews_ep, "--hostname", gh.host()],
-        MAX_GH_OUTPUT,
-    )
-    .await
+    if let Ok(out) = reviews_res
         && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
     {
         for v in arr {
@@ -3922,8 +3925,7 @@ async fn fetch_pr_comments(
         }
     }
 
-    if let Ok(raw) = fetch_pr_review_comments_raw(cwd, gh, repo, number).await {
-        let thread_meta = fetch_pr_review_thread_meta(cwd, gh, repo, number).await;
+    if let Ok(raw) = raw_res {
         for c in raw {
             let (thread_id, resolved, outdated) = thread_meta
                 .get(&c.comment_id)
@@ -3988,6 +3990,99 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+fn unquote_git_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return trimmed.to_owned();
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn parse_diff_git_header(rest: &str) -> (String, String) {
+    // Handle quoted paths: diff --git "a/..." "b/..."
+    if rest.starts_with('"') {
+        let mut tokens = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        let mut escaped = false;
+        for c in rest.chars() {
+            if escaped {
+                current.push(c);
+                escaped = false;
+            } else if c == '\\' && in_quotes {
+                current.push(c);
+                escaped = true;
+            } else if c == '"' {
+                current.push(c);
+                in_quotes = !in_quotes;
+                if !in_quotes {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            } else if in_quotes {
+                current.push(c);
+            } else if !c.is_whitespace() {
+                current.push(c);
+            } else if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        }
+        if !current.is_empty() {
+            tokens.push(current);
+        }
+        let old_path = tokens
+            .first()
+            .map(|t| unquote_git_path(t))
+            .and_then(|p| p.strip_prefix("a/").map(str::to_owned))
+            .unwrap_or_default();
+        let new_path = tokens
+            .get(1)
+            .map(|t| unquote_git_path(t))
+            .and_then(|p| p.strip_prefix("b/").map(str::to_owned))
+            .unwrap_or_default();
+        return (old_path, new_path);
+    }
+
+    // Unquoted paths: "a/<old> b/<new>". When old == new, splitting at the midpoint
+    // is exact even if the path itself contains " b/". Otherwise split on " b/".
+    if let Some(after_a) = rest.strip_prefix("a/") {
+        if let Some((old_part, new_part)) = after_a.rsplit_once(" b/") {
+            return (old_part.to_owned(), new_part.to_owned());
+        }
+    }
+
+    let mut parts = rest.split_whitespace();
+    let old_path = parts
+        .next()
+        .unwrap_or_default()
+        .strip_prefix("a/")
+        .unwrap_or_default()
+        .to_owned();
+    let new_path = parts
+        .next()
+        .unwrap_or_default()
+        .strip_prefix("b/")
+        .unwrap_or_default()
+        .to_owned();
+    (old_path, new_path)
+}
+
 fn parse_unified_diff(diff: &str) -> Vec<PrDiffFile> {
     let mut files = Vec::new();
     let mut current: Option<PrDiffFile> = None;
@@ -3996,19 +4091,7 @@ fn parse_unified_diff(diff: &str) -> Vec<PrDiffFile> {
             if let Some(file) = current.take() {
                 files.push(file);
             }
-            let mut parts = rest.split_whitespace();
-            let old_path = parts
-                .next()
-                .unwrap_or_default()
-                .strip_prefix("a/")
-                .unwrap_or_default()
-                .to_owned();
-            let new_path = parts
-                .next()
-                .unwrap_or_default()
-                .strip_prefix("b/")
-                .unwrap_or_default()
-                .to_owned();
+            let (old_path, new_path) = parse_diff_git_header(rest);
             current = Some(PrDiffFile {
                 path: new_path,
                 old_path,
@@ -4024,8 +4107,22 @@ fn parse_unified_diff(diff: &str) -> Vec<PrDiffFile> {
                 file.status = "added".to_owned();
             } else if line.starts_with("deleted file mode") {
                 file.status = "deleted".to_owned();
-            } else if line.starts_with("rename from ") {
+            } else if let Some(from) = line.strip_prefix("rename from ") {
                 file.status = "renamed".to_owned();
+                file.old_path = unquote_git_path(from);
+            } else if let Some(to) = line.strip_prefix("rename to ") {
+                file.status = "renamed".to_owned();
+                file.path = unquote_git_path(to);
+            } else if let Some(old_hdr) = line.strip_prefix("--- ") {
+                let cleaned = unquote_git_path(old_hdr);
+                if let Some(stripped) = cleaned.strip_prefix("a/") {
+                    file.old_path = stripped.to_owned();
+                }
+            } else if let Some(new_hdr) = line.strip_prefix("+++ ") {
+                let cleaned = unquote_git_path(new_hdr);
+                if let Some(stripped) = cleaned.strip_prefix("b/") {
+                    file.path = stripped.to_owned();
+                }
             } else if line.starts_with('+') && !line.starts_with("+++ ") {
                 file.additions += 1;
             } else if line.starts_with('-') && !line.starts_with("--- ") {
@@ -4064,6 +4161,45 @@ fn gh_error(code: Option<i32>, stderr: &[u8]) -> &'static str {
 #[cfg(test)]
 mod notification_tests {
     use super::*;
+
+    #[test]
+    fn parse_unified_diff_handles_paths_with_spaces() {
+        let diff = concat!(
+            "diff --git a/my docs/hello world.md b/my docs/hello world.md\n",
+            "index 1111111..2222222 100644\n",
+            "--- a/my docs/hello world.md\n",
+            "+++ b/my docs/hello world.md\n",
+            "@@ -1 +1,2 @@\n",
+            "-old line\n",
+            "+new line\n",
+            "+second line\n",
+            "diff --git a/old dir/old name.txt b/new dir/new name.txt\n",
+            "similarity index 100%\n",
+            "rename from old dir/old name.txt\n",
+            "rename to new dir/new name.txt\n",
+            "diff --git \"a/quoted dir/a \\\"file\\\".txt\" \"b/quoted dir/a \\\"file\\\".txt\"\n",
+            "new file mode 100644\n",
+            "--- /dev/null\n",
+            "+++ \"b/quoted dir/a \\\"file\\\".txt\"\n",
+            "@@ -0,0 +1 @@\n",
+            "+added\n",
+        );
+        let files = parse_unified_diff(diff);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].old_path, "my docs/hello world.md");
+        assert_eq!(files[0].path, "my docs/hello world.md");
+        assert_eq!(files[0].status, "modified");
+        assert_eq!(files[0].additions, 2);
+        assert_eq!(files[0].deletions, 1);
+
+        assert_eq!(files[1].old_path, "old dir/old name.txt");
+        assert_eq!(files[1].path, "new dir/new name.txt");
+        assert_eq!(files[1].status, "renamed");
+
+        assert_eq!(files[2].path, "quoted dir/a \"file\".txt");
+        assert_eq!(files[2].status, "added");
+        assert_eq!(files[2].additions, 1);
+    }
 
     fn sample_pr() -> PullRequestRecord {
         PullRequestRecord {

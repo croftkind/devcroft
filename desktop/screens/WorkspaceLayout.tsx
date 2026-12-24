@@ -1606,9 +1606,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       props.onDevModeChange?.(Boolean(conn.devMode));
       void inbox.refresh();
       void agentActivity.refresh();
-      const dd = await HostBridge.getDataDirectory();
-      if (disposed) return;
-      dataDir.set(dd);
+      void HostBridge.getDataDirectory()
+        .then((dd) => {
+          if (!disposed) dataDir.set(dd);
+        })
+        .catch(() => {});
       await subscribeProfileEvents();
       if (disposed) return;
       await reloadProfilesAndWorkspaces(true);
@@ -4119,40 +4121,47 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           if (!ws) return { files: [], truncated: false };
           const sessionId = props.snapshot?.summary.sessionId || "";
           const checkedOut = new Set(props.session?.repos.filter((repo) => repo.checkoutPhase === "ready").map((repo) => repo.workspaceRepoId));
-          const results: string[] = [];
-          let anyTruncated = false;
           const trimmedQuery = query.trim();
-          for (const repo of ws.repos.filter((r) => !r.removedAtMs)) {
-            let repoQuery = trimmedQuery;
-            if (trimmedQuery) {
-              const repoPrefixHead = `${repo.repoName.toLowerCase()}/`;
-              if (trimmedQuery.toLowerCase() === repo.repoName.toLowerCase()) {
-                repoQuery = "";
-              } else if (trimmedQuery.toLowerCase().startsWith(repoPrefixHead)) {
-                repoQuery = trimmedQuery.slice(repoPrefixHead.length);
-              }
-            }
-            try {
-              const res = await ContentHost.listFiles(
-                ws.summary.workspaceId,
-                checkedOut.has(repo.workspaceRepoId) ? "session_repo" : "workspace_root",
-                checkedOut.has(repo.workspaceRepoId) ? sessionId : "",
-                repo.workspaceRepoId,
-                "",
-                5000,
-                repoQuery,
-              );
-              if (res.truncated) {
-                anyTruncated = true;
-              }
-              for (const entry of res.entries) {
-                if (!entry.isDir) {
-                  results.push(`${repo.repoName}/${entry.relPath}`);
+          const activeRepos = ws.repos.filter((r) => !r.removedAtMs);
+          const perRepo = await Promise.all(
+            activeRepos.map(async (repo) => {
+              let repoQuery = trimmedQuery;
+              if (trimmedQuery) {
+                const repoPrefixHead = `${repo.repoName.toLowerCase()}/`;
+                if (trimmedQuery.toLowerCase() === repo.repoName.toLowerCase()) {
+                  repoQuery = "";
+                } else if (trimmedQuery.toLowerCase().startsWith(repoPrefixHead)) {
+                  repoQuery = trimmedQuery.slice(repoPrefixHead.length);
                 }
               }
-            } catch {
-              // Ignore repo listing errors during autocomplete.
-            }
+              try {
+                const res = await ContentHost.listFiles(
+                  ws.summary.workspaceId,
+                  checkedOut.has(repo.workspaceRepoId) ? "session_repo" : "workspace_root",
+                  checkedOut.has(repo.workspaceRepoId) ? sessionId : "",
+                  repo.workspaceRepoId,
+                  "",
+                  5000,
+                  repoQuery,
+                );
+                const files: string[] = [];
+                for (const entry of res.entries) {
+                  if (!entry.isDir) {
+                    files.push(`${repo.repoName}/${entry.relPath}`);
+                  }
+                }
+                return { files, truncated: res.truncated };
+              } catch {
+                // Ignore repo listing errors during autocomplete.
+                return { files: [] as string[], truncated: false };
+              }
+            }),
+          );
+          const results: string[] = [];
+          let anyTruncated = false;
+          for (const part of perRepo) {
+            if (part.truncated) anyTruncated = true;
+            for (const file of part.files) results.push(file);
           }
           return { files: results, truncated: anyTruncated };
         }}

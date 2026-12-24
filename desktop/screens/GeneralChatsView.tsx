@@ -363,24 +363,54 @@ export function GeneralChatsView(props: {
     selection.set(defaultSelectionForProfile(profile?.providerInstances ?? []));
     void refreshList(profileId);
     stopHostEvents = listenHostEvents(handleHostEvent);
-    void ThreadHost.subscribeEvents(
-      "",
-      profileId,
-      "",
-      0,
-      handleHostEvent,
-      (err) => {
-        if (!disposed) actionError.set(String(err));
-      },
-    )
-      .then((sub) => {
-        if (disposed || untracked(selectedProfileId) !== profileId) {
-          sub.close();
-        } else {
-          subscription = sub;
-        }
-      })
-      .catch(() => {});
+    let effectDisposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let reconnectDelay = 500;
+    const connectStream = () => {
+      if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) return;
+      void ThreadHost.subscribeEvents(
+        "",
+        profileId,
+        "",
+        0,
+        (evt) => {
+          reconnectDelay = 500;
+          handleHostEvent(evt);
+        },
+        () => {
+          if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) return;
+          if (reconnectTimer !== undefined) return;
+          const delay = reconnectDelay;
+          reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = undefined;
+            void refreshList(profileId);
+            connectStream();
+          }, delay);
+        },
+      )
+        .then((sub) => {
+          if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) {
+            sub.close();
+          } else {
+            subscription = sub;
+          }
+        })
+        .catch(() => {
+          if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) return;
+          const delay = reconnectDelay;
+          reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = undefined;
+            connectStream();
+          }, delay);
+        });
+    };
+    connectStream();
+    return () => {
+      effectDisposed = true;
+      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+    };
   });
 
   const createNewChat = async () => {

@@ -244,6 +244,7 @@ export function createEditorStore() {
     relPath: string,
   ) => {
     const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
+    const bKey = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, relPath);
     batch(() => {
       const tabs = openTabsByRepo()[rKey] ?? [];
       const index = tabs.indexOf(relPath);
@@ -254,14 +255,27 @@ export function createEditorStore() {
         const fallback = nextTabs[Math.min(index, nextTabs.length - 1)] ?? "";
         activeTabByRepo.update((prev) => ({ ...prev, [rKey]: fallback }));
       }
+      // Evict clean buffers when their tab is closed so memory doesn't leak and closed
+      // tabs aren't refetched on workspace/session events. Preserve unsaved drafts.
+      const existing = buffers()[bKey];
+      if (existing && existing.content === existing.savedContent && !existing.saving) {
+        buffers.update((prev) => {
+          if (!(bKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[bKey];
+          return next;
+        });
+      }
     });
   };
 
   const updateDraft = (key: string, nextValue: string) => {
+    const current = buffers()[key];
+    if (!current || current.readOnly || current.content === nextValue) return;
     buffers.update((prev) => {
-      const current = prev[key];
-      if (!current || current.readOnly) return prev;
-      return { ...prev, [key]: { ...current, content: nextValue, error: "" } };
+      const latest = prev[key];
+      if (!latest || latest.readOnly || latest.content === nextValue) return prev;
+      return { ...prev, [key]: { ...latest, content: nextValue, error: "" } };
     });
   };
 
@@ -376,9 +390,18 @@ export function createEditorStore() {
     }
   };
 
+  const isTabOpen = (buf: EditorBuffer): boolean => {
+    const rKey = repoKeyFor(buf.scope, buf.workspaceId, buf.sessionId, buf.workspaceRepoId);
+    return (openTabsByRepo()[rKey] ?? []).includes(buf.relPath);
+  };
+
   const refreshOpenBuffersForSession = async (workspaceId: string, sessionId: string) => {
     const matching = Object.values(buffers()).filter(
-      (buf) => buf.scope === "session_repo" && buf.workspaceId === workspaceId && buf.sessionId === sessionId,
+      (buf) =>
+        buf.scope === "session_repo" &&
+        buf.workspaceId === workspaceId &&
+        buf.sessionId === sessionId &&
+        isTabOpen(buf),
     );
     await Promise.all(
       matching.map((buf) =>
@@ -389,7 +412,10 @@ export function createEditorStore() {
 
   const refreshOpenBuffersForWorkspace = async (workspaceId: string) => {
     const matching = Object.values(buffers()).filter(
-      (buf) => buf.scope === "workspace_root" && buf.workspaceId === workspaceId,
+      (buf) =>
+        buf.scope === "workspace_root" &&
+        buf.workspaceId === workspaceId &&
+        isTabOpen(buf),
     );
     await Promise.all(
       matching.map((buf) =>

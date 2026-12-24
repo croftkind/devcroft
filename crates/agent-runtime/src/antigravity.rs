@@ -1208,7 +1208,7 @@ async fn run(
         let result = tokio::select! {
             biased;
             command = control.recv() => {
-                force = matches!(command, Some(Control::Shutdown(true)));
+                force = matches!(command, Some(Control::Shutdown(true)) | None);
                 return Ok(ProviderEvent::Cancelled);
             }
             result = tokio::time::timeout(SETUP_TIMEOUT, setup(&mut acp, &req, &key)) => result,
@@ -1241,9 +1241,13 @@ async fn run(
                         cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
                         acp.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session.id}})).await?;
                     }
-                    Some(Control::Shutdown(true)) | None if !persistent => {
+                    Some(Control::Shutdown(true)) | None => {
                         force = true;
-                        break ProviderEvent::Cancelled;
+                        break if idle {
+                            ProviderEvent::SessionClosed
+                        } else {
+                            ProviderEvent::Cancelled
+                        };
                     }
                     Some(Control::Answer(id, decision, answer_json)) => {
                         if let Some(pending) = pending.remove(&id) {
@@ -1381,7 +1385,7 @@ async fn run(
         force,
     )
     .await;
-    let event = if !stopped || prompt_started && !session_closed {
+    let event = if !stopped || (!force && prompt_started && !session_closed) {
         ProviderEvent::StopUnconfirmed {
             process_pid: pid,
             message: "Antigravity could not confirm session shutdown. Verify that Antigravity and its shell tools have stopped before resolving the attempt.".into(),

@@ -467,17 +467,20 @@ impl HostService for HostServiceImpl {
         &self,
         _request: Request<GetDataDirectoryRequest>,
     ) -> Result<Response<DataDirectoryInfo>, Status> {
-        let resolved = Paths::resolve_from_environment()
+        let active_data_dir = self.active_data_dir.clone();
+        let resolved = tokio::task::spawn_blocking(Paths::resolve_from_environment)
+            .await
+            .map_err(|error| Status::internal(format!("Data directory worker: {error}")))?
             .map_err(|error| Status::internal(format!("{error:#}")))?;
         Ok(Response::new(DataDirectoryInfo {
-            active_dir: self.active_data_dir.to_string_lossy().into_owned(),
+            active_dir: active_data_dir.to_string_lossy().into_owned(),
             saved_dir: resolved
                 .saved_dir
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             default_dir: resolved.default_dir.to_string_lossy().into_owned(),
             overridden_by_env: resolved.overridden_by_env,
-            restart_required: resolved.paths.root != self.active_data_dir,
+            restart_required: resolved.paths.root != active_data_dir,
         }))
     }
 
@@ -486,25 +489,41 @@ impl HostService for HostServiceImpl {
         request: Request<SetDataDirectoryRequest>,
     ) -> Result<Response<DataDirectoryInfo>, Status> {
         let raw = request.into_inner().data_dir;
-        let trimmed = raw.trim();
-        let selected = if trimmed.is_empty() {
-            None
-        } else {
-            Some(Path::new(trimmed))
-        };
-        let resolved = save_data_dir_selection(selected)
-            .map_err(|error| Status::invalid_argument(format!("{error:#}")))?;
+        let active_data_dir = self.active_data_dir.clone();
+        let resolved = tokio::task::spawn_blocking(move || {
+            let trimmed = raw.trim();
+            let selected = if trimmed.is_empty() {
+                None
+            } else {
+                Some(Path::new(trimmed))
+            };
+            save_data_dir_selection(selected)
+        })
+        .await
+        .map_err(|error| Status::internal(format!("Data directory worker: {error}")))?
+        .map_err(|error| Status::invalid_argument(format!("{error:#}")))?;
         Ok(Response::new(DataDirectoryInfo {
-            active_dir: self.active_data_dir.to_string_lossy().into_owned(),
+            active_dir: active_data_dir.to_string_lossy().into_owned(),
             saved_dir: resolved
                 .saved_dir
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             default_dir: resolved.default_dir.to_string_lossy().into_owned(),
             overridden_by_env: resolved.overridden_by_env,
-            restart_required: resolved.paths.root != self.active_data_dir,
+            restart_required: resolved.paths.root != active_data_dir,
         }))
     }
+}
+
+async fn run_blocking<T: Send + 'static>(
+    worker: &'static str,
+    action: impl FnOnce() -> Result<T, HostError> + Send + 'static,
+) -> Result<Response<T>, Status> {
+    tokio::task::spawn_blocking(action)
+        .await
+        .map_err(|error| Status::internal(format!("{worker}: {error}")))?
+        .map(Response::new)
+        .map_err(Status::from)
 }
 
 struct ProfileServiceImpl {
@@ -517,28 +536,31 @@ impl ProfileService for ProfileServiceImpl {
         &self,
         _request: Request<ListProfilesRequest>,
     ) -> Result<Response<ListProfilesResponse>, Status> {
-        let profiles = self.manager.list().map_err(Status::from)?;
-        Ok(Response::new(ListProfilesResponse { profiles }))
+        let manager = Arc::clone(&self.manager);
+        run_blocking("Profile worker", move || {
+            Ok(ListProfilesResponse {
+                profiles: manager.list()?,
+            })
+        })
+        .await
     }
 
     async fn get_profile(
         &self,
         request: Request<GetProfileRequest>,
     ) -> Result<Response<Profile>, Status> {
-        self.manager
-            .get(&request.into_inner().profile_id)
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let profile_id = request.into_inner().profile_id;
+        run_blocking("Profile worker", move || manager.get(&profile_id)).await
     }
 
     async fn upsert_profile(
         &self,
         request: Request<UpsertProfileRequest>,
     ) -> Result<Response<Profile>, Status> {
-        self.manager
-            .upsert(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Profile worker", move || manager.upsert(req)).await
     }
 
     async fn get_git_hub_account(
@@ -556,10 +578,9 @@ impl ProfileService for ProfileServiceImpl {
         &self,
         request: Request<DeleteProfileRequest>,
     ) -> Result<Response<DeleteProfileResponse>, Status> {
-        self.manager
-            .delete(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Profile worker", move || manager.delete(req)).await
     }
 
     async fn get_usage_summary(
@@ -599,20 +620,18 @@ impl InboxService for InboxServiceImpl {
         &self,
         request: Request<ListInboxRequest>,
     ) -> Result<Response<ListInboxResponse>, Status> {
-        self.manager
-            .list(request.get_ref())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Inbox worker", move || manager.list(&req)).await
     }
 
     async fn mark_inbox_read(
         &self,
         request: Request<MarkInboxReadRequest>,
     ) -> Result<Response<InboxItem>, Status> {
-        self.manager
-            .mark_read(request.get_ref())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Inbox worker", move || manager.mark_read(&req)).await
     }
 
     async fn list_agent_sessions(
@@ -620,20 +639,21 @@ impl InboxService for InboxServiceImpl {
         _request: Request<ListAgentSessionsRequest>,
     ) -> Result<Response<ListAgentSessionsResponse>, Status> {
         let manager = Arc::clone(&self.manager);
-        tokio::task::spawn_blocking(move || manager.list_agent_sessions())
-            .await
-            .map_err(|error| Status::internal(format!("Agent sessions worker: {error}")))?
-            .map(Response::new)
-            .map_err(Status::from)
+        run_blocking("Agent sessions worker", move || {
+            manager.list_agent_sessions()
+        })
+        .await
     }
 
     async fn subscribe_inbox_feed(
         &self,
         request: Request<SubscribeInboxRequest>,
     ) -> Result<Response<Self::SubscribeInboxFeedStream>, Status> {
-        let stream = self
-            .manager
-            .subscribe(request.into_inner())
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        let stream = tokio::task::spawn_blocking(move || manager.subscribe(req))
+            .await
+            .map_err(|error| Status::internal(format!("Inbox subscribe worker: {error}")))?
             .map_err(Status::from)?;
         Ok(Response::new(Box::pin(stream)))
     }
@@ -998,50 +1018,45 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<ListConversationsRequest>,
     ) -> Result<Response<ListConversationsResponse>, Status> {
-        self.manager
-            .list_conversations(request.get_ref())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Thread worker", move || manager.list_conversations(&req)).await
     }
 
     async fn get_conversation(
         &self,
         request: Request<GetConversationRequest>,
     ) -> Result<Response<ConversationSnapshot>, Status> {
-        self.manager
-            .get_conversation(request.get_ref())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Thread worker", move || manager.get_conversation(&req)).await
     }
 
     async fn create_conversation(
         &self,
         request: Request<CreateConversationRequest>,
     ) -> Result<Response<ConversationSnapshot>, Status> {
-        self.manager
-            .create_conversation(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Thread worker", move || manager.create_conversation(req)).await
     }
 
     async fn delete_general_chat(
         &self,
         request: Request<DeleteGeneralChatRequest>,
     ) -> Result<Response<DeleteGeneralChatResponse>, Status> {
-        self.manager
-            .delete_general_chat(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Thread worker", move || manager.delete_general_chat(req)).await
     }
 
     async fn rename_conversation(
         &self,
         request: Request<RenameConversationRequest>,
     ) -> Result<Response<devcroft_next_protocol::v1::ConversationSummary>, Status> {
-        self.manager
-            .rename_conversation(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        run_blocking("Thread worker", move || manager.rename_conversation(req)).await
     }
 
     async fn enqueue_work(
@@ -1159,9 +1174,11 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<SubscribeEventsRequest>,
     ) -> Result<Response<Self::SubscribeEventsStream>, Status> {
-        let stream = self
-            .manager
-            .subscribe_events(request.into_inner())
+        let manager = Arc::clone(&self.manager);
+        let req = request.into_inner();
+        let stream = tokio::task::spawn_blocking(move || manager.subscribe_events(req))
+            .await
+            .map_err(|error| Status::internal(format!("Event subscribe worker: {error}")))?
             .map_err(Status::from)?;
         Ok(Response::new(Box::pin(stream)))
     }
@@ -1533,20 +1550,18 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
         &self,
         request: Request<ListPullRequestsRequest>,
     ) -> Result<Response<ListPullRequestsResponse>, Status> {
-        self.pull_requests
-            .list(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.list(req)).await
     }
 
     async fn get_pull_request(
         &self,
         request: Request<GetPullRequestRequest>,
     ) -> Result<Response<PullRequestRecord>, Status> {
-        self.pull_requests
-            .get(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.get(req)).await
     }
 
     async fn get_pull_request_diff(
@@ -1586,10 +1601,9 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
         &self,
         request: Request<SetPullRequestWatchedRequest>,
     ) -> Result<Response<PullRequestRecord>, Status> {
-        self.pull_requests
-            .set_watched(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.set_watched(req)).await
     }
 
     async fn add_pull_request(
@@ -1618,30 +1632,27 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
         &self,
         request: Request<ListPrWatchRulesRequest>,
     ) -> Result<Response<ListPrWatchRulesResponse>, Status> {
-        self.pull_requests
-            .list_watch_rules(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.list_watch_rules(req)).await
     }
 
     async fn upsert_pr_watch_rule(
         &self,
         request: Request<UpsertPrWatchRuleRequest>,
     ) -> Result<Response<PrWatchRuleRecord>, Status> {
-        self.pull_requests
-            .upsert_watch_rule(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.upsert_watch_rule(req)).await
     }
 
     async fn delete_pr_watch_rule(
         &self,
         request: Request<DeletePrWatchRuleRequest>,
     ) -> Result<Response<DeletePrWatchRuleResponse>, Status> {
-        self.pull_requests
-            .delete_watch_rule(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.delete_watch_rule(req)).await
     }
 
     async fn sync_pr_watch_rules(
@@ -1659,30 +1670,30 @@ impl WorkspaceContentService for WorkspaceContentServiceImpl {
         &self,
         request: Request<ListPrDraftCommentsRequest>,
     ) -> Result<Response<ListPrDraftCommentsResponse>, Status> {
-        self.pull_requests
-            .list_draft_comments(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.list_draft_comments(req)).await
     }
 
     async fn upsert_pr_draft_comment(
         &self,
         request: Request<UpsertPrDraftCommentRequest>,
     ) -> Result<Response<PrDraftCommentRecord>, Status> {
-        self.pull_requests
-            .upsert_draft_comment(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || prs.upsert_draft_comment(req)).await
     }
 
     async fn discard_pr_draft_comment(
         &self,
         request: Request<DiscardPrDraftCommentRequest>,
     ) -> Result<Response<PrDraftCommentRecord>, Status> {
-        self.pull_requests
-            .discard_draft_comment(request.into_inner())
-            .map(Response::new)
-            .map_err(Status::from)
+        let prs = Arc::clone(&self.pull_requests);
+        let req = request.into_inner();
+        run_blocking("Pull request worker", move || {
+            prs.discard_draft_comment(req)
+        })
+        .await
     }
 
     async fn materialize_pr_checkout(

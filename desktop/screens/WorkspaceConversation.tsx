@@ -1473,21 +1473,30 @@ export function WorkspaceConversation(props: {
     if (mentionFilesTruncated() && trig.rawQuery.length > 0) {
       const queryKey = `${key}:${trig.query}`;
       if (!mentionQueryFetched()[queryKey]) {
-        mentionQueryFetched.update((prev) => ({ ...prev, [queryKey]: true }));
-        void props.onLoadMentionFiles(trig.rawQuery).then(({ files }) => {
-          if (mentionFilesLoadedFor() !== key || files.length === 0) return;
-          mentionFiles.update((prev) => {
-            const seen = new Set(prev);
-            const merged = [...prev];
-            for (const f of files) {
-              if (!seen.has(f)) {
-                seen.add(f);
-                merged.push(f);
+        const rawQuery = trig.rawQuery;
+        let cancelled = false;
+        const timer = setTimeout(() => {
+          if (cancelled || mentionFilesLoadedFor() !== key) return;
+          mentionQueryFetched.update((prev) => ({ ...prev, [queryKey]: true }));
+          void props.onLoadMentionFiles?.(rawQuery).then(({ files }) => {
+            if (cancelled || mentionFilesLoadedFor() !== key || files.length === 0) return;
+            mentionFiles.update((prev) => {
+              const seen = new Set(prev);
+              const merged = [...prev];
+              for (const f of files) {
+                if (!seen.has(f)) {
+                  seen.add(f);
+                  merged.push(f);
+                }
               }
-            }
-            return merged;
-          });
-        }).catch(() => {});
+              return merged;
+            });
+          }).catch(() => {});
+        }, 120);
+        return () => {
+          cancelled = true;
+          clearTimeout(timer);
+        };
       }
     }
   });

@@ -488,7 +488,10 @@ export function SessionInspector(props: {
     taskError.set("");
   });
 
-  const updateTasks = async (update: (workspaceId: string, sessionId: string) => Promise<void>) => {
+  const updateTasks = async (
+    update: (workspaceId: string, sessionId: string) => Promise<void>,
+    refreshProjection = true,
+  ) => {
     if (taskBusy()) return;
     const workspaceId = props.workspaceId;
     const sessionId = props.session.summary.sessionId;
@@ -496,7 +499,9 @@ export function SessionInspector(props: {
     taskError.set("");
     try {
       await update(workspaceId, sessionId);
-      await props.onProjectionChanged(sessionId);
+      if (refreshProjection) {
+        await props.onProjectionChanged(sessionId);
+      }
     } catch (error) {
       if (sessionId === props.session.summary.sessionId) taskError.set(String(error));
     } finally {
@@ -507,7 +512,7 @@ export function SessionInspector(props: {
   const loadTaskChoices = () => updateTasks(async (workspaceId, sessionId) => {
     const choices = await TaskHost.list(workspaceId);
     if (sessionId === props.session.summary.sessionId) linkChoices.set(choices.filter((task) => !task.parentTaskId));
-  });
+  }, false);
 
   const linkTask = (taskId: string) => updateTasks(async (workspaceId, sessionId) => {
     await TaskHost.linkSession(nextCommandId("link-task"), workspaceId, sessionId, taskId);

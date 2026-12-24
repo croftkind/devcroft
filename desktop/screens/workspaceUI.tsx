@@ -193,6 +193,17 @@ const iconPaths = {
 
 export type IconName = keyof typeof iconPaths;
 
+const iconPathCache = new Map<IconName, Path2D>();
+
+function cachedIconPath(name: IconName): Path2D {
+  let path = iconPathCache.get(name);
+  if (!path) {
+    path = new Path2D(iconPaths[name]);
+    iconPathCache.set(name, path);
+  }
+  return path;
+}
+
 export function Icon(props: { name: IconName; size?: number; color?: string }) {
   return (
     <Canvas
@@ -206,7 +217,7 @@ export function Icon(props: { name: IconName; size?: number; color?: string }) {
         ctx.lineWidth = 1.75;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-        ctx.stroke(new Path2D(iconPaths[props.name]));
+        ctx.stroke(cachedIconPath(props.name));
       }}
     />
   );

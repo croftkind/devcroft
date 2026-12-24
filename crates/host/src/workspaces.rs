@@ -1960,6 +1960,19 @@ impl WorkspaceManager {
         })
     }
 
+    /// Lightweight DB-only session loader for mutation responses (`rename_session`, etc.) that
+    /// avoids spawning live Git subprocesses per repository.
+    pub fn get_session_db_only(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(workspace_id, "workspace_id is required")?;
+        let session_id = require_text(session_id, "session_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        ws_db.with_conn(|conn| load_session(conn, workspace_id, session_id))
+    }
+
     pub fn get_session(&self, req: &GetSessionRequest) -> Result<Session, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let session_id = require_text(&req.session_id, "session_id is required")?;
@@ -2685,10 +2698,7 @@ impl WorkspaceManager {
                 Ok(())
             },
         )?;
-        self.get_session(&GetSessionRequest {
-            workspace_id: workspace_id.to_owned(),
-            session_id: session_id.to_owned(),
-        })
+        self.get_session_db_only(workspace_id, session_id)
     }
 
     pub fn archive_session(

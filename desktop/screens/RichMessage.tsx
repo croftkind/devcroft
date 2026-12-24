@@ -221,6 +221,28 @@ function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
   );
 }
 
+const attachmentImageCache = new Map<string, string>();
+const MAX_ATTACHMENT_IMAGE_CACHE = 100;
+
+function cacheAttachmentImage(key: string, uri: string) {
+  if (attachmentImageCache.size >= MAX_ATTACHMENT_IMAGE_CACHE) {
+    const oldest = attachmentImageCache.keys().next().value;
+    if (oldest !== undefined) attachmentImageCache.delete(oldest);
+  }
+  attachmentImageCache.set(key, uri);
+}
+
+const mermaidRenderCache = new Map<string, string | null>();
+const MAX_MERMAID_CACHE = 64;
+
+function cacheMermaidRender(source: string, image: string | null) {
+  if (mermaidRenderCache.size >= MAX_MERMAID_CACHE) {
+    const oldest = mermaidRenderCache.keys().next().value;
+    if (oldest !== undefined) mermaidRenderCache.delete(oldest);
+  }
+  mermaidRenderCache.set(source, image);
+}
+
 function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onPreview: OpenPreview }) {
   const asset = signal<{ request: string; src: string }>();
   const src = computed(() => props.image.src);
@@ -229,11 +251,20 @@ function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onP
     const target = artifactTarget(request);
     const { workspaceId } = props;
     if (!workspaceId || !target?.path) return;
+    const cacheKey = `${workspaceId}:${request}`;
+    const cached = attachmentImageCache.get(cacheKey);
+    if (cached) {
+      asset.set({ request, src: cached });
+      return;
+    }
     let current = true;
     void ContentHost.getArtifactAssets(workspaceId, target.artifactId, target.rev, [target.path]).then(([entry]) => {
       if (!current || entry?.path !== target.path) return;
       const uri = `data:${entry.mimeType};base64,${entry.contentBase64}`;
-      if (allowedImage(uri)) asset.set({ request, src: uri });
+      if (allowedImage(uri)) {
+        cacheAttachmentImage(cacheKey, uri);
+        asset.set({ request, src: uri });
+      }
     }).catch(() => {});
     return () => { current = false; };
   });
@@ -247,17 +278,19 @@ function MermaidDiagram(props: { source: string; streaming: boolean; onPreview: 
   effect(() => {
     const { source, streaming } = props;
     if (!source || source.length > 16 * 1024) return;
+    if (streaming) return;
+    if (mermaidRenderCache.has(source)) {
+      const cached = mermaidRenderCache.get(source);
+      if (cached) rendered.set({ source, image: cached });
+      return;
+    }
     let current = true;
-    const render = () => {
-      void DiagramRenderer.renderMermaid(source).then((image) => {
-        if (current && image) rendered.set({ source, image });
-      }).catch(() => {});
-    };
-    const timer = streaming ? setTimeout(render, 200) : undefined;
-    if (!streaming) render();
+    void DiagramRenderer.renderMermaid(source).then((image) => {
+      cacheMermaidRender(source, image ?? null);
+      if (current && image) rendered.set({ source, image });
+    }).catch(() => {});
     return () => {
       current = false;
-      if (timer !== undefined) clearTimeout(timer);
     };
   });
   const diagram = computed(() => {
@@ -299,8 +332,33 @@ export function RichMessage(props: {
     if (external) void openUrl(external).catch(() => {});
   };
 
+  const throttledMarkdown = signal(props.markdown);
+  let lastStreamCommitMs = 0;
+  effect(() => {
+    const next = props.markdown;
+    const isStreaming = Boolean(props.streaming);
+    if (!isStreaming) {
+      lastStreamCommitMs = 0;
+      throttledMarkdown.set(next);
+      return;
+    }
+    const now = Date.now();
+    const elapsed = now - lastStreamCommitMs;
+    if (elapsed >= 80) {
+      lastStreamCommitMs = now;
+      throttledMarkdown.set(next);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastStreamCommitMs = Date.now();
+      throttledMarkdown.set(next);
+    }, 80 - elapsed);
+    return () => clearTimeout(timer);
+  });
+
   const parsedDoc = computed(() => {
-    const source = props.onOpenWiki ? renderWikiLinks(props.markdown) : props.markdown;
+    const md = throttledMarkdown();
+    const source = props.onOpenWiki ? renderWikiLinks(md) : md;
     const raw = TextView.parse(
       source,
       { html: false, math: false, streaming: props.streaming },

@@ -65,36 +65,48 @@ export function CodeSearchDialog(props: {
       error.set("");
       if (mode === "quick-open") {
         void (async () => {
+          const perRepo = await Promise.all(
+            repos.map(async (repo) => {
+              try {
+                const res = await ContentHost.listFiles(
+                  wsId,
+                  scope(),
+                  sessionId,
+                  repo.workspaceRepoId,
+                  "",
+                  200,
+                  q,
+                );
+                const items: QuickOpenCandidate[] = [];
+                for (const entry of res.entries) {
+                  if (!entry.isDir) {
+                    items.push({
+                      workspaceRepoId: repo.workspaceRepoId,
+                      repoName: repo.repoName,
+                      relPath: entry.relPath,
+                    });
+                  }
+                }
+                return { items, truncated: res.truncated };
+              } catch {
+                // Skip repos that are unavailable or not yet ready.
+                return { items: [] as QuickOpenCandidate[], truncated: false };
+              }
+            }),
+          );
+          if (cancelled) return;
           const collected: QuickOpenCandidate[] = [];
           let anyTrunc = false;
-          for (const repo of repos) {
-            try {
-              const res = await ContentHost.listFiles(
-                wsId,
-                scope(),
-                sessionId,
-                repo.workspaceRepoId,
-                "",
-                200,
-                q,
-              );
-              if (res.truncated) anyTrunc = true;
-              for (const entry of res.entries) {
-                if (!entry.isDir) {
-                  collected.push({
-                    workspaceRepoId: repo.workspaceRepoId,
-                    repoName: repo.repoName,
-                    relPath: entry.relPath,
-                  });
-                }
-              }
-            } catch {
-              // Skip repos that are unavailable or not yet ready.
+          for (const part of perRepo) {
+            if (part.truncated) anyTrunc = true;
+            for (const item of part.items) {
+              collected.push(item);
+              if (collected.length >= 80) break;
             }
+            if (collected.length >= 80) break;
           }
-          if (cancelled) return;
           batch(() => {
-            fileResults.set(collected.slice(0, 80));
+            fileResults.set(collected);
             truncated.set(anyTrunc);
             selected.set(0);
             loading.set(false);

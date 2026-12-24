@@ -102,48 +102,88 @@ impl<C: Clone> HostClientCache<C> {
     }
 }
 
-static SHARED_HOST_CLIENT: OnceLock<tokio::sync::Mutex<HostClientCache>> = OnceLock::new();
+static SHARED_HOST_CLIENT: OnceLock<std::sync::Mutex<HostClientCache>> = OnceLock::new();
+static CONNECT_FLIGHT: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static CACHED_PATHS: OnceLock<std::sync::Mutex<Option<Paths>>> = OnceLock::new();
 
-fn shared_client_slot() -> &'static tokio::sync::Mutex<HostClientCache> {
-    SHARED_HOST_CLIENT.get_or_init(|| tokio::sync::Mutex::new(HostClientCache::default()))
+fn shared_client_slot() -> &'static std::sync::Mutex<HostClientCache> {
+    SHARED_HOST_CLIENT.get_or_init(|| std::sync::Mutex::new(HostClientCache::default()))
+}
+
+fn connect_flight_lock() -> &'static tokio::sync::Mutex<()> {
+    CONNECT_FLIGHT.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn cached_paths() -> Result<Paths, String> {
+    let slot = CACHED_PATHS.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(paths) = slot.lock().expect("paths cache lock").clone() {
+        return Ok(paths);
+    }
+    let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+    *slot.lock().expect("paths cache lock") = Some(paths.clone());
+    Ok(paths)
+}
+
+pub fn invalidate_cached_paths() {
+    if let Some(slot) = CACHED_PATHS.get() {
+        *slot.lock().expect("paths cache lock") = None;
+    }
 }
 
 pub async fn invalidate_cached_client() {
-    shared_client_slot().lock().await.invalidate();
+    shared_client_slot()
+        .lock()
+        .expect("host client cache lock")
+        .invalidate();
 }
 
 pub async fn invalidate_cached_client_if_generation(generation: u64) {
     shared_client_slot()
         .lock()
-        .await
+        .expect("host client cache lock")
         .invalidate_if_generation(generation);
 }
 
 fn is_transport_error(err: &str) -> bool {
-    err.contains("transport error")
-        || err.contains("broken pipe")
-        || err.contains("connection reset")
-        || err.contains("h2 protocol error")
-        || err.contains("channel closed")
-        || err.contains("Unavailable")
+    let lower = err.to_ascii_lowercase();
+    lower.contains("transport error")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || lower.contains("connection refused")
+        || lower.contains("h2 protocol error")
+        || lower.contains("channel closed")
+        || lower.contains("error trying to connect")
+        || lower.contains("unavailable")
 }
 
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
-    let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+    let paths = cached_paths()?;
+    let _flight = connect_flight_lock().lock().await;
     let (client, info) = devcroft_next_client::connect_or_start_async(&paths)
         .await
         .map_err(|error| format!("{error:#}"))?;
     shared_client_slot()
         .lock()
-        .await
+        .expect("host client cache lock")
         .store(paths.socket, client.clone());
     Ok((client, info))
 }
 
 pub async fn connect_existing_async() -> Result<Option<HostClient>, String> {
-    let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
-    let mut slot = shared_client_slot().lock().await;
-    if let Some((client, _)) = slot.get(&paths.socket) {
+    let paths = cached_paths()?;
+    if let Some((client, _)) = shared_client_slot()
+        .lock()
+        .expect("host client cache lock")
+        .get(&paths.socket)
+    {
+        return Ok(Some(client));
+    }
+    let _flight = connect_flight_lock().lock().await;
+    if let Some((client, _)) = shared_client_slot()
+        .lock()
+        .expect("host client cache lock")
+        .get(&paths.socket)
+    {
         return Ok(Some(client));
     }
     let client = HostClient::connect_existing(&paths)
@@ -151,21 +191,38 @@ pub async fn connect_existing_async() -> Result<Option<HostClient>, String> {
         .map_err(|error| format!("{error:#}"))?;
     if let Some(client) = &client {
         client.hello().await.map_err(|error| format!("{error:#}"))?;
-        slot.store(paths.socket, client.clone());
+        shared_client_slot()
+            .lock()
+            .expect("host client cache lock")
+            .store(paths.socket, client.clone());
     }
     Ok(client)
 }
 
 pub async fn client_with_generation_async() -> Result<(HostClient, u64), String> {
-    let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
-    let mut slot = shared_client_slot().lock().await;
-    if let Some(cached) = slot.get(&paths.socket) {
+    let paths = cached_paths()?;
+    if let Some(cached) = shared_client_slot()
+        .lock()
+        .expect("host client cache lock")
+        .get(&paths.socket)
+    {
+        return Ok(cached);
+    }
+    let _flight = connect_flight_lock().lock().await;
+    if let Some(cached) = shared_client_slot()
+        .lock()
+        .expect("host client cache lock")
+        .get(&paths.socket)
+    {
         return Ok(cached);
     }
     let (client, _) = devcroft_next_client::connect_or_start_async(&paths)
         .await
         .map_err(|error| format!("{error:#}"))?;
-    let generation = slot.store(paths.socket, client.clone());
+    let generation = shared_client_slot()
+        .lock()
+        .expect("host client cache lock")
+        .store(paths.socket, client.clone());
     Ok((client, generation))
 }
 
@@ -184,13 +241,64 @@ where
 {
     background(async move {
         let (client, generation) = client_with_generation_async().await?;
-        let result = request(client).await;
+        let result = match tokio::time::timeout(
+            devcroft_next_client::DEFAULT_RPC_TIMEOUT,
+            request(client),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => {
+                invalidate_cached_client_if_generation(generation).await;
+                Err("Host request timed out".to_owned())
+            }
+        };
         if let Err(ref err) = result
             && is_transport_error(err)
         {
             invalidate_cached_client_if_generation(generation).await;
         }
         result
+    })
+    .await
+    .map_err(|error| format!("host worker: {error}"))?
+}
+
+pub async fn call_host_retryable<T, F>(
+    request: impl Fn(HostClient) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    background(async move {
+        for attempt in 0..2 {
+            let (client, generation) = client_with_generation_async().await?;
+            let result = match tokio::time::timeout(
+                devcroft_next_client::DEFAULT_RPC_TIMEOUT,
+                request(client),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => {
+                    invalidate_cached_client_if_generation(generation).await;
+                    Err("Host request timed out".to_owned())
+                }
+            };
+            match result {
+                Ok(val) => return Ok(val),
+                Err(err) if is_transport_error(&err) => {
+                    invalidate_cached_client_if_generation(generation).await;
+                    if attempt == 0 {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!()
     })
     .await
     .map_err(|error| format!("host worker: {error}"))?
@@ -952,6 +1060,14 @@ impl EventSubscription {
     }
 }
 
+impl Drop for EventSubscription {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.cancel();
+        }
+    }
+}
+
 #[class]
 impl EventSubscription {
     /// Cancels the active host event stream subscription.
@@ -1183,8 +1299,11 @@ impl HostBridge {
     /// Connects to the local host daemon, starting it if needed.
     pub async fn connect() -> Result<ConnectionDto, String> {
         let (info, expected_sha) = background(async {
+            let hash_task = tokio::task::spawn_blocking(
+                devcroft_next_client::expected_host_binary_sha256,
+            );
             let (_client, info) = connect_client_async().await?;
-            let expected_sha = devcroft_next_client::expected_host_binary_sha256();
+            let expected_sha = hash_task.await.ok().flatten();
             Ok::<_, String>((info, expected_sha))
         })
         .await
@@ -1247,6 +1366,7 @@ impl HostBridge {
                 .map_err(|e| e.message().to_owned())
         })
         .await?;
+        invalidate_cached_paths();
         Ok(data_dir_to_dto(info))
     }
 
@@ -1254,6 +1374,7 @@ impl HostBridge {
     pub async fn stop_host() -> Result<bool, String> {
         background(async {
             invalidate_cached_client().await;
+            invalidate_cached_paths();
             let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
             let stopped = devcroft_next_client::stop_async(&paths)
                 .await
@@ -1266,7 +1387,7 @@ impl HostBridge {
 
     /// Lists all configured profiles and their provider instances.
     pub async fn list_profiles() -> Result<Vec<ProfileDto>, String> {
-        let resp = call_host(move |client| async move {
+        let resp = call_host_retryable(move |client| async move {
             client
                 .profile_service()
                 .list_profiles(ListProfilesRequest {})
@@ -1436,71 +1557,75 @@ impl HostBridge {
                 }
                 candidate
             };
-            if !Path::new(&target).exists() {
-                return Err(format!("path '{}' does not exist", target.display()));
-            }
-            #[cfg(target_os = "macos")]
-            {
-                let trimmed = editor.trim();
-                let preset_app = match trimmed {
-                    "Cursor" => Some("Cursor"),
-                    "Zed" => Some("Zed"),
-                    "" | "VS Code" => Some("Visual Studio Code"),
-                    _ => None,
-                };
-                if let Some(app_name) = preset_app {
-                    let status = Command::new("open")
-                        .arg("-a")
-                        .arg(app_name)
-                        .arg(&target)
-                        .status()
-                        .map_err(|e| format!("launch {app_name}: {e}"))?;
-                    Ok::<_, String>(status.success())
-                } else if trimmed.starts_with('/') || trimmed.starts_with('~') {
-                    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-                        env::home_dir()
-                            .map(|h| h.join(rest))
-                            .unwrap_or_else(|| PathBuf::from(trimmed))
-                    } else {
-                        PathBuf::from(trimmed)
+            tokio::task::spawn_blocking(move || {
+                if !Path::new(&target).exists() {
+                    return Err(format!("path '{}' does not exist", target.display()));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let trimmed = editor.trim();
+                    let preset_app = match trimmed {
+                        "Cursor" => Some("Cursor"),
+                        "Zed" => Some("Zed"),
+                        "" | "VS Code" => Some("Visual Studio Code"),
+                        _ => None,
                     };
-                    let status = Command::new(&expanded)
-                        .arg(&target)
-                        .status()
-                        .map_err(|e| format!("launch {}: {e}", expanded.display()))?;
-                    Ok::<_, String>(status.success())
-                } else {
-                    // Try spawning as a CLI executable in PATH first, then fall back to `open -a`.
-                    match Command::new(trimmed).arg(&target).status() {
-                        Ok(status) => Ok::<_, String>(status.success()),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            let status = Command::new("open")
-                                .arg("-a")
-                                .arg(trimmed)
-                                .arg(&target)
-                                .status()
-                                .map_err(|e| format!("launch {trimmed}: {e}"))?;
-                            Ok::<_, String>(status.success())
+                    if let Some(app_name) = preset_app {
+                        let status = Command::new("open")
+                            .arg("-a")
+                            .arg(app_name)
+                            .arg(&target)
+                            .status()
+                            .map_err(|e| format!("launch {app_name}: {e}"))?;
+                        Ok::<_, String>(status.success())
+                    } else if trimmed.starts_with('/') || trimmed.starts_with('~') {
+                        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+                            env::home_dir()
+                                .map(|h| h.join(rest))
+                                .unwrap_or_else(|| PathBuf::from(trimmed))
+                        } else {
+                            PathBuf::from(trimmed)
+                        };
+                        let status = Command::new(&expanded)
+                            .arg(&target)
+                            .status()
+                            .map_err(|e| format!("launch {}: {e}", expanded.display()))?;
+                        Ok::<_, String>(status.success())
+                    } else {
+                        // Try spawning as a CLI executable in PATH first, then fall back to `open -a`.
+                        match Command::new(trimmed).arg(&target).status() {
+                            Ok(status) => Ok::<_, String>(status.success()),
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                let status = Command::new("open")
+                                    .arg("-a")
+                                    .arg(trimmed)
+                                    .arg(&target)
+                                    .status()
+                                    .map_err(|e| format!("launch {trimmed}: {e}"))?;
+                                Ok::<_, String>(status.success())
+                            }
+                            Err(err) => Err(format!("launch {trimmed}: {err}")),
                         }
-                        Err(err) => Err(format!("launch {trimmed}: {err}")),
                     }
                 }
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let trimmed = editor.trim();
-                let bin = match trimmed {
-                    "Cursor" => "cursor",
-                    "Zed" => "zed",
-                    "" | "VS Code" => "code",
-                    custom => custom,
-                };
-                let status = Command::new(bin)
-                    .arg(&target)
-                    .status()
-                    .map_err(|e| format!("launch {bin}: {e}"))?;
-                Ok::<_, String>(status.success())
-            }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let trimmed = editor.trim();
+                    let bin = match trimmed {
+                        "Cursor" => "cursor",
+                        "Zed" => "zed",
+                        "" | "VS Code" => "code",
+                        custom => custom,
+                    };
+                    let status = Command::new(bin)
+                        .arg(&target)
+                        .status()
+                        .map_err(|e| format!("launch {bin}: {e}"))?;
+                    Ok::<_, String>(status.success())
+                }
+            })
+            .await
+            .map_err(|e| format!("editor launcher task: {e}"))?
         })
         .await
         .map_err(|error| format!("editor launcher: {error}"))?
@@ -1509,21 +1634,26 @@ impl HostBridge {
     /// Saves image bytes from an input paste event and returns the local attachment path.
     pub async fn save_pasted_image(mime: String, data: String) -> Result<String, String> {
         background(async move {
-            let extension = match mime.as_str() {
-                "image/png" => "png",
-                "image/jpeg" => "jpg",
-                "image/gif" => "gif",
-                "image/webp" => "webp",
-                _ => return Err(format!("Unsupported pasted image format: {mime}")),
-            };
-            let bytes = STANDARD
-                .decode(data)
-                .map_err(|e| format!("decode image: {e}"))?;
-            let dir = std::env::temp_dir().join("devcroft-next-attachments");
-            std::fs::create_dir_all(&dir).map_err(|e| format!("create attachment dir: {e}"))?;
-            let path = dir.join(format!("clipboard-{}.{extension}", uuid::Uuid::new_v4()));
-            std::fs::write(&path, bytes).map_err(|e| format!("save pasted image: {e}"))?;
-            Ok(path.to_string_lossy().into_owned())
+            tokio::task::spawn_blocking(move || {
+                let extension = match mime.as_str() {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/gif" => "gif",
+                    "image/webp" => "webp",
+                    _ => return Err(format!("Unsupported pasted image format: {mime}")),
+                };
+                let bytes = STANDARD
+                    .decode(data)
+                    .map_err(|e| format!("decode image: {e}"))?;
+                let dir = std::env::temp_dir().join("devcroft-next-attachments");
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("create attachment dir: {e}"))?;
+                let path = dir.join(format!("clipboard-{}.{extension}", uuid::Uuid::new_v4()));
+                std::fs::write(&path, bytes).map_err(|e| format!("save pasted image: {e}"))?;
+                Ok(path.to_string_lossy().into_owned())
+            })
+            .await
+            .map_err(|e| format!("image attachment task: {e}"))?
         })
         .await
         .map_err(|error| format!("image attachment worker: {error}"))?
@@ -1533,82 +1663,86 @@ impl HostBridge {
     /// folder, and returns its absolute path (or null if the clipboard has no image).
     pub async fn paste_clipboard_image() -> Result<Option<String>, String> {
         background(async move {
-            let dir = std::env::temp_dir().join("devcroft-next-attachments");
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| format!("create attachment dir: {e}"))?;
-            let filename = format!(
-                "clipboard-{}.png",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
-            let target = dir.join(filename);
-            let target_str = target.to_string_lossy().into_owned();
+            tokio::task::spawn_blocking(move || {
+                let dir = std::env::temp_dir().join("devcroft-next-attachments");
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("create attachment dir: {e}"))?;
+                let filename = format!(
+                    "clipboard-{}.png",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+                let target = dir.join(filename);
+                let target_str = target.to_string_lossy().into_owned();
 
-            #[cfg(target_os = "macos")]
-            {
-                let script = "on run argv\nset targetPath to (item 1 of argv)\ntry\nset imgData to (the clipboard as «class PNGf»)\nset outFile to open for access (POSIX file targetPath) with write permission\nset eof outFile to 0\nwrite imgData to outFile\nclose access outFile\nreturn targetPath\non error\ntry\nclose access (POSIX file targetPath)\nend try\nreturn \"\"\nend try\nend run";
-                let output = Command::new("osascript")
-                    .arg("-e")
-                    .arg(script)
-                    .arg("--")
-                    .arg(&target_str)
-                    .output()
-                    .map_err(|e| format!("read clipboard image: {e}"))?;
-                if !output.status.success() {
-                    return Ok(None);
-                }
-                let saved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                if saved.is_empty() || !target.is_file() {
-                    return Ok(None);
-                }
-                Ok(Some(saved))
-            }
-
-            #[cfg(target_os = "linux")]
-            {
-                let prefer_wayland = env::var_os("WAYLAND_DISPLAY").is_some();
-                let candidates: &[(&str, &[&str])] = if prefer_wayland {
-                    &[
-                        ("wl-paste", &["--no-newline", "--type", "image/png"]),
-                        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
-                    ]
-                } else {
-                    &[
-                        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
-                        ("wl-paste", &["--no-newline", "--type", "image/png"]),
-                    ]
-                };
-                let mut found_tool = false;
-                for (bin, args) in candidates {
-                    match Command::new(bin).args(*args).output() {
-                        Ok(output) => {
-                            found_tool = true;
-                            if output.status.success() && !output.stdout.is_empty() {
-                                std::fs::write(&target, &output.stdout)
-                                    .map_err(|e| format!("write clipboard image: {e}"))?;
-                                return Ok(Some(target_str));
-                            }
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(err) => return Err(format!("read clipboard image via {bin}: {err}")),
+                #[cfg(target_os = "macos")]
+                {
+                    let script = "on run argv\nset targetPath to (item 1 of argv)\ntry\nset imgData to (the clipboard as «class PNGf»)\nset outFile to open for access (POSIX file targetPath) with write permission\nset eof outFile to 0\nwrite imgData to outFile\nclose access outFile\nreturn targetPath\non error\ntry\nclose access (POSIX file targetPath)\nend try\nreturn \"\"\nend try\nend run";
+                    let output = Command::new("osascript")
+                        .arg("-e")
+                        .arg(script)
+                        .arg("--")
+                        .arg(&target_str)
+                        .output()
+                        .map_err(|e| format!("read clipboard image: {e}"))?;
+                    if !output.status.success() {
+                        return Ok(None);
                     }
+                    let saved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                    if saved.is_empty() || !target.is_file() {
+                        return Ok(None);
+                    }
+                    Ok(Some(saved))
                 }
-                if !found_tool {
-                    return Err(
-                        "Clipboard image paste on Linux requires 'wl-paste' (Wayland) or 'xclip' (X11)."
-                            .to_owned(),
-                    );
-                }
-                Ok(None)
-            }
 
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            {
-                let _ = target_str;
-                Err("Clipboard image paste is not supported on this platform.".to_owned())
-            }
+                #[cfg(target_os = "linux")]
+                {
+                    let prefer_wayland = env::var_os("WAYLAND_DISPLAY").is_some();
+                    let candidates: &[(&str, &[&str])] = if prefer_wayland {
+                        &[
+                            ("wl-paste", &["--no-newline", "--type", "image/png"]),
+                            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+                        ]
+                    } else {
+                        &[
+                            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+                            ("wl-paste", &["--no-newline", "--type", "image/png"]),
+                        ]
+                    };
+                    let mut found_tool = false;
+                    for (bin, args) in candidates {
+                        match Command::new(bin).args(*args).output() {
+                            Ok(output) => {
+                                found_tool = true;
+                                if output.status.success() && !output.stdout.is_empty() {
+                                    std::fs::write(&target, &output.stdout)
+                                        .map_err(|e| format!("write clipboard image: {e}"))?;
+                                    return Ok(Some(target_str));
+                                }
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(err) => return Err(format!("read clipboard image via {bin}: {err}")),
+                        }
+                    }
+                    if !found_tool {
+                        return Err(
+                            "Clipboard image paste on Linux requires 'wl-paste' (Wayland) or 'xclip' (X11)."
+                                .to_owned(),
+                        );
+                    }
+                    Ok(None)
+                }
+
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                {
+                    let _ = target_str;
+                    Err("Clipboard image paste is not supported on this platform.".to_owned())
+                }
+            })
+            .await
+            .map_err(|e| format!("clipboard image task: {e}"))?
         })
         .await
         .map_err(|error| format!("clipboard image worker: {error}"))?
@@ -1617,40 +1751,44 @@ impl HostBridge {
     /// Detects local Git identity, installed provider CLIs, and existing credential directories for onboarding defaults.
     pub async fn detect_environment() -> Result<EnvironmentInfoDto, String> {
         background(async move {
-            let git_user_name = run_git_config("user.name");
-            let git_user_email = run_git_config("user.email");
-            let home = env::home_dir();
+            tokio::task::spawn_blocking(move || {
+                let git_user_name = run_git_config("user.name");
+                let git_user_email = run_git_config("user.email");
+                let home = env::home_dir();
 
-            let default_codex_home = home
-                .as_ref()
-                .map(|h| h.join(".codex"))
-                .filter(|p| p.is_dir())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let default_claude_dir = home
-                .as_ref()
-                .map(|h| h.join(".claude"))
-                .filter(|p| p.is_dir())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let default_gh_config_dir = home
-                .as_ref()
-                .map(|h| h.join(".config/gh"))
-                .filter(|p| p.is_dir())
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                let default_codex_home = home
+                    .as_ref()
+                    .map(|h| h.join(".codex"))
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let default_claude_dir = home
+                    .as_ref()
+                    .map(|h| h.join(".claude"))
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let default_gh_config_dir = home
+                    .as_ref()
+                    .map(|h| h.join(".config/gh"))
+                    .filter(|p| p.is_dir())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
 
-            Ok::<_, String>(EnvironmentInfoDto {
-                git_user_name,
-                git_user_email,
-                codex_available: binary_exists("codex", home.as_deref()),
-                claude_available: binary_exists("claude", home.as_deref()),
-                antigravity_available: binary_exists("agy", home.as_deref())
-                    || binary_exists("antigravity", home.as_deref()),
-                default_codex_home,
-                default_claude_dir,
-                default_gh_config_dir,
+                Ok::<_, String>(EnvironmentInfoDto {
+                    git_user_name,
+                    git_user_email,
+                    codex_available: binary_exists("codex", home.as_deref()),
+                    claude_available: binary_exists("claude", home.as_deref()),
+                    antigravity_available: binary_exists("agy", home.as_deref())
+                        || binary_exists("antigravity", home.as_deref()),
+                    default_codex_home,
+                    default_claude_dir,
+                    default_gh_config_dir,
+                })
             })
+            .await
+            .map_err(|e| format!("environment detection task: {e}"))?
         })
         .await
         .map_err(|error| format!("environment detection worker: {error}"))?
@@ -2828,28 +2966,44 @@ impl ContentHost {
         if paths.len() > 16 || rev < 1 {
             return Err("Artifact assets require a bounded list and an exact revision".to_owned());
         }
-        call_host(move |client| async move {
-            let mut content = client.content_service();
-            let mut assets = Vec::with_capacity(paths.len());
-            for logical_path in paths {
-                let response = content
-                    .get_artifact_asset(GetArtifactAssetRequest {
-                        workspace_id: workspace_id.clone(),
-                        artifact_id: artifact_id.clone(),
-                        rev,
-                        logical_path,
-                    })
-                    .await
-                    .map_err(|error| error.message().to_owned())?
-                    .into_inner();
-                let asset = response.asset.ok_or("Missing artifact asset metadata")?;
-                assets.push(ArtifactPreviewAssetDto {
-                    path: asset.logical_path,
-                    mime_type: asset.mime_type,
-                    content_base64: STANDARD.encode(response.content),
-                });
+        call_host_retryable(move |client| {
+            let workspace_id = workspace_id.clone();
+            let artifact_id = artifact_id.clone();
+            let paths = paths.clone();
+            async move {
+                let mut handles = Vec::with_capacity(paths.len());
+                for logical_path in paths {
+                    let mut content = client.content_service();
+                    let workspace_id = workspace_id.clone();
+                    let artifact_id = artifact_id.clone();
+                    handles.push(tokio::spawn(async move {
+                        let response = content
+                            .get_artifact_asset(GetArtifactAssetRequest {
+                                workspace_id,
+                                artifact_id,
+                                rev,
+                                logical_path,
+                            })
+                            .await
+                            .map_err(|error| error.message().to_owned())?
+                            .into_inner();
+                        let asset = response.asset.ok_or("Missing artifact asset metadata")?;
+                        Ok::<_, String>(ArtifactPreviewAssetDto {
+                            path: asset.logical_path,
+                            mime_type: asset.mime_type,
+                            content_base64: STANDARD.encode(response.content),
+                        })
+                    }));
+                }
+                let mut assets = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    let asset = handle
+                        .await
+                        .map_err(|e| format!("artifact asset task: {e}"))??;
+                    assets.push(asset);
+                }
+                Ok(assets)
             }
-            Ok(assets)
         })
         .await
     }

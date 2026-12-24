@@ -122,7 +122,8 @@ pub fn append_stream_event(
     let seq = tx.last_insert_rowid();
     let ring = event_ring_size();
     let cutoff = seq - ring;
-    if cutoff > 0 {
+    let prune_interval = (ring / 8).clamp(1, 64);
+    if cutoff > 0 && seq % prune_interval == 0 {
         tx.execute("DELETE FROM stream_events WHERE seq <= ?1", params![cutoff])?;
     }
     Ok(EventEnvelope {
@@ -149,26 +150,63 @@ pub fn replay_stream_events(
         }
     }
 
-    let mut stmt = conn.prepare(
-        "SELECT seq, scope, kind, payload_json
-         FROM stream_events
-         WHERE seq > ?1
-         ORDER BY seq ASC",
-    )?;
-    let mut rows = stmt.query(params![after_seq])?;
     let mut events = Vec::new();
-    while let Some(row) = rows.next()? {
-        let evt_scope: String = row.get(1)?;
-        if !scope_matches(scope, &evt_scope) {
-            continue;
+    if scope.is_empty() || scope == "*" {
+        let mut stmt = conn.prepare(
+            "SELECT seq, scope, kind, payload_json
+             FROM stream_events
+             WHERE seq > ?1
+             ORDER BY seq ASC",
+        )?;
+        let mut rows = stmt.query(params![after_seq])?;
+        while let Some(row) = rows.next()? {
+            events.push(EventEnvelope {
+                seq: row.get(0)?,
+                scope: row.get(1)?,
+                kind: row.get(2)?,
+                payload_json: row.get(3)?,
+                resnapshot_required: false,
+            });
         }
-        events.push(EventEnvelope {
-            seq: row.get(0)?,
-            scope: evt_scope,
-            kind: row.get(2)?,
-            payload_json: row.get(3)?,
-            resnapshot_required: false,
-        });
+    } else if let Some(prefix) = scope.strip_suffix('*') {
+        let escaped = prefix
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+        let mut stmt = conn.prepare(
+            "SELECT seq, scope, kind, payload_json
+             FROM stream_events
+             WHERE seq > ?1 AND scope LIKE ?2 ESCAPE '\\'
+             ORDER BY seq ASC",
+        )?;
+        let mut rows = stmt.query(params![after_seq, pattern])?;
+        while let Some(row) = rows.next()? {
+            events.push(EventEnvelope {
+                seq: row.get(0)?,
+                scope: row.get(1)?,
+                kind: row.get(2)?,
+                payload_json: row.get(3)?,
+                resnapshot_required: false,
+            });
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT seq, scope, kind, payload_json
+             FROM stream_events
+             WHERE seq > ?1 AND scope = ?2
+             ORDER BY seq ASC",
+        )?;
+        let mut rows = stmt.query(params![after_seq, scope])?;
+        while let Some(row) = rows.next()? {
+            events.push(EventEnvelope {
+                seq: row.get(0)?,
+                scope: row.get(1)?,
+                kind: row.get(2)?,
+                payload_json: row.get(3)?,
+                resnapshot_required: false,
+            });
+        }
     }
     Ok((false, events))
 }

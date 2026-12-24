@@ -144,12 +144,10 @@ impl ProfileManager {
 
     pub fn get(&self, profile_id: &str) -> Result<Profile, HostError> {
         let profile_id = require_text(profile_id, "profile_id is required")?;
-        let profile = self.host_db.with_conn(|conn| {
+        self.host_db.with_conn(|conn| {
             load_profile(conn, profile_id)?
                 .ok_or_else(|| HostError::NotFound(format!("profile '{profile_id}' was not found")))
-        })?;
-        self.retry_pending_git_config_sync(&profile);
-        Ok(profile)
+        })
     }
 
     pub fn exists(&self, profile_id: &str) -> Result<bool, HostError> {
@@ -591,23 +589,6 @@ impl ProfileManager {
                     profile.profile_id
                 );
             }
-        }
-    }
-
-    fn retry_pending_git_config_sync(&self, profile: &Profile) {
-        let needs_retry = self
-            .pending_git_config_sync
-            .lock()
-            .expect("pending git config sync lock")
-            .contains(&profile.profile_id);
-        if !needs_retry {
-            return;
-        }
-        if let Err(err) = self.sync_profile_git_configs(profile) {
-            eprintln!(
-                "devcroft-next-host: retry Git config sync for profile '{}' failed: {err}",
-                profile.profile_id
-            );
         }
     }
 

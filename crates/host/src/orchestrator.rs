@@ -35,11 +35,11 @@ use uuid::Uuid;
 use crate::{
     checkouts::{
         BaselineCheckpoint, CheckoutIoLocks, FinalizedCheckpoint, ReviewSnapshotRepoSpec,
-        capture_baseline_checkpoint, compute_repo_diff_commits, delete_checkpoint_ref,
-        delete_review_ref, finalize_checkpoint_on_disk, materialize_review_snapshot,
-        pin_idle_repo_for_review, reconcile_orphaned_review_snapshots_in_workspace,
-        remove_review_snapshot_dir, resolve_effective_base_oid,
-        resolve_effective_base_oid_for_target,
+        capture_baseline_checkpoint, compute_repo_diff_commits, compute_repo_numstat_commits,
+        delete_checkpoint_ref, delete_review_ref, finalize_checkpoint_on_disk,
+        materialize_review_snapshot, pin_idle_repo_for_review,
+        reconcile_orphaned_review_snapshots_in_workspace, remove_review_snapshot_dir,
+        resolve_effective_base_oid, resolve_effective_base_oid_for_target,
     },
     content::{
         MessageAnchor, SessionArtifactRelation, extract_prompt_attachments,
@@ -489,6 +489,7 @@ impl Orchestrator {
         let _guard = lock.lock().expect("orchestrator command lock");
         let result = f();
         drop(_guard);
+        drop(lock);
         let mut map = self
             .command_locks
             .lock()
@@ -809,10 +810,16 @@ impl Orchestrator {
             )),
         )
         .await?;
-        self.workspace_manager.get_session(&GetSessionRequest {
-            workspace_id: workspace_id.to_owned(),
-            session_id,
+        let workspace_manager = Arc::clone(&self.workspace_manager);
+        let ws_id = workspace_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            workspace_manager.get_session(&GetSessionRequest {
+                workspace_id: ws_id,
+                session_id,
+            })
         })
+        .await
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("create_session worker: {err}")))?
     }
 
     async fn enqueue_workspace_work(
@@ -868,8 +875,13 @@ impl Orchestrator {
         // Copy attached local files/images into workspace-owned storage so queued/retried turns
         // remain self-contained even if the original file is moved or deleted. Dropped copies are
         // cleaned up automatically if validation or the transaction fails.
-        let staged_attachments =
-            materialize_file_attachments(&ws_db.workspace_dir().join("attachments"), &mut anchors)?;
+        let attachments_dir = ws_db.workspace_dir().join("attachments");
+        let (staged_attachments, anchors) = tokio::task::spawn_blocking(move || {
+            let staged = materialize_file_attachments(&attachments_dir, &mut anchors)?;
+            Ok::<_, HostError>((staged, anchors))
+        })
+        .await
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("attachments worker: {err}")))??;
         let anchors_json = serde_json::to_string(&anchors)?;
 
         // Load workspace profile before opening the workspace write tx
@@ -2106,13 +2118,11 @@ impl Orchestrator {
                                                     let repo_path =
                                                         ws_dir.join(&cp.canonical_rel_path);
                                                     let (added, deleted) =
-                                                        compute_repo_diff_commits(
+                                                        compute_repo_numstat_commits(
                                                             &repo_path,
                                                             &cp.before_oid,
                                                             after_oid,
-                                                            Some(head_oid),
                                                         )
-                                                        .map(|d| (d.lines_added, d.lines_deleted))
                                                         .unwrap_or((0, 0));
                                                     Some(CheckpointStatSummary {
                                                         workspace_repo_id: cp
@@ -5244,14 +5254,8 @@ impl Orchestrator {
                     session_id,
                     std::slice::from_ref(&repo_id),
                     || {
-                        compute_repo_diff_commits(
-                            &repo_path,
-                            &before_oid,
-                            after,
-                            head_oid.as_deref(),
-                        )
-                        .map(|d| (d.lines_added, d.lines_deleted))
-                        .unwrap_or((0, 0))
+                        compute_repo_numstat_commits(&repo_path, &before_oid, after)
+                            .unwrap_or((0, 0))
                     },
                 )
             } else {
@@ -6351,9 +6355,21 @@ impl Orchestrator {
                     })?
                     .is_none()
             {
-                orchestrator
-                    .workspace_manager
-                    .materialize_delegation_targets(&ws_id, &session_id, &target_repos)?;
+                let workspace_manager = Arc::clone(&orchestrator.workspace_manager);
+                let ws_id_bg = ws_id.clone();
+                let session_id_bg = session_id.clone();
+                let target_repos_bg = target_repos.clone();
+                tokio::task::spawn_blocking(move || {
+                    workspace_manager.materialize_delegation_targets(
+                        &ws_id_bg,
+                        &session_id_bg,
+                        &target_repos_bg,
+                    )
+                })
+                .await
+                .map_err(|err| {
+                    HostError::Internal(anyhow::anyhow!("delegate checkout worker: {err}"))
+                })??;
             }
 
             let ((child_conv_id, child_request_id, delegation_id, deduplicated), _) = ws_db
@@ -8683,14 +8699,9 @@ fn finalize_and_commit_attempt_settlement(
                 ..
             } = &res
             {
-                let (lines_added, lines_deleted) = compute_repo_diff_commits(
-                    &repo_path,
-                    &cp.before_oid,
-                    after_oid,
-                    Some(head_oid),
-                )
-                .map(|d| (d.lines_added, d.lines_deleted))
-                .unwrap_or((0, 0));
+                let (lines_added, lines_deleted) =
+                    compute_repo_numstat_commits(&repo_path, &cp.before_oid, after_oid)
+                        .unwrap_or((0, 0));
                 changed_stats.push(CheckpointStatSummary {
                     workspace_repo_id: cp.workspace_repo_id.clone(),
                     before_oid: cp.before_oid.clone(),
@@ -11244,5 +11255,67 @@ mod delegation_tests {
         assert!(single.len() <= 8 * 1024);
         assert!(single.starts_with("[assistant]: "));
         assert!(single.ends_with("…[truncated]\n"));
+    }
+
+    #[test]
+    fn command_lock_evicts_after_concurrent_waiters_finish() {
+        use std::sync::{
+            Arc, Barrier, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let map: Arc<Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(4));
+
+        let with_lock = |map: &Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
+                         key: &str,
+                         f: Box<dyn FnOnce()>| {
+            let lock = {
+                let mut m = map.lock().unwrap();
+                m.entry(key.to_owned())
+                    .or_insert_with(|| Arc::new(Mutex::new(())))
+                    .clone()
+            };
+            let _guard = lock.lock().unwrap();
+            f();
+            drop(_guard);
+            drop(lock);
+            let mut m = map.lock().unwrap();
+            if m.get(key)
+                .is_some_and(|existing| Arc::strong_count(existing) == 1)
+            {
+                m.remove(key);
+            }
+        };
+
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                let map = Arc::clone(&map);
+                let active = Arc::clone(&active);
+                let max_active = Arc::clone(&max_active);
+                let barrier = Arc::clone(&barrier);
+                s.spawn(move || {
+                    barrier.wait();
+                    with_lock(
+                        &map,
+                        "shared-cmd",
+                        Box::new(move || {
+                            let prev = active.fetch_add(1, Ordering::SeqCst);
+                            max_active.fetch_max(prev + 1, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        }),
+                    );
+                });
+            }
+        });
+
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+        assert!(
+            map.lock().unwrap().is_empty(),
+            "command_locks map must be empty after all waiters finish"
+        );
     }
 }

@@ -28,8 +28,14 @@ const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct WikiManager {
     root: PathBuf,
-    wiki_write_lock: Mutex<()>,
+    wiki_write_lock: Mutex<WikiIndexState>,
     pub(crate) events: Arc<EventBus>,
+}
+
+#[derive(Default)]
+struct WikiIndexState {
+    conn: Option<rusqlite::Connection>,
+    fingerprint: Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
 }
 
 pub(crate) enum WikiWriteError {
@@ -93,11 +99,11 @@ impl WikiManager {
         Arc::new(Self {
             root,
             events,
-            wiki_write_lock: Mutex::new(()),
+            wiki_write_lock: Mutex::new(WikiIndexState::default()),
         })
     }
 
-    fn open(&self) -> Result<std::sync::MutexGuard<'_, ()>, HostError> {
+    fn open(&self) -> Result<std::sync::MutexGuard<'_, WikiIndexState>, HostError> {
         let guard = self.wiki_write_lock.lock().expect("wiki write lock");
         ensure_directory(&self.root)?;
         ensure_directory(&self.root.join("entries"))?;
@@ -105,15 +111,38 @@ impl WikiManager {
         Ok(guard)
     }
 
-    fn refresh_index(&self) -> Result<rusqlite::Connection, HostError> {
+    fn with_fresh_index<R>(
+        &self,
+        state: &mut WikiIndexState,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<R, HostError>,
+    ) -> Result<R, HostError> {
+        let mut fingerprint = Vec::new();
+        fingerprint_entries(&self.root.join("entries"), &mut fingerprint)?;
+        fingerprint.sort_by(|a, b| a.0.cmp(&b.0));
+
+        if state.conn.is_some() && state.fingerprint == fingerprint {
+            let conn = state.conn.as_ref().expect("checked conn");
+            return f(conn);
+        }
+
         let mut entries = Vec::new();
         scan(&self.root.join("entries"), "", &mut entries)?;
-        index::synchronized(&self.root, &entries)
+        if let Some(conn) = state.conn.as_mut() {
+            if index::sync_existing(conn, &entries).is_ok() {
+                state.fingerprint = fingerprint;
+                return f(conn);
+            }
+            state.conn = None;
+        }
+        let conn = index::synchronized(&self.root, &entries)?;
+        state.fingerprint = fingerprint;
+        state.conn = Some(conn);
+        f(state.conn.as_ref().expect("opened conn"))
     }
 
     pub fn list(&self, tag: &str) -> Result<Vec<WikiEntrySummary>, HostError> {
-        let _guard = self.open()?;
-        index::summaries(&self.refresh_index()?, "", tag, 0)
+        let mut state = self.open()?;
+        self.with_fresh_index(&mut state, |conn| index::summaries(conn, "", tag, 0))
     }
 
     pub fn search(
@@ -122,13 +151,15 @@ impl WikiManager {
         tag: &str,
         limit: u32,
     ) -> Result<Vec<WikiEntrySummary>, HostError> {
-        let _guard = self.open()?;
-        index::summaries(
-            &self.refresh_index()?,
-            query,
-            tag,
-            if limit == 0 { 50 } else { limit.min(200) },
-        )
+        let mut state = self.open()?;
+        self.with_fresh_index(&mut state, |conn| {
+            index::summaries(
+                conn,
+                query,
+                tag,
+                if limit == 0 { 50 } else { limit.min(200) },
+            )
+        })
     }
 
     fn entry(&self, path: &Path, slug: &str) -> Result<Option<WikiEntry>, HostError> {
@@ -140,11 +171,11 @@ impl WikiManager {
 
     pub fn get(&self, slug: &str) -> Result<WikiEntry, HostError> {
         validate_slug(slug)?;
-        let _guard = self.open()?;
+        let mut state = self.open()?;
         let entry = self
             .entry(&self.entry_path(slug, false)?, slug)?
             .ok_or_else(|| HostError::NotFound(format!("Wiki entry '{slug}' does not exist.")))?;
-        self.with_backlinks(entry, &self.refresh_index()?)
+        self.with_fresh_index(&mut state, |conn| self.with_backlinks(entry, conn))
     }
 
     pub(crate) fn inspect(req: InspectWikiDraftRequest) -> Result<WikiEntry, HostError> {
@@ -248,7 +279,7 @@ impl WikiManager {
         };
         let author_trailers = author.trailers();
         let hash = hash_payload(&json!([slug, expected, author_trailers, payload]));
-        let _guard = self.open()?;
+        let mut state = self.open()?;
         let relative = format!("entries/{slug}.md");
         if let Some(commit) = git::find_command(&self.root, command_id)? {
             if commit.trailer("Devcroft-Payload-Sha256") != hash {
@@ -261,7 +292,7 @@ impl WikiManager {
                 .map(markdown)
                 .transpose()?
                 .map(|source| document::inspect(slug, source));
-            return Ok(self.response(commit.oid, entry, true));
+            return Ok(self.response(&mut state, commit.oid, entry, true));
         }
 
         let mut path = self.entry_path(slug, false)?;
@@ -354,6 +385,7 @@ impl WikiManager {
         };
         self.publish(slug);
         Ok(self.response(
+            &mut state,
             oid,
             next.map(|source| document::inspect(slug, source)),
             false,
@@ -362,22 +394,25 @@ impl WikiManager {
 
     fn response(
         &self,
+        state: &mut WikiIndexState,
         oid: String,
         mut entry: Option<WikiEntry>,
         deduplicated: bool,
     ) -> WikiMutationResponse {
-        let index = self.refresh_index();
-        if let (Ok(index), Some(entry)) = (&index, &mut entry) {
-            let slug = &entry
-                .summary
-                .as_ref()
-                .expect("inspected entry summary")
-                .slug;
-            if let Ok(backlinks) = index::backlinks(index, slug) {
-                entry.backlinks = backlinks;
+        let index_res = self.with_fresh_index(state, |index| {
+            if let Some(entry) = &mut entry {
+                let slug = &entry
+                    .summary
+                    .as_ref()
+                    .expect("inspected entry summary")
+                    .slug;
+                if let Ok(backlinks) = index::backlinks(index, slug) {
+                    entry.backlinks = backlinks;
+                }
             }
-        }
-        if let Err(error) = index {
+            Ok(())
+        });
+        if let Err(error) = index_res {
             eprintln!("Refresh derived Wiki index: {error}");
         }
         WikiMutationResponse {
@@ -632,6 +667,30 @@ fn regular_file(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, HostError>
         ));
     }
     Ok(Some(bytes))
+}
+
+fn fingerprint_entries(
+    directory: &Path,
+    out: &mut Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
+) -> Result<(), HostError> {
+    if let Ok(meta) = fs::symlink_metadata(directory) {
+        out.push((directory.to_path_buf(), meta.len(), meta.modified().ok()));
+    }
+    for child in fs::read_dir(directory)? {
+        let child = child?;
+        let name = child.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let path = child.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() && valid_segment(name) {
+            fingerprint_entries(&path, out)?;
+        } else if meta.is_file() && name.ends_with(".md") {
+            out.push((path, meta.len(), meta.modified().ok()));
+        }
+    }
+    Ok(())
 }
 
 fn scan(directory: &Path, prefix: &str, entries: &mut Vec<WikiEntry>) -> Result<(), HostError> {

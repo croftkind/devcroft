@@ -2322,6 +2322,28 @@ pub fn compute_repo_diff_uncommitted(repo_path: &Path) -> Result<RepoDiffResult>
     })
 }
 
+/// Computes line stats `(lines_added, lines_deleted)` between two immutable Git commits using
+/// `--numstat -z` without allocating or formatting a full unified patch.
+pub fn compute_repo_numstat_commits(
+    repo_path: &Path,
+    before_oid: &str,
+    after_oid: &str,
+) -> Result<(i32, i32)> {
+    let numstat = git_output_bytes(
+        repo_path,
+        [
+            "--no-optional-locks",
+            "diff",
+            "--numstat",
+            "-z",
+            before_oid,
+            after_oid,
+            "--",
+        ],
+    )?;
+    Ok(parse_numstat_z(&numstat))
+}
+
 /// Computes a unified diff and line stats between two immutable Git commits (e.g., an attempt
 /// checkpoint's `before_oid` and `after_oid`).
 pub fn compute_repo_diff_commits(

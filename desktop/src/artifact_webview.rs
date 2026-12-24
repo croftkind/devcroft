@@ -54,7 +54,7 @@ struct Asset {
     content_base64: String,
 }
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Locator {
     path: Vec<u16>,
@@ -180,12 +180,29 @@ struct ActivePreview {
 struct Preview {
     container: Retained<NSView>,
     current: RefCell<Option<ActivePreview>>,
+    pending_reveal: RefCell<Option<Locator>>,
     generation: Cell<u64>,
     context: ComponentContext,
     mtm: MainThreadMarker,
 }
 
 impl Preview {
+    fn send_reveal(&self, locator: Option<&Locator>) {
+        let Some(active) = self.current.borrow().as_ref().map(|a| a.web.clone()) else {
+            return;
+        };
+        let script = format!("window.__devcroftReveal?.({});", json!(locator));
+        unsafe {
+            let world = WKContentWorld::worldWithName(&NSString::from_str("DevcroftArtifact"), self.mtm);
+            active.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&script),
+                None,
+                &world,
+                None,
+            );
+        }
+    }
+
     fn install(&self, document: Document, scheme: WebUrlScheme, rules: &WKContentRuleList) {
         let mtm = self.mtm;
         // These configuration APIs are called on the main thread before creating the view.
@@ -214,11 +231,14 @@ impl Preview {
                 &world,
                 &NSString::from_str("artifact"),
             );
+            let initial_reveal = document
+                .reveal
+                .or_else(|| self.pending_reveal.borrow().clone());
             let bridge = format!(
                 "((token, locator) => {{ {} }})({}, {});",
                 include_str!("artifact_webview.js"),
                 json!(bridge_token),
-                json!(document.reveal),
+                json!(initial_reveal),
             );
             controller.addUserScript(
                 &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -284,6 +304,15 @@ impl NativeComponent for ArtifactWebView {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&Value>) {
+        if name == "reveal" {
+            let locator = value
+                .filter(|v| !v.is_null())
+                .and_then(|v| Locator::deserialize(v).ok())
+                .filter(Locator::valid);
+            *self.0.pending_reveal.borrow_mut() = locator.clone();
+            self.0.send_reveal(locator.as_ref());
+            return;
+        }
         if name != "document" {
             return;
         }
@@ -401,6 +430,7 @@ pub fn register(components: &Components) {
             Box::new(ArtifactWebView(Rc::new(Preview {
                 container: NSView::new(mtm),
                 current: RefCell::new(None),
+                pending_reveal: RefCell::new(None),
                 generation: Cell::new(0),
                 context,
                 mtm,

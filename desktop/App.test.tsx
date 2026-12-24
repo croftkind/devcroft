@@ -2378,7 +2378,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.press(chat.summary.title);
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("Checks passed");
-  expect(diagramRenders).toBe(2);
+  expect(diagramRenders).toBe(1);
   await app.press("label:Add rate limiting");
   await app.waitFor("label:Enlarge Release chart");
   await app.press("label:Enlarge Release chart");

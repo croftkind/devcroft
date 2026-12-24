@@ -17,9 +17,9 @@ type PreviewMessage =
   | { token: string; kind: "reveal"; found: boolean };
 
 const NativePreview = nativeComponent<
-  { document: PreviewDocument },
+  { document: PreviewDocument; reveal: HtmlLocator | null },
   { message: PreviewMessage; error: { token: string; message: string } }
->("devcroft/artifact", { props: ["document"], events: ["message", "error"] });
+>("devcroft/artifact", { props: ["document", "reveal"], events: ["message", "error"] });
 
 export function ArtifactHtmlPreview(props: {
   workspaceId: string;
@@ -32,7 +32,7 @@ export function ArtifactHtmlPreview(props: {
   const error = signal("");
   const missing = signal(false);
   effect(() => {
-    const { workspaceId, body, reveal } = props;
+    const { workspaceId, body } = props;
     const artifactId = body.artifact.artifactId;
     const rev = body.rev;
     const content = body.content;
@@ -45,7 +45,7 @@ export function ArtifactHtmlPreview(props: {
     missing.set(false);
     const assets = paths.length ? ContentHost.getArtifactAssets(workspaceId, artifactId, rev, paths) : Promise.resolve([]);
     void assets.then(
-      (assets) => { if (active) document.set({ token, content, assets, reveal }); },
+      (assets) => { if (active) document.set({ token, content, assets, reveal: null }); },
       (errorValue) => { if (active) error.set(`Could not load revision assets. ${String(errorValue)}`); },
     );
     return () => { active = false; };
@@ -73,6 +73,7 @@ export function ArtifactHtmlPreview(props: {
                 class="min-h-0 flex-1"
                 accessibilityLabel="HTML artifact preview"
                 document={activeDocument}
+                reveal={props.reveal}
                 onMessage={(message) => {
                   if (document()?.token !== message.token) return;
                   if (message.kind === "ready") ready.set(true);

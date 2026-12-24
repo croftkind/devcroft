@@ -706,34 +706,38 @@ impl ThreadManager {
             }
 
             loop {
-                match live_rx.recv().await {
-                    Ok(evt) => {
-                        if !scope_matches(&scope, &evt.scope) {
-                            continue;
-                        }
-                        if evt.seq > 0 {
-                            if evt.seq <= last_seq {
+                tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    recv = live_rx.recv() => match recv {
+                        Ok(evt) => {
+                            if !scope_matches(&scope, &evt.scope) {
                                 continue;
                             }
-                            last_seq = evt.seq;
+                            if evt.seq > 0 {
+                                if evt.seq <= last_seq {
+                                    continue;
+                                }
+                                last_seq = evt.seq;
+                            }
+                            if tx.send(Ok(evt)).await.is_err() {
+                                break;
+                            }
                         }
-                        if tx.send(Ok(evt)).await.is_err() {
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let _ = tx
+                                .send(Ok(EventEnvelope {
+                                    seq: 0,
+                                    scope: scope.clone(),
+                                    kind: "resnapshot".to_owned(),
+                                    payload_json: "{\"reason\":\"stream_lagged\"}".to_owned(),
+                                    resnapshot_required: true,
+                                }))
+                                .await;
                             break;
                         }
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let _ = tx
-                            .send(Ok(EventEnvelope {
-                                seq: 0,
-                                scope: scope.clone(),
-                                kind: "resnapshot".to_owned(),
-                                payload_json: "{\"reason\":\"stream_lagged\"}".to_owned(),
-                                resnapshot_required: true,
-                            }))
-                            .await;
-                        break;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         });

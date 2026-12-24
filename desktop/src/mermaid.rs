@@ -75,7 +75,6 @@ static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
     ] {
         fonts.load_font_data(face.to_vec());
     }
-    fonts.load_system_fonts();
     fonts.set_sans_serif_family("Google Sans Flex");
     options
 });

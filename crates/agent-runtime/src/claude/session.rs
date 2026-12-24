@@ -17,7 +17,7 @@ impl ProviderSession for ClaudeAdapter {
                 .any(|line| line == "## Devcroft Session Execution Scope"),
             "use materialize_session for resident Claude"
         );
-        let (mut cmd, key, resume) =
+        let (mut cmd, key, resume, system_prompt_file) =
             build_turn_command(&self.resolve_binary()?, &start.dispatch(Default::default()))?;
         let mut child = cmd
             .args(["--replay-user-messages", "--system-prompt-snapshot", "off"])
@@ -37,6 +37,7 @@ impl ProviderSession for ClaudeAdapter {
                 events,
                 key,
                 resume,
+                _system_prompt_file: system_prompt_file,
             };
             let outcome = session.run().await;
             let force = !matches!(outcome, Ok(false));
@@ -74,6 +75,7 @@ struct ClaudeSession {
     events: mpsc::UnboundedSender<ProviderEvent>,
     key: String,
     resume: Option<String>,
+    _system_prompt_file: Option<tempfile::NamedTempFile>,
 }
 
 fn task_event(msg: &Value) -> Option<ProviderEvent> {

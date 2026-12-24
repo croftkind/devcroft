@@ -644,10 +644,40 @@ pub fn GhosttyTerminal(
                 };
 
                 let mut utf8 = Utf8CarryBuffer::default();
-                while let Some(frame) = stream.next().await {
+                let mut pending_text = String::new();
+                let flush_pending = |pending: &mut String| {
+                    if pending.is_empty() {
+                        return;
+                    }
+                    let text = std::mem::take(pending);
+                    if props.report_output.get() {
+                        cx.emit(GhosttyTerminalEvent::Output(text.clone().into()));
+                    }
+                    if let Some(api) = inner_ref.api::<TerminalApi>() {
+                        batch(|| api.write(text));
+                    }
+                };
+                loop {
+                    let frame = if pending_text.is_empty() {
+                        stream.next().await
+                    } else {
+                        tokio::select! {
+                            biased;
+                            next = stream.next() => next,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(8)) => {
+                                flush_pending(&mut pending_text);
+                                continue;
+                            }
+                        }
+                    };
+                    let Some(frame) = frame else {
+                        flush_pending(&mut pending_text);
+                        break;
+                    };
                     match frame {
                         Ok(out) => match out.payload {
                             Some(OutputPayload::Snapshot(snap)) => {
+                                pending_text.clear();
                                 utf8.clear();
                                 if let Some(api) = inner_ref.api::<TerminalApi>() {
                                     let text = String::from_utf8_lossy(&snap.vt_bytes).into_owned();
@@ -662,16 +692,15 @@ pub fn GhosttyTerminal(
                             }
                             Some(OutputPayload::Data(bytes)) => {
                                 let text = utf8.push(&bytes);
-                                if !text.is_empty() && props.report_output.get() {
-                                    cx.emit(GhosttyTerminalEvent::Output(text.clone().into()));
-                                }
                                 if !text.is_empty() {
-                                    if let Some(api) = inner_ref.api::<TerminalApi>() {
-                                        batch(|| api.write(text));
+                                    pending_text.push_str(&text);
+                                    if pending_text.len() >= 64 * 1024 {
+                                        flush_pending(&mut pending_text);
                                     }
                                 }
                             }
                             Some(OutputPayload::Exit(exit)) => {
+                                flush_pending(&mut pending_text);
                                 cx.emit(GhosttyTerminalEvent::StatusChange("exited".into()));
                                 cx.emit(GhosttyTerminalEvent::Exit(exit.exit_code));
                                 break;
@@ -679,6 +708,7 @@ pub fn GhosttyTerminal(
                             None => {}
                         },
                         Err(status) => {
+                            flush_pending(&mut pending_text);
                             cx.emit(GhosttyTerminalEvent::StatusChange(
                                 format!("stream error: {}", status.message()).into(),
                             ));
