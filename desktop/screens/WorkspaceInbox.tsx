@@ -378,6 +378,9 @@ export function WorkspaceInbox(props: {
         >
           <Icon name="inbox" size={13} color={allAttention().length ? "#fda4af" : "#a1a5b2"} />
           {badge() > 0 && <Text class="font-mono text-[11px] text-dev-secondary">{badge()}</Text>}
+          {allRunning().length > 0 && (
+            <Text class="ml-1 font-mono text-[11px] text-[#71a9fe]">{allRunning().length} running</Text>
+          )}
         </Button>
       }>
       <View class="min-h-0 flex-1 bg-[#13141af5]">

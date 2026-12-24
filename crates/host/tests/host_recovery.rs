@@ -5116,7 +5116,10 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     };
     let create = json!({
         "tool_call_id": "publish-report", "title": "Session report", "mime_type": "text/html", "content": "<p>Report</p>",
-        "assets": [{"logical_path": "report.css", "mime_type": "text/css", "content_base64": "cHt9"}]
+        "assets": [
+            {"logical_path": "report.css", "mime_type": "text/css", "content_base64": "cHt9"},
+            {"logical_path": "img/chart.png", "mime_type": "image/png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII="}
+        ]
     });
     let call = |id, name, arguments| {
         json!({
@@ -5191,6 +5194,12 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         conversation_id
     );
     assert_eq!(publication["revision"]["rev"], 1);
+    let assets = &publication["revision"]["assets"];
+    assert_eq!(
+        assets[0]["chat_markdown"],
+        format!("![chart.png](devcroft:artifact/{artifact_id}/1/img/chart.png)")
+    );
+    assert!(assets[1].get("chat_markdown").is_none());
     assert_eq!(
         publication["revision"]["author"],
         json!({

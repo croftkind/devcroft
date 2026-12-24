@@ -1835,6 +1835,38 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(app.shows("The result is ready.")).toBe(false);
 });
 
+test("closed Inbox shows live running totals across workspaces alongside attention", async () => {
+  const state = createFixtureState();
+  const sessions = ["running", "running", "running", "background_running", "waiting_for_input"].map((status, i) => ({
+    workspaceId: i < 2 ? "ws-1" : "ws-2", sessionId: `session-${i}`, conversationId: `conv-${i}`,
+    title: `Job ${i}`, attemptId: `job-${i}`, status, providerInstanceId: "pi-codex-1",
+    model: "gpt-6", lockedRepos: [], createdAtMs: Date.now(),
+  }));
+  let active = sessions;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "InboxHost.listAgentSessions": async () => ({ sessions: active, attention: [] }),
+    } },
+  });
+  const changed = () => app.host.send("devcroft:inbox_event", {
+    seq: 0, scope: "inbox", kind: "agent_sessions_changed", payloadJson: "{}", resnapshotRequired: false,
+  });
+  await app.waitFor("4 running");
+  const texts = app.texts();
+  expect(texts[texts.indexOf("4 running") - 1]).toBe("1");
+  expect(app.shows("Running now")).toBe(false);
+  active = sessions.slice(3);
+  await changed();
+  await app.waitFor("1 running");
+  active = sessions.slice(4);
+  await changed();
+  await app.waitUntil(() => !app.shows("1 running"));
+  expect(app.shows("0 running")).toBe(false);
+  expect(app.shows("Running now")).toBe(false);
+});
+
 test("Inbox prioritizes uncertain locks and PR reviews and expands running agents in place", async () => {
   const state = createFixtureState();
   const lock: InboxItemDto = {
@@ -2230,7 +2262,8 @@ test("hides retry options once a newer message is sent after a failed request", 
 
 test("renders the same safe rich content in task and workspace transcripts", async () => {
   const state = createFixtureState();
-  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
+  // 1200 × 600 PNG, larger than the inline image bounds.
+  const png = "iVBORw0KGgoAAAANSUhEUgAABLAAAAJYAQAAAABanSK3AAAAb0lEQVR4nO3BgQAAAADDoPlTX+EAVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACvAWH3AAGvCOHAAAAAAElFTkSuQmCC";
   const mermaid = "flowchart LR\n  Queue --> Worker";
   const markdown = [
     "## Queue overview",
@@ -2244,6 +2277,8 @@ test("renders the same safe rich content in task and workspace transcripts", asy
     "| api | Checks passed |",
     "",
     "![Release chart](devcroft:artifact/art-rich/2/img/chart.png)",
+    "",
+    "![Unavailable screenshot](devcroft:artifact/art-rich/2/missing.png)",
     "",
     "![Remote image blocked](https://example.test/tracker.png)",
     "",
@@ -2267,7 +2302,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   let diagramRenders = 0;
   const app = await open("./App.tsx", {
     width: 1440,
-    height: 1000,
+    height: 2000,
     platform: "macos",
     host: {},
     modules: { "devcroft-next/native": {
@@ -2278,6 +2313,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
         return `data:image/png;base64,${png}`;
       },
       "ContentHost.getArtifactAssets": async (workspaceId: string, artifactId: string, rev: number, paths: string[]) => {
+        if (paths[0] === "missing.png") throw new Error("Missing asset");
         expect([workspaceId, artifactId, rev, paths]).toEqual(["ws-1", "art-rich", 2, ["img/chart.png"]]);
         return [{ path: paths[0], mimeType: "image/png", contentBase64: png }];
       },
@@ -2294,6 +2330,18 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   expect(app.spanStyle("Queue overview").fontWeight).toBe(600);
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("label:Release chart");
+  await app.waitFor("Unavailable screenshot");
+  expect(app.shows("label:Enlarge Unavailable screenshot")).toBe(false);
+  expect(app.shows("label:Enlarge Remote image blocked")).toBe(false);
+  await app.waitFor("label:Enlarge Release chart");
+  await app.press("label:Enlarge Release chart");
+  await app.waitFor("label:Image preview Release chart");
+  expect(app.layout("label:Image preview Release chart")!.width).toBeGreaterThan(680);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Close image preview"));
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Image preview Release chart");
+  await app.press("label:Close image preview");
   await app.waitFor("<b>Literal provider HTML</b>");
   await app.press("External docs");
   await app.press("Blocked file");
@@ -2310,6 +2358,11 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("Checks passed");
   expect(diagramRenders).toBe(2);
+  await app.press("label:Add rate limiting");
+  await app.waitFor("label:Enlarge Release chart");
+  await app.press("label:Enlarge Release chart");
+  await app.waitFor("label:Image preview Release chart");
+  await app.press("label:Close image preview");
 });
 
 test("session title opens the beginning of paginated chat from Diff", async () => {
@@ -4685,7 +4738,7 @@ test("session sidebar moves viewed results to Recent and refreshes uncommitted c
   result = { ...result, inboxItemId: "next-result", sourceId: "next-attempt", readAtMs: 0,
     createdAtMs: Date.now() + 1, updatedAtMs: Date.now() + 1 };
   await app.host.send("devcroft:inbox_event", {
-    seq: 2, scope: "agent-inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    seq: 2, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
     payloadJson: JSON.stringify({ unreadCount: 1, item: result }),
   });
   await app.waitFor("ACTIVE");
@@ -5751,7 +5804,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
   agentSeq = 6;
   const liveEnvelope: EventEnvelopeDto = {
     seq: 6,
-    scope: "agent-inbox",
+    scope: "inbox",
     kind: "inbox_item_upserted",
     payloadJson: JSON.stringify({ item: liveApproval, unreadCount: 2 }),
     resnapshotRequired: false,
@@ -5765,7 +5818,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
 
   // Replaying the same event or reconnecting after a host drop must not re-alert.
   await app.host.send("devcroft:inbox_event", liveEnvelope);
-  await app.host.send("devcroft:inbox_error", { scope: "agent-inbox", message: "Host temporarily unavailable" });
+  await app.host.send("devcroft:inbox_error", { scope: "inbox", message: "Host temporarily unavailable" });
   await app.waitUntil(() => agentSubscribes >= 2, { timeout: 3000 });
   expect(shown).toHaveLength(1);
 
@@ -10022,7 +10075,7 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
   app.clock!.resume();
 
   await app.host.send("devcroft:inbox_event", {
-    seq: 31, scope: "agent-inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    seq: 31, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
     payloadJson: JSON.stringify({ unreadCount: 1, item: {
       inboxItemId: "background-result", workspaceId: state.workspaces[0].summary.workspaceId,
       sessionId: "session-explore", conversationId: "conv-chat-1", sourceKind: "attempt_completion",

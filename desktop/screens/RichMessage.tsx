@@ -1,6 +1,6 @@
 import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
 import { Text, TextView } from "./fontScale";
-import { Clipboard, Image, Scroll, View, computed, effect, openUrl, signal } from "nsh";
+import { Clipboard, Image, Scroll, View, computed, effect, openUrl, signal, type ViewRef } from "nsh";
 import {
   Button,
   type MarkdownExtension,
@@ -12,12 +12,13 @@ import {
   type TextViewInline,
 } from "nsh/base";
 import { ContentHost, DiagramRenderer } from "devcroft-next/native";
+import { ImagePreview } from "./ImagePreview";
 import { showToast } from "./navigation/navigationStore";
 
 let nextRichMessageId = 0;
 
 const maxBase64Length = Math.ceil(2 * 1024 * 1024 / 3) * 4;
-const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([a-z0-9+/]+={0,2})$/;
+const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
 const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mermaid" }];
 
 const bodyType = "text-[14px]";
@@ -188,29 +189,37 @@ function instrumentRichDocument(doc: TextViewDocument, richId: string): TextView
   };
 }
 
-function MessageImage(props: { src: string; alt: string }) {
+type PreviewImage = { src: string; alt: string; trigger?: ViewRef | null };
+type OpenPreview = (image: PreviewImage) => void;
+
+function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
   const size = signal<{ width: number; height: number }>();
   const failedSrc = signal("");
+  let trigger: ViewRef | null = null;
   return (
     <>
       {failedSrc() === props.src ? <Text>{props.alt}</Text> : (
-        <Image
-          src={props.src}
-          accessibilityLabel={props.alt}
-          class="max-w-full self-start rounded-md object-contain"
-          style={{ width: size()?.width ?? 480, height: size()?.height ?? 120 }}
-          onLoad={({ size: pixels }) => {
-            const scale = Math.min(1, 680 / pixels.width, 380 / pixels.height);
-            size.set({ width: pixels.width * scale, height: pixels.height * scale });
-          }}
-          onError={() => failedSrc.set(props.src)}
-        />
+        <Button ref={(node) => { trigger = node; }} accessibilityLabel={`Enlarge ${props.alt}`}
+          onPress={() => props.onPreview({ src: props.src, alt: props.alt, trigger })}
+          class="max-w-full self-start rounded-md focus-visible:bg-dev-hover">
+          <Image
+            src={props.src}
+            accessibilityLabel={props.alt}
+            class="max-w-full self-start rounded-md object-contain"
+            style={{ width: size()?.width ?? 480, height: size()?.height ?? 120 }}
+            onLoad={({ size: pixels }) => {
+              const scale = Math.min(1, 680 / pixels.width, 380 / pixels.height);
+              size.set({ width: pixels.width * scale, height: pixels.height * scale });
+            }}
+            onError={() => failedSrc.set(props.src)}
+          />
+        </Button>
       )}
     </>
   );
 }
 
-function AttachmentImage(props: { image: TextViewImage; workspaceId: string }) {
+function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onPreview: OpenPreview }) {
   const asset = signal<{ request: string; src: string }>();
   const src = computed(() => props.image.src);
   effect(() => {
@@ -228,10 +237,10 @@ function AttachmentImage(props: { image: TextViewImage; workspaceId: string }) {
   });
   const imageSource = computed(() => allowedImage(src()) ? src() : asset()?.request === src() ? asset()?.src : undefined);
   const alt = () => props.image.alt || "Image attachment";
-  return <>{imageSource() ? <MessageImage alt={alt()} src={imageSource()!} /> : <Text>{alt()}</Text>}</>;
+  return <>{imageSource() ? <MessageImage onPreview={props.onPreview} alt={alt()} src={imageSource()!} /> : <Text>{alt()}</Text>}</>;
 }
 
-function MermaidDiagram(props: { source: string; streaming: boolean }) {
+function MermaidDiagram(props: { source: string; streaming: boolean; onPreview: OpenPreview }) {
   const rendered = signal<{ source: string; image: string }>();
   effect(() => {
     const { source, streaming } = props;
@@ -255,7 +264,7 @@ function MermaidDiagram(props: { source: string; streaming: boolean }) {
   });
   return (
     <>
-      {diagram() ? <MessageImage alt="Mermaid diagram" src={diagram()!.image} /> : (
+      {diagram() ? <MessageImage onPreview={props.onPreview} alt="Mermaid diagram" src={diagram()!.image} /> : (
         <TextView selectable document={{ blocks: [{ type: "codeBlock", language: "mermaid", code: props.source }] }} />
       )}
     </>
@@ -298,7 +307,14 @@ export function RichMessage(props: {
     return instrumentRichDocument(raw, richId);
   });
 
-  const renderImage = (image: TextViewImage) => <AttachmentImage image={image} workspaceId={props.workspaceId} />;
+  const preview = signal<PreviewImage>();
+  const openPreview: OpenPreview = (image) => preview.set(image);
+  const closePreview = () => {
+    const trigger = preview()?.trigger;
+    preview.set(undefined);
+    trigger?.focus();
+  };
+  const renderImage = (image: TextViewImage) => <AttachmentImage onPreview={openPreview} image={image} workspaceId={props.workspaceId} />;
 
   const renderCustom = (node: TextViewCustomNode) => {
     if (node.name === "flashLink") {
@@ -318,7 +334,7 @@ export function RichMessage(props: {
         </View>
       );
     }
-    return <MermaidDiagram source={node.text ?? ""} streaming={!!props.streaming} />;
+    return <MermaidDiagram onPreview={openPreview} source={node.text ?? ""} streaming={!!props.streaming} />;
   };
 
   const renderCodeBlock = (block: TextViewCodeBlock) => {
@@ -356,18 +372,21 @@ export function RichMessage(props: {
   };
 
   return (
-    <TextView
-      selectable
-      class={props.class ?? (props.variant === "user" ? "text-dev-message-text" : "text-dev-reply-text")}
-      classes={props.variant === "user" ? userMessageMarkdownClasses : chatMessageMarkdownClasses}
-      document={parsedDoc()}
-      options={{ html: false, math: false, streaming: props.streaming }}
-      extensions={mermaidExtension}
-      renderCustom={renderCustom}
-      renderCodeBlock={renderCodeBlock}
-      renderImage={renderImage}
-      links="report"
-      onLinkPress={({ url }) => activateLink(url)}
-    />
+    <>
+      <TextView
+        selectable
+        class={props.class ?? (props.variant === "user" ? "text-dev-message-text" : "text-dev-reply-text")}
+        classes={props.variant === "user" ? userMessageMarkdownClasses : chatMessageMarkdownClasses}
+        document={parsedDoc()}
+        options={{ html: false, math: false, streaming: props.streaming }}
+        extensions={mermaidExtension}
+        renderCustom={renderCustom}
+        renderCodeBlock={renderCodeBlock}
+        renderImage={renderImage}
+        links="report"
+        onLinkPress={({ url }) => activateLink(url)}
+      />
+      {preview() && <ImagePreview src={preview()!.src} alt={preview()!.alt} onClose={closePreview} />}
+    </>
   );
 }

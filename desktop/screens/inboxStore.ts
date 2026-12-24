@@ -189,7 +189,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     return result;
   };
 
-  const expectedScope = globalNotifications ? "global-inbox" : "agent-inbox";
+  const expectedScope = globalNotifications ? "global-inbox" : "inbox";
   let stopHostInboxEvent: (() => void) | undefined;
   let stopHostInboxError: (() => void) | undefined;
   try {

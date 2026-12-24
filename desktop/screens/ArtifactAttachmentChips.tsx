@@ -1,38 +1,9 @@
-import { Image, View, cleanup, signal } from "nsh";
+import { View, signal } from "nsh";
 import { Text } from "./fontScale";
-import { Button, Dialog } from "nsh/base";
+import { Button } from "nsh/base";
 import { formatPrDiffRange, type FileAttachmentAnchor, type MessageAnchor } from "./artifactAnchors";
-import { registerShortcutScope } from "./navigation/navigationStore";
+import { ImagePreview } from "./ImagePreview";
 import { Icon, IconButton } from "./workspaceUI";
-
-function ImagePreview(props: { attachment: FileAttachmentAnchor; onClose: () => void }) {
-  const failed = signal(false);
-  cleanup(registerShortcutScope({
-    id: "image-preview-dialog",
-    shortcuts: () => ({
-      left: [],
-      right: [{ key: "esc", label: "Close" }],
-    }),
-  }));
-  return (
-    <Dialog accessibilityLabel={`Image preview ${props.attachment.name}`} animation="fade"
-      backdropClass="bg-[#000000ba]" class="absolute inset-0 items-center justify-center"
-      onOpenChange={({ open }) => { if (!open) props.onClose(); }}>
-      <View class="h-[85%] w-[90%] gap-3 rounded-xl border border-[#363640] bg-[#17171d] p-4">
-        <View class="flex-row items-center gap-2">
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[14px] font-semibold text-[#f0f0f6]">{props.attachment.name}</Text>
-          <IconButton label="Close image preview" icon="close" size={16} onPress={props.onClose} />
-        </View>
-        {failed() ? (
-          <Text role="alert" class="text-[13px] text-dev-error">Unable to load this image. Check that the file is still available.</Text>
-        ) : (
-          <Image src={props.attachment.path} accessibilityLabel={props.attachment.name}
-            class="min-h-0 w-full flex-1 object-contain" onError={() => failed.set(true)} />
-        )}
-      </View>
-    </Dialog>
-  );
-}
 
 export function ArtifactAttachmentChips(props: {
   anchors: MessageAnchor[];
@@ -102,7 +73,7 @@ export function ArtifactAttachmentChips(props: {
           </View>
         );
       })}
-      {preview() && <ImagePreview attachment={preview()!} onClose={() => preview.set(undefined)} />}
+      {preview() && <ImagePreview src={preview()!.path} alt={preview()!.name} onClose={() => preview.set(undefined)} />}
     </View>
   );
 }
