@@ -68,6 +68,7 @@ impl HostDb {
         apply_migration(&tx, 11, HOST_SCHEMA_V11)?;
         apply_migration(&tx, 12, HOST_SCHEMA_V12)?;
         apply_migration(&tx, 13, include_str!("../../migrations/host_0013.sql"))?;
+        apply_migration(&tx, 14, include_str!("../../migrations/host_0014.sql"))?;
         tx.commit()?;
         conn.pragma_update(None, "foreign_keys", true)?;
         crate::db::init_background_tasks(&conn)?;

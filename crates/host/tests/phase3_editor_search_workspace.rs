@@ -146,7 +146,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             use_managed_github_config: false,
             instructions_md: String::new(),
             skills_dir: String::new(),
-            routing_rules_md: String::new(),
             mcp_servers_json: "[]".into(),
             provider_instances: vec![ProviderInstanceInput {
                 provider_instance_id: String::new(),
@@ -155,9 +154,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
                 default_model: "default".into(),
                 default_effort: String::new(),
                 config_json: "{}".into(),
-                role_bindings: Vec::new(),
             }],
-            agent_roles: Vec::new(),
         })
         .unwrap();
 
@@ -176,7 +173,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             use_managed_github_config: false,
             instructions_md: String::new(),
             skills_dir: String::new(),
-            routing_rules_md: String::new(),
             mcp_servers_json: "[]".into(),
             provider_instances: vec![ProviderInstanceInput {
                 provider_instance_id: String::new(),
@@ -185,9 +181,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
                 default_model: "default".into(),
                 default_effort: String::new(),
                 config_json: "{}".into(),
-                role_bindings: Vec::new(),
             }],
-            agent_roles: Vec::new(),
         })
         .unwrap();
 
@@ -197,7 +191,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             profile_id: personal.profile_id.clone(),
             name: "Alpha".into(),
             clone_urls: vec![repo_url],
-            routing_rules_json: "{}".into(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.as_ref().unwrap().workspace_id.clone();
@@ -402,7 +396,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             workspace_id: ws_id.clone(),
             name: "Beta Workspace".into(),
             profile_id: work.profile_id.clone(),
-            routing_rules_json: r#"{"default_effort":"high"}"#.into(),
+            accent_color: "#abc123".into(),
         })
         .unwrap();
     assert_eq!(updated.summary.as_ref().unwrap().name, "Beta Workspace");
@@ -410,7 +404,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
         updated.summary.as_ref().unwrap().profile_id,
         work.profile_id
     );
-    assert_eq!(updated.routing_rules_json, r#"{"default_effort":"high"}"#);
+    assert_eq!(updated.summary.as_ref().unwrap().accent_color, "#abc123");
 
     let remapped_pi: String = ws_db
         .with_conn(|conn| {

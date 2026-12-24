@@ -107,6 +107,11 @@ impl WorkspaceDb {
             4,
             include_str!("../../migrations/workspace_0004.sql"),
         )?;
+        apply_migration(
+            &migration,
+            5,
+            include_str!("../../migrations/workspace_0005.sql"),
+        )?;
         migration.commit()?;
         conn.pragma_update(None, "foreign_keys", true)?;
         crate::db::init_background_tasks(&conn)?;

@@ -1311,19 +1311,15 @@ fn tool_schema(name: &str) -> Value {
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile. Omit to stay on session_main's current provider."
-                    },
-                    "role": {
-                        "type": "string",
-                        "description": "Optional agent role preset (e.g. 'worker', 'expert-worker', or a custom Profile role). Resolves model and effort from the target provider's role bindings, falling back to session_main's model/effort (same provider) or the target provider's default (cross-provider)."
+                        "description": "Optional instance name or provider kind (codex, claude, antigravity/agy, scripted). Specifying a provider selects its defaults. Omit to stay on session_main's current provider."
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional explicit model override for the child thread (overrides role preset)."
+                        "description": "Optional explicit model override for the child thread."
                     },
                     "effort": {
                         "type": "string",
-                        "description": "Optional explicit effort override for the child thread (overrides role preset)."
+                        "description": "Optional explicit effort override for the child thread."
                     },
                     "options_json": {
                         "type": "string",
@@ -1377,19 +1373,15 @@ fn tool_schema(name: &str) -> Value {
                     },
                     "provider": {
                         "type": "string",
-                        "description": "Optional provider kind (codex, claude, antigravity, scripted) resolved against the workspace's Profile. Omit to stay on session_main's current provider."
-                    },
-                    "role": {
-                        "type": "string",
-                        "description": "Optional agent role preset (e.g. 'reviewer', 'expert-reviewer', or a custom Profile role). Resolves model and effort from the target provider's role bindings, falling back to session_main's model/effort (same provider) or the target provider's default (cross-provider)."
+                        "description": "Optional instance name or provider kind (codex, claude, antigravity/agy, scripted). Specifying a provider selects its defaults. Omit to stay on session_main's current provider."
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional explicit model override for the review thread (overrides role preset)."
+                        "description": "Optional explicit model override for the review thread."
                     },
                     "effort": {
                         "type": "string",
-                        "description": "Optional explicit effort override for the review thread (overrides role preset)."
+                        "description": "Optional explicit effort override for the review thread."
                     },
                     "options_json": {
                         "type": "string",
@@ -1687,7 +1679,6 @@ fn execute_mcp_tool(
             let target_repos = optional_string_array_arg(args, "target_repos")?;
             let provider_instance_id = optional_string_arg(args, "provider_instance_id")?;
             let provider = optional_string_arg(args, "provider")?;
-            let role = optional_string_arg(args, "role")?;
             let model = optional_string_arg(args, "model")?;
             let effort = optional_string_arg(args, "effort")?;
             let options_json = match args.get("options_json") {
@@ -1718,7 +1709,6 @@ fn execute_mcp_tool(
                     target_repos,
                     provider_instance_id,
                     provider,
-                    role,
                     model,
                     effort,
                     options_json,
@@ -1813,7 +1803,6 @@ fn parse_start_review_input(args: &Value) -> Result<StartReviewInput, HostError>
     let target_repos = optional_string_array_arg(args, "target_repos")?;
     let provider_instance_id = optional_string_arg(args, "provider_instance_id")?;
     let provider = optional_string_arg(args, "provider")?;
-    let role = optional_string_arg(args, "role")?;
     let model = optional_string_arg(args, "model")?;
     let effort = optional_string_arg(args, "effort")?;
     let options_json = match args.get("options_json") {
@@ -1832,7 +1821,6 @@ fn parse_start_review_input(args: &Value) -> Result<StartReviewInput, HostError>
         target_repos,
         provider_instance_id,
         provider,
-        role,
         model,
         effort,
         options_json,

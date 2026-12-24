@@ -12,10 +12,10 @@ use devcroft_next_agent_runtime::{
     usage::{ProviderUsage, RateLimitWindow},
 };
 use devcroft_next_protocol::v1::{
-    AgentRole, AgentRoleBinding, DeleteProfileRequest, DeleteProfileResponse, EventEnvelope,
-    ListProviderModelsRequest, ListProviderModelsResponse, Profile, ProviderAvailability,
-    ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo,
-    ProviderUsageEntry, UpsertProfileRequest, UsageSummaryResponse,
+    DeleteProfileRequest, DeleteProfileResponse, EventEnvelope, ListProviderModelsRequest,
+    ListProviderModelsResponse, Profile, ProviderAvailability, ProviderEffortOption,
+    ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo, ProviderUsageEntry,
+    UpsertProfileRequest, UsageSummaryResponse,
 };
 
 mod managed_account;
@@ -311,7 +311,6 @@ impl ProfileManager {
         let git_signing_key = validate_git_signing_key(&req.git_signing_key)?;
         let mcp_servers_json = validate_mcp_servers_json(&req.mcp_servers_json)?;
         let validated_instances = validate_provider_instances(&req.provider_instances)?;
-        let validated_roles = validate_agent_roles(&req.agent_roles)?;
 
         let payload_hash = hash_payload(&json!({
             "profile_id": req.profile_id.trim(),
@@ -327,11 +326,6 @@ impl ProfileManager {
             "mcp_servers_json": mcp_servers_json,
             "instructions_md": req.instructions_md,
             "skills_dir": req.skills_dir.trim(),
-            "routing_rules_md": req.routing_rules_md,
-            "agent_roles": validated_roles.iter().map(|role| json!({
-                "name": role.name,
-                "description": role.description,
-            })).collect::<Vec<_>>(),
             "provider_instances": validated_instances.iter().map(|inst| json!({
                 "provider_instance_id": inst.provider_instance_id,
                 "provider": inst.provider_db,
@@ -339,7 +333,6 @@ impl ProfileManager {
                 "default_model": inst.default_model,
                 "default_effort": inst.default_effort,
                 "config_json": inst.config_json,
-                "role_bindings": inst.role_bindings_json,
             })).collect::<Vec<_>>(),
         }));
 
@@ -397,16 +390,14 @@ impl ProfileManager {
                 }
 
                 let profile_directory = if let Some((_, directory)) = existing {
-                    let roles_json = serialize_agent_roles(&validated_roles)?;
                     tx.execute(
                         "UPDATE profiles
                          SET name = ?1, gh_config_dir = ?2, git_author_name = ?3,
                              git_author_email = ?4, ssh_command = ?5, instructions_md = ?6,
                              skills_dir = ?7, use_managed_github_config = ?8,
-                             agent_roles_json = ?9, routing_rules_md = ?10,
-                             github_host = ?11, git_signing_format = ?12, git_signing_key = ?13,
-                             mcp_servers_json = ?14, updated_at_ms = ?15
-                         WHERE profile_id = ?16",
+                             github_host = ?9, git_signing_format = ?10, git_signing_key = ?11,
+                             mcp_servers_json = ?12, updated_at_ms = ?13
+                         WHERE profile_id = ?14",
                         params![
                             name,
                             gh_config_dir,
@@ -416,8 +407,6 @@ impl ProfileManager {
                             req.instructions_md,
                             req.skills_dir.trim(),
                             req.use_managed_github_config,
-                            roles_json,
-                            req.routing_rules_md,
                             github_host,
                             git_signing_format,
                             git_signing_key,
@@ -433,19 +422,13 @@ impl ProfileManager {
                             "profile '{requested_id}' was not found"
                         )));
                     }
-                    let seeded_roles = if validated_roles.is_empty() {
-                        default_agent_roles()
-                    } else {
-                        validated_roles.clone()
-                    };
-                    let roles_json = serialize_agent_roles(&seeded_roles)?;
                     tx.execute(
                         "INSERT INTO profiles (
                              profile_id, name, gh_config_dir, git_author_name, git_author_email,
                              ssh_command, instructions_md, skills_dir, use_managed_github_config,
-                             agent_roles_json, routing_rules_md, github_host, git_signing_format,
+                             github_host, git_signing_format,
                              git_signing_key, mcp_servers_json, created_at_ms, updated_at_ms
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                         params![
                             profile_id,
                             name,
@@ -456,8 +439,6 @@ impl ProfileManager {
                             req.instructions_md,
                             req.skills_dir.trim(),
                             req.use_managed_github_config,
-                            roles_json,
-                            req.routing_rules_md,
                             github_host,
                             git_signing_format,
                             git_signing_key,
@@ -509,15 +490,14 @@ impl ProfileManager {
                         tx.execute(
                             "UPDATE provider_instances
                              SET provider = ?1, display_name = ?2, default_model = ?3, default_effort = ?4,
-                                 config_json = ?5, role_bindings_json = ?6, updated_at_ms = ?7
-                             WHERE provider_instance_id = ?8",
+                                 config_json = ?5, updated_at_ms = ?6
+                             WHERE provider_instance_id = ?7",
                             params![
                                 instance.provider_db,
                                 instance.display_name,
                                 instance.default_model,
                                 instance.default_effort,
                                 instance.config_json,
-                                instance.role_bindings_json,
                                 now,
                                 instance_id
                             ],
@@ -526,8 +506,8 @@ impl ProfileManager {
                         tx.execute(
                             "INSERT INTO provider_instances (
                                  provider_instance_id, profile_id, provider, display_name, default_model,
-                                 default_effort, config_json, role_bindings_json, created_at_ms, updated_at_ms
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                 default_effort, config_json, created_at_ms, updated_at_ms
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                             params![
                                 instance_id,
                                 profile_id,
@@ -536,7 +516,6 @@ impl ProfileManager {
                                 instance.default_model,
                                 instance.default_effort,
                                 instance.config_json,
-                                instance.role_bindings_json,
                                 now,
                                 now
                             ],
@@ -1413,153 +1392,6 @@ struct ValidatedInstance {
     default_model: String,
     default_effort: String,
     config_json: String,
-    role_bindings_json: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredAgentRole {
-    name: String,
-    #[serde(default)]
-    description: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredRoleBinding {
-    role: String,
-    #[serde(default)]
-    model: String,
-    #[serde(default)]
-    effort: String,
-}
-
-pub fn default_agent_roles() -> Vec<AgentRole> {
-    vec![
-        AgentRole {
-            name: "worker".to_owned(),
-            description: "Normal day-to-day implementation".to_owned(),
-        },
-        AgentRole {
-            name: "expert-worker".to_owned(),
-            description: "Complex or security-sensitive implementation".to_owned(),
-        },
-        AgentRole {
-            name: "reviewer".to_owned(),
-            description: "Normal day-to-day code review".to_owned(),
-        },
-        AgentRole {
-            name: "expert-reviewer".to_owned(),
-            description: "Complex, security-sensitive, or architectural review".to_owned(),
-        },
-    ]
-}
-
-fn validate_agent_roles(inputs: &[AgentRole]) -> Result<Vec<AgentRole>, HostError> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(inputs.len());
-    for role in inputs {
-        let name = role.name.trim();
-        if name.is_empty() {
-            return Err(HostError::InvalidArgument(
-                "agent role name is required".to_owned(),
-            ));
-        }
-        if name.len() > 64 || name.chars().any(|ch| ch.is_control()) {
-            return Err(HostError::InvalidArgument(format!(
-                "invalid agent role name '{name}'"
-            )));
-        }
-        let key = name.to_ascii_lowercase();
-        if !seen.insert(key) {
-            return Err(HostError::InvalidArgument(format!(
-                "duplicate agent role '{name}'"
-            )));
-        }
-        out.push(AgentRole {
-            name: name.to_owned(),
-            description: role.description.trim().to_owned(),
-        });
-    }
-    Ok(out)
-}
-
-fn validate_role_bindings(inputs: &[AgentRoleBinding]) -> Result<Vec<AgentRoleBinding>, HostError> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for binding in inputs {
-        let role = binding.role.trim();
-        if role.is_empty() {
-            return Err(HostError::InvalidArgument(
-                "role binding requires a role name".to_owned(),
-            ));
-        }
-        let model = binding.model.trim();
-        let effort = binding.effort.trim();
-        if model.is_empty() && effort.is_empty() {
-            continue;
-        }
-        let key = role.to_ascii_lowercase();
-        if !seen.insert(key) {
-            return Err(HostError::InvalidArgument(format!(
-                "duplicate role binding for '{role}'"
-            )));
-        }
-        out.push(AgentRoleBinding {
-            role: role.to_owned(),
-            model: model.to_owned(),
-            effort: effort.to_owned(),
-        });
-    }
-    Ok(out)
-}
-
-fn serialize_agent_roles(roles: &[AgentRole]) -> Result<String, HostError> {
-    let stored: Vec<StoredAgentRole> = roles
-        .iter()
-        .map(|r| StoredAgentRole {
-            name: r.name.clone(),
-            description: r.description.clone(),
-        })
-        .collect();
-    serde_json::to_string(&stored).map_err(|err| HostError::Internal(err.into()))
-}
-
-fn deserialize_agent_roles(raw: &str) -> Vec<AgentRole> {
-    serde_json::from_str::<Vec<StoredAgentRole>>(raw)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| !r.name.trim().is_empty())
-        .map(|r| AgentRole {
-            name: r.name,
-            description: r.description,
-        })
-        .collect()
-}
-
-fn serialize_role_bindings(bindings: &[AgentRoleBinding]) -> Result<String, HostError> {
-    let stored: Vec<StoredRoleBinding> = bindings
-        .iter()
-        .map(|b| StoredRoleBinding {
-            role: b.role.clone(),
-            model: b.model.clone(),
-            effort: b.effort.clone(),
-        })
-        .collect();
-    serde_json::to_string(&stored).map_err(|err| HostError::Internal(err.into()))
-}
-
-fn deserialize_role_bindings(raw: &str) -> Vec<AgentRoleBinding> {
-    serde_json::from_str::<Vec<StoredRoleBinding>>(raw)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|b| {
-            !b.role.trim().is_empty() && (!b.model.trim().is_empty() || !b.effort.trim().is_empty())
-        })
-        .map(|b| AgentRoleBinding {
-            role: b.role,
-            model: b.model,
-            effort: b.effort,
-        })
-        .collect()
 }
 
 fn validate_provider_instances(
@@ -1606,8 +1438,6 @@ fn validate_provider_instances(
             }
             parsed.to_string()
         };
-        let validated_bindings = validate_role_bindings(&input.role_bindings)?;
-        let role_bindings_json = serialize_role_bindings(&validated_bindings)?;
         out.push(ValidatedInstance {
             provider_instance_id: instance_id,
             provider_db,
@@ -1615,7 +1445,6 @@ fn validate_provider_instances(
             default_model: input.default_model.trim().to_owned(),
             default_effort: input.default_effort.trim().to_owned(),
             config_json,
-            role_bindings_json,
         });
     }
     Ok(out)
@@ -1868,14 +1697,13 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
         .query_row(
             "SELECT profile_id, name, gh_config_dir, git_author_name, git_author_email,
                     ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms,
-                    directory_name, use_managed_github_config, agent_roles_json, routing_rules_md,
+                    directory_name, use_managed_github_config,
                     github_host, git_signing_format, git_signing_key, mcp_servers_json
              FROM profiles
              JOIN profile_directories USING (profile_id)
              WHERE profile_id = ?1",
             params![profile_id],
             |row| {
-                let agent_roles_json: String = row.get(12)?;
                 Ok(Profile {
                     profile_id: row.get(0)?,
                     name: row.get(1)?,
@@ -1890,12 +1718,10 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
                     updated_at_ms: row.get(9)?,
                     directory_name: row.get(10)?,
                     use_managed_github_config: row.get(11)?,
-                    agent_roles: deserialize_agent_roles(&agent_roles_json),
-                    routing_rules_md: row.get(13)?,
-                    github_host: row.get(14)?,
-                    git_signing_format: row.get(15)?,
-                    git_signing_key: row.get(16)?,
-                    mcp_servers_json: row.get(17)?,
+                    github_host: row.get(12)?,
+                    git_signing_format: row.get(13)?,
+                    git_signing_key: row.get(14)?,
+                    mcp_servers_json: row.get(15)?,
                 })
             },
         )
@@ -1906,7 +1732,8 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
 
     let mut stmt = conn.prepare(
         "SELECT provider_instance_id, profile_id, provider, display_name, default_model,
-                default_effort, config_json, role_bindings_json, created_at_ms, updated_at_ms
+                default_effort, config_json, COALESCE((SELECT models_json FROM provider_model_catalogs c
+                    WHERE c.provider_instance_id = provider_instances.provider_instance_id), '[]'), created_at_ms, updated_at_ms
          FROM provider_instances
          WHERE profile_id = ?1
          ORDER BY created_at_ms ASC, display_name ASC",
@@ -1921,7 +1748,6 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
             "scripted" => ProviderKind::Scripted,
             _ => ProviderKind::Unspecified,
         };
-        let role_bindings_json: String = row.get(7)?;
         profile.provider_instances.push(ProviderInstance {
             provider_instance_id: row.get(0)?,
             profile_id: row.get(1)?,
@@ -1930,7 +1756,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
             default_model: row.get(4)?,
             default_effort: row.get(5)?,
             config_json: row.get(6)?,
-            role_bindings: deserialize_role_bindings(&role_bindings_json),
+            cached_models: serde_json::from_str(&row.get::<_, String>(7)?)?,
             created_at_ms: row.get(8)?,
             updated_at_ms: row.get(9)?,
         });
@@ -2035,6 +1861,9 @@ mod tests {
         }).unwrap();
         drop(manager);
         let manager = open();
+        let loaded = manager.get(&profile.profile_id).unwrap();
+        assert_eq!(loaded.provider_instances[0].cached_models, catalog.models);
+        assert!(loaded.provider_instances[1].cached_models.is_empty());
         let mut events = manager.events.subscribe_host();
         let request = ListProviderModelsRequest {
             provider_instance_id: first.clone(),
@@ -2181,130 +2010,6 @@ mod tests {
                 .validate_model_override(&instance, "orchestrator-fixed", "orchestrator-fixed", "")
                 .is_ok()
         );
-    }
-
-    #[test]
-    fn profile_agent_roles_seed_defaults_and_persist_provider_bindings() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let host_db = Arc::new(HostDb::open(dir.path()).expect("open host db"));
-        let workspaces = Arc::new(WorkspaceRegistry::new(
-            dir.path().to_path_buf(),
-            host_db.clone(),
-        ));
-        let events = EventBus::new();
-        let manager = ProfileManager::new(host_db, workspaces, events);
-
-        // Creating a profile without explicit agent_roles seeds the 4 defaults.
-        let created = manager
-            .upsert(UpsertProfileRequest {
-                command_id: "cmd-create-1".to_owned(),
-                name: "Personal".to_owned(),
-                provider_instances: vec![ProviderInstanceInput {
-                    provider: ProviderKind::Claude as i32,
-                    display_name: "Claude".to_owned(),
-                    default_model: "claude-opus-4-6".to_owned(),
-                    default_effort: "high".to_owned(),
-                    role_bindings: vec![
-                        AgentRoleBinding {
-                            role: "worker".to_owned(),
-                            model: "claude-sonnet-4-6".to_owned(),
-                            effort: "medium".to_owned(),
-                        },
-                        // Blank binding should be stripped so it falls back cleanly.
-                        AgentRoleBinding {
-                            role: "reviewer".to_owned(),
-                            model: String::new(),
-                            effort: String::new(),
-                        },
-                    ],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .expect("create profile");
-
-        let role_names: Vec<&str> = created
-            .agent_roles
-            .iter()
-            .map(|r| r.name.as_str())
-            .collect();
-        assert_eq!(
-            role_names,
-            vec!["worker", "expert-worker", "reviewer", "expert-reviewer"]
-        );
-        assert_eq!(created.provider_instances.len(), 1);
-        assert_eq!(created.provider_instances[0].role_bindings.len(), 1);
-        assert_eq!(
-            created.provider_instances[0].role_bindings[0].role,
-            "worker"
-        );
-        assert_eq!(
-            created.provider_instances[0].role_bindings[0].model,
-            "claude-sonnet-4-6"
-        );
-
-        // Updating with a custom role and custom routing_rules_md persists both.
-        let mut custom_roles = created.agent_roles.clone();
-        custom_roles.push(AgentRole {
-            name: "docs-writer".to_owned(),
-            description: "Documentation updates".to_owned(),
-        });
-        let updated = manager
-            .upsert(UpsertProfileRequest {
-                command_id: "cmd-update-1".to_owned(),
-                profile_id: created.profile_id.clone(),
-                name: created.name.clone(),
-                agent_roles: custom_roles,
-                routing_rules_md: "Use docs-writer for README edits.".to_owned(),
-                provider_instances: vec![ProviderInstanceInput {
-                    provider_instance_id: created.provider_instances[0]
-                        .provider_instance_id
-                        .clone(),
-                    provider: ProviderKind::Claude as i32,
-                    display_name: "Claude".to_owned(),
-                    default_model: "claude-opus-4-6".to_owned(),
-                    default_effort: "high".to_owned(),
-                    role_bindings: vec![AgentRoleBinding {
-                        role: "docs-writer".to_owned(),
-                        model: "claude-haiku-4-5".to_owned(),
-                        effort: "low".to_owned(),
-                    }],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .expect("update profile");
-
-        assert_eq!(updated.agent_roles.len(), 5);
-        assert_eq!(updated.agent_roles[4].name, "docs-writer");
-        assert_eq!(
-            updated.routing_rules_md,
-            "Use docs-writer for README edits."
-        );
-        assert_eq!(updated.provider_instances[0].role_bindings.len(), 1);
-        assert_eq!(
-            updated.provider_instances[0].role_bindings[0].role,
-            "docs-writer"
-        );
-
-        // Duplicate roles (case-insensitive) are rejected.
-        let dup_err = manager.upsert(UpsertProfileRequest {
-            command_id: "cmd-dup-role".to_owned(),
-            profile_id: created.profile_id.clone(),
-            name: created.name.clone(),
-            agent_roles: vec![
-                AgentRole {
-                    name: "worker".to_owned(),
-                    description: String::new(),
-                },
-                AgentRole {
-                    name: "WORKER".to_owned(),
-                    description: String::new(),
-                },
-            ],
-            ..Default::default()
-        });
-        assert!(dup_err.is_err());
     }
 
     #[test]

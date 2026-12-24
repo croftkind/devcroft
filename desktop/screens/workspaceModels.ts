@@ -1,29 +1,11 @@
 import { signal } from "nsh";
 import {
   HostBridge,
-  type AgentRoleBindingDto,
-  type AgentRoleDto,
   type ProfileDto,
   type ProviderInstanceDto,
   type ProviderModelInfoDto,
   type ProviderModelsResultDto,
 } from "devcroft-next/native";
-
-export const DEFAULT_AGENT_ROLES: AgentRoleDto[] = [
-  { name: "worker", description: "Normal day-to-day implementation" },
-  { name: "expert-worker", description: "Complex or security-sensitive implementation" },
-  { name: "reviewer", description: "Normal day-to-day code review" },
-  { name: "expert-reviewer", description: "Complex, security-sensitive, or architectural review" },
-];
-
-export const DEFAULT_ROUTING_RULES_MD = `When delegating child threads (\`delegate_child\`) or starting code reviews (\`start_review\`), pass \`role\` to select the right preset:
-- For normal day-to-day implementation, use \`role: "worker"\`.
-- For complex or security-sensitive implementation, use \`role: "expert-worker"\`.
-- For normal day-to-day review, use \`role: "reviewer"\`.
-- For complex, security-sensitive, or architectural review, use \`role: "expert-reviewer"\`.
-- If no role binding exists for the target provider, omit \`model\` and \`effort\` so Devcroft inherits this main thread's model and effort (on the same provider) or uses the target provider's default (cross-provider).
-- Stay on the current provider by default (omit \`provider\` and \`provider_instance_id\`). Only delegate or review cross-provider when the user explicitly asks for another provider.
-- If the user explicitly asks for a particular role, provider, model, or effort for certain work, follow their request.`;
 
 export const effortDescriptions: Record<string, string> = {
   Low: "Fast, light reasoning",
@@ -578,53 +560,6 @@ export function reconcileSelectionForInstances(
   };
 }
 
-export function findRoleBinding(
-  instance: ProviderInstanceDto | undefined,
-  roleName: string,
-): AgentRoleBindingDto | undefined {
-  const key = roleName.trim().toLowerCase();
-  if (!instance || !key) return undefined;
-  return (instance.roleBindings ?? []).find(
-    (b) => b.role.trim().toLowerCase() === key && (b.model.trim().length > 0 || b.effort.trim().length > 0),
-  );
-}
-
-export function applyRolePresetToSelection(
-  instances: ProviderInstanceDto[],
-  current: ThreadModelSelection,
-  roleName: string,
-  fallbackSelection?: Partial<ThreadModelSelection>,
-): ThreadModelSelection {
-  const active = instances.find((inst) => inst.providerInstanceId === current.providerInstanceId) ?? instances[0];
-  if (!active) return current;
-  const binding = findRoleBinding(active, roleName);
-  const candidates = modelsForInstance(active);
-  if (binding) {
-    const modelOpt = findModelOption(binding.model || active.defaultModel, active.provider, candidates);
-    const effort = normalizeEffort(
-      binding.effort || modelOpt.defaultEffort || active.defaultEffort || "High",
-      modelOpt.efforts,
-    );
-    return {
-      providerInstanceId: active.providerInstanceId,
-      model: modelOpt.slug,
-      effort,
-    };
-  }
-  const sameAsFallback = fallbackSelection?.providerInstanceId === active.providerInstanceId;
-  const fallbackModel = (sameAsFallback ? fallbackSelection?.model : undefined) || active.defaultModel;
-  const modelOpt = findModelOption(fallbackModel, active.provider, candidates);
-  const fallbackEffort =
-    (sameAsFallback ? fallbackSelection?.effort : undefined) ||
-    active.defaultEffort ||
-    modelOpt.defaultEffort ||
-    "High";
-  return {
-    providerInstanceId: active.providerInstanceId,
-    model: modelOpt.slug,
-    effort: normalizeEffort(fallbackEffort, modelOpt.efforts),
-  };
-}
 
 export type ApprovalPolicyId = "on-request" | "untrusted" | "never";
 

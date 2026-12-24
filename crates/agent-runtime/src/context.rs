@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::canonical_or_normalized;
 
@@ -30,128 +29,6 @@ impl ConversationKindContext {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoutingOverride {
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub provider_instance_id: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-}
-
-/// Parsed view of `workspace_meta.routing_rules_json` used both for host routing resolution
-/// and for summarizing workspace provider/model routing defaults to agents (e.g., `delegate_child`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoutingDefaults {
-    #[serde(default)]
-    pub default_provider: Option<String>,
-    #[serde(default)]
-    pub default_provider_instance_id: Option<String>,
-    #[serde(default)]
-    pub default_model: Option<String>,
-    #[serde(default)]
-    pub default_effort: Option<String>,
-    #[serde(default)]
-    pub by_kind: BTreeMap<String, RoutingOverride>,
-    #[serde(default)]
-    pub by_repo: BTreeMap<String, RoutingOverride>,
-    #[serde(default)]
-    pub raw_json: String,
-}
-
-impl RoutingDefaults {
-    pub fn parse(routing_rules_json: &str) -> Result<Self> {
-        let trimmed = routing_rules_json.trim();
-        if trimmed.is_empty() || trimmed == "{}" {
-            return Ok(Self {
-                raw_json: "{}".to_owned(),
-                ..Self::default()
-            });
-        }
-        let value: Value =
-            serde_json::from_str(trimmed).context("parse workspace routing_rules_json")?;
-        let mut parsed: Self =
-            serde_json::from_value(value.clone()).context("decode workspace routing defaults")?;
-        parsed.raw_json = serde_json::to_string_pretty(&value)?;
-        Ok(parsed)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.default_provider.is_none()
-            && self.default_provider_instance_id.is_none()
-            && self.default_model.is_none()
-            && self.default_effort.is_none()
-            && self.by_kind.is_empty()
-            && self.by_repo.is_empty()
-            && (self.raw_json.trim().is_empty() || self.raw_json.trim() == "{}")
-    }
-
-    pub fn resolve_for(
-        &self,
-        kind: Option<ConversationKindContext>,
-        repo_name: Option<&str>,
-    ) -> RoutingOverride {
-        let mut resolved = RoutingOverride {
-            provider: self.default_provider.clone(),
-            provider_instance_id: self.default_provider_instance_id.clone(),
-            model: self.default_model.clone(),
-            effort: self.default_effort.clone(),
-        };
-        if let Some(kind) = kind
-            && let Some(ov) = self.by_kind.get(kind.as_str())
-        {
-            apply_override(&mut resolved, ov);
-        }
-        if let Some(repo) = repo_name
-            && let Some(ov) = self.by_repo.get(repo)
-        {
-            apply_override(&mut resolved, ov);
-        }
-        resolved
-    }
-}
-
-fn apply_override(target: &mut RoutingOverride, source: &RoutingOverride) {
-    if source.provider.is_some() {
-        target.provider = source.provider.clone();
-    }
-    if source.provider_instance_id.is_some() {
-        target.provider_instance_id = source.provider_instance_id.clone();
-    }
-    if source.model.is_some() {
-        target.model = source.model.clone();
-    }
-    if source.effort.is_some() {
-        target.effort = source.effort.clone();
-    }
-}
-
-pub const DEFAULT_ROUTING_RULES_MD: &str = "\
-When delegating child threads (`delegate_child`) or starting code reviews (`start_review`), pass `role` to select the right preset:
-- For normal day-to-day implementation, use `role: \"worker\"`.
-- For complex or security-sensitive implementation, use `role: \"expert-worker\"`.
-- For normal day-to-day review, use `role: \"reviewer\"`.
-- For complex, security-sensitive, or architectural review, use `role: \"expert-reviewer\"`.
-- If no role binding exists for the target provider, omit `model` and `effort` so Devcroft inherits this main thread's model and effort (on the same provider) or uses the target provider's default (cross-provider).
-- Stay on the current provider by default (omit `provider` and `provider_instance_id`). Only delegate or review cross-provider when the user explicitly asks for another provider.
-- If the user explicitly asks for a particular role, provider, model, or effort for certain work, follow their request.";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentRoleSpec {
-    pub name: String,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentRoleBindingSpec {
-    pub role: String,
-    pub model: String,
-    pub effort: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderRoutingSummary {
     pub provider_instance_id: String,
@@ -159,7 +36,7 @@ pub struct ProviderRoutingSummary {
     pub display_name: String,
     pub default_model: String,
     pub default_effort: String,
-    pub role_bindings: Vec<AgentRoleBindingSpec>,
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +53,6 @@ pub struct LaunchContextInput {
     pub profile_instructions_md: String,
     pub profile_skills_dir: Option<PathBuf>,
     pub workspace_dir: Option<PathBuf>,
-    pub workspace_routing_rules_json: String,
     pub repo_index_md: String,
     pub workspace_repos_root: Option<PathBuf>,
     pub session_repos_root: Option<PathBuf>,
@@ -194,11 +70,6 @@ pub struct LaunchContextInput {
     pub current_provider_instance_id: Option<String>,
     pub current_model: Option<String>,
     pub current_effort: Option<String>,
-    /// Profile-level agent role catalog (`worker`, `expert-worker`, `reviewer`, `expert-reviewer`,
-    /// plus custom roles).
-    pub profile_agent_roles: Vec<AgentRoleSpec>,
-    /// Profile-level routing guidance markdown (falls back to `DEFAULT_ROUTING_RULES_MD` when empty).
-    pub profile_routing_rules_md: String,
     /// Configured provider instances in the active Profile (surfaced to `session_main`).
     pub profile_providers: Vec<ProviderRoutingSummary>,
 }
@@ -211,7 +82,6 @@ pub struct MaterializedLaunchContext {
     pub developer_instructions: String,
     /// Optional bounded history handoff to append only on fresh native session creation.
     pub conversation_handoff: Option<String>,
-    pub routing_defaults: RoutingDefaults,
     pub skills: Vec<DiscoveredSkill>,
     pub skill_roots: Vec<PathBuf>,
     pub env_vars: BTreeMap<String, String>,
@@ -246,7 +116,7 @@ impl MaterializedLaunchContext {
 pub struct LaunchContextMaterializer;
 
 impl LaunchContextMaterializer {
-    /// Composes Profile + Workspace `AGENTS.md`, routing defaults, Repository Index, skills, and
+    /// Composes Profile + Workspace `AGENTS.md`, Repository Index, skills, and
     /// task repo-lock scope into a `MaterializedLaunchContext` without touching any Git checkout.
     pub fn materialize(input: &LaunchContextInput) -> Result<MaterializedLaunchContext> {
         Self::build(input, None)
@@ -265,8 +135,6 @@ impl LaunchContextMaterializer {
         input: &LaunchContextInput,
         mut turn_scope: Option<&mut String>,
     ) -> Result<MaterializedLaunchContext> {
-        let routing_defaults = RoutingDefaults::parse(&input.workspace_routing_rules_json)?;
-
         let workspace_agents_md = match &input.workspace_dir {
             Some(ws_dir) => read_optional_text(&ws_dir.join("AGENTS.md"))?,
             None => None,
@@ -449,26 +317,18 @@ impl LaunchContextMaterializer {
             sections.push(format!("## Workspace Instructions (AGENTS.md)\n\n{ws_md}"));
         }
 
-        if !routing_defaults.is_empty() {
-            sections.push(format!(
-                "## Workspace Provider Routing Defaults\n\n```json\n{}\n```",
-                routing_defaults.raw_json
-            ));
-        }
-
         if input.conversation_kind == Some(ConversationKindContext::SessionMain) {
-            if let Some(catalog) = format_available_providers_and_roles(input) {
+            if let Some(catalog) = format_available_providers(input) {
                 sections.push(catalog);
             }
-            let routing_policy = input.profile_routing_rules_md.trim();
-            let effective_policy = if routing_policy.is_empty() {
-                DEFAULT_ROUTING_RULES_MD
-            } else {
-                routing_policy
-            };
-            sections.push(format!(
-                "## Delegation & Routing Rules\n\n{effective_policy}"
-            ));
+            sections.push(
+                "For `delegate_child` and `start_review`, follow the user's requested provider, model and effort. \
+                 Omit provider and model to inherit the current thread, optionally overriding effort. \
+                 Specifying a provider alone selects its defaults. Specifying a model without effort \
+                 selects that model's default or a compatible provider default. Use `provider_instance_id` \
+                 to distinguish accounts and prefer exact model slugs."
+                    .to_owned(),
+            );
         }
 
         let repo_index = input.repo_index_md.trim();
@@ -528,7 +388,6 @@ impl LaunchContextMaterializer {
         Ok(MaterializedLaunchContext {
             developer_instructions: sections.join("\n\n"),
             conversation_handoff,
-            routing_defaults,
             skills,
             skill_roots,
             env_vars,
@@ -537,12 +396,12 @@ impl LaunchContextMaterializer {
     }
 }
 
-fn format_available_providers_and_roles(input: &LaunchContextInput) -> Option<String> {
-    if input.profile_agent_roles.is_empty() && input.profile_providers.is_empty() {
+fn format_available_providers(input: &LaunchContextInput) -> Option<String> {
+    if input.profile_providers.is_empty() {
         return None;
     }
 
-    let mut lines = vec!["## Available Providers & Agent Roles".to_owned()];
+    let mut lines = vec!["## Available Providers and Models".to_owned()];
 
     if let Some(current_pi) = input
         .current_provider_instance_id
@@ -578,18 +437,6 @@ fn format_available_providers_and_roles(input: &LaunchContextInput) -> Option<St
         ));
     }
 
-    if !input.profile_agent_roles.is_empty() {
-        lines.push(String::new());
-        lines.push("### Agent Roles".to_owned());
-        for role in &input.profile_agent_roles {
-            if role.description.trim().is_empty() {
-                lines.push(format!("- `{}`", role.name));
-            } else {
-                lines.push(format!("- `{}`: {}", role.name, role.description.trim()));
-            }
-        }
-    }
-
     if !input.profile_providers.is_empty() {
         lines.push(String::new());
         lines.push("### Configured Providers".to_owned());
@@ -614,31 +461,13 @@ fn format_available_providers_and_roles(input: &LaunchContextInput) -> Option<St
                 (true, false) => format!("default effort {}", provider.default_effort.trim()),
                 (true, true) => "provider default".to_owned(),
             };
-            let bindings_summary = if provider.role_bindings.is_empty() {
-                "no role bindings (falls back to main thread or provider default)".to_owned()
-            } else {
-                provider
-                    .role_bindings
-                    .iter()
-                    .map(|b| {
-                        let m = if b.model.trim().is_empty() {
-                            "inherit"
-                        } else {
-                            b.model.trim()
-                        };
-                        if b.effort.trim().is_empty() {
-                            format!("{}=`{m}`", b.role)
-                        } else {
-                            format!("{}=`{m}` ({})", b.role, b.effort.trim())
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
             lines.push(format!(
-                "- {}{current_tag} (provider: `{}`, id: `{}`, {default_summary}): {bindings_summary}",
+                "- {}{current_tag} (provider: `{}`, id: `{}`, {default_summary})",
                 provider.display_name, provider.provider, provider.provider_instance_id
             ));
+            for model in &provider.models {
+                lines.push(format!("  - {model}"));
+            }
         }
     }
 

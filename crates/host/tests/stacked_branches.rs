@@ -153,7 +153,6 @@ impl StackedHostHarness {
                     default_model: "scripted-1".to_owned(),
                     default_effort: String::new(),
                     config_json: "{}".to_owned(),
-                    role_bindings: Vec::new(),
                 }],
                 ..Default::default()
             })
@@ -166,7 +165,7 @@ impl StackedHostHarness {
                 profile_id: profile.profile_id.clone(),
                 name: "StackedWS".to_owned(),
                 clone_urls: vec![bare_origin.to_string_lossy().into_owned()],
-                routing_rules_json: String::new(),
+                accent_color: String::new(),
             })
             .unwrap();
         let ws_id = ws.summary.unwrap().workspace_id;

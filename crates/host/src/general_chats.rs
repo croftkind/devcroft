@@ -681,13 +681,8 @@ impl Orchestrator {
         }
 
         let profile = self.profiles.get(&profile_id)?;
-        let default_routing = devcroft_next_agent_runtime::RoutingOverride::default();
-        let instance = resolve_conversation_provider_instance(
-            &profile,
-            &conv_pi_id,
-            &requested_pi_id,
-            &default_routing,
-        )?;
+        let instance =
+            resolve_conversation_provider_instance(&profile, &conv_pi_id, &requested_pi_id)?;
         let driver = provider_kind_to_driver(instance.provider)?;
         if !execution_supported(driver) {
             return Err(HostError::FailedPrecondition(format!(
@@ -1297,7 +1292,6 @@ impl Orchestrator {
                 profile_instructions_md: dispatch.profile_instructions_md.clone(),
                 profile_skills_dir: dispatch.profile_skills_dir.clone(),
                 workspace_dir: None,
-                workspace_routing_rules_json: "{}".to_owned(),
                 repo_index_md: String::new(),
                 workspace_repos_root: None,
                 session_repos_root: None,
@@ -1310,8 +1304,6 @@ impl Orchestrator {
                 current_provider_instance_id: Some(dispatch.provider_instance_id.clone()),
                 current_model: non_empty(&dispatch.model).map(str::to_owned),
                 current_effort: non_empty(&dispatch.effort).map(str::to_owned),
-                profile_agent_roles: Vec::new(),
-                profile_routing_rules_md: String::new(),
                 profile_providers: Vec::new(),
             }) {
                 Ok(ctx) => ctx,

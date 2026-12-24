@@ -319,7 +319,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
                 default_model: "scripted-1".to_owned(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
-                role_bindings: Vec::new(),
             }],
             ..Default::default()
         })
@@ -332,7 +331,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
             profile_id: profile.profile_id.clone(),
             name: "ReviewWS".to_owned(),
             clone_urls: vec![origin_repo.to_string_lossy().into_owned()],
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;

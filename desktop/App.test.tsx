@@ -88,13 +88,6 @@ function createFixtureState(): MockState {
     mcpServersJson: "[]",
     instructionsMd: "",
     skillsDir: "",
-    agentRoles: [
-      { name: "worker", description: "Normal day-to-day implementation" },
-      { name: "expert-worker", description: "Complex or security-sensitive implementation" },
-      { name: "reviewer", description: "Normal day-to-day code review" },
-      { name: "expert-reviewer", description: "Complex, security-sensitive, or architectural review" },
-    ],
-    routingRulesMd: "",
     providerInstances: [
       {
         providerInstanceId: "pi-codex-1",
@@ -104,7 +97,6 @@ function createFixtureState(): MockState {
         defaultModel: "gpt-6.2-sol",
         defaultEffort: "high",
         configJson: "{}",
-        roleBindings: [],
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -116,7 +108,6 @@ function createFixtureState(): MockState {
         defaultModel: "scripted-v1",
         defaultEffort: "",
         configJson: "{}",
-        roleBindings: [],
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -137,12 +128,8 @@ function createFixtureState(): MockState {
       runningThreadCount: 1,
       createdAtMs: now,
       updatedAtMs: now,
+      accentColor: "#2563eb",
     },
-    routingRulesJson: JSON.stringify({
-      defaultProviderInstanceId: "pi-codex-1",
-      defaultModel: "gpt-6.2-sol",
-      defaultEffort: "High",
-    }),
     repoIndexMd: "# cluster-platform\n- api\n- web\n",
     repoIndexUpdatedAtMs: now,
     repos: [
@@ -612,8 +599,6 @@ function buildNativeMocks(state: MockState) {
         skillsDir,
         instances,
         useManagedGithubConfig,
-        agentRoles,
-        routingRulesMd,
         githubHost,
         gitSigningFormat,
         gitSigningKey,
@@ -635,11 +620,8 @@ function buildNativeMocks(state: MockState) {
           defaultModel: string;
           defaultEffort: string;
           configJson: string;
-          roleBindings?: Array<{ role: string; model: string; effort: string }>;
         }>,
         boolean,
-        Array<{ name: string; description: string }> | undefined,
-        string | undefined,
         string | undefined,
         string | undefined,
         string | undefined,
@@ -662,8 +644,6 @@ function buildNativeMocks(state: MockState) {
         mcpServersJson: mcpServersJson ?? "[]",
         instructionsMd: instructionsMd ?? "",
         skillsDir: skillsDir ?? "",
-        agentRoles: (agentRoles ?? []).map((r) => ({ name: r.name, description: r.description })),
-        routingRulesMd: routingRulesMd ?? "",
         providerInstances: (instances ?? []).map((inst, idx) => ({
           providerInstanceId: inst.providerInstanceId || `pi-${id}-${idx + 1}`,
           profileId: id,
@@ -672,11 +652,6 @@ function buildNativeMocks(state: MockState) {
           defaultModel: inst.defaultModel,
           defaultEffort: inst.defaultEffort,
           configJson: inst.configJson || "{}",
-          roleBindings: (inst.roleBindings ?? []).map((b) => ({
-            role: b.role,
-            model: b.model,
-            effort: b.effort,
-          })),
           createdAtMs: now,
           updatedAtMs: now,
         })),
@@ -787,7 +762,7 @@ function buildNativeMocks(state: MockState) {
     },
     "WorkspaceHost.create": async (...args: unknown[]) => {
       record("WorkspaceHost.create", args);
-      const [, profileId, name, urls, routingRulesJson] = args as [string, string, string, string[], string];
+      const [, profileId, name, urls, accentColor] = args as [string, string, string, string[], string];
       const ws: WorkspaceDto = {
         summary: {
           workspaceId: `ws-${state.workspaces.length + 1}`,
@@ -800,8 +775,8 @@ function buildNativeMocks(state: MockState) {
           runningThreadCount: 0,
           createdAtMs: Date.now(),
           updatedAtMs: Date.now(),
+          accentColor,
         },
-        routingRulesJson,
         repoIndexMd: "",
         repoIndexUpdatedAtMs: 0,
         repos: urls.map((u, idx) => ({
@@ -822,12 +797,12 @@ function buildNativeMocks(state: MockState) {
     },
     "WorkspaceHost.update": async (...args: unknown[]) => {
       record("WorkspaceHost.update", args);
-      const [, wsId, name, profileId, routingRulesJson] = args as [string, string, string, string, string];
+      const [, wsId, name, profileId, accentColor] = args as [string, string, string, string, string];
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
       if (!ws) throw new Error(`workspace ${wsId} not found`);
       ws.summary.name = name;
       ws.summary.profileId = profileId;
-      ws.routingRulesJson = routingRulesJson;
+      ws.summary.accentColor = accentColor;
       ws.summary.updatedAtMs = Date.now();
       return clone(ws);
     },
@@ -1814,7 +1789,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.cancelAttempt" &&
     call.args[1] === "ws-inbox" && call.args[3] === "att-other"));
   await app.press("label:Load older Inbox items");
-  await app.waitFor("label:Jump to thread: Previous run");
+  expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
   await app.keyboard.press("escape");
@@ -1830,9 +1805,54 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(committed.readAtMs).toBe(30);
 
   await app.press("label:Inbox");
-  await app.press("label:Jump to thread: Turn completed");
-  await app.waitFor("id:inbox-conversation-target >> text:Adding token bucket limiter in src/limiter.rs.");
+  expect(app.shows("label:Jump to thread: Turn completed")).toBe(false);
   expect(app.shows("The result is ready.")).toBe(false);
+});
+
+test("Inbox deduplicates live requests and checks permission status before Allow or Deny", async () => {
+  const state = createFixtureState();
+  const snapshot = state.conversations["conv-session-1"];
+  const request = snapshot.pendingRequests[0];
+  snapshot.pendingRequests = ["allow", "deny", "stale", "question", "error"].map(id => ({
+    ...request, runtimeRequestId: id, kind: id === "question" ? "question" : "permission",
+  }));
+  const attention = () => snapshot.pendingRequests.map(r => ({
+    inboxItemId: "inb-" + r.runtimeRequestId, workspaceId: "ws-1", sessionId: "session-1",
+    conversationId: "conv-session-1", sourceKind: "runtime_request", sourceId: r.runtimeRequestId,
+    title: "Request " + r.runtimeRequestId, body: "", severity: "attention", readAtMs: 0,
+    resolvedAtMs: 0, createdAtMs: 1, updatedAtMs: 1,
+  }));
+  const answered: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "InboxHost.list": async (global: boolean) => ({ items: global ? [] : attention(), unreadCount: 0, highWaterSeq: 1 }),
+      "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: attention() }),
+      "ThreadHost.answerRequest": async (_cmd: string, ws: string, _profile: string, id: string, decision: string) => {
+        if (id === "error") throw new Error("Cannot submit decision");
+        answered.push([ws, id, decision].join("/"));
+        snapshot.pendingRequests = snapshot.pendingRequests.filter(r => r.runtimeRequestId !== id);
+        return { ...request, decision };
+      },
+    } },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Inbox");
+  await app.waitFor("5 urgent · 0 running");
+  await app.waitFor("label:Allow: Request allow");
+  expect(app.shows("label:Allow: Request question")).toBe(false);
+  await app.press("label:Allow: Request allow");
+  await app.waitFor("4 urgent · 0 running");
+  await app.press("label:Deny: Request deny");
+  await app.waitFor("3 urgent · 0 running");
+  snapshot.pendingRequests = snapshot.pendingRequests.filter(r => r.runtimeRequestId !== "stale");
+  await app.press("label:Allow: Request stale");
+  await app.waitFor("This permission is no longer pending.");
+  await app.waitFor("2 urgent · 0 running");
+  await app.press("label:Deny: Request error");
+  await app.waitUntil(() => app.texts().some(text => text.includes("Cannot submit decision")));
+  expect(answered).toEqual(["ws-1/allow/allow", "ws-1/deny/deny"]);
 });
 
 test("closed Inbox shows live running totals across workspaces alongside attention", async () => {
@@ -3572,8 +3592,8 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
       runningThreadCount: 0,
       createdAtMs: Date.now(),
       updatedAtMs: Date.now(),
+      accentColor: "",
     },
-    routingRulesJson: "{}",
     repoIndexMd: "",
     repoIndexUpdatedAtMs: 0,
     repos: [],
@@ -4290,7 +4310,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
 
 test("Inbox takes Normal mode focus and moves between messages without opening them", async () => {
   const items: InboxItemDto[] = [3, 2, 1].map(id => ({
-    inboxItemId: String(id), workspaceId: "ws-1", sessionId: "", conversationId: "",
+    inboxItemId: String(id), workspaceId: "ws-other", sessionId: "", conversationId: "",
     sourceKind: "pull_request_check", sourceId: String(id), severity: "info",
     title: `Update ${id}`, body: "", readAtMs: 0, resolvedAtMs: 0, createdAtMs: id, updatedAtMs: id,
   }));
@@ -4318,9 +4338,16 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
   await app.keyboard.press("enter");
   await app.waitUntil(() => opened.length === 1);
   expect(opened).toEqual(["3"]);
-  await app.keyboard.press("j");
-  await app.keyboard.press("j");
+  // Read rows move to the bottom. Focus the first unread row, then insert a newer one above it.
   await app.keyboard.press("k");
+  await app.keyboard.press("k");
+  await app.host.send("devcroft:inbox_event", {
+    seq: 2, scope: "global-inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    payloadJson: JSON.stringify({ unreadCount: 3, item: {
+      ...items[0], inboxItemId: "4", sourceId: "4", title: "Update 4", createdAtMs: 4,
+    } }),
+  });
+  await app.waitFor("label:Update 4");
   expect(opened.length).toBe(1);
   await app.keyboard.press("enter");
   await app.waitUntil(() => opened.length === 2);
@@ -5867,7 +5894,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
 test("keeps Agents and Global Inbox usable when OS notifications are denied", async () => {
   const state = createFixtureState();
   const prNotice: InboxItemDto = {
-    inboxItemId: "inb-pr-denied", workspaceId: "ws-1", sessionId: "session-1", conversationId: "",
+    inboxItemId: "inb-pr-denied", workspaceId: "ws-other", sessionId: "session-1", conversationId: "",
     sourceKind: "pull_request_check", sourceId: "pr-42", severity: "info",
     title: "PR checks updated", body: "Checks passed on main", readAtMs: 0, resolvedAtMs: 0,
     createdAtMs: 30, updatedAtMs: 30,
@@ -5939,76 +5966,6 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
   await app.waitFor("PR checks updated");
   await app.waitFor("Desktop alerts are off in System Settings. In-app feeds stay active.");
   expect(showCalls).toBe(0);
-});
-
-test("configures profile agent roles and routing rules in Settings and applies role presets in CreateChildThreadDialog", async () => {
-  const state = createFixtureState();
-  state.profiles[0].providerInstances[0].roleBindings = [
-    { role: "expert-worker", model: "gpt-6.2-sol", effort: "xhigh" },
-  ];
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: {
-      "devcroft-next/native": {
-        ...buildNativeMocks(state),
-        "ContentHost.listArtifacts": async () => [],
-    "ContentHost.listPullRequests": async () => [],
-    "ContentHost.getPullRequest": async () => { throw new Error("PR not found"); },
-    "ContentHost.syncPullRequests": async () => [],
-    "ContentHost.setPullRequestWatched": async () => { throw new Error("PR not found"); },
-    "ContentHost.addPullRequest": async () => { throw new Error("Not mocked"); },
-    "ContentHost.discoverOpenPullRequests": async () => ({ pullRequests: [], viewerLogin: "" }),
-    "ContentHost.listPrWatchRules": async () => [],
-    "ContentHost.upsertPrWatchRule": async () => { throw new Error("Not mocked"); },
-    "ContentHost.deletePrWatchRule": async () => false,
-    "ContentHost.syncPrWatchRules": async () => ({ pullRequests: [], addedCount: 0, watchedCount: 0 }),
-    "ContentHost.getPullRequestDiff": async () => ({ pullRequestId: "", baseOid: "", headOid: "", diffText: "", files: [] }),
-    "ContentHost.listPullRequestComments": async () => [],
-    "ContentHost.listPrDraftComments": async () => [],
-    "ContentHost.upsertPrDraftComment": async () => { throw new Error("Not mocked"); },
-    "ContentHost.discardPrDraftComment": async () => { throw new Error("Not mocked"); },
-    "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
-    "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
-      },
-    },
-  });
-
-  await app.waitFor("Add rate limiting");
-
-  // 1. Open New Child Thread dialog and apply the `expert-worker` role preset.
-  await app.press("label:New Child Thread");
-  await app.waitFor("label:Apply role preset: expert-worker");
-  await app.press("label:Apply role preset: expert-worker");
-  await app.type("label:Child thread prompt", "Audit token bucket auth path");
-  await app.press("label:Create Child Thread");
-
-  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.delegateChild"));
-  const delegateCall = state.calls.find((c) => c.name === "ThreadHost.delegateChild")!;
-  expect(delegateCall.args[5]).toBe("pi-codex-1");
-  expect(delegateCall.args[6]).toBe("gpt-6.2-sol");
-  expect(delegateCall.args[7]).toBe("xhigh");
-
-  // 2. Open Settings -> Profiles & Providers, add a custom role & routing rules, and save.
-  await app.press("label:Workspace");
-  await app.press("label:Settings");
-  await app.waitFor("label:Profiles & Providers");
-  await app.press("label:Profiles & Providers");
-  await app.waitFor("label:Add agent role");
-  await app.press("label:Add agent role");
-  await app.type("label:Agent role name 5", "docs-writer");
-  await app.type("label:Agent role description 5", "Documentation updates");
-  await app.type("label:Delegation and Routing Rules", "Use docs-writer for README edits.");
-  await app.press("label:Save Profile");
-
-  await app.waitUntil(() => state.calls.some((c) => c.name === "HostBridge.upsertProfile"));
-  const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile")!;
-  const savedRoles = upsertCall.args[11] as Array<{ name: string; description: string }>;
-  expect(savedRoles.some((r) => r.name === "docs-writer" && r.description === "Documentation updates")).toBe(true);
-  expect(upsertCall.args[12]).toBe("Use docs-writer for README edits.");
 });
 
 test("Milestone 4.1 Tools formats losslessly, compares text, and validates Base64", async () => {
@@ -7370,7 +7327,7 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
     approval_policy: "on-request",
     network_access: true,
   });
-  const savedMcp = JSON.parse(upsertCall.args[16] as string) as Array<{ name: string; command: string; args: string[] }>;
+  const savedMcp = JSON.parse(upsertCall.args[14] as string) as Array<{ name: string; command: string; args: string[] }>;
   expect(savedMcp[0]).toMatchObject({
     name: "docs-mcp",
     command: "npx",
@@ -7406,7 +7363,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.waitFor("label:External editor preset: Cursor");
   await app.press("label:External editor preset: Cursor");
 
-  // 2. Edit workspace name and routing rules in Workspace Settings.
+  // 2. Edit workspace name in Workspace Settings.
   await app.press("label:Close settings");
   await app.press("label:Workspace");
   await app.press("label:Workspace Settings");
@@ -8738,7 +8695,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
 
   const unreadOne: InboxItemDto = {
     inboxItemId: "inbox-u-1",
-    workspaceId: "ws-1",
+    workspaceId: "ws-other",
     sessionId: "",
     conversationId: "",
     sourceKind: "pull_request_check",
@@ -8753,7 +8710,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
   };
   const unreadTwo: InboxItemDto = {
     inboxItemId: "inbox-u-2",
-    workspaceId: "ws-1",
+    workspaceId: "ws-other",
     sessionId: "",
     conversationId: "",
     sourceKind: "pull_request_check",
@@ -9882,11 +9839,6 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
     defaultEffort: "medium",
     configJson: JSON.stringify({ approval_policy: "on-request", network_access: true }),
   };
-  state.workspaces[0].routingRulesJson = JSON.stringify({
-    defaultProviderInstanceId: "pi-antigravity-1",
-    defaultModel: "gemini-4-neon",
-    defaultEffort: "Medium",
-  });
   const mocks = buildNativeMocks(state);
   const app = await open("./App.tsx", {
     width: 1180,
@@ -10239,9 +10191,21 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   let prConvGetCount = 0;
   let draftListCount = 0;
 
+  const notice: InboxItemDto = {
+    inboxItemId: "inbox-review", workspaceId: "ws-1", sessionId: "", conversationId: "",
+    sourceKind: "pull_request_update", sourceId: "pr-live-77:review_requested:123",
+    title: "Review requested on PR 77", body: "", severity: "attention", createdAtMs: 123,
+    updatedAtMs: 123, readAtMs: 0, resolvedAtMs: 0,
+  };
   const baseMocks = buildNativeMocks(state);
   const mocks = {
     ...baseMocks,
+    "InboxHost.list": async (global: boolean) => ({ items: global ? [notice] : [], unreadCount: 1, highWaterSeq: 0 }),
+    "InboxHost.markRead": async (_cmd: string, id: string) => {
+      expect(id).toBe(notice.inboxItemId);
+      notice.readAtMs = Date.now();
+      return { ...notice };
+    },
     "ContentHost.listPullRequests": async () => [{ ...prRecord }],
     "ContentHost.getPullRequest": async () => ({ ...prRecord }),
     "ContentHost.getPullRequestDiff": async () => ({ ...prDiff }),
@@ -10266,10 +10230,11 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Pull Requests >> nth=0");
-  await app.waitFor("Stream PR review events live");
-  await app.press("label:Open PR #77 Stream PR review events live");
-  await app.press("label:Open Review");
+  await app.press("label:Inbox");
+  await app.waitFor("label:Review: Review requested on PR 77");
+  expect(notice.readAtMs).toBe(0);
+  await app.press("label:Review: Review requested on PR 77");
+  await app.waitUntil(() => notice.readAtMs > 0);
   await app.waitFor("PR #77 Review");
   await app.waitFor("Review this pull request for edge cases.");
   await app.waitUntil(() =>
@@ -10376,7 +10341,15 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
 
 test("General Chats batches rapid text_delta chunks and clears live buffers on attempt_settled", async () => {
   const state = createFixtureState();
-  const mocks = buildNativeMocks(state);
+  const reads: string[] = [];
+  let completion: InboxItemDto;
+  const mocks = {
+    ...buildNativeMocks(state),
+    "InboxHost.markRead": async (_cmd: string, id: string) => {
+      reads.push(id);
+      return { ...completion, readAtMs: Date.now() };
+    },
+  };
 
   const app = await open("./App.tsx", {
     width: 1100,
@@ -10480,6 +10453,16 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
   });
 
   await app.waitFor("Final general chat reply.");
+  completion = {
+    inboxItemId: "general-completion", workspaceId: "", sessionId: "", conversationId: convId,
+    sourceKind: "attempt_completion", sourceId: "att-general-live", severity: "info",
+    title: "General result", body: "", createdAtMs: 1, updatedAtMs: 1, readAtMs: 0, resolvedAtMs: 0,
+  };
+  await app.host.send("devcroft:inbox_event", {
+    seq: 3, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    payloadJson: JSON.stringify({ item: completion, unreadCount: 1 }),
+  });
+  await app.waitUntil(() => reads.includes("general-completion"));
   await app.waitUntil(() => !app.shows("First chunk, second chunk, third chunk."));
   await app.waitUntil(() => !app.shows("Checking /etc/hosts"));
 });

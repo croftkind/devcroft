@@ -40,7 +40,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
 
   const completions = signal<ReadonlyMap<string, InboxItemDto>>(new Map());
   function recordCompletion(item: InboxItemDto) {
-    if (!item.sessionId || item.sourceKind !== "attempt_completion") return;
+    if (!item.conversationId || item.sourceKind !== "attempt_completion") return;
     completions.update((previous) => {
       const current = previous.get(item.conversationId);
       if (current && (current.createdAtMs > item.createdAtMs ||
@@ -54,7 +54,8 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     items.update((previous) => {
       const byId = new Map(previous.map((item) => [item.inboxItemId, item]));
       for (const item of incoming) {
-        if (preferIncoming || !byId.has(item.inboxItemId)) byId.set(item.inboxItemId, item);
+        const old = byId.get(item.inboxItemId);
+        if (!old || (preferIncoming && !(old.updatedAtMs > item.updatedAtMs))) byId.set(item.inboxItemId, item);
       }
       return [...byId.values()].sort((a, b) => b.createdAtMs - a.createdAtMs
         || (a.inboxItemId < b.inboxItemId ? 1 : a.inboxItemId > b.inboxItemId ? -1 : 0));
@@ -88,7 +89,11 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     }, 25);
   };
 
+  let suppressAlert: (item: InboxItemDto) => boolean = () => false;
+  const setAlertFilter = (filter: typeof suppressAlert) => { suppressAlert = filter; };
+  const expectedScope = globalNotifications ? "global-inbox" : "inbox";
   const apply = (event: EventEnvelopeDto) => {
+    if (event.scope !== expectedScope) return;
     if (event.kind === "agent_sessions_changed") {
       refreshAgents();
       return;
@@ -116,7 +121,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
       recordCompletion(item);
       merge([item], true);
     });
-    options.onLiveItem?.(event, item);
+    if (item.readAtMs || item.resolvedAtMs || !suppressAlert(item)) options.onLiveItem?.(event, item);
   };
 
   const refresh = async () => {
@@ -184,19 +189,21 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
 
   const markRead = async (item: InboxItemDto, read: boolean) => {
     const result = await InboxHost.markRead(nextCommandId("inbox-read"), item.inboxItemId, read);
-    recordCompletion(result);
+    batch(() => {
+      recordCompletion(result);
+      merge([result], true);
+    });
     if (read) options.onItemRead?.(item.inboxItemId);
     return result;
   };
 
-  const expectedScope = globalNotifications ? "global-inbox" : "inbox";
   let stopHostInboxEvent: (() => void) | undefined;
   let stopHostInboxError: (() => void) | undefined;
   try {
     stopHostInboxEvent = host.on("devcroft:inbox_event", (payload: unknown) => {
       if (disposed || !payload || typeof payload !== "object") return;
       const event = payload as EventEnvelopeDto;
-      if (event.scope && event.scope !== expectedScope) return;
+
       try {
         apply(event);
       } catch {
@@ -217,7 +224,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     stopHostInboxError?.();
     stop();
   });
-  return { items, completions, unreadCount, nextPage, loading, loadingOlder, error: () => error() || agentError(), agents, refresh, loadOlder, markRead };
+  return { setAlertFilter, items, completions, unreadCount, nextPage, loading, loadingOlder, error: () => error() || agentError(), agents, refresh, loadOlder, markRead };
 }
 
 export type InboxStore = ReturnType<typeof createInboxStore>;

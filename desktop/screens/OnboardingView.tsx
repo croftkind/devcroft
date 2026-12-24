@@ -20,9 +20,7 @@ import {
   type RepoClonePhase,
 } from "./hostUtils";
 import {
-  DEFAULT_AGENT_ROLES,
   availabilityBadge,
-  defaultSelectionForInstances,
   ensureModelsLoadedForConfig,
   getCachedModelsForConfig,
   modelsForConfig,
@@ -343,7 +341,6 @@ export function OnboardingView(props: {
         defaultModel: inst.defaultModel.trim(),
         defaultEffort: inst.defaultEffort.trim(),
         configJson: "{}",
-        roleBindings: [],
       }));
       const saved = await HostBridge.upsertProfile(
         nextCommandId("onboard-profile"),
@@ -357,8 +354,6 @@ export function OnboardingView(props: {
         "",
         payloadInstances,
         false,
-        DEFAULT_AGENT_ROLES,
-        "",
         "",
         "",
         "",
@@ -428,13 +423,6 @@ export function OnboardingView(props: {
       return;
     }
 
-    const defaultSel = defaultSelectionForInstances(prof.providerInstances);
-    const routingRules = JSON.stringify({
-      defaultProviderInstanceId: defaultSel.providerInstanceId,
-      defaultModel: defaultSel.model,
-      defaultEffort: defaultSel.effort,
-      accentColor: wsAccent(),
-    });
     const key = JSON.stringify([prof.profileId, trimmedName, urls]);
     if (pendingCreateWs?.key !== key) {
       pendingCreateWs = { key, id: nextCommandId("onboard-ws") };
@@ -458,7 +446,7 @@ export function OnboardingView(props: {
         prof.profileId,
         trimmedName,
         urls,
-        routingRules,
+        wsAccent(),
       );
       const doneStatus: Record<string, RepoClonePhase> = {};
       for (const url of urls) doneStatus[url] = "completed";

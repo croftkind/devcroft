@@ -85,6 +85,9 @@ export function GeneralChatsView(props: {
   defaultProfileId: string;
   target?: GeneralChatTarget;
   onOpenWiki?: (slug: string) => void;
+  unreadAttempt: (conversationId: string) => string | undefined;
+  onResultSeen: (conversationId: string, attemptId: string) => void;
+  onVisibleConversation: (id: string) => void;
   onOpenProfiles: () => void;
 }) {
   const selectedProfileId = signal("");
@@ -92,6 +95,8 @@ export function GeneralChatsView(props: {
   const filterQuery = signal("");
   const activeConversationId = signal("");
   const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
+  effect(() => props.onVisibleConversation(activeSnapshot()?.summary.conversationId ?? ""));
+  cleanup(() => props.onVisibleConversation(""));
   const loadingList = signal(false);
   const actionBusy = signal(false);
   const actionError = signal("");
@@ -810,6 +815,8 @@ export function GeneralChatsView(props: {
 
         {activeSnapshot() ? (
           <WorkspaceConversation
+            unreadAttemptId={props.unreadAttempt(activeSnapshot()!.summary.conversationId)}
+            onResultSeen={(attemptId) => props.onResultSeen(activeSnapshot()!.summary.conversationId, attemptId)}
             snapshot={activeSnapshot()!}
             workspaceId=""
             instances={selectedProfile()?.providerInstances ?? []}

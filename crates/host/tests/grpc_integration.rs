@@ -874,7 +874,7 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
             profile_id: created.profile_id.clone(),
             name: "Core Platform".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: "{\"default_provider\":\"codex\"}".to_owned(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -965,7 +965,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
             profile_id,
             name: "Inbox WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -1296,7 +1296,7 @@ async fn conversations_workspace_and_general_and_terminal_scopes() {
             profile_id: profile_id.clone(),
             name: "Personal WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -1640,7 +1640,7 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
             profile_id,
             name: "Crash Recovery WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -2188,7 +2188,7 @@ for raw in sys.stdin:
             profile_id,
             name: "Codex Adapter WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -2487,7 +2487,7 @@ async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_bl
             profile_id,
             name: "Startup Queue WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -3050,7 +3050,7 @@ for raw in sys.stdin:
             profile_id,
             name: "Handoff Queue WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -4115,7 +4115,7 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
             profile_id: profile.profile_id,
             name: "M2.6 gRPC WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -4777,7 +4777,7 @@ async fn grpc_cancel_task_cleanup_and_mnemonic_prefix_diffs_for_review_fixes() {
             profile_id,
             name: "Review Fix".to_owned(),
             clone_urls: seed_urls,
-            routing_rules_json: "{}".to_owned(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -5385,7 +5385,7 @@ for line in sys.stdin:
             profile_id: profile.profile_id,
             name: "Codex Delegation WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -5754,7 +5754,7 @@ for line in sys.stdin:
             profile_id: profile.profile_id,
             name: "Codex Review WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -6224,7 +6224,7 @@ for line in sys.stdin:
             profile_id: profile.profile_id,
             name: "M2.10 3-Repo Acceptance".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -7112,7 +7112,7 @@ for line in sys.stdin:
             profile_id: profile.profile_id,
             name: "M2.10 Fix WS".to_owned(),
             clone_urls: source_paths,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .unwrap()
@@ -8336,7 +8336,6 @@ async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
                 default_model: "scripted-1".to_owned(),
                 default_effort: String::new(),
                 config_json: "{}".to_owned(),
-                role_bindings: Vec::new(),
             }],
             ..Default::default()
         })

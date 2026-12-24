@@ -23,9 +23,8 @@ pub use antigravity::{AntigravityAdapter, MAX_ACP_FRAME_BYTES as ANTIGRAVITY_MAX
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use context::{
-    AgentRoleBindingSpec, AgentRoleSpec, ConversationKindContext, DEFAULT_ROUTING_RULES_MD,
-    DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer, MaterializedLaunchContext,
-    ProviderRoutingSummary, RoutingDefaults, RoutingOverride,
+    ConversationKindContext, DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer,
+    MaterializedLaunchContext, ProviderRoutingSummary,
 };
 pub use process::{
     is_process_alive, is_process_group_alive, process_start_time_ms, terminate_process_group,

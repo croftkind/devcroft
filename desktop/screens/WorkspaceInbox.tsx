@@ -1,8 +1,8 @@
 import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
-import type { AgentSessionDto, InboxItemDto } from "devcroft-next/native";
-import { formatRelativeTime } from "./hostUtils";
+import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft-next/native";
+import { formatRelativeTime, nextCommandId } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
@@ -59,7 +59,7 @@ function attentionStatusLabel(item: InboxItemDto): { label: string; critical: bo
       return { label: item.sourceId.includes(":changes_requested") ? "Changes requested" : "Review requested", critical: item.severity === "error" };
     case "runtime_request":
       return {
-        label: item.title.toLowerCase().includes("question") ? "Question waiting" : "Approval needed",
+        label: "Needs input",
         critical: false,
       };
     case "uncertain_attempt":
@@ -91,15 +91,58 @@ export function WorkspaceInbox(props: {
   const actionError = signal("");
   const busy = signal(false);
 
+  const otherWorkspace = (id: string) => !id || id !== props.currentWorkspaceId();
+  // A source can arrive from both the feed and an agent snapshot. A newer resolution wins.
+  const merged = computed(() => {
+    const bySource = new Map<string, InboxItemDto>();
+    for (const item of [...props.agentStore.agents().attention, ...props.agentStore.items(), ...props.store.items()]) {
+      const key = JSON.stringify([item.workspaceId, item.sourceKind, item.sourceId || item.inboxItemId]);
+      const previous = bySource.get(key);
+      if (!previous || !(previous.updatedAtMs > item.updatedAtMs)) bySource.set(key, item);
+    }
+    return [...bySource.values()].filter(item => !item.resolvedAtMs);
+  });
+  const requiresAction = (item: InboxItemDto) => needsReview(item) ||
+    ["runtime_request", "uncertain_attempt", "delegation_failed", "wake_limit_reached", "delegation_blocker", "child_blocker"].includes(item.sourceKind);
+
+  const requestKinds = signal(new Map<string, string>());
+  const requestSnapshot = (item: InboxItemDto) =>
+    ThreadHost.getConversation(item.workspaceId, "", item.conversationId, 1, 0);
+  effect(() => {
+    if (!props.open) return;
+    let cancelled = false;
+    const threads = new Map<string, InboxItemDto[]>();
+    for (const item of merged()) {
+      if (item.sourceKind !== "runtime_request") continue;
+      const items = threads.get(item.conversationId) ?? [];
+      items.push(item);
+      threads.set(item.conversationId, items);
+    }
+    for (const items of threads.values()) {
+      void requestSnapshot(items[0]).then(snapshot => {
+        if (cancelled) return;
+        const pending = new Map(snapshot.pendingRequests.filter(r => r.status === "pending").map(r => [r.runtimeRequestId, r.kind]));
+        requestKinds.update(previous => {
+          const kinds = new Map(previous);
+          for (const item of items) kinds.set(item.inboxItemId, pending.get(item.sourceId) ?? "");
+          return kinds;
+        });
+      }).catch(() => { /* Opening the full thread remains available. */ });
+    }
+    return () => { cancelled = true; };
+  });
+
   const allAttention = computed<AttentionRow[]>(() => {
-    const { sessions, attention } = props.agentStore.agents();
-    const rows: AttentionRow[] = [...attention, ...props.store.items().filter(needsReview)].map((item) => {
+    const sessions = props.agentStore.agents().sessions;
+    const attention = merged().filter(requiresAction);
+    const rows: AttentionRow[] = attention.map((item) => {
       const { label, critical } = attentionStatusLabel(item);
       return {
         id: item.inboxItemId,
         workspaceId: item.workspaceId,
         title: item.title,
-        statusLabel: label,
+        statusLabel: requestKinds().get(item.inboxItemId) === "question" ? "Question waiting"
+          : requestKinds().get(item.inboxItemId) === "permission" ? "Approval needed" : label,
         detail: item.body,
         critical,
         createdAtMs: item.createdAtMs,
@@ -122,7 +165,11 @@ export function WorkspaceInbox(props: {
       });
     }
     const current = props.currentWorkspaceId();
-    return rows.sort((a, b) => Number(b.critical) - Number(a.critical)
+    const priority = (row: AttentionRow) => {
+      if (!("sourceKind" in row.target) || row.target.sourceKind === "runtime_request") return 0;
+      return row.target.sourceKind === "pull_request_update" ? 2 : 1;
+    };
+    return rows.sort((a, b) => priority(a) - priority(b) || Number(b.critical) - Number(a.critical)
       || Number(b.workspaceId === current) - Number(a.workspaceId === current)
       || b.createdAtMs - a.createdAtMs);
   });
@@ -140,10 +187,6 @@ export function WorkspaceInbox(props: {
       })),
   );
 
-  const allCompleted = computed<InboxItemDto[]>(() =>
-    props.agentStore.items().filter((item) => item.sourceKind === "attempt_completion"),
-  );
-
   const running = computed(() => expanded() ? allRunning() : allRunning().slice(0, RUNNING_PREVIEW));
   const now = signal(Date.now());
   effect(() => {
@@ -159,12 +202,14 @@ export function WorkspaceInbox(props: {
     return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
   };
 
-  const updates = computed(() => [
-    ...props.store.items().filter((item) => !needsReview(item)), ...allCompleted(),
-  ].sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs) || b.createdAtMs - a.createdAtMs));
+  const updates = computed(() => merged()
+    .filter(item => !requiresAction(item) && otherWorkspace(item.workspaceId))
+    .sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs)
+      || Number(b.sourceKind === "attempt_completion") - Number(a.sourceKind === "attempt_completion")
+      || b.createdAtMs - a.createdAtMs));
   const unread = computed(() => updates().filter((item) => !item.readAtMs));
   const olderStore = computed(() => props.store.nextPage() ? props.store : props.agentStore);
-  const badge = computed(() => allAttention().length || unread().length);
+  const badge = computed(() => allAttention().filter(row => otherWorkspace(row.workspaceId)).length + unread().length);
   const summary = computed(() => `${allAttention().length} urgent · ${allRunning().length} running`);
   const messageIds = computed(() => [
     ...allAttention().map(attentionKey),
@@ -239,6 +284,8 @@ export function WorkspaceInbox(props: {
       "shift+r": () => { if (unread().length > 0 && !busy()) void markVisibleRead(); },
       x: stopSelected,
     }, { when: "notEditing", overFocused: true, repeat: true });
+    // Let focused action buttons handle Return. Restore row activation if a live reorder lost native focus.
+    const unbindEnter = keymap.bind({ enter: openSelected }, { when: "notEditing" });
     const unregScope = registerShortcutScope({
       id: "inbox-popover",
       shortcuts: () => {
@@ -259,6 +306,7 @@ export function WorkspaceInbox(props: {
     });
     return () => {
       unbindKeys();
+      unbindEnter();
       unregScope();
     };
   });
@@ -281,17 +329,30 @@ export function WorkspaceInbox(props: {
     try {
       await action();
     } catch (err) {
-      actionError.set(String(err));
+      actionError.set(err instanceof Error ? err.message : String(err));
     } finally {
       busy.set(false);
     }
   };
 
-  const openAgentTarget = (target: InboxItemDto | AgentSessionDto) => perform(async () => {
-    if ("inboxItemId" in target && !target.readAtMs && (!target.sessionId || target.sourceKind !== "attempt_completion")) {
-      await (target.sourceKind === "pull_request_update" ? props.store : props.agentStore).markRead(target, true);
+  const answer = (target: AttentionRow["target"], decision: "allow" | "deny") => perform(async () => {
+    if (!("sourceKind" in target) || target.sourceKind !== "runtime_request") return;
+    try {
+      const snapshot = await requestSnapshot(target);
+      const request = snapshot.pendingRequests.find(r => r.runtimeRequestId === target.sourceId);
+      if (request?.kind !== "permission" || request.status !== "pending") throw new Error("This permission is no longer pending.");
+      await ThreadHost.answerRequest(nextCommandId("inbox-answer"), target.workspaceId,
+        target.workspaceId ? "" : snapshot.summary.profileId, target.sourceId, decision, "{}");
+    } finally {
+      void props.agentStore.refresh();
     }
+  });
+
+  const openAgentTarget = (target: InboxItemDto | AgentSessionDto) => perform(async () => {
     await props.onOpenAgent(target);
+    if ("inboxItemId" in target && !target.readAtMs && !["attempt_completion", "pull_request_update"].includes(target.sourceKind)) {
+      await props.agentStore.markRead(target, true);
+    }
     props.onOpenChange(false);
   });
 
@@ -429,10 +490,18 @@ export function WorkspaceInbox(props: {
                       </View>
                       <View class={`shrink-0 rounded-lg px-2 py-1 ${row().critical ? "bg-[#4a212b]" : "bg-[#47351e]"}`}>
                         <Text class="text-[11px] font-medium" style={{ color: row().critical ? "#fda4af" : "#ffdc81" }}>
-                          {row().critical ? "Inspect" : row().statusLabel === "Approval needed" ? "Approve" : row().statusLabel === "Question waiting" ? "Reply" : "Review"}
+                          {row().critical ? "Inspect" : "Open"}
                         </Text>
                       </View>
                     </Button>
+                    {requestKinds().get(row().id) === "permission" && (
+                      <View class="flex-row justify-end gap-2 py-1">
+                        <Button accessibilityLabel={`Deny: ${row().title}`} disabled={busy()} class={actionClass}
+                          onPress={() => void answer(row().target, "deny")}><Text class="text-xs text-dev-error">Deny</Text></Button>
+                        <Button accessibilityLabel={`Allow: ${row().title}`} disabled={busy()} class={actionClass}
+                          onPress={() => void answer(row().target, "allow")}><Text class="text-xs text-dev-foreground">Allow</Text></Button>
+                      </View>
+                    )}
                   </View>
                 )}
               </Each>

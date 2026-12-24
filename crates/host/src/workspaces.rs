@@ -764,8 +764,7 @@ impl WorkspaceManager {
         let command_id = require_text(&req.command_id, "A command ID is required")?;
         let profile_id = require_text(&req.profile_id, "A profile_id is required")?;
         let name = require_text(&req.name, "Enter a workspace name")?;
-        let routing_rules_json =
-            validate_json_object(&req.routing_rules_json, "routing_rules_json")?;
+        let accent_color = req.accent_color.trim().to_owned();
         if req.clone_urls.is_empty() {
             return Err(invalid("Enter at least one repository URL"));
         }
@@ -787,7 +786,7 @@ impl WorkspaceManager {
             "profile_id": profile_id,
             "name": name,
             "clone_urls": urls,
-            "routing_rules_json": routing_rules_json,
+            "accent_color": accent_color,
         }));
 
         if let Some(receipt_json) =
@@ -899,10 +898,10 @@ impl WorkspaceManager {
         let ws_evt = db.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO workspace_meta (
-                     workspace_id, profile_id, name, routing_rules_json,
+                     workspace_id, profile_id, name, accent_color,
                      repo_index_md, repo_index_updated_at_ms, created_at_ms, updated_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, '', NULL, ?5, ?5)",
-                params![workspace_id, profile_id, name, routing_rules_json, now],
+                params![workspace_id, profile_id, name, accent_color, now],
             )?;
             for (repo_id, repo_name, clone_url, default_branch) in &prepared {
                 tx.execute(
@@ -997,22 +996,7 @@ impl WorkspaceManager {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
         let name = require_text(&req.name, "Workspace name is required")?.to_owned();
         let profile_id = require_text(&req.profile_id, "A profile is required")?.to_owned();
-        let routing_rules_json = if req.routing_rules_json.trim().is_empty() {
-            "{}".to_owned()
-        } else {
-            let parsed: serde_json::Value =
-                serde_json::from_str(&req.routing_rules_json).map_err(|err| {
-                    HostError::InvalidArgument(format!(
-                        "routing_rules_json must be valid JSON: {err}"
-                    ))
-                })?;
-            if !parsed.is_object() {
-                return Err(HostError::InvalidArgument(
-                    "routing_rules_json must be a JSON object".to_owned(),
-                ));
-            }
-            req.routing_rules_json.trim().to_owned()
-        };
+        let accent_color = req.accent_color.trim().to_owned();
 
         let new_profile = self.profiles.get(&profile_id)?;
         let ws_db = self.registry.open(&workspace_id)?;
@@ -1116,8 +1100,8 @@ impl WorkspaceManager {
             }
             tx.execute(
                 "UPDATE workspace_meta
-                 SET name = ?1, profile_id = ?2, routing_rules_json = ?3, updated_at_ms = ?4",
-                params![name, profile_id, routing_rules_json, now],
+                 SET name = ?1, profile_id = ?2, accent_color = ?3, updated_at_ms = ?4",
+                params![name, profile_id, accent_color, now],
             )?;
             let evt = append_stream_event(
                 tx,
@@ -3275,7 +3259,8 @@ fn parse_creation_marker(raw: &str) -> Option<(String, Option<String>)> {
 }
 
 fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostError> {
-    let (workspace_id, profile_id, name, created_at_ms, updated_at_ms): (
+    let (workspace_id, profile_id, name, accent_color, created_at_ms, updated_at_ms): (
+        String,
         String,
         String,
         String,
@@ -3283,7 +3268,7 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
         i64,
     ) = conn
         .query_row(
-            "SELECT workspace_id, profile_id, name, created_at_ms, updated_at_ms
+            "SELECT workspace_id, profile_id, name, accent_color, created_at_ms, updated_at_ms
              FROM workspace_meta
              LIMIT 1",
             [],
@@ -3294,6 +3279,7 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
@@ -3341,6 +3327,7 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
         workspace_id,
         profile_id,
         name,
+        accent_color,
         repo_count,
         active_session_count,
         open_task_count,
@@ -3353,16 +3340,12 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
 
 fn load_workspace(conn: &Connection) -> Result<Workspace, HostError> {
     let summary = load_workspace_summary(conn)?;
-    let (routing_rules_json, repo_index_md, repo_index_updated_at_ms): (
-        String,
-        String,
-        Option<i64>,
-    ) = conn.query_row(
-        "SELECT routing_rules_json, repo_index_md, repo_index_updated_at_ms
+    let (repo_index_md, repo_index_updated_at_ms): (String, Option<i64>) = conn.query_row(
+        "SELECT repo_index_md, repo_index_updated_at_ms
          FROM workspace_meta
          LIMIT 1",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
 
     let mut repos_stmt = conn.prepare(
@@ -3406,7 +3389,6 @@ fn load_workspace(conn: &Connection) -> Result<Workspace, HostError> {
 
     Ok(Workspace {
         summary: Some(summary),
-        routing_rules_json,
         repo_index_md,
         repo_index_updated_at_ms: repo_index_updated_at_ms.unwrap_or(0),
         repos,
@@ -3649,19 +3631,6 @@ fn invalid(message: impl Into<String>) -> HostError {
 
 fn non_empty(value: &str) -> Option<&str> {
     if value.is_empty() { None } else { Some(value) }
-}
-
-fn validate_json_object(raw: &str, field: &str) -> Result<String, HostError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok("{}".to_owned());
-    }
-    let parsed: serde_json::Value = serde_json::from_str(trimmed)
-        .map_err(|error| invalid(format!("invalid {field}: {error}")))?;
-    if !parsed.is_object() {
-        return Err(invalid(format!("{field} must be a JSON object")));
-    }
-    Ok(parsed.to_string())
 }
 
 fn repository_name(url: &str) -> Result<&str, HostError> {

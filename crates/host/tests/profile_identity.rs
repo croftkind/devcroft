@@ -190,10 +190,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
                 default_model: "gpt-5".into(),
                 default_effort: "high".into(),
                 config_json: "{}".into(),
-                role_bindings: vec![],
             }],
-            agent_roles: vec![],
-            routing_rules_md: String::new(),
             mcp_servers_json: String::new(),
         })
         .unwrap();
@@ -220,10 +217,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
                 default_model: "gpt-5".into(),
                 default_effort: "high".into(),
                 config_json: "{}".into(),
-                role_bindings: vec![],
             }],
-            agent_roles: vec![],
-            routing_rules_md: String::new(),
             mcp_servers_json: String::new(),
         })
         .unwrap();
@@ -235,7 +229,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             profile_id: work_profile.profile_id.clone(),
             name: "Work Repo".into(),
             clone_urls: vec![ssh_url_for_bare(&work_bare)],
-            routing_rules_json: "{}".into(),
+            accent_color: String::new(),
         })
         .unwrap();
     let work_ws_id = work_ws.summary.as_ref().unwrap().workspace_id.clone();
@@ -246,7 +240,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             profile_id: personal_profile.profile_id.clone(),
             name: "Personal Repo".into(),
             clone_urls: vec![ssh_url_for_bare(&personal_bare)],
-            routing_rules_json: "{}".into(),
+            accent_color: String::new(),
         })
         .unwrap();
     let personal_ws_id = personal_ws.summary.as_ref().unwrap().workspace_id.clone();
@@ -438,10 +432,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
                 default_model: "gpt-5".into(),
                 default_effort: "high".into(),
                 config_json: "{}".into(),
-                role_bindings: vec![],
             }],
-            agent_roles: vec![],
-            routing_rules_md: String::new(),
             mcp_servers_json: String::new(),
         })
         .unwrap();
@@ -500,10 +491,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             default_model: "gpt-5".into(),
             default_effort: "high".into(),
             config_json: "{}".into(),
-            role_bindings: vec![],
         }],
-        agent_roles: vec![],
-        routing_rules_md: String::new(),
         mcp_servers_json: String::new(),
     };
     assert!(

@@ -73,26 +73,6 @@ export function taskStateToLabel(userState: string): TaskStatusLabel {
   }
 }
 
-export type WorkspaceRoutingRules = {
-  defaultProviderInstanceId?: string;
-  defaultModel?: string;
-  defaultEffort?: string;
-  accentColor?: string;
-};
-
-export function parseRoutingRules(raw: string): WorkspaceRoutingRules {
-  if (!raw || !raw.trim()) return {};
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as WorkspaceRoutingRules;
-    }
-  } catch {
-    // Ignore malformed routing rules.
-  }
-  return {};
-}
-
 export type ParsedDiffFile = {
   id: string;
   workspaceRepoId: string;

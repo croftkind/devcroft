@@ -10,7 +10,7 @@ import {
   workspaceSlug,
   type RepoClonePhase,
 } from "./hostUtils";
-import { defaultSelectionForInstances, providerMeta } from "./workspaceModels";
+import { providerMeta } from "./workspaceModels";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
 
@@ -104,13 +104,6 @@ export function CreateWorkspaceDialog(props: {
     }
 
     const profile = activeProfile()!;
-    const defaultSel = defaultSelectionForInstances(profile.providerInstances);
-    const routingRules = JSON.stringify({
-      defaultProviderInstanceId: defaultSel.providerInstanceId,
-      defaultModel: defaultSel.model,
-      defaultEffort: defaultSel.effort,
-      accentColor: accent(),
-    });
     const key = JSON.stringify([profile.profileId, trimmedName, urls]);
     if (pendingCommand?.key !== key) {
       pendingCommand = { key, id: nextCommandId("create-ws") };
@@ -134,7 +127,7 @@ export function CreateWorkspaceDialog(props: {
         profile.profileId,
         trimmedName,
         urls,
-        routingRules,
+        accent(),
       );
       const doneStatus: Record<string, RepoClonePhase> = {};
       for (const url of urls) doneStatus[url] = "completed";

@@ -8,11 +8,10 @@ use std::time::Duration;
 use devcroft_next_agent_runtime::{
     ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
     LaunchContextMaterializer, MaterializedLaunchContext, McpServerSpec, NativeSessionRecord,
-    ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, RoutingDefaults,
-    RuntimeRequestKind, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider,
-    ScrubbedEnv,
+    ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, RuntimeRequestKind,
+    ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider, ScrubbedEnv,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 // ---------------------------------------------------------------------------
@@ -156,25 +155,11 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
     )
     .unwrap();
 
-    let routing_json = json!({
-        "default_provider": "codex",
-        "default_model": "gpt-6.2-sol",
-        "default_effort": "medium",
-        "by_kind": {
-            "session_review": { "effort": "high" }
-        },
-        "by_repo": {
-            "web": { "provider": "claude", "model": "claude-sonnet" }
-        }
-    })
-    .to_string();
-
     let materialized = LaunchContextMaterializer::materialize(&LaunchContextInput {
         conversation_kind: Some(ConversationKindContext::SessionChild),
         profile_instructions_md: "Prefer concise diffs.".to_owned(),
         profile_skills_dir: Some(profile_skills.clone()),
         workspace_dir: Some(ws_dir.clone()),
-        workspace_routing_rules_json: routing_json,
         repo_index_md: "### api\nRust backend".to_owned(),
         workspace_repos_root: Some(ws_dir.join("repos")),
         session_repos_root: Some(ws_dir.join("sessions/s1/repos")),
@@ -224,24 +209,13 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         .expect("fresh instructions");
     assert!(fresh_inst.contains("Prior Conversation Context"));
     assert!(fresh_inst.contains("earlier plan"));
-    assert!(!fresh_inst.contains("## Delegation & Routing Rules"));
+    assert!(!fresh_inst.contains("delegate_child"));
 
-    // SessionMain receives the available providers/roles catalog and delegation routing rules.
     let main_materialized = LaunchContextMaterializer::materialize(&LaunchContextInput {
         conversation_kind: Some(ConversationKindContext::SessionMain),
         current_provider_instance_id: Some("pi-claude".to_owned()),
         current_model: Some("claude-opus-4-6".to_owned()),
         current_effort: Some("high".to_owned()),
-        profile_agent_roles: vec![
-            devcroft_next_agent_runtime::AgentRoleSpec {
-                name: "worker".to_owned(),
-                description: "Normal day-to-day implementation".to_owned(),
-            },
-            devcroft_next_agent_runtime::AgentRoleSpec {
-                name: "expert-reviewer".to_owned(),
-                description: "Security-sensitive review".to_owned(),
-            },
-        ],
         profile_providers: vec![
             devcroft_next_agent_runtime::ProviderRoutingSummary {
                 provider_instance_id: "pi-claude".to_owned(),
@@ -249,11 +223,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
                 display_name: "Claude".to_owned(),
                 default_model: "claude-sonnet-4-6".to_owned(),
                 default_effort: "medium".to_owned(),
-                role_bindings: vec![devcroft_next_agent_runtime::AgentRoleBindingSpec {
-                    role: "worker".to_owned(),
-                    model: "claude-sonnet-4-6".to_owned(),
-                    effort: "medium".to_owned(),
-                }],
+                models: vec!["claude-sonnet-4-6 (low, medium)".into()],
             },
             devcroft_next_agent_runtime::ProviderRoutingSummary {
                 provider_instance_id: "pi-codex".to_owned(),
@@ -261,7 +231,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
                 display_name: "Codex".to_owned(),
                 default_model: "gpt-5.4".to_owned(),
                 default_effort: "high".to_owned(),
-                role_bindings: vec![],
+                models: vec![],
             },
         ],
         ..LaunchContextInput::default()
@@ -270,43 +240,11 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
     let main_inst = main_materialized
         .instructions_for_session(false)
         .expect("session_main instructions");
-    assert!(main_inst.contains("## Available Providers & Agent Roles"));
+    assert!(main_inst.contains("## Available Providers and Models"));
     assert!(main_inst.contains("Claude [current]"));
-    assert!(main_inst.contains("worker=`claude-sonnet-4-6` (medium)"));
+    assert!(main_inst.contains("claude-sonnet-4-6 (low, medium)"));
+    assert!(main_inst.contains("delegate_child"));
     assert!(main_inst.contains("Codex (provider: `codex`"));
-    assert!(main_inst.contains("## Delegation & Routing Rules"));
-    assert!(
-        main_inst.contains("Only delegate or review cross-provider when the user explicitly asks")
-    );
-
-    // Custom profile_routing_rules_md overrides the built-in default text.
-    let custom_main = LaunchContextMaterializer::materialize(&LaunchContextInput {
-        conversation_kind: Some(ConversationKindContext::SessionMain),
-        profile_routing_rules_md: "Always use `expert-worker` for crypto code.".to_owned(),
-        ..LaunchContextInput::default()
-    })
-    .expect("materialize custom routing rules");
-    let custom_inst = custom_main
-        .instructions_for_session(false)
-        .expect("custom instructions");
-    assert!(custom_inst.contains("Always use `expert-worker` for crypto code."));
-    assert!(!custom_inst.contains("Only delegate or review cross-provider"));
-
-    let resolved_web = materialized
-        .routing_defaults
-        .resolve_for(Some(ConversationKindContext::SessionChild), Some("web"));
-    assert_eq!(resolved_web.provider.as_deref(), Some("claude"));
-    assert_eq!(resolved_web.model.as_deref(), Some("claude-sonnet"));
-    assert_eq!(resolved_web.effort.as_deref(), Some("medium"));
-
-    let resolved_review = materialized
-        .routing_defaults
-        .resolve_for(Some(ConversationKindContext::SessionReview), None);
-    assert_eq!(resolved_review.provider.as_deref(), Some("codex"));
-    assert_eq!(resolved_review.effort.as_deref(), Some("high"));
-
-    // Prove routing defaults parse empty cleanly.
-    assert!(RoutingDefaults::parse("").unwrap().is_empty());
 
     // Prove zero files were touched in the Git checkout.
     let status = Command::new("git")

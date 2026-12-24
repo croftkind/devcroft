@@ -174,9 +174,7 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
                 default_model: "gpt-5".into(),
                 default_effort: "high".into(),
                 config_json: "{}".into(),
-                role_bindings: vec![],
             }],
-            agent_roles: vec![],
             ..Default::default()
         })
         .unwrap();
@@ -190,7 +188,7 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
                 repo_a.to_string_lossy().into_owned(),
                 repo_b.to_string_lossy().into_owned(),
             ],
-            routing_rules_json: "{}".into(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;

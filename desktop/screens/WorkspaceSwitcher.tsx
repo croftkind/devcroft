@@ -78,7 +78,7 @@ export function WorkspaceSwitcher(props: {
             style={props.inToolbar ? glassControlStyle : undefined}
           >
             {props.inToolbar && props.workspace && (
-              <WorkspaceMark round initials={workspaceInitials(props.workspace.name)} color={workspaceAccentColor(props.workspace.workspaceId)} />
+              <WorkspaceMark round initials={workspaceInitials(props.workspace.name)} color={props.workspace.accentColor || workspaceAccentColor(props.workspace.workspaceId)} />
             )}
             <Text class={`min-w-0 line-clamp-1 text-[13px] text-[#e7e7ed] ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
               {props.workspace?.name ?? "No workspace"}
@@ -114,7 +114,7 @@ export function WorkspaceSwitcher(props: {
               }}
               class={`${actionRow} min-h-[42px] py-1 checked:bg-[#6ac99926]`}
             >
-              <WorkspaceMark size="small" initials={workspaceInitials(ws.name)} color={workspaceAccentColor(ws.workspaceId)} />
+              <WorkspaceMark size="small" initials={workspaceInitials(ws.name)} color={ws.accentColor || workspaceAccentColor(ws.workspaceId)} />
               <View class="min-w-0 flex-1 gap-0.5">
                 <View class="min-w-0 flex-row items-center gap-1">
                   <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-[#ededf3]">{ws.name}</Text>

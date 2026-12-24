@@ -293,6 +293,9 @@ export function PullRequestView(props: {
   onRightPane?: (slot: RightPaneSlot | null, owner?: RightPaneSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onOpenWiki?: (slug: string) => void;
+  unreadAttempt: (conversationId: string) => string | undefined;
+  onResultSeen: (conversationId: string, attemptId: string) => void;
+  onVisibleReview: (prId: string, id: string) => void;
   onOpenArtifactRevision?: (artifactId: string, rev: number) => void;
   onOpenTask: (taskId: string) => void;
   onOpenSession: (sessionId: string) => void;
@@ -502,6 +505,9 @@ export function PullRequestView(props: {
   const chatOpen = computed(() => chatDocked() ? chatOverride() ?? true : chatDrawerOpen());
   const selectionIsCurrent = (scope: number) => !disposed && scope === reviewScope;
 
+  effect(() => props.onVisibleReview(selectedPr()?.pullRequestId ?? "",
+    chatOpen() ? convSnapshot()?.summary.conversationId ?? "" : ""));
+  cleanup(() => props.onVisibleReview("", ""));
   const setChatOpen = (open: boolean) => {
     if (chatDocked()) chatOverride.set(open);
     else if (open) {
@@ -3072,6 +3078,8 @@ export function PullRequestView(props: {
       <>
         {snap ? (
           <WorkspaceConversation
+            unreadAttemptId={props.unreadAttempt(snap.summary.conversationId)}
+            onResultSeen={(attemptId) => props.onResultSeen(snap.summary.conversationId, attemptId)}
             snapshot={snap}
             workspaceId={workspaceId()}
             sidePane

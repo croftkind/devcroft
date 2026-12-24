@@ -23,13 +23,11 @@ import {
 } from "./editorPreference";
 import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
-import { HostBridge, WorkspaceHost, type AgentRoleBindingDto, type AgentRoleDto, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft-next/native";
+import { HostBridge, WorkspaceHost, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft-next/native";
 import { pickFolder } from "./fileDialogs";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import {
-  DEFAULT_AGENT_ROLES,
-  DEFAULT_ROUTING_RULES_MD,
   approvalPolicyOptionsForProvider,
   availabilityBadge,
   defaultNetworkAccessForProvider,
@@ -86,26 +84,6 @@ const labelClass = "text-[11.5px] font-medium text-[#b5b5c2]";
 const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
 const primaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45";
 const dangerBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#612d31] bg-[#2a1518] px-3 hover:bg-[#3a1c20] disabled:opacity-45";
-
-type RoleBindingValue = {
-  model: string;
-  effort: string;
-};
-
-type EditableAgentRole = {
-  id: string;
-  name: Signal<string>;
-  description: Signal<string>;
-};
-
-let nextEditableRoleSeq = 1;
-function makeEditableRole(name = "", description = ""): EditableAgentRole {
-  return {
-    id: `role-${nextEditableRoleSeq++}`,
-    name: signal(name),
-    description: signal(description),
-  };
-}
 
 type EditableMcpServer = {
   id: string;
@@ -212,7 +190,6 @@ type EditableInstance = {
   approvalPolicy: ApprovalPolicyId;
   networkAccess: boolean;
   extraConfig: Record<string, unknown>;
-  roleBindings: Record<string, RoleBindingValue>;
 };
 
 type GitHubConfigMode = "default" | "managed" | "custom";
@@ -241,26 +218,7 @@ function makeInstance(kind: ProviderKindId): EditableInstance {
     approvalPolicy: "on-request",
     networkAccess: defaultNetworkAccessForProvider(kind),
     extraConfig: {},
-    roleBindings: {},
   };
-}
-
-function roleBindingsToMap(
-  roles: EditableAgentRole[],
-  bindings?: AgentRoleBindingDto[],
-): Record<string, RoleBindingValue> {
-  const map: Record<string, RoleBindingValue> = {};
-  const roleIdByName = new Map<string, string>();
-  for (const r of roles) {
-    const key = r.name().trim().toLowerCase();
-    if (key) roleIdByName.set(key, r.id);
-  }
-  for (const b of bindings ?? []) {
-    const roleId = roleIdByName.get(b.role.trim().toLowerCase());
-    if (!roleId) continue;
-    map[roleId] = { model: b.model ?? "", effort: b.effort ?? "" };
-  }
-  return map;
 }
 
 export function SettingsView(props: {
@@ -352,10 +310,6 @@ export function SettingsView(props: {
   const gitSigningKey = signal("");
   const skillsDir = signal("");
   const instructionsMd = signal("");
-  const agentRoles = signal<EditableAgentRole[]>(
-    DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)),
-  );
-  const routingRulesMd = signal("");
   const mcpServers = signal<EditableMcpServer[]>([]);
   const instances = signal<EditableInstance[]>([makeInstance("codex")]);
   const profilePending = signal(false);
@@ -381,8 +335,6 @@ export function SettingsView(props: {
         gitSigningKey.set("");
         skillsDir.set("");
         instructionsMd.set("");
-        agentRoles.set(DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)));
-        routingRulesMd.set("");
         mcpServers.set([]);
         instances.set([makeInstance("codex")]);
       });
@@ -390,7 +342,6 @@ export function SettingsView(props: {
     }
     const found = props.profiles.find((p) => p.profileId === id);
     if (!found) return;
-    const loadedRoles = (found.agentRoles ?? []).map((r) => makeEditableRole(r.name, r.description));
     batch(() => {
       selectedProfileId.set(found.profileId);
       profileName.set(found.name);
@@ -405,8 +356,6 @@ export function SettingsView(props: {
       gitSigningKey.set(found.gitSigningKey ?? "");
       skillsDir.set(found.skillsDir);
       instructionsMd.set(found.instructionsMd);
-      agentRoles.set(loadedRoles);
-      routingRulesMd.set(found.routingRulesMd ?? "");
       mcpServers.set(parseMcpServersJson(found.mcpServersJson));
       instances.set(
         found.providerInstances.length > 0
@@ -422,7 +371,6 @@ export function SettingsView(props: {
                 approvalPolicy: parsedCfg.approvalPolicy,
                 networkAccess: parsedCfg.networkAccess,
                 extraConfig: parsedCfg.extraConfig,
-                roleBindings: roleBindingsToMap(loadedRoles, inst.roleBindings),
               };
             })
           : [makeInstance("codex")],
@@ -468,40 +416,6 @@ export function SettingsView(props: {
     instances.update((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));
   };
 
-  const updateInstanceRoleBinding = (
-    index: number,
-    roleId: string,
-    patch: Partial<RoleBindingValue>,
-  ) => {
-    if (!roleId) return;
-    instances.update((list) =>
-      list.map((item, i) => {
-        if (i !== index) return item;
-        const prev = item.roleBindings[roleId] ?? { model: "", effort: "" };
-        const next = { ...prev, ...patch };
-        const nextMap = { ...item.roleBindings };
-        if (!next.model.trim() && !next.effort.trim()) {
-          delete nextMap[roleId];
-        } else {
-          nextMap[roleId] = next;
-        }
-        return { ...item, roleBindings: nextMap };
-      }),
-    );
-  };
-
-  const removeAgentRole = (roleId: string) => {
-    agentRoles.update((list) => list.filter((role) => role.id !== roleId));
-    instances.update((list) =>
-      list.map((inst) => {
-        if (!(roleId in inst.roleBindings)) return inst;
-        const nextBindings = { ...inst.roleBindings };
-        delete nextBindings[roleId];
-        return { ...inst, roleBindings: nextBindings };
-      }),
-    );
-  };
-
   const browseProfileDir = async (title: string, current: string, onPicked: (dir: string) => void) => {
     try {
       const picked = await pickFolder(title, current);
@@ -532,27 +446,7 @@ export function SettingsView(props: {
     profileError.set("");
     profileSuccess.set("");
     try {
-      const currentRoles = agentRoles();
-      const payloadRoles: AgentRoleDto[] = currentRoles
-        .map((role) => ({ name: role.name().trim(), description: role.description().trim() }))
-        .filter((role) => role.name.length > 0);
-      const roleNameById = new Map<string, string>();
-      for (const role of currentRoles) {
-        const trimmed = role.name().trim();
-        if (trimmed) roleNameById.set(role.id, trimmed);
-      }
       const payloadInstances: ProviderInstanceInputDto[] = instances().map((inst) => {
-        const roleBindings: AgentRoleBindingDto[] = [];
-        for (const [roleId, binding] of Object.entries(inst.roleBindings)) {
-          const roleName = roleNameById.get(roleId);
-          if (!roleName) continue;
-          if (!binding.model.trim() && !binding.effort.trim()) continue;
-          roleBindings.push({
-            role: roleName,
-            model: binding.model.trim(),
-            effort: binding.effort.trim(),
-          });
-        }
         return {
           providerInstanceId: inst.providerInstanceId,
           provider: inst.provider,
@@ -564,7 +458,6 @@ export function SettingsView(props: {
             inst.networkAccess,
             inst.extraConfig,
           ),
-          roleBindings,
         };
       });
       const saved = await HostBridge.upsertProfile(
@@ -579,8 +472,6 @@ export function SettingsView(props: {
         skillsDir().trim(),
         payloadInstances,
         githubMode() === "managed",
-        payloadRoles,
-        routingRulesMd(),
         githubHost().trim(),
         gitSigningFormat().trim(),
         gitSigningKey().trim(),
@@ -632,7 +523,6 @@ export function SettingsView(props: {
   const wsEditId = signal("");
   const wsEditName = signal("");
   const wsEditProfileId = signal("");
-  const wsEditRoutingJson = signal("{}");
 
   effect(() => {
     const ws = props.workspace;
@@ -642,7 +532,6 @@ export function SettingsView(props: {
         wsEditId.set(ws.summary.workspaceId);
         wsEditName.set(ws.summary.name);
         wsEditProfileId.set(ws.summary.profileId);
-        wsEditRoutingJson.set(ws.routingRulesJson || "{}");
       });
     }
   });
@@ -656,17 +545,6 @@ export function SettingsView(props: {
       return;
     }
     const nextProfileId = wsEditProfileId() || ws.summary.profileId;
-    const rawRouting = wsEditRoutingJson().trim() || "{}";
-    try {
-      const parsed = JSON.parse(rawRouting);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        wsError.set("Routing rules must be a JSON object.");
-        return;
-      }
-    } catch (err) {
-      wsError.set(`Invalid routing rules JSON: ${err instanceof Error ? err.message : String(err)}`);
-      return;
-    }
     wsPending.set(true);
     wsError.set("");
     wsMessage.set("");
@@ -676,7 +554,7 @@ export function SettingsView(props: {
         ws.summary.workspaceId,
         nextName,
         nextProfileId,
-        rawRouting,
+        ws.summary.accentColor,
       );
       props.onWorkspaceChanged(updated);
       await props.onProfilesChanged();
@@ -1341,70 +1219,6 @@ export function SettingsView(props: {
               </View>
 
               <View class="gap-2.5 border-t border-[#22222a] pt-3">
-                <View class="flex-row items-start justify-between gap-3">
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class="text-[12.5px] font-semibold text-[#efeff4]">Agent Roles</Text>
-                    <Text class="text-[11px] leading-[16px] text-dev-caption">
-                      Named purposes bound to per-provider models &amp; effort below. Unbound roles inherit Main&apos;s model/effort.
-                    </Text>
-                  </View>
-                  <View class="shrink-0 flex-row items-center gap-1.5">
-                    <Button
-                      accessibilityLabel="Reset default agent roles"
-                      onPress={() => agentRoles.set(DEFAULT_AGENT_ROLES.map((r) => makeEditableRole(r.name, r.description)))}
-                      class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
-                    >
-                      <Text class="text-[10.5px] text-[#b8b8c6]">Defaults</Text>
-                    </Button>
-                    <Button
-                      accessibilityLabel="Add agent role"
-                      onPress={() => agentRoles.update((list) => [...list, makeEditableRole()])}
-                      class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
-                    >
-                      <Icon name="plus" size={10} color="#6cd09d" />
-                      <Text class="text-[10.5px] text-[#d4d4de]">Add Role</Text>
-                    </Button>
-                  </View>
-                </View>
-
-                {agentRoles().length === 0 ? (
-                  <Text class="text-[11px] text-dev-subtle">
-                    No roles defined. Click Defaults or Add Role to configure presets like worker or expert-reviewer.
-                  </Text>
-                ) : (
-                  <View class="gap-1.5">
-                    {agentRoles().map((role, roleIdx) => (
-                      <View class="flex-row items-center gap-2">
-                        <Input
-                          accessibilityLabel={`Agent role name ${roleIdx + 1}`}
-                          value={role.name()}
-                          onChange={({ value }) => role.name.set(value)}
-                          placeholder="e.g. worker"
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          class="h-8 w-[156px] shrink-0 rounded-md border border-[#282832] bg-[#121217] px-2 font-mono text-[11px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus"
-                        />
-                        <Input
-                          accessibilityLabel={`Agent role description ${roleIdx + 1}`}
-                          value={role.description()}
-                          onChange={({ value }) => role.description.set(value)}
-                          placeholder="When the main agent should pick this role..."
-                          class="h-8 min-w-0 flex-1 rounded-md border border-[#282832] bg-[#121217] px-2.5 text-[11.5px] text-[#d6d6e0] placeholder:text-dev-placeholder focus:border-dev-focus"
-                        />
-                        <IconButton
-                          label={`Remove agent role ${roleIdx + 1}`}
-                          icon="trash"
-                          size={12}
-                          class="h-7 w-7"
-                          onPress={() => removeAgentRole(role.id)}
-                        />
-                      </View>
-                    ))}
-                  </View>
-                )}
-              </View>
-
-              <View class="gap-2.5 border-t border-[#22222a] pt-3">
                 <View class="flex-row flex-wrap items-center justify-between gap-2">
                   <Text class="text-[12.5px] font-semibold text-[#efeff4]">Provider Instances</Text>
                   <View class="flex-row flex-wrap gap-1.5">
@@ -1458,7 +1272,6 @@ export function SettingsView(props: {
                               defaultModel: firstModel.slug,
                               defaultEffort: firstModel.defaultEffort || firstModel.efforts[0]?.value || "",
                               networkAccess: defaultNetworkAccessForProvider(nextKind),
-                              roleBindings: {},
                             });
                         }}
                         cover={false}
@@ -1694,115 +1507,6 @@ export function SettingsView(props: {
                       </View>
                     </View>
 
-                    {agentRoles().length > 0 && (
-                      <View class="gap-1.5 border-t border-dev-hover pt-2.5">
-                        <Text class="text-[10.5px] font-medium text-[#9a9aa8]">
-                          Role Model &amp; Effort Presets (optional · blank inherits Main / default)
-                        </Text>
-                        {agentRoles().map((role) => {
-                            const roleLabel = () => role.name().trim() || "unnamed";
-                            const binding = inst.roleBindings[role.id] ?? { model: "", effort: "" };
-                            const boundModel = availableModels.find((m) => m.slug === binding.model);
-                            const roleModelForEfforts = findModelOption(
-                              binding.model || inst.defaultModel,
-                              inst.provider,
-                              availableModels,
-                            );
-                            const roleEfforts = roleModelForEfforts.efforts;
-                            const roleEffortLower = binding.effort.trim().toLowerCase();
-                            const selectedRoleEffort = roleEfforts.find((e) => e.value === roleEffortLower);
-                            const modelItems = [
-                              { value: "__inherit__", title: "Inherit / default" },
-                              ...availableModels.map((m) => ({
-                                value: m.slug,
-                                title: m.isDefault ? `${m.label} (default)` : m.label,
-                              })),
-                              ...(binding.model && !boundModel
-                                ? [{ value: binding.model, title: binding.model }]
-                                : []),
-                            ];
-                            return (
-                              <View class="flex-row items-center gap-2">
-                                <Text class="w-[126px] shrink-0 line-clamp-1 font-mono text-[11px] text-[#c8c8d6]">
-                                  {roleLabel()}
-                                </Text>
-                                <View class="min-w-0 flex-1">
-                                  <Select
-                                    accessibilityLabel={`${inst.displayName} ${roleLabel()} model`}
-                                    items={modelItems}
-                                    value={binding.model || "__inherit__"}
-                                    onChange={({ value }) => {
-                                      if (!value) return;
-                                      if (value === "__inherit__") {
-                                        updateInstanceRoleBinding(index, role.id, { model: "", effort: "" });
-                                        return;
-                                      }
-                                      const picked = availableModels.find((m) => m.slug === value);
-                                      const keepEffort =
-                                        picked && binding.effort
-                                          ? picked.efforts.some((e) => e.value === binding.effort.toLowerCase())
-                                          : false;
-                                      updateInstanceRoleBinding(index, role.id, {
-                                        model: value,
-                                        effort: keepEffort
-                                          ? binding.effort
-                                          : (picked?.defaultEffort || picked?.efforts[0]?.value || ""),
-                                      });
-                                    }}
-                                    cover={false}
-                                    offset={4}
-                                    popupClass={`${workspaceSurfaceClass} min-w-[210px] rounded-xl p-1.5 shadow-xl`}
-                                    itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
-                                    trigger={(
-                                      <View class="h-7 flex-row items-center justify-between gap-1.5 rounded-md border border-[#262630] bg-[#131318] px-2">
-                                        <Text class={`min-w-0 flex-1 line-clamp-1 text-[11px] ${binding.model ? "font-medium text-[#e5e5ef]" : "text-[#7a7a88]"}`}>
-                                          {boundModel?.label ?? (binding.model || "Inherit / default")}
-                                        </Text>
-                                        <Icon name="chevron" size={9} color="#7c7c8a" />
-                                      </View>
-                                    )}
-                                  />
-                                </View>
-                                <View class="w-[120px] shrink-0">
-                                  {roleEfforts.length === 0 ? (
-                                    <View class="h-7 flex-row items-center rounded-md border border-[#262630] bg-[#121217] px-2 opacity-55">
-                                      <Text class="text-[10.5px] text-dev-caption">Fixed</Text>
-                                    </View>
-                                  ) : (
-                                    <Select
-                                      accessibilityLabel={`${inst.displayName} ${roleLabel()} effort`}
-                                      items={[
-                                        { value: "__inherit__", title: "Default" },
-                                        ...roleEfforts.map((eff) => ({ value: eff.value, title: eff.label })),
-                                      ]}
-                                      value={selectedRoleEffort?.value ?? "__inherit__"}
-                                      onChange={({ value }) => {
-                                        if (value == null) return;
-                                        updateInstanceRoleBinding(index, role.id, {
-                                          effort: value === "__inherit__" ? "" : value,
-                                        });
-                                      }}
-                                      cover={false}
-                                      offset={4}
-                                      popupClass={`${workspaceSurfaceClass} min-w-[130px] rounded-xl p-1.5 shadow-xl`}
-                                      itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
-                                      trigger={(
-                                        <View class="h-7 flex-row items-center justify-between gap-1.5 rounded-md border border-[#262630] bg-[#131318] px-2">
-                                          <Text class={`text-[11px] ${selectedRoleEffort ? "font-medium text-[#e5e5ef]" : "text-[#7a7a88]"}`}>
-                                            {selectedRoleEffort?.label ?? (binding.effort ? formatEffortLabel(binding.effort) : "Default")}
-                                          </Text>
-                                          <Icon name="chevron" size={9} color="#7c7c8a" />
-                                        </View>
-                                      )}
-                                    />
-                                  )}
-                                </View>
-                              </View>
-                            );
-                          })}
-                      </View>
-                    )}
-
                     {supportsModelDiscovery && (savedInstance ? (
                       <Button
                         accessibilityLabel={`Sign in to ${inst.displayName}`}
@@ -1948,42 +1652,6 @@ export function SettingsView(props: {
                 )}
               </View>
 
-              <View class="gap-1.5 border-t border-[#22222a] pt-3">
-                <View class="flex-row items-start justify-between gap-3">
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class={labelClass}>Delegation &amp; Routing Rules</Text>
-                    <Text class="text-[11px] leading-[16px] text-dev-caption">
-                      Guidance injected into Main threads on when to pick each role or go cross-provider. Leave blank to use the built-in defaults.
-                    </Text>
-                  </View>
-                  {routingRulesMd().trim() ? (
-                    <Button
-                      accessibilityLabel="Reset routing rules to default"
-                      onPress={() => routingRulesMd.set("")}
-                      class="h-6 shrink-0 flex-row items-center rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
-                    >
-                      <Text class="text-[10.5px] text-[#b8b8c6]">Reset to Default</Text>
-                    </Button>
-                  ) : (
-                    <Button
-                      accessibilityLabel="Customize default routing rules"
-                      onPress={() => routingRulesMd.set(DEFAULT_ROUTING_RULES_MD)}
-                      class="h-6 shrink-0 flex-row items-center rounded-md border border-dev-field-outline bg-[#16161c] px-2 hover:bg-[#21212a]"
-                    >
-                      <Text class="text-[10.5px] text-[#d4d4de]">Customize Default</Text>
-                    </Button>
-                  )}
-                </View>
-                <Input
-                  accessibilityLabel="Delegation and Routing Rules"
-                  multiline
-                  value={routingRulesMd()}
-                  onChange={({ value }) => routingRulesMd.set(value)}
-                  placeholder={DEFAULT_ROUTING_RULES_MD}
-                  class="h-32 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-[11px] leading-[16px] text-dev-body placeholder:text-[#5d5d6b] focus:border-dev-focus"
-                />
-              </View>
-
               {profileError() ? (
                 <Text role="alert" class="text-[12px] text-dev-error">{profileError()}</Text>
               ) : null}
@@ -2072,17 +1740,6 @@ export function SettingsView(props: {
                             class={inputClass}
                           />
                         </View>
-                      </View>
-                      <View class="gap-1">
-                        <Text class="text-[11px] font-medium text-[#b8b8c6]">Routing Rules (JSON)</Text>
-                        <Input
-                          accessibilityLabel="Workspace routing rules JSON"
-                          value={wsEditRoutingJson()}
-                          onChange={({ value }) => wsEditRoutingJson.set(value)}
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          class={monoInputClass}
-                        />
                       </View>
                       <View class="flex-row justify-end">
                         <Button

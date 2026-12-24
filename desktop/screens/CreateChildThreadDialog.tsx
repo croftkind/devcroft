@@ -11,10 +11,8 @@ import {
 import { nextCommandId } from "./hostUtils";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {
-  applyRolePresetToSelection,
   defaultSelectionForInstances,
   effortToWire,
-  findRoleBinding,
   reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
@@ -32,7 +30,6 @@ export function CreateChildThreadDialog(props: {
   onCreated: (snapshot: ConversationSnapshotDto) => void;
 }) {
   const instances = computed(() => props.profile?.providerInstances ?? []);
-  const agentRoles = computed(() => props.profile?.agentRoles ?? []);
   const pickInitialSelection = (): ThreadModelSelection => {
     const all = instances();
     if (props.preferAlternateProviderId) {
@@ -49,25 +46,10 @@ export function CreateChildThreadDialog(props: {
   const title = signal("");
   const prompt = signal("");
   const selectedRepos = signal<string[]>([]);
-  const selectedRole = signal("");
   const selection = signal<ThreadModelSelection>(pickInitialSelection());
   const effectiveSelection = computed(() =>
     reconcileSelectionForInstances(instances(), selection()),
   );
-  const activeInstance = computed(() =>
-    instances().find((inst) => inst.providerInstanceId === effectiveSelection().providerInstanceId)
-    ?? instances()[0],
-  );
-  const selectRolePreset = (roleName: string) => {
-    if (selectedRole() === roleName) {
-      selectedRole.set("");
-      return;
-    }
-    selectedRole.set(roleName);
-    selection.set(
-      applyRolePresetToSelection(instances(), effectiveSelection(), roleName, props.initialSelection),
-    );
-  };
   const submitting = signal(false);
   const error = signal("");
   let pendingDelegateCmd: { key: string; id: string } | undefined;
@@ -263,44 +245,10 @@ export function CreateChildThreadDialog(props: {
                 <WorkspaceModelPicker
                   instances={instances()}
                   value={effectiveSelection()}
-                  onChange={(next) => {
-                    const prevProvider = effectiveSelection().providerInstanceId;
-                    const role = selectedRole();
-                    if (role && next.providerInstanceId !== prevProvider) {
-                      selection.set(
-                        applyRolePresetToSelection(instances(), next, role, props.initialSelection),
-                      );
-                    } else {
-                      selectedRole.set("");
-                      selection.set(next);
-                    }
-                  }}
+                  onChange={(next) => selection.set(next)}
                 />
               </View>
             </View>
-            {agentRoles().length > 0 && (
-              <View class="flex-row flex-wrap items-center gap-1.5 border-t border-dev-hover pt-2">
-                <Text class="text-[10.5px] text-dev-subtle">Role preset:</Text>
-                {agentRoles().map((role) => {
-                  const chosen = () => selectedRole() === role.name;
-                  const bound = () => !!findRoleBinding(activeInstance(), role.name);
-                  return (
-                    <Button
-                      accessibilityLabel={`Apply role preset: ${role.name}`}
-                      selected={chosen()}
-                      disabled={submitting()}
-                      onPress={() => selectRolePreset(role.name)}
-                      class="h-6 flex-row items-center gap-1 rounded-md border border-[#2b2b35] bg-[#14141a] px-2 hover:bg-[#1c1c24] selected:border-[#3f629c] selected:bg-[#182640]"
-                    >
-                      <StatusDot color={chosen() ? "#7ea9f4" : bound() ? "#58b78f" : "#5e5e6d"} />
-                      <Text class={`font-mono text-[10.5px] ${chosen() ? "font-semibold text-[#e6efff]" : "text-dev-secondary"}`}>
-                        {role.name}
-                      </Text>
-                    </Button>
-                  );
-                })}
-              </View>
-            )}
           </View>
 
           {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}

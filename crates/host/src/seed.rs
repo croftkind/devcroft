@@ -8,14 +8,13 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use devcroft_next_client::{HostClient, Paths, connect_or_start_async, stop_async};
 use devcroft_next_protocol::v1::{
-    AddTaskCommentRequest, AgentRole, AgentRoleBinding, AnswerRequestRequest, AttemptStatus,
-    CheckoutRepoSpec, CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest,
-    CreateSessionRequest, CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest,
-    EnqueueWorkRequest, FileScope, GetConversationRequest, ListInboxRequest, ListProfilesRequest,
-    ListWorkspacesRequest, MarkInboxReadRequest, ProviderInstanceInput, ProviderKind,
-    ReadFileRequest, RuntimeRequestStatus, SaveFileRequest, StartReviewRequest,
-    UpsertArtifactRequest, UpsertProfileRequest, UpsertWikiEntryRequest, Workspace,
-    WorkspaceFileRef,
+    AddTaskCommentRequest, AnswerRequestRequest, AttemptStatus, CheckoutRepoSpec,
+    CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest, CreateSessionRequest,
+    CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest, EnqueueWorkRequest, FileScope,
+    GetConversationRequest, ListInboxRequest, ListProfilesRequest, ListWorkspacesRequest,
+    MarkInboxReadRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
+    RuntimeRequestStatus, SaveFileRequest, StartReviewRequest, UpsertArtifactRequest,
+    UpsertProfileRequest, UpsertWikiEntryRequest, Workspace, WorkspaceFileRef,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -117,21 +116,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             git_author_email: "ada@acme.dev".to_owned(),
             instructions_md: "Keep changes minimal, well-tested, and focused on clarity."
                 .to_owned(),
-            agent_roles: vec![
-                AgentRole {
-                    name: "planner".to_owned(),
-                    description: "Designs specs, rollout plans, and session breakdowns.".to_owned(),
-                },
-                AgentRole {
-                    name: "implementer".to_owned(),
-                    description: "Writes production code and targeted unit tests.".to_owned(),
-                },
-                AgentRole {
-                    name: "reviewer".to_owned(),
-                    description: "Audits diffs for correctness, security, and edge cases."
-                        .to_owned(),
-                },
-            ],
             provider_instances: vec![
                 ProviderInstanceInput {
                     provider: ProviderKind::Scripted as i32,
@@ -149,11 +133,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
                         "estimatedContext": true
                     })
                     .to_string(),
-                    role_bindings: vec![AgentRoleBinding {
-                        role: "implementer".to_owned(),
-                        model: "scripted-v1".to_owned(),
-                        effort: "medium".to_owned(),
-                    }],
                     ..Default::default()
                 },
                 ProviderInstanceInput {
@@ -172,11 +151,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
                         "estimatedContext": true
                     })
                     .to_string(),
-                    role_bindings: vec![AgentRoleBinding {
-                        role: "reviewer".to_owned(),
-                        model: "scripted-fast".to_owned(),
-                        effort: "low".to_owned(),
-                    }],
                     ..Default::default()
                 },
                 ProviderInstanceInput {
@@ -195,11 +169,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
                         "estimatedContext": false
                     })
                     .to_string(),
-                    role_bindings: vec![AgentRoleBinding {
-                        role: "planner".to_owned(),
-                        model: "scripted-reasoning".to_owned(),
-                        effort: "high".to_owned(),
-                    }],
                     ..Default::default()
                 },
             ],
@@ -626,7 +595,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             profile_id: personal_profile.profile_id.clone(),
             name: "personal-tools".to_owned(),
             clone_urls: vec![notes_remote.to_string_lossy().into_owned()],
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .context("create personal-tools workspace")?
@@ -1182,7 +1151,7 @@ async fn seed_platform_workspace(
                 .iter()
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .await
         .context("create cluster-platform workspace")?

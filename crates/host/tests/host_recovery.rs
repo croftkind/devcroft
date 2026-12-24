@@ -525,7 +525,7 @@ fn p1_workspace_deletion_intent_survives_partial_removal_and_preserves_retry_rec
             profile_id,
             name: "Delete Me".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -616,7 +616,7 @@ fn p2_unpublished_workspace_creation_without_host_receipt_is_cleaned_up_not_dupl
         profile_id,
         name: "Published".to_owned(),
         clone_urls: urls,
-        routing_rules_json: String::new(),
+        accent_color: String::new(),
     };
     let created = harness.workspaces.create(req.clone()).unwrap();
     let created_id = created.summary.unwrap().workspace_id;
@@ -642,7 +642,7 @@ fn p2_profile_deletion_coordinated_with_concurrent_workspace_creation() {
             profile_id: prof_for_create,
             name: "Race WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
     });
 
@@ -772,7 +772,7 @@ fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() 
             profile_id: profile_id.clone(),
             name: "Fragile WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -909,7 +909,7 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
             profile_id,
             name: "Stream WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -1019,7 +1019,7 @@ fn p1_committed_workspace_with_unreadable_db_is_preserved_during_recovery() {
             profile_id: profile_id.clone(),
             name: "Committed WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -1077,7 +1077,7 @@ fn p2_delete_workspace_retry_resumes_pending_cleanup_before_returning_cached_rec
             profile_id,
             name: "Retry Delete WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -1126,7 +1126,7 @@ fn p2_failed_deletion_recovery_does_not_skip_other_workspaces_or_bypass_profile_
             profile_id: prof_a,
             name: "WS A".to_owned(),
             clone_urls: urls.clone(),
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap()
         .summary
@@ -1139,7 +1139,7 @@ fn p2_failed_deletion_recovery_does_not_skip_other_workspaces_or_bypass_profile_
             profile_id: prof_b.clone(),
             name: "WS B".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap()
         .summary
@@ -1224,7 +1224,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             profile_id,
             name: "Cleanup WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -1717,7 +1717,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
             profile_id,
             name: "Branches WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -1937,7 +1937,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
             profile_id,
             name: "Fence WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -2137,7 +2137,7 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
             profile_id,
             name: "Explicit Cwd WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -2282,7 +2282,7 @@ fn m2_2_concurrent_refresh_repo_index_and_remove_repo_stays_consistent() {
                 profile_id: profile_id.clone(),
                 name: format!("Concurrent Index WS {round}"),
                 clone_urls: urls.clone(),
-                routing_rules_json: String::new(),
+                accent_color: String::new(),
             })
             .unwrap();
         let ws_id = ws.summary.unwrap().workspace_id;
@@ -2515,7 +2515,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
             profile_id,
             name: "Orch WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -2836,7 +2836,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
             profile_id,
             name: "Lock WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -3101,7 +3101,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
             profile_id,
             name: "Cancel WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -3383,7 +3383,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
             profile_id,
             name: "Recovery Matrix WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -3834,7 +3834,7 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
             profile_id,
             name: "Launch Boundary WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -3990,7 +3990,7 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
             profile_id,
             name: "Dropped Future WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -4156,7 +4156,7 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
             profile_id,
             name: "Cancel Race WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -4486,7 +4486,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
             profile_id,
             name: "Handle Pending WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -4840,7 +4840,7 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
             profile_id,
             name: "Enqueue Attempt Filter WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -5434,7 +5434,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
                 web_src.to_string_lossy().into_owned(),
                 shared_src.to_string_lossy().into_owned(),
             ],
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -5902,7 +5902,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
                 web_src.to_string_lossy().into_owned(),
                 shared_src.to_string_lossy().into_owned(),
             ],
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -6058,7 +6058,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
             profile_id,
             name: "M2.6 Files".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -6365,7 +6365,7 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
             profile_id,
             name: "M2.6 Lock Race".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -6697,7 +6697,7 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
             profile_id,
             name: "M2.6 Diffs".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -7087,7 +7087,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
             profile_id,
             name: "M2.6 Review".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -7606,7 +7606,7 @@ fn m2_6_art_ynjdsenw_terminal_close_interrupts_post_eof_child_waiter() {
             profile_id,
             name: "Term EOF WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -7656,7 +7656,7 @@ fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recove
             profile_id,
             name: "Save Recovery WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -7849,7 +7849,7 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
             profile_id,
             name: "Whitespace WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -7943,7 +7943,7 @@ fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
             profile_id,
             name: "Opposing Staged WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -8034,7 +8034,7 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
             profile_id,
             name: "Checkpoint Race WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -8207,7 +8207,7 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
             profile_id,
             name: "Repo Binding WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -8380,7 +8380,7 @@ fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
             profile_id,
             name: "Literal Pathspecs WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -8471,7 +8471,7 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
             profile_id,
             name: "Staged Rename WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -8578,7 +8578,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
             profile_id,
             name: "M2.8 Delegation WS".to_owned(),
             clone_urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -9445,7 +9445,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
             profile_id,
             name: "M2.8 Blocker Lock WS".to_owned(),
             clone_urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -10344,7 +10344,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
             profile_id,
             name: "M2.8 Wake Depth WS".to_owned(),
             clone_urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -10785,7 +10785,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
             profile_id,
             name: "M2.8 Nonblocking Lock WS".to_owned(),
             clone_urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -11065,7 +11065,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
             profile_id,
             name: "M2.8 Reconcile WS".to_owned(),
             clone_urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -11439,7 +11439,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             profile_id,
             name: "M2.9 Pinning WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -12118,7 +12118,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
             profile_id,
             name: "M2.9 Followup WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -12354,7 +12354,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
             profile_id,
             name: "M2.9 Recovery WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -12532,7 +12532,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
             profile_id,
             name: "M2.9 MCP WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;
@@ -12747,7 +12747,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
             profile_id,
             name: "M2.9 Retry Admission WS".to_owned(),
             clone_urls: urls,
-            routing_rules_json: String::new(),
+            accent_color: String::new(),
         })
         .unwrap();
     let ws_id = ws.summary.unwrap().workspace_id;

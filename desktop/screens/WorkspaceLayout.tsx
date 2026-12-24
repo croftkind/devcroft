@@ -55,7 +55,6 @@ import type { NotificationCenter } from "./notificationCenter";
 import {
   formatRelativeTime,
   nextCommandId,
-  parseRoutingRules,
   shortSha,
 } from "./hostUtils";
 import { preferredExternalEditor } from "./editorPreference";
@@ -828,7 +827,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const wsId = activeWorkspace()?.summary.workspaceId;
     const results = new Map<string, InboxItemDto[]>();
     for (const item of agentActivity.completions().values()) {
-      if (item.workspaceId !== wsId) continue;
+      if (!item.sessionId || item.workspaceId !== wsId) continue;
       const id = `session:${item.sessionId}`;
       const list = results.get(id) ?? [];
       list.push(item);
@@ -1044,12 +1043,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (saved) {
       return reconcileSelectionForInstances(profileInstances, saved);
     }
-    const wsRules = parseRoutingRules(activeWorkspace()?.routingRulesJson ?? "");
     const lastReq = snap.workRequests[snap.workRequests.length - 1];
     return defaultSelectionForInstances(profileInstances, {
-      providerInstanceId: snap.summary.providerInstanceId || lastReq?.providerInstanceId || wsRules.defaultProviderInstanceId,
-      model: lastReq?.model || wsRules.defaultModel,
-      effort: (lastReq?.effort || wsRules.defaultEffort) as ThreadModelSelection["effort"] | undefined,
+      providerInstanceId: snap.summary.providerInstanceId || lastReq?.providerInstanceId,
+      model: lastReq?.model,
+      effort: (lastReq?.effort) as ThreadModelSelection["effort"] | undefined,
     });
   };
 
@@ -1819,7 +1817,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
     const { item, global } = matched;
     const store = global ? inbox : agentActivity;
-    if (!item.readAtMs && (!item.sessionId || item.sourceKind !== "attempt_completion")) {
+    if (!item.readAtMs && !["attempt_completion", "pull_request_update"].includes(item.sourceKind)) {
       void store.markRead(item, true).catch(() => {});
     }
 
@@ -2090,16 +2088,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const defaultSessionSelection = (ws: WorkspaceDto) => {
-    const rules = parseRoutingRules(ws.routingRulesJson);
     const instances = profiles().find((profile) => profile.profileId === ws.summary.profileId)?.providerInstances ?? [];
     const last = lastModels()[ws.summary.workspaceId];
     return defaultSelectionForInstances(
       instances,
-      last && instances.some((instance) => instance.providerInstanceId === last.providerInstanceId) ? last : {
-        providerInstanceId: rules.defaultProviderInstanceId,
-        model: rules.defaultModel,
-        effort: rules.defaultEffort as ThreadModelSelection["effort"] | undefined,
-      },
+      last && instances.some((instance) => instance.providerInstanceId === last.providerInstanceId) ? last : undefined,
     );
   };
 
@@ -4019,14 +4012,55 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ? "blur(3px)"
       : undefined;
 
+  const generalConversation = signal("");
+  const reviewConversation = signal("");
+  const visiblePr = signal("");
+  const canRead = () => {
+    if (lifecycle() !== "active" || headerDialog() || modalOpen()) return false;
+    const win = windowState();
+    return !desktopAvailable || !!(win?.focused && win.visible);
+  };
+  const focusedConversation = () => {
+    if (page() === "general-chats") return generalConversation();
+    if (page() === "pull-requests") return reviewConversation();
+    return page() === "sessions" ? activeConversationId() : "";
+  };
+  const viewingPr = (item: InboxItemDto) => page() === "pull-requests" && !!visiblePr()
+    && item.workspaceId === activeWorkspace()?.summary.workspaceId
+    && item.sourceKind === "pull_request_update" && item.sourceId.split(":")[0] === visiblePr();
+  agentActivity.setAlertFilter(item => canRead() && !!item.conversationId && item.conversationId === focusedConversation());
+  inbox.setAlertFilter(item => canRead() && viewingPr(item));
+  cleanup(() => {
+    agentActivity.setAlertFilter(() => false);
+    inbox.setAlertFilter(() => false);
+  });
+
+  const reading = new Set<string>();
+  function markSeen(store: InboxStore, item: InboxItemDto) {
+    if (reading.has(item.inboxItemId)) return;
+    reading.add(item.inboxItemId);
+    void store.markRead(item, true).catch(error => actionError.set(String(error)))
+      .finally(() => reading.delete(item.inboxItemId));
+  }
+  effect(() => {
+    if (!canRead() || page() !== "pull-requests") return;
+    for (const item of inbox.items()) {
+      if (!item.readAtMs && !item.resolvedAtMs && viewingPr(item)) markSeen(inbox, item);
+    }
+  });
   function unreadAttempt(conversationId: string) {
     const item = agentActivity.completions().get(conversationId);
-    if (!item || item.readAtMs || page() !== "sessions" || headerDialog() || modalOpen() ||
-      selectedEntry()?.id !== `session:${item.sessionId}` || heldUnread()?.inboxItemId === item.inboxItemId) return;
-    if (lifecycle() !== "active") return;
-    const win = windowState();
-    if (desktopAvailable && (!win?.focused || !win.visible)) return;
+    if (!item || item.readAtMs || item.resolvedAtMs || !canRead()
+      || heldUnread()?.inboxItemId === item.inboxItemId) return;
+    if (item.sessionId) {
+      if (page() !== "sessions" || item.workspaceId !== activeWorkspace()?.summary.workspaceId ||
+        selectedEntry()?.id !== `session:${item.sessionId}`) return;
+    } else if (focusedConversation() !== conversationId) return;
     return item.sourceId;
+  }
+  function onResultSeen(conversationId: string, attemptId: string) {
+    const item = agentActivity.completions().get(conversationId);
+    if (item && unreadAttempt(conversationId) === attemptId) markSeen(agentActivity, item);
   }
 
   const ConversationSurface = (props: {
@@ -4045,10 +4079,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <WorkspaceConversation
         inactive={props.inactive}
         unreadAttemptId={unreadAttempt(convId())}
-        onResultSeen={(attemptId) => {
-          const item = agentActivity.completions().get(convId());
-          if (item && unreadAttempt(convId()) === attemptId) void agentActivity.markRead(item, true).catch(() => {});
-        }}
+        onResultSeen={(attemptId) => onResultSeen(convId(), attemptId)}
         snapshot={props.snapshot}
         composerFocusRequest={!props.snapshot ? sessionDraft()?.focus : undefined}
         inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
@@ -5734,6 +5765,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               profiles={profiles()}
                               defaultProfileId={activeProfile()?.profileId ?? ""}
                               target={generalChatTarget()}
+                              onVisibleConversation={(id) => generalConversation.set(id)}
+                              unreadAttempt={unreadAttempt} onResultSeen={onResultSeen}
                               onOpenWiki={openWikiEntry}
                               onOpenProfiles={() => batch(() => {
                                 settingsSection.set("Profiles & Providers");
@@ -5795,6 +5828,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               }}
                               onAddPullRequest={() => addPrOpen.set(true)}
                               onSelectedChange={(prId) => activePrId.set(prId)}
+                              onVisibleReview={(prId, id) => { visiblePr.set(prId); reviewConversation.set(id); }}
+                              unreadAttempt={unreadAttempt} onResultSeen={onResultSeen}
                               onOpenWatchRules={() => batch(() => {
                                 settingsSection.set("PR Watch Rules");
                                 navigate("workspace-settings");
@@ -6158,15 +6193,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           const session = activeSession();
           if (!ws || !session) return null;
           const profile = activeProfile();
-          const routing = parseRoutingRules(ws.routingRulesJson);
-          const initialSelection = defaultSelectionForInstances(
-            profile?.providerInstances ?? [],
-            {
-              providerInstanceId: routing.defaultProviderInstanceId,
-              model: routing.defaultModel,
-              effort: routing.defaultEffort as ThreadModelSelection["effort"] | undefined,
-            },
-          );
+          const main = activeSnapshot();
+          const initialSelection = main?.summary.conversationId === session.mainConversationId
+            ? currentSelectionForConversation(main)
+            : modelSelections()[session.mainConversationId] ?? defaultSessionSelection(ws);
           return (
             <CreateChildThreadDialog
               workspaceRepos={activeRepos()}
@@ -6202,15 +6232,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           const session = activeSession();
           if (!ws || !session) return null;
           const profile = activeProfile();
-          const routing = parseRoutingRules(ws.routingRulesJson);
-          const initialSelection = defaultSelectionForInstances(
-            profile?.providerInstances ?? [],
-            {
-              providerInstanceId: routing.defaultProviderInstanceId,
-              model: routing.defaultModel,
-              effort: routing.defaultEffort as ThreadModelSelection["effort"] | undefined,
-            },
-          );
+          const main = activeSnapshot();
+          const initialSelection = main?.summary.conversationId === session.mainConversationId
+            ? currentSelectionForConversation(main)
+            : modelSelections()[session.mainConversationId] ?? defaultSessionSelection(ws);
           return (
             <StartReviewDialog
               workspaceId={ws.summary.workspaceId}

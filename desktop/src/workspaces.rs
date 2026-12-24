@@ -26,6 +26,7 @@ pub struct WorkspaceSummaryDto {
     pub open_task_count: i32,
     pub attention_count: i32,
     pub running_thread_count: i32,
+    pub accent_color: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -84,7 +85,6 @@ pub struct SessionSummaryDto {
 #[derive(JsObject)]
 pub struct WorkspaceDto {
     pub summary: WorkspaceSummaryDto,
-    pub routing_rules_json: String,
     pub repo_index_md: String,
     pub repo_index_updated_at_ms: i64,
     pub repos: Vec<WorkspaceRepoDto>,
@@ -255,7 +255,7 @@ impl WorkspaceHost {
         profile_id: String,
         name: String,
         clone_urls: Vec<String>,
-        routing_rules_json: String,
+        accent_color: String,
     ) -> Result<WorkspaceDto, String> {
         let ws = call_host(move |client| async move {
             client
@@ -265,7 +265,7 @@ impl WorkspaceHost {
                     profile_id,
                     name,
                     clone_urls,
-                    routing_rules_json,
+                    accent_color,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -275,13 +275,13 @@ impl WorkspaceHost {
         workspace_dto(ws)
     }
 
-    /// Updates a workspace's name, bound profile, and routing rules JSON.
+    /// Updates a workspace's name, bound profile, and accent color.
     pub async fn update(
         command_id: String,
         workspace_id: String,
         name: String,
         profile_id: String,
-        routing_rules_json: String,
+        accent_color: String,
     ) -> Result<WorkspaceDto, String> {
         let ws = call_host(move |client| async move {
             client
@@ -291,7 +291,7 @@ impl WorkspaceHost {
                     workspace_id,
                     name,
                     profile_id,
-                    routing_rules_json,
+                    accent_color,
                 })
                 .await
                 .map(|r| r.into_inner())
@@ -694,6 +694,7 @@ fn workspace_summary(summary: WorkspaceSummary) -> WorkspaceSummaryDto {
         open_task_count: summary.open_task_count,
         attention_count: summary.attention_count,
         running_thread_count: summary.running_thread_count,
+        accent_color: summary.accent_color,
         created_at_ms: summary.created_at_ms,
         updated_at_ms: summary.updated_at_ms,
     }
@@ -740,7 +741,6 @@ fn session_summary(summary: SessionSummary) -> SessionSummaryDto {
 fn workspace_dto(workspace: Workspace) -> Result<WorkspaceDto, String> {
     Ok(WorkspaceDto {
         summary: workspace_summary(workspace.summary.ok_or("Missing workspace summary")?),
-        routing_rules_json: workspace.routing_rules_json,
         repo_index_md: workspace.repo_index_md,
         repo_index_updated_at_ms: workspace.repo_index_updated_at_ms,
         repos: workspace.repos.into_iter().map(workspace_repo).collect(),

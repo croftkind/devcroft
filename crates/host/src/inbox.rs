@@ -310,14 +310,18 @@ impl InboxManager {
                     });
                 }
 
+                // Recover only the latest result per thread, preserving existing read receipts.
                 let mut completed = conn.prepare(
-                    "SELECT a.attempt_id, wr.conversation_id, COALESCE(c.session_id, ''),
+                    "SELECT * FROM (SELECT a.attempt_id, wr.conversation_id, COALESCE(c.session_id, ''),
                             a.summary, a.completed_at_ms,
-                            (SELECT source_kind FROM work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive'
+                            (SELECT source_kind FROM work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive',
+                     ROW_NUMBER() OVER (PARTITION BY wr.conversation_id ORDER BY a.completed_at_ms DESC, a.rowid DESC) AS rank
                      FROM attempts a
                      JOIN work_requests wr ON wr.request_id = a.request_id
                      JOIN conversations c ON c.conversation_id = wr.conversation_id
-                     WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL",
+                     WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.child_request_id=wr.request_id
+                                       AND d.wake_parent=1 AND d.status='completed')) WHERE rank=1",
                 )?;
                 let mut rows = completed.query([])?;
                 while let Some(row) = rows.next()? {
@@ -408,13 +412,14 @@ impl InboxManager {
                 });
             }
 
-            // 3. Completed general attempts
+            // 3. Recover only the latest result per General Chat.
             let mut completed = conn.prepare(
-                "SELECT a.attempt_id, wr.conversation_id, a.summary, a.completed_at_ms,
-                        (SELECT source_kind FROM general_work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive'
+                "SELECT * FROM (SELECT a.attempt_id, wr.conversation_id, a.summary, a.completed_at_ms,
+                        (SELECT source_kind FROM general_work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive',
+                     ROW_NUMBER() OVER (PARTITION BY wr.conversation_id ORDER BY a.completed_at_ms DESC, a.rowid DESC) AS rank
                  FROM general_attempts a
                  JOIN general_work_requests wr ON wr.request_id = a.request_id
-                 WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL",
+                 WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL) WHERE rank=1",
             )?;
             let mut rows = completed.query([])?;
             while let Some(row) = rows.next()? {
@@ -629,7 +634,7 @@ impl InboxManager {
                              PARTITION BY workspace_id, session_id, conversation_id
                              ORDER BY created_at_ms DESC, inbox_item_id DESC
                          ) AS rank FROM inbox_items
-                         WHERE source_kind = ?1 AND session_id != ''
+                         WHERE source_kind = ?1 AND resolved_at_ms IS NULL
                            AND (?2 = '' OR workspace_id = ?2)
                      ) WHERE rank = 1",
                 )?;
@@ -1065,11 +1070,11 @@ fn append_item_event(
         inbox_scope(global_notifications),
         kind,
         &json!({
-            "unreadCount": unread_count(tx, "", true, global_notifications)?,
+            "unreadCount": unread_count(tx, "", false, global_notifications)?,
             "item": {
                 "inboxItemId": item.inbox_item_id,
                 "workspaceId": item.workspace_id,
-                "taskId": item.session_id,
+                "sessionId": item.session_id,
                 "conversationId": item.conversation_id,
                 "sourceKind": item.source_kind,
                 "sourceId": item.source_id,
@@ -1188,4 +1193,57 @@ fn row_to_inbox_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
         created_at_ms: row.get(11)?,
         updated_at_ms: row.get(12)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_stream::StreamExt;
+
+    #[tokio::test]
+    async fn both_feeds_replay_only_their_own_items_and_resume_after_disconnect() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Arc::new(HostDb::open(root.path()).unwrap());
+        let registry = Arc::new(WorkspaceRegistry::new(root.path().into(), db.clone()));
+        let inbox = InboxManager::new(db, registry, EventBus::new());
+        let mut cursors = [0, 0];
+        for id in ["first", "second"] {
+            for kind in ["runtime_request", "pull_request_update"] {
+                inbox
+                    .upsert_live_item(
+                        "workspace",
+                        "session",
+                        "conversation",
+                        kind,
+                        id,
+                        "attention",
+                        "title",
+                        "body",
+                    )
+                    .unwrap();
+            }
+            for (i, kind) in ["runtime_request", "pull_request_update"]
+                .into_iter()
+                .enumerate()
+            {
+                let mut stream = inbox
+                    .subscribe(SubscribeInboxRequest {
+                        global_notifications: i == 1,
+                        after_seq: cursors[i],
+                    })
+                    .unwrap();
+                let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(event.scope, ["inbox", "global-inbox"][i]);
+                let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
+                assert_eq!(payload["item"]["sessionId"], "session");
+                assert_eq!(payload["item"]["sourceKind"], kind);
+                assert_eq!(payload["item"]["sourceId"], id);
+                cursors[i] = event.seq;
+            }
+        }
+    }
 }

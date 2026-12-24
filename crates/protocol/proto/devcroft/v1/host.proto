@@ -54,18 +54,8 @@ enum ProviderKind {
   PROVIDER_KIND_SCRIPTED = 4;
 }
 
-message AgentRole {
-  string name = 1;
-  string description = 2;
-}
-
-message AgentRoleBinding {
-  string role = 1;
-  string model = 2;
-  string effort = 3;
-}
-
 message ProviderInstance {
+  reserved 13;
   string provider_instance_id = 1;
   string profile_id = 2;
   ProviderKind provider = 3;
@@ -78,10 +68,11 @@ message ProviderInstance {
   string config_json = 10;
   int64 created_at_ms = 11;
   int64 updated_at_ms = 12;
-  repeated AgentRoleBinding role_bindings = 13;
+  repeated ProviderModelInfo cached_models = 14;
 }
 
 message ProviderInstanceInput {
+  reserved 10;
   string provider_instance_id = 1;
   ProviderKind provider = 2;
   string display_name = 3;
@@ -91,10 +82,10 @@ message ProviderInstanceInput {
   string default_model = 7;
   string default_effort = 8;
   string config_json = 9;
-  repeated AgentRoleBinding role_bindings = 10;
 }
 
 message Profile {
+  reserved 14, 15;
   string profile_id = 1;
   string name = 2;
   string gh_config_dir = 3;
@@ -108,8 +99,6 @@ message Profile {
   int64 updated_at_ms = 11;
   string directory_name = 12;
   bool use_managed_github_config = 13;
-  repeated AgentRole agent_roles = 14;
-  string routing_rules_md = 15;
   string github_host = 16;
   string git_signing_format = 17;
   string git_signing_key = 18;
@@ -127,6 +116,7 @@ message GetProfileRequest {
 }
 
 message UpsertProfileRequest {
+  reserved 12, 13;
   string command_id = 1;
   string profile_id = 2;
   string name = 3;
@@ -138,8 +128,6 @@ message UpsertProfileRequest {
   string skills_dir = 9;
   repeated ProviderInstanceInput provider_instances = 10;
   bool use_managed_github_config = 11;
-  repeated AgentRole agent_roles = 12;
-  string routing_rules_md = 13;
   string github_host = 14;
   string git_signing_format = 15;
   string git_signing_key = 16;
