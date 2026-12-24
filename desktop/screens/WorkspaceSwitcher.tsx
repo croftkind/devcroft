@@ -74,7 +74,7 @@ export function WorkspaceSwitcher(props: {
             accessibilityLabel="Workspace"
             class={props.inToolbar
               ? `${glassControlClass} h-8 w-[174px] min-w-0 max-w-full shrink justify-start pl-1.5 pr-2`
-              : `h-7 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#ffffff0c] focus-visible:border-dev-focus ${open() ? "bg-dev-selected" : ""}`}
+              : `h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#ffffff0c] focus-visible:border-dev-focus ${open() ? "bg-dev-selected" : ""}`}
             style={props.inToolbar ? glassControlStyle : undefined}
           >
             {props.inToolbar && props.workspace && (

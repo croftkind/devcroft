@@ -5,6 +5,7 @@ import type {
   SessionRepoDto,
   TimelineItemDto,
 } from "devcroft-next/native";
+import { runningColor } from "./workspaceUI";
 import { shortSha } from "./hostUtils";
 import { providerMeta } from "./workspaceModels";
 
@@ -62,13 +63,13 @@ export function threadStatusMeta(summary?: ConversationSummaryDto | null): Threa
     return { dotColor: "#f0b649", label: "Needs approval", tone: "amber", isActive: true };
   }
   if (status === "cancelling") {
-    return { dotColor: "#62a0ff", label: "Stopping", tone: "running", isActive: true };
+    return { dotColor: runningColor, label: "Stopping", tone: "running", isActive: true };
   }
   if (status === "background_running") {
-    return { dotColor: "#7eaaf7", label: "Background", tone: "running", isActive: true };
+    return { dotColor: runningColor, label: "Background", tone: "running", isActive: true };
   }
   if (status === "dispatching" || status === "running") {
-    return { dotColor: "#44c797", label: "Running", tone: "running", isActive: true };
+    return { dotColor: runningColor, label: "Running", tone: "running", isActive: true };
   }
   if (status === "completed") {
     return { dotColor: "#65b891", label: "Done", tone: "done", isActive: false };

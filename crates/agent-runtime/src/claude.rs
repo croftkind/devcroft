@@ -1248,15 +1248,19 @@ fn classify_claude_tool_kind(name: &str) -> ToolCallKind {
 fn describe_claude_tool_use(name: &str, input: &Value) -> (String, String) {
     let target = input["command"]
         .as_str()
-        .or_else(|| input["file_path"].as_str())
-        .or_else(|| input["pattern"].as_str())
-        .or_else(|| input["query"].as_str())
-        .or_else(|| input["url"].as_str())
-        .or_else(|| input["path"].as_str())
-        .unwrap_or_default()
-        .chars()
-        .take(240)
-        .collect::<String>();
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            input["file_path"]
+                .as_str()
+                .or_else(|| input["pattern"].as_str())
+                .or_else(|| input["query"].as_str())
+                .or_else(|| input["url"].as_str())
+                .or_else(|| input["path"].as_str())
+                .unwrap_or_default()
+                .chars()
+                .take(240)
+                .collect::<String>()
+        });
     let title = input["description"]
         .as_str()
         .filter(|s| !s.trim().is_empty())

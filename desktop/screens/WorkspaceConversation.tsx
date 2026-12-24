@@ -58,7 +58,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import { Icon, StatusDot, glassPopupClass, glassStyle, workspaceSurfaceClass, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, runningColor, glassPopupClass, glassStyle, workspaceSurfaceClass, type IconName } from "./workspaceUI";
 import {
   getPaneCursor,
   paneBorderStyle,
@@ -2205,7 +2205,7 @@ export function WorkspaceConversation(props: {
           {showLiveResponse() && (
             <View class={`gap-2 ${compactConversation() ? "py-2" : "py-3"}`}>
               <View class="flex-row items-center gap-1.5">
-                <StatusDot color={activeAttempt()?.status === "waiting_for_input" ? "#f0b649" : "#62a0ff"} />
+                <StatusDot color={activeAttempt()?.status === "waiting_for_input" ? "#f0b649" : runningColor} />
                 <Text class="shrink-0 text-[11.5px] font-medium text-[#9cb3db]">{activeProviderName()}</Text>
                 {activeRunMeta() ? (
                   <>
@@ -2226,7 +2226,7 @@ export function WorkspaceConversation(props: {
                       const attempt = activeAttempt();
                       if (attempt) props.onCancelAttempt(attempt.attemptId);
                     }}
-                    class="h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#612d31] bg-[#2a1518] hover:bg-[#3a1c20] focus-visible:border-dev-error-label disabled:opacity-45"
+                    class="h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#ab5058] bg-[#55252c] hover:bg-[#74313a] focus-visible:border-dev-error-label disabled:opacity-45"
                   >
                     <Icon name="stop" size={12} color="#f2a8ac" />
                   </Button>

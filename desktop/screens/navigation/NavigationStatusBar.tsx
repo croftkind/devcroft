@@ -3,7 +3,7 @@ import { Button, Input } from "nsh/base";
 import type { ActionRegistry } from "./actionRegistry";
 import { resolveStatusBarShortcuts, type PaneShortcut } from "./keymapEngine";
 import { navigationModeStyle } from "./modeStyle";
-import { focusNormalSink, setNavigationMode, showToast, activePane, feedbackToast, isNeovimPreset, pendingKeys, type StatusBarShortcut } from "./navigationStore";
+import { focusNormalSink, setNavigationMode, showToast, activePane, navigationMode, feedbackToast, isNeovimPreset, pendingKeys, type StatusBarShortcut } from "./navigationStore";
 
 const TOAST_TONES = {
   info: { bg: "#151a26", border: "#324566", text: "#c7d6f2" },
@@ -79,6 +79,7 @@ export function NavigationStatusBar(props: {
     const pane = activePane();
     const area = pane === "terminal" ? "Terminal" : pane === "inspector" || pane === "pr-chat" ? "Right"
       : ["sidebar", "diff-files", "wiki-tree", "settings-nav"].includes(pane) ? "Sidebar" : "Main";
+    const showActionKeys = navigationMode() === "normal" && !props.commandOpen;
     const pending = showBar ? pendingKeys() : "";
     const shortcuts = showBar
       ? resolveStatusBarShortcuts(props.registry, props.settingsOpen, props.paneShortcuts())
@@ -121,8 +122,12 @@ export function NavigationStatusBar(props: {
                   <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
                   <Text class="font-mono text-[10.5px] text-dev-caption">{area} · {props.viewLabel}</Text>
                 </View>
-                <Button accessibilityLabel="Open commands" class="h-5 w-4 items-center justify-center" onPress={props.onCommands}><Text class="font-mono text-xs text-dev-caption">:</Text></Button>
-                <Button accessibilityLabel="Open keyboard shortcuts" class="h-5 w-4 items-center justify-center" onPress={props.onHelp}><Text class="font-mono text-xs text-dev-caption">?</Text></Button>
+                <Button accessibilityLabel="Open commands" class="h-5 justify-center" onPress={props.onCommands}>
+                  {renderShortcut({ key: showActionKeys ? ":" : "", label: "Cmd" })}
+                </Button>
+                <Button accessibilityLabel="Open keyboard shortcuts" class="h-5 justify-center" onPress={props.onHelp}>
+                  {renderShortcut({ key: showActionKeys ? "?" : "", label: "Help" })}
+                </Button>
               </View>
             ) : shortcuts.right.length ? (
               <View class="shrink-0 flex-row items-center gap-2 border-l border-[#303038] pl-2">
@@ -158,8 +163,8 @@ export function NavigationStatusBar(props: {
 
 function renderShortcut({ key, label }: StatusBarShortcut) {
   return (
-    <View accessibilityLabel={`Shortcut ${key}: ${label}`} class="shrink-0 flex-row items-center gap-1">
-      <Text class="font-mono text-[10px] text-[#b5b5c4]">{key}</Text>
+    <View accessibilityLabel={key ? `Shortcut ${key}: ${label}` : undefined} class="shrink-0 flex-row items-center gap-1">
+      {key && <Text class="font-mono text-[10px] text-[#b5b5c4]">{key}</Text>}
       <Text class="font-mono text-[10px] text-[#8a8a9a]">{label}</Text>
     </View>
   );

@@ -7,7 +7,7 @@ import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navi
 import {
   bankedResetLabels,
   formatWindowCountdown,
-  formatWindowResetClock,
+  formatLocalClock,
   formatWindowResetWeekday,
   parseUsage,
 } from "./providerUsage";
@@ -309,7 +309,7 @@ export function UsageLimitsPopover(props: {
                         const w5h = activeWindows.find((w) => !w.group && w.durationMinutes === 300);
                         const fiveHourResetClock =
                           w5h?.resetsAtMs && w5h.resetsAtMs > now
-                            ? formatWindowResetClock(w5h.resetsAtMs)
+                            ? formatLocalClock(w5h.resetsAtMs)
                             : null;
 
                         return (

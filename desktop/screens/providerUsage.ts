@@ -150,14 +150,12 @@ export function formatWindowResetWeekday(resetsAtMs?: number | null): string | n
   if (resetsAtMs == null || !Number.isFinite(resetsAtMs)) return null;
   const d = new Date(resetsAtMs);
   const weekday = d.toLocaleDateString("en-US", { weekday: "short" });
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${weekday} ${hh}:${mm}`;
+  return `${weekday} ${formatLocalClock(resetsAtMs)}`;
 }
 
-export function formatWindowResetClock(resetsAtMs?: number | null): string | null {
-  if (resetsAtMs == null || !Number.isFinite(resetsAtMs)) return null;
-  const d = new Date(resetsAtMs);
+export function formatLocalClock(timestamp?: number | null): string | null {
+  if (timestamp == null || !Number.isFinite(timestamp)) return null;
+  const d = new Date(timestamp);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
@@ -173,7 +171,7 @@ export function bankedResetLabels(usage: ProviderUsage | null, now: number) {
   if (!count) return null;
   const details = times.sort((a, b) => a - b).map((time) => {
     const date = new Date(time).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-    return `Expires ${date} · ${formatWindowResetClock(time)}`;
+    return `Expires ${date} · ${formatLocalClock(time)}`;
   });
   if (perpetual) details.push(perpetual === 1 ? "No expiration" : `${perpetual} without expiration`);
   if (unknown) details.push(unknown === 1 ? "Expiration unavailable" : `${unknown} expirations unavailable`);

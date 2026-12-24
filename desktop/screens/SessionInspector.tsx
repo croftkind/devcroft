@@ -23,7 +23,7 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, StatusDot, inspectorBodyClass, sessionSectionClass, rightPaneSurfaceClass, paneGlassStyle } from "./workspaceUI";
+import { Icon, IconButton, Spinner, runningColor, StatusDot, inspectorBodyClass, sessionSectionClass, paneSurfaceClass, paneGlassStyle } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -202,16 +202,16 @@ function RepoCard(props: {
     <View
       ref={props.rowRef}
       accessibilityLabel={`Repository card: ${props.repo.repoName}`}
-      class={`group relative gap-1 rounded-lg border px-1.5 py-1 ${
+      class={`group relative gap-1 rounded-lg border px-2 py-1 ${
         props.cursor
           ? "border-dev-cursor bg-[#172136]"
-          : "border-transparent hover:bg-[#ffffff0b]"
+          : "border-transparent bg-[#ffffff11] hover:bg-[#ffffff19]"
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-1.5">
         <Icon
-          name={failed() ? "alert" : locked() ? "lock" : "folder"}
-          color={failed() ? "#f07178" : locked() ? "#e5a63a" : "#787886"}
+          name={failed() ? "alert" : "folder"}
+          color={failed() ? "#f07178" : "#a1a5b2"}
           size={12}
         />
         <Text class={`${rowText} font-medium`}>{props.repo.repoName}</Text>
@@ -302,9 +302,12 @@ function RepoCard(props: {
       )}
 
       {locked() && (
-        <Text class="line-clamp-1 text-[11px] text-[#d9a441]">
-          Write lock · {props.repo.writeLockAttemptId.slice(0, 10)}
-        </Text>
+        <View class="self-start flex-row items-center gap-1 rounded-full bg-[#e5a63a1c] px-1.5 py-0.5">
+          <Icon name="lock" size={10} color="#efbf69" />
+          <Text class="line-clamp-1 text-[10px] font-medium text-[#efbf69]">
+            Write lock · {props.repo.writeLockAttemptId.slice(0, 10)}
+          </Text>
+        </View>
       )}
       {failed() && (
         <Text class={`line-clamp-2 ${mono} text-dev-error`}>
@@ -374,14 +377,14 @@ function ThreadRow(props: {
           ? "border-dev-cursor bg-[#172136]"
           : needsApproval()
             ? "border-[#50391b] bg-[#191619] hover:bg-[#261d0e]"
-            : "border-transparent hover:bg-[#16161d] selected:bg-[#ffffff1c]"
+            : "border-transparent bg-[#ffffff11] hover:bg-[#ffffff19] selected:bg-[#ffffff1c]"
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-2">
         {needsApproval() ? (
           <Spinner size={11} color="#e5a63a" label="Waiting for approval" />
         ) : isRunning() ? (
-          <Spinner size={11} color="#7eaaf7" label="Thread running" />
+          <Spinner size={11} color={runningColor} label="Thread running" />
         ) : status().tone === "done" ? (
           <Icon name="check" size={11} color="#58b78f" />
         ) : props.isReview ? (
@@ -424,8 +427,6 @@ function ThreadRow(props: {
   );
 }
 
-export const SESSION_INSPECTOR_WIDTH = 320;
-
 export function SessionInspector(props: {
   inactive: boolean;
   workspaceId: string;
@@ -436,7 +437,6 @@ export function SessionInspector(props: {
   activeConversationId: string;
   instances: readonly ProviderInstanceDto[];
   overlay: boolean;
-  columnHeader: boolean;
   onSelectConversation: (conversationId: string) => void;
   onOpenTask: (taskId: string) => void;
   onNewChild?: () => void;
@@ -807,8 +807,8 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`${props.inactive ? "hidden" : ""} max-w-full shrink-0 ${rightPaneSurfaceClass} ${props.overlay ? "absolute bottom-2 right-2 top-2 z-20 rounded-2xl border border-dev-outline shadow-2xl" : "relative min-h-0"}`}
-      style={{ ...paneGlassStyle, width: SESSION_INSPECTOR_WIDTH }}
+      class={`${props.inactive ? "hidden" : ""} max-w-full ${paneSurfaceClass} ${props.overlay ? "absolute bottom-2 right-2 top-2 z-20 w-[320px] rounded-2xl border border-dev-outline shadow-2xl" : "relative min-h-0 flex-1"}`}
+      style={paneGlassStyle}
       onFocusIn={() => setActivePane("inspector")}
     >
       <PaneFocusRing pane="inspector" />
@@ -821,7 +821,7 @@ export function SessionInspector(props: {
         onScroll={({ offset }) => {
           scrollY = offset.y;
         }}
-        class={`min-h-0 flex-1 overflow-hidden ${props.columnHeader ? "" : "border-l border-[#303032]"}`}
+        class="min-h-0 flex-1 overflow-hidden"
         scrollbar={false} contentClass={inspectorBodyClass}
       >
         <Collapsible

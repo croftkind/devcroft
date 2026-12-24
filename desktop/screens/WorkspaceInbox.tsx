@@ -6,7 +6,7 @@ import { formatRelativeTime, nextCommandId } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, Spinner, runningColor, glassPopupClass, glassStyle } from "./workspaceUI";
 
 const RUNNING_PREVIEW = 3;
 
@@ -440,9 +440,9 @@ export function WorkspaceInbox(props: {
           <Icon name="inbox" size={13} color={allAttention().length ? "#fda4af" : "#a1a5b2"} />
           {badge() > 0 && <Text class="font-mono text-[11px] text-dev-secondary">{badge()}</Text>}
           {allRunning().length > 0 && (
-            <View class="ml-0.5 flex-row items-center gap-0.5">
-              <Spinner size={10} color="#71a9fe" label={`${allRunning().length} running`} />
-              <Text class="font-mono text-[11px] text-[#71a9fe]">{allRunning().length}</Text>
+            <View class="ml-1 flex-row items-center gap-0.5">
+              <Spinner size={10} color={runningColor} label={`${allRunning().length} running`} />
+              <Text class="font-mono text-[11px]" style={{ color: runningColor }}>{allRunning().length}</Text>
             </View>
           )}
         </Button>
@@ -510,7 +510,7 @@ export function WorkspaceInbox(props: {
 
           {running().length > 0 && (
             <View class="gap-0.5 border-t border-[#26272f]">
-              <SectionHeader label="Running now" count={allRunning().length} countColor="#71a9fe" />
+              <SectionHeader label="Running now" count={allRunning().length} countColor={runningColor} />
               <Each of={running()} key={runningKey}>
                 {(row) => {
                   const canStop = () => row().session.status === "running" || row().session.status === "dispatching";
@@ -520,7 +520,7 @@ export function WorkspaceInbox(props: {
                         accessibilityLabel={`Jump to thread: ${row().title}`} disabled={busy()}
                         onPress={() => void openAgentTarget(row().session)} class={rowContentClass}>
                         <View accessibilityElementsHidden class="h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-[#243044]">
-                          <Spinner size={10} color="#71a9fe" />
+                          <Spinner size={10} color={runningColor} />
                         </View>
                         <View class="min-w-0 flex-1 gap-0.5">
                           <View class="min-w-0 flex-row items-center gap-1">
@@ -528,7 +528,7 @@ export function WorkspaceInbox(props: {
                             <Text class={`${ageClass} ${canStop() ? "group-hover:opacity-0" : ""}`}>{elapsed(row().createdAtMs)}</Text>
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">
-                            <Text class="shrink-0 text-[11px] text-[#71a9fe]">{row().statusLabel}</Text>
+                            <Text class="shrink-0 text-[11px]" style={{ color: runningColor }}>{row().statusLabel}</Text>
                             <Text class={`min-w-0 shrink line-clamp-1 font-mono ${detailClass}`}>
                               · {workspaceLabel(row().workspaceId)}{row().session.lockedRepos.length > 0 ? ` / ${row().session.lockedRepos.join(", ")}` : ""}
                             </Text>

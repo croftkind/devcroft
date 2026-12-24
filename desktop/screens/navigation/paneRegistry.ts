@@ -264,5 +264,5 @@ export function isPaneFocused(id: PaneId): boolean {
 }
 
 export function paneBorderStyle(id: PaneId): { borderColor?: string } | undefined {
-  return isPaneFocused(id) ? { borderColor: `${navigationModeStyle().text}b3` } : undefined;
+  return isPaneFocused(id) ? { borderColor: `${navigationModeStyle().text}82` } : undefined;
 }

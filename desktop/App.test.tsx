@@ -4707,6 +4707,7 @@ test("session sidebar groups quiet sessions by local calendar day", async () => 
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
   await app.waitFor("OLDER");
+  expect(app.shows("text:00:00")).toBe(true);
   const rows = ["ACTIVE", "TODAY", "Quiet session 0", "YESTERDAY", "Quiet session 1",
     "PREVIOUS 7 DAYS", "Quiet session 7", "OLDER", "Quiet session 8"];
   for (let i = 1; i < rows.length; i++) {
@@ -7987,6 +7988,8 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("label:Shortcut s: Search");
   const statusBar = app.layout("id:navigation-status-bar")!;
   const help = app.layout("label:Open keyboard shortcuts")!;
+  expect(app.shows("label:Shortcut :: Cmd")).toBe(true);
+  expect(app.shows("label:Shortcut ?: Help")).toBe(true);
   expect(statusBar.x).toBeGreaterThan(0);
   expect(statusBar.x + statusBar.width).toBeLessThanOrEqual(app.layout("label:Session inspector")!.x);
   expect(help.x + help.width).toBeGreaterThan(statusBar.x + statusBar.width - 20);
@@ -10700,6 +10703,34 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   expect(app.accessibility("label:Workspace Repositories")?.selected).toBe(true);
 });
 
+test("session inspector restores its width and resizes independently of the sidebar", async () => {
+  const widths = new Map([["devcroft.ui.sessionInspectorWidth", "360"]]);
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => widths.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { widths.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(createFixtureState()),
+    },
+  });
+  const inspector = "label:Session inspector";
+  const handle = "label:Resize session inspector";
+  const toggle = "label:Toggle session inspector";
+  await app.waitUntil(() => app.layout(inspector)?.width === 360);
+  const sidebar = app.layout("label:Resize sidebar")!.x;
+  await app.drag(handle, { x: -80, y: 0 });
+  const width = app.layout(inspector)!.width;
+  expect(width).toBeGreaterThan(360);
+  expect(app.layout("label:Resize sidebar")!.x).toBe(sidebar);
+  await app.waitUntil(() => widths.get("devcroft.ui.sessionInspectorWidth") === String(width));
+  await app.press(toggle);
+  expect(app.shows(handle)).toBe(false);
+  await app.press(toggle);
+  await app.waitUntil(() => app.layout(inspector)?.width === width);
+});
+
 test("workspace and session tools preserve the shared sidebar width across header changes", async () => {
   for (const width of [1440, 1100]) {
     const state = createFixtureState();
@@ -11447,7 +11478,7 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
       tool_call_id: "tc-live-cmd",
       kind: "shell",
       title: "Run tests",
-      target: "cargo test --workspace",
+      target: "/bin/zsh -lc 'cd devcroft-next && cargo test --workspace'",
       status: "running",
       started_at_ms: now - 4000,
     },
@@ -11471,7 +11502,12 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
 
   // 2. Live trace hydrated: grouped read/search exploration + running command.
   await app.waitFor("Explored 1 file, 1 search");
-  await app.waitFor("cargo test --workspace");
+  await app.waitFor("text:cargo test --workspace");
+  const invocation = "/bin/zsh -lc 'cd devcroft-next && cargo test --workspace'";
+  expect(app.shows(`text:$ ${invocation}`)).toBe(false);
+  await app.press(`label:Run tests: ${invocation}`);
+  await app.waitFor(`text:$ ${invocation}`);
+  await app.press(`label:Run tests: ${invocation}`);
 
   // 3. Persisted turn summary + checkpoint diff pill on completed assistant message.
   await app.waitFor("1 command · 1 update");

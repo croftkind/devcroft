@@ -1873,7 +1873,7 @@ fn codex_item_started_event(item: Option<&Value>) -> Option<ProviderEvent> {
                 tool_call_id,
                 kind: ToolCallKind::Shell,
                 title: "Run command".to_owned(),
-                target: truncate_chars(cmd, 240),
+                target: cmd.to_owned(),
             })
         }
         "fileChange" => {
@@ -2075,6 +2075,21 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_trace_preserves_full_invocation() {
+        let command = format!(
+            "/bin/zsh -lc 'cd repo && echo {}\ngit status'",
+            "x".repeat(250)
+        );
+        let item = json!({"type": "commandExecution", "command": command});
+        let Some(ProviderEvent::ToolCallStarted { target, .. }) =
+            codex_item_started_event(Some(&item))
+        else {
+            panic!("expected a shell tool call");
+        };
+        assert_eq!(target, command);
+    }
 
     #[test]
     fn unconfirmed_stop_never_settles_as_completed_or_cancelled() {

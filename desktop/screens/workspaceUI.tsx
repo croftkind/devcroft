@@ -65,9 +65,10 @@ export interface RightPaneSlot {
 export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
-export const paneSurfaceClass = "bg-[linear-gradient(to_bottom,#22262ef5,#181a21f5,#15171df5)]";
-export const paneGlassStyle = { backdropFilter: "blur(40px)" } satisfies ViewStyle;
-export const rightPaneSurfaceClass = `border-l border-dev-divider ${paneSurfaceClass}`;
+export const runningColor = "#71a9fe";
+export const paneSurfaceClass = "bg-[linear-gradient(to_bottom,#21262ee6,#232429e6_18%,#232429e6_78%,#152f42e6)]";
+export const paneGlassStyle = { glassEffect: "regular", backdropFilter: "blur(40px)" } satisfies ViewStyle;
+export const rightPaneSurfaceClass = `border-l border-[#ffffff0c] ${paneSurfaceClass}`;
 export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
 export const inspectorCardClass = "overflow-hidden rounded-[12px] border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
@@ -87,32 +88,35 @@ export const sidebarIconColor = "#7e7e8c";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(36px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
-export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+export const sidebarResizeHandleClass = "bg-[#ffffff0c] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
-const SIDEBAR_WIDTH_KEY = "devcroft.ui.sidebarWidth";
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 480;
-const _sidebarWidth = signal(304);
+export const INSPECTOR_MIN_WIDTH = 255;
+export const INSPECTOR_MAX_WIDTH = 640;
 
-void Storage.getItem(SIDEBAR_WIDTH_KEY)
-  .then((raw) => {
-    const parsed = raw ? Math.round(Number(raw)) : NaN;
-    if (Number.isFinite(parsed) && parsed >= SIDEBAR_MIN_WIDTH && parsed <= SIDEBAR_MAX_WIDTH) {
-      _sidebarWidth.set(parsed);
-    }
-  })
-  .catch(() => {});
+function storedPaneWidth(key: string, initial: number, min: number, max: number) {
+  const width = signal(initial);
+  let resized = false;
+  void Storage.getItem(key).then((raw) => {
+    const parsed = Math.round(Number(raw));
+    if (!resized && parsed >= min && parsed <= max) width.set(parsed);
+  }).catch(() => {});
 
-export function appSidebarWidth(): number {
-  return _sidebarWidth();
+  const resize = (next: number) => {
+    if (!Number.isFinite(next)) return;
+    resized = true;
+    const value = Math.round(Math.min(max, Math.max(min, next)));
+    width.set(value);
+    void Storage.setItem(key, String(value)).catch(() => {});
+  };
+  return { width, resize };
 }
 
-export function setAppSidebarWidth(next: number): void {
-  if (!Number.isFinite(next)) return;
-  const clamped = Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, next)));
-  _sidebarWidth.set(clamped);
-  void Storage.setItem(SIDEBAR_WIDTH_KEY, String(clamped)).catch(() => {});
-}
+export const { width: appSidebarWidth, resize: setAppSidebarWidth } =
+  storedPaneWidth("devcroft.ui.sidebarWidth", 304, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+export const sessionInspectorWidth =
+  storedPaneWidth("devcroft.ui.sessionInspectorWidth", 320, INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
 
 const iconPaths = {
   agents: "M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M18 15a4 4 0 0 1 4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M17 3a4 4 0 0 1 0 8",

@@ -10,7 +10,7 @@ import type {
   ToolCallStep,
   TurnStep,
 } from "./conversationStream";
-import { Icon, StatusDot, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, runningColor, type IconName } from "./workspaceUI";
 
 type DisplayItem =
   | { type: "thought"; step: ThoughtStep }
@@ -71,8 +71,18 @@ function toolIconForKind(kind: ToolCallKind): { icon: IconName; color: string } 
   }
 }
 
+// Only unwrap a single shell argument. Keep compound invocations intact.
+function shellPreview(command: string): string {
+  const wrapper = command.match(/^(?:\/usr)?\/bin\/(?:zsh|bash|sh)\s+-lc\s+(?:'((?:[^']|'\\''|'"'"')*)'|"((?:[^"\\]|\\.)*)")$/);
+  if (!wrapper) return command;
+  const script = wrapper[1] !== undefined
+    ? wrapper[1].replace(/'\\''|'"'"'/g, "'")
+    : wrapper[2].replace(/\\(["\\$`])/g, "$1");
+  return script.replace(/^\s*cd\s+(?:--\s+)?(?:'[^']+'|"[^"]+"|[^\s;&|]+)\s*&&\s*(?=\S)/, "") || command;
+}
+
 function toolPrimaryLabel(tool: ToolCallStep): string {
-  if (tool.kind === "shell" && tool.target) return tool.target;
+  if (tool.kind === "shell") return shellPreview(tool.target || tool.title || "Shell");
   if (tool.target && tool.title && !tool.title.includes(tool.target)) {
     return `${tool.title} · ${tool.target}`;
   }
@@ -135,7 +145,8 @@ function ToolCallRow(props: {
   const isRunning = () => props.tool.status === "running";
   const isFailed = () => props.tool.status === "failed";
   const isCancelled = () => props.tool.status === "cancelled";
-  const hasDetails = () => Boolean(props.tool.output?.trim() || (props.tool.target && props.tool.title));
+  const detail = () => props.tool.kind === "shell" ? props.tool.target || props.tool.title : props.tool.target;
+  const hasDetails = () => Boolean(props.tool.output?.trim() || (detail() && (props.tool.title || props.tool.kind === "shell")));
   const duration = () => formatStepDuration(props.tool.started_at_ms, props.tool.completed_at_ms, props.nowMs);
 
   return (
@@ -143,7 +154,7 @@ function ToolCallRow(props: {
       <Button
         accessibilityLabel={`${props.tool.title}: ${props.tool.target || props.tool.status}`}
         onPress={() => { if (hasDetails()) expanded.set(!expanded()); }}
-        class={`flex-row items-center gap-2 rounded-md px-1.5 py-1 ${
+        class={`flex-row items-center gap-2 rounded-md pr-1.5 py-1 ${
           isRunning()
             ? "border border-[#2b3b58] bg-[#141a26]"
             : isFailed()
@@ -153,7 +164,7 @@ function ToolCallRow(props: {
       >
         <View class="w-3.5 shrink-0 items-center justify-center">
           {isRunning()
-            ? <StatusDot color="#62a0ff" />
+            ? <StatusDot color={runningColor} />
             : <Icon name={meta().icon} size={12} color={isFailed() ? "#f07178" : meta().color} />}
         </View>
         <Text
@@ -187,9 +198,9 @@ function ToolCallRow(props: {
       </Button>
       {expanded() && hasDetails() && (
         <View class="ml-5 gap-1.5 rounded-lg border border-[#262630] bg-[#101016] px-2.5 py-2">
-          {props.tool.target ? (
+          {detail() ? (
             <Text class="font-mono text-[11px] leading-[16px] text-[#c7cbd9]">
-              {props.tool.kind === "shell" ? `$ ${props.tool.target}` : props.tool.target}
+              {props.tool.kind === "shell" ? `$ ${detail()}` : detail()}
             </Text>
           ) : null}
           {props.tool.output?.trim() ? (
@@ -212,7 +223,7 @@ function ExploreGroupRow(props: { tools: ToolCallStep[]; nowMs: number }) {
       <Button
         accessibilityLabel={summarizeExploreGroup(props.tools)}
         onPress={() => expanded.set(!expanded())}
-        class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#191922]"
+        class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-[#191922]"
       >
         <Icon name="search" size={11.5} color="#8c8fa0" />
         <Text class="text-[12px] text-[#9b9eae]">{summarizeExploreGroup(props.tools)}</Text>
@@ -240,7 +251,7 @@ function ThoughtRow(props: { step: ThoughtStep; nowMs: number }) {
       <Button
         accessibilityLabel={isLive() ? "Thinking" : "Thought summary"}
         onPress={() => expanded.set(!expanded())}
-        class="flex-row items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[#191922]"
+        class="flex-row items-center gap-2 rounded-md pr-1.5 py-1 hover:bg-[#191922]"
       >
         <Icon name="spark" size={11.5} color={isLive() ? "#a78bfa" : "#7e7a99"} />
         <Text class={`shrink-0 text-[11.5px] font-medium ${isLive() ? "text-[#cbb8fb]" : "text-[#908fa6]"}`}>
@@ -297,7 +308,7 @@ export function TurnActivityRail(props: {
   });
 
   const renderRailItems = (items: readonly DisplayItem[]) => (
-    <View class="ml-1.5 gap-1.5 border-l border-[#292a36] pl-3">
+    <View class="gap-1.5">
       {items.map((item) => {
         if (item.type === "thought") {
           return <ThoughtRow step={item.step} nowMs={nowMs()} />;
@@ -330,7 +341,7 @@ export function TurnActivityRail(props: {
         <Button
           accessibilityLabel={expanded() ? "Hide turn activity" : "Show turn activity"}
           onPress={() => expanded.set(!expanded())}
-          class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-[#202029] focus-visible:bg-[#252530]"
+          class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-[#202029] focus-visible:bg-[#252530]"
         >
           <Icon name={expanded() ? "chevron" : "chevronRight"} size={12} color="#9898ac" />
           <Text class={`text-[12px] ${expanded() ? "font-medium text-[#b4b6c5]" : "font-normal text-dev-metadata"}`}>

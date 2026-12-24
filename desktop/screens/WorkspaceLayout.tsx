@@ -1,7 +1,7 @@
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
-import { applyContextUpdate } from "./providerUsage";
+import { applyContextUpdate, formatLocalClock } from "./providerUsage";
 import {
   TURN_END_EVENTS,
   createConversationActions,
@@ -145,9 +145,11 @@ import { RepositoryTerminal, type TerminalSelection, terminalShortcut, Workspace
 import {
   Icon,
   IconButton,
+  INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH, sessionInspectorWidth,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   Spinner,
+  runningColor,
   appSidebarWidth,
   centerPaneSurfaceClass,
   glassControlClass,
@@ -279,6 +281,7 @@ function UnreadResult(props: { completedAt: number }) {
 
 function SidebarConversationRow(props: {
   entry: SidebarEntry;
+  timestamp: string;
   selected: boolean;
   cursor?: boolean;
   status: SidebarSessionStatus;
@@ -346,7 +349,7 @@ function SidebarConversationRow(props: {
           <Text
             class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
               emphasized ? "font-medium text-[#f4f4f8]"
-                : quiet ? "text-[#8e8e9d] group-hover:text-[#dedee8]" : "text-[#dcdce6]"
+                : quiet ? "text-[#d3d4dc] group-hover:text-dev-foreground" : "text-[#dcdce6]"
             }`}
           >
             {props.entry.title}
@@ -354,7 +357,7 @@ function SidebarConversationRow(props: {
           {!quiet && (
             <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
               {props.status === "running" ? (
-                <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
+                <Spinner size={10} color={runningColor} label={sidebarSessionStatusLabels[props.status]} />
               ) : props.status === "attention" ? (
                 <Icon name="alert" size={12} color="#d9a441" />
               ) : props.status === "unread" ? (
@@ -371,9 +374,9 @@ function SidebarConversationRow(props: {
         </Button>
 
         <Text class={`shrink-0 font-mono text-[10px] ${
-          emphasized ? "text-[#9292a2]" : quiet ? "text-[#585866]" : "text-[#747484]"
+          emphasized ? "text-[#9292a2]" : "text-[#868894]"
         } ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
-          {formatRelativeTime(props.entry.updatedAtMs)}
+          {props.timestamp}
         </Text>
 
         {hasHoverActions && (
@@ -4494,9 +4497,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </Button>
   );
 
-  const renderSidebarRow = (entry: SidebarEntry) => (
+  const renderSidebarRow = (entry: SidebarEntry, group: string) => (
     <SidebarConversationRow
       entry={entry}
+      timestamp={group === "Yesterday" ? formatLocalClock(entry.updatedAtMs) ?? "" : formatRelativeTime(entry.updatedAtMs)}
       selected={selectedEntry()?.id === entry.id}
       cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id && selectedEntry()?.id !== entry.id}
       status={sidebarStatusById().get(entry.id) ?? "inactive"}
@@ -4536,7 +4540,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <View class="flex-1" />
               <Icon name={items.length ? "chevron" : "chevronRight"} size={12} color="#878798" />
             </Button>
-            {items.map(renderSidebarRow)}
+            {items.map((entry) => renderSidebarRow(entry, label))}
           </View>
         ))}
       </View>
@@ -4647,7 +4651,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           profiles={profiles()} activeProfileId={activeProfile()?.profileId}
           selection={activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!) : draftModelSelection()}
           onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
-        <View class="h-3 w-px bg-[#ffffff20]" />
+        <View class="mx-0.5 h-3 w-px bg-[#ffffff20]" />
         <WorkspaceInbox store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
           workspaceName={workspaceName} notifications={props.notifications}
@@ -5123,6 +5127,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
+  const dockSessionInspector = computed(() => inspectorDocked() && !sessionSurfaceOpen());
+  const showDockedInspector = computed(() => dockSessionInspector() && isSessionSelected()
+    && !!sessionInspectorWorkspaceId() && inspectorOpen());
   const SessionRightSidebar = () => () => {
     const workspaceId = sessionInspectorWorkspaceId();
     if (!workspaceId || !workspacePage() || !hasSelectedSession() || !inspectorOpen()) return null;
@@ -5140,7 +5147,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         activeConversationId={activeConversationId()}
         instances={activeProfile()?.providerInstances ?? []}
         overlay={!inspectorDocked()}
-        columnHeader={sidebarDocked()}
         onRepoTerminal={(repo) => selectTool("terminal", repo.workspaceRepoId)}
         onSelectConversation={(targetId) => selectSessionConversation(targetId)}
         onOpenTask={openTask}
@@ -5572,7 +5578,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderSessionsSidebar = () => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-14">
+      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-14"
+        style={{ maskImage: "linear-gradient(to top, transparent, black 20px)" }}>
         {() => renderThreadsSidebarList()}
       </Scroll>
     </View>
@@ -5687,14 +5694,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               maxSize={SIDEBAR_MAX_WIDTH}
               visible={sidebarOpen() && sidebarDocked()}
               onResize={({ size }) => setAppSidebarWidth(size)}
-              class={`min-h-0 border-r border-dev-divider ${paneSurfaceClass}`}
+              class="min-h-0"
             >
               {() => sidebarOpen() && sidebarDocked() && (
                 <View
                   ref={(node) => { sidebarContainerRef = node; }}
                   style={paneGlassStyle}
                   focusable
-                  class="relative min-h-0 flex-1"
+                  class={`relative min-h-0 flex-1 ${paneSurfaceClass}`}
                   onFocusIn={() => {
                     const pane = activeSidebarPane();
                     if (pane) setActivePane(pane);
@@ -5715,8 +5722,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 <ResizablePanelGroup
                   axis="horizontal"
                   class="min-h-0 min-w-0 flex-1"
-                  handleAccessibilityLabel={resizableRightPane()?.resizable?.handleLabel ?? "Resize right pane"}
-                  handleClass="bg-[#202024] group-hover:bg-[#555568]"
+                  handleAccessibilityLabel={showDockedInspector() ? "Resize session inspector" : resizableRightPane()?.resizable?.handleLabel ?? "Resize right pane"}
+                  handleClass={sidebarResizeHandleClass}
                 >
                   <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
                     <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>
@@ -6012,17 +6019,28 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     </View>
                   </ResizablePanel>
                   <ResizablePanel
+                    fixed
+                    size={sessionInspectorWidth.width()}
+                    minSize={INSPECTOR_MIN_WIDTH}
+                    maxSize={INSPECTOR_MAX_WIDTH}
+                    visible={showDockedInspector()}
+                    onResize={({ size }) => sessionInspectorWidth.resize(size)}
+                    class="min-h-0"
+                  >
+                    {dockSessionInspector() && <SessionRightSidebar />}
+                  </ResizablePanel>
+                  <ResizablePanel
                     size={resizableRightPane()?.resizable?.size() ?? 340}
                     minSize={resizableRightPane()?.resizable?.minSize ?? 255}
                     maxSize={resizableRightPane()?.resizable?.maxSize ?? 640}
                     visible={!!resizableRightPane()}
-                    class={`min-h-0 ${rightPaneSurfaceClass}`}
+                    class="min-h-0"
                   >
                     {() => {
                       const slot = resizableRightPane();
                       if (!slot) return null;
                       return (
-                        <View accessibilityLabel={slot.label()} class="min-h-0 flex-1">
+                        <View accessibilityLabel={slot.label()} class={`min-h-0 flex-1 ${paneSurfaceClass}`} style={paneGlassStyle}>
                           {renderRightPaneSlotContent(slot, true)}
                         </View>
                       );
@@ -6047,7 +6065,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && showingOrigin()}><ArtifactThread /></If>
                 <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && !showingOrigin()}><ArtifactWelcome /></If>
                 {page() === "repositories" && repoAssistantOpen() && <RepositoryAssistant />}
-                <SessionRightSidebar />
+                {!dockSessionInspector() && <SessionRightSidebar />}
               </View>
             </ResizablePanel>
           </ResizablePanelGroup>

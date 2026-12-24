@@ -1,4 +1,4 @@
-import { cleanup, mount, signal } from "nsh";
+import { cleanup, mount, platform, signal } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable, type WindowRef } from "nsh/desktop";
 import { createInboxStore } from "./screens/inboxStore";
 import { createNotificationCenter } from "./screens/notificationCenter";
@@ -63,7 +63,10 @@ function App() {
     <Window
       id="main"
       title={devMode() ? "Devcroft Next [DEV]" : "Devcroft Next"}
-      titleBar={{ style: "hidden", height: 52 }}
+      titleBar={{
+        style: "hidden", height: 52,
+        controlsOffset: platform.os === "macos" ? { x: 12, y: 19 } : undefined,
+      }}
       defaultSize={{ width: 1440, height: 900 }}
       minSize={{ width: 540, height: 420 }}
       restoreBounds

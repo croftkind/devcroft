@@ -1071,9 +1071,11 @@ fn classify_acp_tool_kind(update: &Value) -> ToolCallKind {
 
 fn extract_acp_tool_target(update: &Value) -> String {
     let input = &update["rawInput"];
-    let raw = input["CommandLine"]
+    if let Some(command) = input["CommandLine"].as_str() {
+        return command.to_owned();
+    }
+    let raw = input["Path"]
         .as_str()
-        .or_else(|| input["Path"].as_str())
         .or_else(|| input["TargetFile"].as_str())
         .or_else(|| input["AbsolutePath"].as_str())
         .or_else(|| input["Query"].as_str())
