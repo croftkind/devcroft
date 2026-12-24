@@ -65,7 +65,7 @@ function App() {
       title={devMode() ? "Devcroft Next [DEV]" : "Devcroft Next"}
       titleBar={{
         style: "hidden", height: 52,
-        controlsOffset: platform.os === "macos" ? { x: 12, y: 19 } : undefined,
+        controlsOffset: platform.os === "macos" ? { x: 18, y: 20 } : undefined,
       }}
       defaultSize={{ width: 1440, height: 900 }}
       minSize={{ width: 540, height: 420 }}

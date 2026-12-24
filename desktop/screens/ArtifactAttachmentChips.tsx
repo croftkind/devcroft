@@ -1,6 +1,6 @@
 import { View, signal } from "nsh";
 import { Text } from "./fontScale";
-import { Button } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
 import { formatPrDiffRange, type FileAttachmentAnchor, type MessageAnchor } from "./artifactAnchors";
 import { ImagePreview } from "./ImagePreview";
 import { Icon, IconButton } from "./workspaceUI";
@@ -40,15 +40,22 @@ export function ArtifactAttachmentChips(props: {
         if (anchor.kind === "file_attachment") {
           const isImage = (anchor.mime_type ?? "").startsWith("image/")
             || /\.(png|jpe?g|gif|webp|bmp|svg|heic)$/i.test(anchor.name);
+          const isClipboardImage = isImage && /^clipboard-/i.test(anchor.name);
+          const displayName = isClipboardImage ? "Clipboard image" : anchor.name;
           return (
             <View class="max-w-full flex-row items-center rounded-md border border-[#32463d] bg-[#14201b]">
               <Button
                 accessibilityLabel={`Attached ${isImage ? "image" : "file"} ${anchor.name}`}
+                tooltip={isClipboardImage ? (
+                  <Tooltip delay={250} class="rounded-md border border-[#353741] bg-[#1c1e26] px-2 py-1">
+                    <Text class="font-mono text-[10.5px] text-[#d8dce8]">{anchor.name}</Text>
+                  </Tooltip>
+                ) : undefined}
                 class="min-w-0 max-w-[260px] shrink flex-row items-center gap-1.5 px-2 py-0.5 hover:bg-[#1c2e27]"
                 onPress={() => isImage ? preview.set(anchor) : props.onOpen(anchor)}
               >
                 <Icon name={isImage ? "eye" : "file"} size={11} color="#7ed4ad" />
-                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-[#c7eedc]">{anchor.name}</Text>
+                <Text class={`min-w-0 shrink line-clamp-1 text-[#c7eedc] ${isClipboardImage ? "text-[11px] font-medium" : "font-mono text-[10.5px]"}`}>{displayName}</Text>
               </Button>
               {props.onRemove && (
                 <IconButton label={`Remove attachment ${anchor.name}`} icon="close" size={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />

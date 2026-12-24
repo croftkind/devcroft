@@ -1,4 +1,4 @@
-import { Canvas, Path2D, Storage, View, createMotion, signal, type ViewRef, type ViewStyle } from "nsh";
+import { Canvas, Path2D, Storage, View, createMotion, platform, signal, type ViewRef, type ViewStyle } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
@@ -66,9 +66,20 @@ export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = "#71a9fe";
-export const paneSurfaceClass = "bg-[linear-gradient(to_bottom,#21262ee6,#232429e6_18%,#232429e6_78%,#152f42e6)]";
-export const paneGlassStyle = { glassEffect: "regular", backdropFilter: "blur(40px)" } satisfies ViewStyle;
-export const rightPaneSurfaceClass = `border-l border-[#ffffff0c] ${paneSurfaceClass}`;
+export const paneSurfaceClass = platform.os === "macos" ? "bg-[#18191d22]" : "bg-[#1c1d21d8]";
+export const paneGlassStyle = {
+  backdropFilter: "blur(40px)",
+  borderCurve: "continuous",
+} satisfies ViewStyle;
+export const paneMacosProps = {
+  backdrop: {
+    material: "sidebar",
+    blending: "behindWindow",
+    state: "followsWindowActiveState",
+  },
+} as const;
+export const floatingPaneFrameClass = "overflow-hidden rounded-[18px] border border-[#ffffff1f] shadow-2xl";
+export const rightPaneSurfaceClass = `${floatingPaneFrameClass} ${paneSurfaceClass}`;
 export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
 export const inspectorCardClass = "overflow-hidden rounded-[12px] border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
@@ -88,7 +99,7 @@ export const sidebarIconColor = "#7e7e8c";
 export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(36px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
-export const sidebarResizeHandleClass = "bg-[#ffffff0c] group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+export const sidebarResizeHandleClass = "bg-transparent group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 480;

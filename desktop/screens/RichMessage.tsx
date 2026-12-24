@@ -328,9 +328,15 @@ export function RichMessage(props: {
           role="link"
           accessibilityLabel={label}
           onPress={() => activateLink(url)}
-          class="self-start"
+          class="group self-start"
         >
-          <Text class={props.variant === "user" ? "text-[#b8d4ff] underline" : "text-[#7da5f8] underline"}>
+          <Text
+            class={
+              props.variant === "user"
+                ? "text-[#b8d4ff] underline"
+                : "text-[#7da5f8] group-hover:text-[#9cbdff] group-hover:underline"
+            }
+          >
             {label}
           </Text>
         </View>
