@@ -1,22 +1,24 @@
-import { View, cleanup, computed, signal } from "nsh";
-import { Button, Editor, type EditorRef } from "nsh/base";
+import { View, cleanup, computed, effect, signal, type JSX } from "nsh";
+import { Button, Editor, type EditorRef, type EditorSelection } from "nsh/base";
 import type { EditorBuffer } from "./editorStore";
 import { Input, Text, scaleFont } from "./fontScale";
 import { Icon } from "./workspaceUI";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { createVimEditorController } from "./navigation/vimEditor";
+import { comparePos, createVimEditorController, sliceRange } from "./navigation/vimEditor";
 
 type PromptKind = "search-forward" | "search-backward" | "command";
+
+export type FileExcerpt = { path: string; lines: string; text: string };
 
 export function FileEditor(props: {
   buffer: EditorBuffer;
   location: string;
   editorLabel: string;
   readOnly?: boolean;
-  onOpenLockOwner?: () => void;
   onTogglePreview: () => void;
   onChange: (value: string) => void;
-  onAsk?: () => void;
+  onAsk?: (excerpt?: FileExcerpt) => void;
+  notice?: () => JSX.Element;
   onSave?: () => Promise<boolean> | boolean;
   onClose?: () => void;
   onScroll?: (y: number) => void;
@@ -40,6 +42,25 @@ export function FileEditor(props: {
   const isMarkdown = computed(() => /\.(?:md|markdown|mdx)$/i.test(name()));
   const previewOpen = computed(() => isMarkdown() && props.buffer.previewOpen);
   const isDirty = computed(() => props.buffer.content !== props.buffer.savedContent);
+
+  const selection = signal<EditorSelection | undefined>();
+  effect(() => {
+    props.buffer.relPath;
+    props.buffer.sessionId;
+    props.buffer.workspaceRepoId;
+    previewOpen();
+    selection.set(undefined);
+  });
+  const ask = () => {
+    const range = selection();
+    if (!range || previewOpen()) return props.onAsk?.();
+    const { anchor, head } = range;
+    const [start, end] = comparePos(anchor, head) <= 0 ? [anchor, head] : [head, anchor];
+    const text = sliceRange(props.buffer.content.split("\n"), { start, end });
+    const last = end.column ? end.line + 1 : end.line;
+    const lines = last > start.line + 1 ? `L${start.line + 1}–${last}` : `L${start.line + 1}`;
+    props.onAsk?.(text.trim() ? { path: props.buffer.relPath, lines, text } : undefined);
+  };
 
   let editorRef: EditorRef | undefined;
   let promptSubmitted = false;
@@ -96,41 +117,21 @@ export function FileEditor(props: {
   return (
     <>
       <View class="min-h-[33px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-dev-canvas px-3">
-        {props.buffer.scope === "session_repo" ? (
-          <>
-            <View class="min-w-0 flex-1 flex-row items-center">
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#747484]">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-dev-body">{name()}</Text>
-            </View>
-            <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">
-              {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
-            </Text>
-            {props.readOnly ? (
-              <Button accessibilityLabel={props.onOpenLockOwner ? "Open lock owner thread" : "Read-only"}
-                disabled={!props.onOpenLockOwner} onPress={props.onOpenLockOwner}
-                class="h-6 shrink-0 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-[#ffffff08]">
-                <Icon name="lock" size={10} color="#efb742" />
-                <Text class="text-[11px] text-[#efb742]">Read-only</Text>
-              </Button>
-            ) : <Text class="shrink-0 text-[11px] text-dev-muted">{isDirty() ? "Modified" : "Writable"}</Text>}
-          </>
-        ) : (
-          <>
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-              <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{props.location}</Text>
-              <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
-              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#d8d8e2]">{props.buffer.relPath}</Text>
-            </View>
-            <Text class={`shrink-0 font-mono text-[10px] ${props.readOnly ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
-              {props.readOnly ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Writable"}
-            </Text>
-            <Text class="shrink-0 font-mono text-[10px] text-[#858594]">
-              {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
-            </Text>
-          </>
-        )}
+        <View class="min-w-0 flex-1 flex-row items-center">
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#747484]">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-dev-body">{name()}</Text>
+        </View>
+        <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">
+          {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
+        </Text>
+        {props.readOnly ? (
+          <View class="h-6 shrink-0 flex-row items-center gap-1 border-l border-dev-divider pl-2">
+            <Icon name="lock" size={10} color="#efb742" />
+            <Text class="text-[11px] text-[#efb742]">Read-only</Text>
+          </View>
+        ) : <Text class="shrink-0 text-[11px] text-dev-muted">{isDirty() ? "Modified" : "Writable"}</Text>}
         {props.onAsk && (
-          <Button accessibilityLabel="Ask about file" onPress={props.onAsk}
+          <Button accessibilityLabel="Ask about file" onPress={ask}
             class="h-6 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-[#ffffff08]">
             <Icon name="bubble" size={11} color="#8fbdf1" /><Text class="text-[11px] text-[#bed2ed]">Ask</Text>
           </Button>
@@ -145,6 +146,7 @@ export function FileEditor(props: {
           </Button>
         )}
       </View>
+      {props.notice?.()}
       {previewOpen() && <MarkdownPreview markdown={props.buffer.content} />}
       <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-dev-canvas pt-1.5"}>
         <Editor
@@ -158,8 +160,8 @@ export function FileEditor(props: {
           language={name()}
           onScroll={({ offset }) => props.onScroll?.(offset.y)}
           readOnly={props.readOnly || previewOpen()}
-          fontSize={scaleFont(props.buffer.scope === "session_repo" ? 12 : 13)}
-          lineHeight={props.buffer.scope === "session_repo" ? 19 : 21}
+          fontSize={scaleFont(12)}
+          lineHeight={19}
           folding
           indentGuides={false}
           activeLine={props.buffer.scope === "session_repo" || !props.readOnly}
@@ -168,6 +170,10 @@ export function FileEditor(props: {
             gutter: "bg-dev-canvas px-3",
             lineNumber: "text-[#545462]",
             content: "bg-dev-canvas px-2",
+          }}
+          onSelectionChange={({ selections }) => {
+            const range = selections.at(-1);
+            selection.set(range && comparePos(range.anchor, range.head) !== 0 ? range : undefined);
           }}
           onChange={({ value }) => props.onChange(value)}
           onFocus={() => vim.onFocus()}

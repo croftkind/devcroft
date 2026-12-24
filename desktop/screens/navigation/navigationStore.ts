@@ -21,7 +21,6 @@ export type PaneId =
   | "terminal"
   | "diff-files"
   | "diff-body"
-  | "editor-tree"
   | "editor-code"
   | "pr-list"
   | "pr-diff"
@@ -65,7 +64,7 @@ export type JumplistLocation = {
   page: string;
   entryId?: string;
   conversationId?: string;
-  tool?: "diff" | "editor" | "terminal";
+  tool?: "diff";
   toolRepoId?: string;
   diffMode?: string;
   diffAttemptId?: string;

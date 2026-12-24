@@ -57,15 +57,10 @@ export function bufferKeyFor(
 }
 
 export function createEditorStore() {
-  const selectedRepoByScope = signal<Record<string, string>>({});
   const openTabsByRepo = signal<Record<string, string[]>>({});
   const activeTabByRepo = signal<Record<string, string>>({});
   const fileListsByRepo = signal<Record<string, RepoFileListState>>({});
   const buffers = signal<Record<string, EditorBuffer>>({});
-
-  const setSelectedRepo = (scopeId: string, workspaceRepoId: string) => {
-    selectedRepoByScope.update((prev) => ({ ...prev, [scopeId]: workspaceRepoId }));
-  };
 
   const loadFiles = async (
     scope: EditorScopeKind,
@@ -543,12 +538,10 @@ export function createEditorStore() {
   };
 
   return {
-    selectedRepoByScope,
     openTabsByRepo,
     activeTabByRepo,
     fileListsByRepo,
     buffers,
-    setSelectedRepo,
     loadFiles,
     loadFile,
     openFile,

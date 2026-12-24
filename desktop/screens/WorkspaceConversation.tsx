@@ -916,7 +916,7 @@ export function WorkspaceConversation(props: {
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
-  toolPane?: "editor" | "diff" | "terminal";
+  toolPane?: "diff";
   focusRingInColumn?: boolean;
   timelineHeader?: JSX.Element;
   toolbarInset?: number;
@@ -1641,8 +1641,7 @@ export function WorkspaceConversation(props: {
     if (isSessionChild()) {
       return `Steer "${props.snapshot?.summary.title || "Child thread"}"...`;
     }
-    if (props.toolPane === "terminal") return "Ask Main about this terminal…";
-    if (props.toolPane) return props.toolPane === "diff" ? "Ask your agent about this diff or request edits…" : "Ask Main about this file…";
+    if (props.toolPane) return "Ask your agent about this diff or request edits…";
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
 

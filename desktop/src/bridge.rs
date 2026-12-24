@@ -592,6 +592,7 @@ pub struct ArtifactSummaryDto {
     pub title: String,
     pub mime_type: String,
     pub latest_rev: i32,
+    pub updated_at_ms: i64,
     pub created_by_conversation_id: String,
     pub archived: bool,
 }
@@ -603,6 +604,7 @@ impl From<ArtifactRecord> for ArtifactSummaryDto {
             title: artifact.title,
             mime_type: artifact.mime_type,
             latest_rev: artifact.latest_rev,
+            updated_at_ms: artifact.updated_at_ms,
             created_by_conversation_id: artifact.created_by_conversation_id,
             archived: artifact.archived_at_ms.is_some(),
         }

@@ -63,29 +63,35 @@ See the [Session and Task redesign](session-and-task-redesign.md) for the worksp
 ## 5. Desktop Layout and Navigation
 
 - The Sessions sidebar shows a flat list by activity with linked task numbers. The workspace navigation also opens Tasks, Artifacts, Pull Requests, Repositories, and Workspace Settings.
-- The session header lets the developer switch between Main, Child, and Review threads and open Diff, Editor, or Terminal. Child threads are interactive and can use any provider configured for the workspace. Coordination cards link to the relevant conversation or diff. Approvals and questions also appear under **Agents**.
+- The session header lets the developer switch between Main, Child, and Review threads. Each repository card in the inspector offers Diff, Editor, and Terminal. Child threads are interactive and can use any provider configured for the workspace. Coordination cards link to the relevant conversation or diff. Approvals and questions also appear under **Agents**.
 - A review opens with its own conversation and a snapshot pinned to the code state it reviews. The reviewer can run checks while implementation continues, and findings retain links to the reviewed code.
-- The session inspector shows linked tasks, checked-out repositories, threads, artifacts, and PRs. The Tasks view provides search, status filters, subtasks, and a detail pane with comments and a **New Session** action.
-- On wide monitors, the developer can view Main alongside a child thread, diff, artifact, or editor.
+- The session inspector shows linked tasks, checked-out repositories, threads, artifacts, and PRs. The Tasks sidebar groups tasks by status and supports search and filtering.
+- Task details show the description, acceptance criteria, subtasks, and activity. Unfinished subtasks start expanded. Completed subtasks start collapsed. The inspector shows Sessions, Pull Requests, and Artifacts only when the task has links in that section. Use **Task actions → Link…** to add the first link or **New session** to start a linked session.
+- On wide monitors, the developer can view Main alongside a child thread, diff, or artifact.
 
 ## 6. Supporting Product Surfaces
 
 ### Built-in Editor and Diff
+- Select code and click **Ask** to attach the selected text and line numbers to a repository question. Each checkout keeps its own draft. The assistant prepares a new session draft for review before sending.
 
-- Editor tabs, cursor positions, and drafts follow the selected session. Checked-out files are writable while the repo is unlocked. Workspace mirror files are available for browsing before checkout.
+- Opening a repository from a session selects its checkout in the workspace Editor. The branch menu above the file tree switches between the default branch and ready session checkouts. The **Session** button in the header returns to the session that owns the selected checkout.
+- Each checkout keeps its own tabs and drafts. When an agent holds the write lock, the editor shows a read-only notice and links to the owning thread when available.
 - After a repo lock clears, clean buffers reload from disk. Unsaved buffers offer a comparison and let the developer keep their draft.
 - The session diff groups changes by repo and offers changes against the checkout base, uncommitted changes, and per-turn checkpoint diffs. A diff selection can be attached to a prompt as a link back to the selected lines.
 
 ### Terminal Sessions
 
-Host-owned shells survive desktop restarts and workspace switches. A new session terminal starts at the session's checkout root or a selected repository. A session without checkouts opens at the workspace repositories directory, which also hosts workspace-root terminals.
+The workspace Terminal opens directly in the checkout selected from a session or the Editor. Its repository and branch menus switch between shells. The session shortcut opens the first ready checkout, or the workspace repositories directory if the session has none. Host-owned shells survive desktop restarts and workspace switches.
 
 ### Artifacts
+- The sidebar shows each artifact’s last update and supports search and format filters. Choose a revision from the title, switch between Preview and Source, or jump to a Markdown section from On this page. The assistant can summarize the selected revision, explain decisions, and identify open questions and risks.
 - Rich **Markdown** and **sandboxed interactive HTML** outputs (including visual UI prototypes) rendered safely inside the app.
 - Artifacts are workspace-owned and versioned. They are discoverable from the workspace gallery, the producing session, and linked tasks.
 - **Targeted selection feedback:** Selecting a passage of text or a visual HTML element attaches a structured anchor reference directly into the active conversation (clickable back to that exact artifact revision and selection). The developer can also start a new session anchored to the artifact.
 
 ### Pull Request Review
+- The PR home page groups pull requests by repository. Selecting a row previews the PR and shows available checks, open threads, changed files, and linked work. Linked Work opens tasks, directly linked sessions, and sessions associated with those tasks.
+- Open Review puts the file tree, unresolved threads, and viewing progress on the left, the description and diffs in the center, and the review assistant on the right. All PRs returns to the selected row.
 - Workspace-scoped GitHub PR discovery (covering both task-linked and external PRs) with filters (`created by`, `participating`, `state`), CI check status, and GitHub comments.
 - Developers can mark PRs as **watched** to receive Inbox notifications on approvals, comments, or merges.
 - **First-class interactive PR Review chat:** Each reviewed PR opens alongside its diff, GitHub comments, CI checks, and a dedicated PR review agent thread. Selecting code blocks in the PR diff attaches file/line anchors directly into the chat, and Devcroft lazily materializes a read-only checkout at the PR head commit whenever deeper repository inspection is needed.

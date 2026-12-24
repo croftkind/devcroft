@@ -73,7 +73,7 @@ export function NavigationStatusBar(props: {
     const style = showBar ? navigationModeStyle() : null;
     const pane = activePane();
     const area = pane === "terminal" ? "Terminal" : pane === "inspector" || pane === "pr-chat" ? "Right"
-      : ["sidebar", "diff-files", "editor-tree", "wiki-tree", "settings-nav"].includes(pane) ? "Sidebar" : "Main";
+      : ["sidebar", "diff-files", "wiki-tree", "settings-nav"].includes(pane) ? "Sidebar" : "Main";
     const pending = showBar ? pendingKeys() : "";
     const shortcuts = showBar
       ? resolveStatusBarShortcuts(props.registry, props.settingsOpen, props.paneShortcuts())

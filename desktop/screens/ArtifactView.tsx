@@ -2,7 +2,7 @@ import { View, batch, cleanup, computed, effect, platform, signal, untracked, ty
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { Text, TextView, scaleFont } from "./fontScale";
-import { Button, Editor, MenuButton, type EditorRef } from "nsh/base";
+import { Button, Editor, MenuButton, Popover, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
@@ -23,6 +23,7 @@ export type ArtifactLocation = { artifactId: string; rev: number; anchor?: Artif
 export function ArtifactView(props: {
   tab: {
     body: Signal<ArtifactBodyDto | null>;
+    history: Signal<ArtifactRevisionDto[]>;
     mode: Signal<"preview" | "source">;
     location?: ArtifactLocation;
   };
@@ -36,8 +37,8 @@ export function ArtifactView(props: {
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
   onOpenRevision: (workspaceId: string, artifactId: string, rev: number) => void;
 }) {
-  const { body, mode } = props.tab;
-  const history = signal<ArtifactRevisionDto[]>([]);
+  const { body, mode, history } = props.tab;
+  const actionsOpen = signal(false);
   const bodyError = signal("");
   const historyError = signal("");
   const bodyRetry = signal(0);
@@ -87,9 +88,7 @@ export function ArtifactView(props: {
   effect(() => {
     props.workspaceId;
     artifactId();
-    batch(() => {
-      history.set([]);
-    });
+    history.set([]);
   });
 
   effect(() => {
@@ -102,6 +101,7 @@ export function ArtifactView(props: {
         props.tab.location = location;
         mode.set(selection?.kind === "markdown" ? "source" : "preview");
       }
+      actionsOpen.set(false);
       selected.set(null);
       attachError.set("");
       previewRangeUnavailable.set(false);
@@ -183,7 +183,7 @@ export function ArtifactView(props: {
     scrolledTitle: () => scrolled() ? `${metadata()?.title} · v${rev()}` : undefined,
     scrollToTop: () => sourceVisible() ? sourceEditor?.setScrollOffset({ x: 0, y: 0 }) : bodyScroll?.scrollTo({ y: 0, animated: true }),
     leading: () => (
-      <View class="min-w-0 shrink">
+      <View class="min-w-0 shrink flex-row items-center">
         <MenuButton
           accessibilityLabel="Revision history"
           class="min-w-0 max-w-full flex-row items-center gap-2 rounded-md px-1 py-1 hover:bg-[#ffffff0a]"
@@ -211,42 +211,54 @@ export function ArtifactView(props: {
               {artifactFormat(metadata()!.mimeType)} · Archived · {selectedRevision()?.summary}
             </Text>
           ) : selectedRevision() && (
-            <Text class="line-clamp-1 font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(selectedRevision()!.createdAtMs)}</Text>
+            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">{[selectedRevision()!.summary, formatRelativeTime(selectedRevision()!.createdAtMs)].filter(Boolean).join(" · ")}</Text>
           )}
         </MenuButton>
+        {() => props.originControls?.()}
       </View>
     ),
     center: () => () => (currentBody() && canPreview() ? (
-      <View role="toolbar" accessibilityLabel="Artifact display mode" class="shrink-0 flex-row items-center rounded-lg border border-dev-divider bg-[#ffffff08] p-0.5">
+      <View role="toolbar" accessibilityLabel="Artifact display mode" class="shrink-0 flex-row items-center rounded-md border border-dev-divider bg-[#ffffff08] p-px">
         <Button
-          class={`${toolbarButtonClass} h-5 rounded-md px-2`}
+          class="h-5 justify-center rounded px-2 hover:bg-[#ffffff0a] selected:bg-[#ffffff24]"
           selected={!sourceVisible()}
           onPress={() => changeMode("preview")}
         >
-          <Icon name="eye" size={11} />
           <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
         </Button>
         <Button
-          class={`${toolbarButtonClass} h-5 rounded-md px-2`}
+          class="h-5 justify-center rounded px-2 hover:bg-[#ffffff0a] selected:bg-[#ffffff24]"
           selected={sourceVisible()}
           onPress={() => changeMode("source")}
         >
-          <Icon name="code" size={11} />
           <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
         </Button>
       </View>
     ) : null),
     trailing: () => (
       <>
-        <Button accessibilityLabel={selected() ? "Attach selection" : "Reference in chat"}
-          class={toolbarButtonClass} disabled={!currentBody()} onPress={attach}>
-          <Icon name="clip" size={12} color="#69a7ff" />
-          {!!selected() && <Text class="text-[11px] text-[#c8d7ff]">Attach selection</Text>}
-        </Button>
-        {() => props.originControls?.()}
-        {metadata() && !metadata()?.archived && (
-          <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
+        {selected() && (
+          <Button accessibilityLabel="Attach selection" class={toolbarButtonClass} onPress={attach}>
+            <Icon name="clip" size={12} color="#69a7ff" />
+            <Text class="text-[11px] text-[#c8d7ff]">Attach selection</Text>
+          </Button>
         )}
+        <Popover placement="bottom" align="end" offset={6} open={actionsOpen()}
+          onOpenChange={({ open }) => actionsOpen.set(open)}
+          popupClass="rounded-lg border border-dev-divider bg-[#19191f] p-1 shadow-xl"
+          trigger={<Button accessibilityLabel="Artifact actions" class="h-[22px] w-[22px] items-center justify-center rounded-md border border-dev-divider bg-[#ffffff08] hover:bg-[#ffffff14]">
+            <Icon name="more" size={13} />
+          </Button>}>
+          <View class="gap-1">
+            <Button class={toolbarButtonClass} disabled={!currentBody()} onPress={() => { actionsOpen.set(false); attach(); }}>
+              <Icon name="clip" size={12} color="#69a7ff" />
+              <Text class="text-[11px] text-dev-body">{selected() ? "Reference selection in chat" : "Reference in chat"}</Text>
+            </Button>
+            {metadata() && !metadata()?.archived && (
+              <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
+            )}
+          </View>
+        </Popover>
       </>
     ),
   };
@@ -338,7 +350,7 @@ export function ArtifactView(props: {
           />;
         }
         return (
-          <MarkdownPreview markdown={value.content}
+          <MarkdownPreview artifact markdown={value.content}
             scrollRef={(node) => { bodyScroll = node; }}
             onScroll={(y) => { bodyScrollY = y; scrolled.set(y > 44); }}
             onSelection={(text, start) => {

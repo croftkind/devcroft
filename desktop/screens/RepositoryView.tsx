@@ -1,9 +1,9 @@
 import { type JSX, Scroll, signal, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, type EditorRef } from "nsh/base";
-import type { WorkspaceDto, WorkspaceRepoDto } from "devcroft-next/native";
+import type { SessionDto, WorkspaceDto, WorkspaceRepoDto } from "devcroft-next/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
-import { FileEditor } from "./FileEditor";
+import { FileEditor, type FileExcerpt } from "./FileEditor";
 import { EditorTabs, editorTabBarClass } from "./EditorTabs";
 import { shortSha } from "./hostUtils";
 import { Icon, type CenterHeaderSlot } from "./workspaceUI";
@@ -120,22 +120,28 @@ export function RepositoryView(props: {
   workspaceId: string;
   repo: WorkspaceRepoDto | null;
   store: EditorStore;
+  session?: SessionDto;
+  lockOwner: (attemptId: string) => { title: string; conversationId: string } | undefined;
+  onOpenThread: (id: string) => void;
   actions?: () => JSX.Element;
   onCenterHeader: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
-  onAsk?: () => void;
+  onAsk?: (excerpt?: FileExcerpt) => void;
   onDirtyChange?: (dirty: boolean, save: () => void) => void;
 }) {
   const targetRepoId = computed(() => props.repo?.workspaceRepoId ?? "");
   const targetDisplayName = computed(() => props.repo?.repoName ?? "Workspace Root");
 
+  const sessionId = () => props.session?.summary.sessionId ?? "";
+  const scope = () => sessionId() ? "session_repo" : "workspace_root";
+  const activeRepo = computed(() => props.session?.repos.find((repo) => repo.workspaceRepoId === targetRepoId()));
   const activeRepoKey = computed(() =>
-    repoKeyFor("workspace_root", props.workspaceId, "", targetRepoId()),
+    repoKeyFor(scope(), props.workspaceId, sessionId(), targetRepoId()),
   );
 
   effect(() => {
     const key = activeRepoKey();
     if (!props.store.fileListsByRepo()[key]) {
-      void props.store.loadFiles("workspace_root", props.workspaceId, "", targetRepoId());
+      void props.store.loadFiles(scope(), props.workspaceId, sessionId(), targetRepoId());
     }
   });
 
@@ -150,7 +156,7 @@ export function RepositoryView(props: {
   const activeBufferKey = computed(() => {
     const path = activePath();
     return path
-      ? bufferKeyFor("workspace_root", props.workspaceId, "", targetRepoId(), path)
+      ? bufferKeyFor(scope(), props.workspaceId, sessionId(), targetRepoId(), path)
       : "";
   });
   const activeBuffer = computed(() => {
@@ -163,14 +169,45 @@ export function RepositoryView(props: {
     if (buffer.loading) return "loading";
     return buffer.compareOpen ? "compare" : "file";
   });
+  const lockAttemptId = computed(() =>
+    activeRepo()?.writeLockAttemptId || activeBuffer()?.lockedByAttemptId || "",
+  );
+  const isLocked = computed(() => !!lockAttemptId() || !!activeBuffer()?.readOnly);
+  const owner = computed(() => {
+    const buffer = activeBuffer();
+    const id = buffer?.lockedByConversationId;
+    if (props.session && id && buffer.lockedByAttemptId === lockAttemptId()) {
+      if (id === props.session.mainConversationId) return { title: "Main", conversationId: id };
+      const thread = [...props.session.childConversations, ...props.session.reviewConversations]
+        .find((item) => item.conversationId === id);
+      if (thread) return thread;
+    }
+    return lockAttemptId() ? props.lockOwner(lockAttemptId()) : undefined;
+  });
+  const LockNotice = () => () => isLocked() && activeRepo() && (
+    <View accessibilityLabel="Write lock warning"
+      class="shrink-0 flex-row items-center gap-2 border-b border-[#49361c] bg-[#231c12] px-3 py-1.5">
+      <Icon name="lock" size={12} color="#eaa735" />
+      <Text class="min-w-0 flex-1 text-[11px] text-[#f1cb75]">
+        Read-only — {owner()?.title || "An agent"} holds the write lock on {activeRepo()!.repoName}.
+      </Text>
+      {owner() && (
+        <Button accessibilityLabel="Open lock owner thread" onPress={() => props.onOpenThread(owner()!.conversationId)}
+          class="h-6 shrink-0 justify-center rounded-md border border-[#694b20] bg-[#352611] px-2 hover:bg-[#463418]">
+          <Text class="text-[11px] text-[#ffe295]">Open thread</Text>
+        </Button>
+      )}
+    </View>
+  );
+
   const isDirty = computed(() => {
     const buf = activeBuffer();
-    return !!buf && buf.content !== buf.savedContent;
+    return !!buf && !isLocked() && buf.content !== buf.savedContent;
   });
 
   const saveActive = async (): Promise<boolean> => {
     const key = activeBufferKey();
-    if (!key) return false;
+    if (!key || isLocked()) return false;
     if (!isDirty()) return true;
     return props.store.saveBuffer(key);
   };
@@ -178,7 +215,7 @@ export function RepositoryView(props: {
   const closeActiveTab = () => {
     const path = activePath();
     if (path) {
-      props.store.closeTab("workspace_root", props.workspaceId, "", targetRepoId(), path);
+      props.store.closeTab(scope(), props.workspaceId, sessionId(), targetRepoId(), path);
     }
   };
 
@@ -271,11 +308,12 @@ export function RepositoryView(props: {
         ) : null)}
 
         <View class={editorTabBarClass}>
-          <EditorTabs store={props.store} scope="workspace_root" workspaceId={props.workspaceId}
-            sessionId="" repoId={targetRepoId()} paths={openTabPaths()} activePath={activePath()} />
+          <EditorTabs store={props.store} scope={scope()} workspaceId={props.workspaceId}
+            sessionId={sessionId()} repoId={targetRepoId()} paths={openTabPaths()} activePath={activePath()} />
           {props.actions?.()}
         </View>
 
+        {editorState() !== "file" && <LockNotice />}
         {() => {
           const key = activeBufferKey();
           const state = editorState();
@@ -312,10 +350,12 @@ export function RepositoryView(props: {
               buffer={activeBuffer()!}
               location={targetDisplayName()}
               editorLabel="Repository code editor"
+              readOnly={isLocked()}
+              notice={() => <LockNotice />}
               onAsk={props.onAsk}
               onScroll={(y) => scrolled.set(y > 44)}
               onTogglePreview={() => props.store.togglePreview(key)}
-              onChange={(value) => props.store.updateDraft(key, value)}
+              onChange={(value) => { if (!isLocked()) props.store.updateDraft(key, value); }}
               onSave={saveActive}
               onClose={closeActiveTab}
               onEditorRef={(ref) => { activeEditorRef = ref; }}

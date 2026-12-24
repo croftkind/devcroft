@@ -1,6 +1,7 @@
 import { Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
 import { Button, type TextViewDocument } from "nsh/base";
 import { Text, TextView } from "./fontScale";
+import { Icon } from "./workspaceUI";
 
 type Heading = { title: string; level: number };
 type Section = { document: TextViewDocument; heading?: Heading };
@@ -29,6 +30,7 @@ function markdownSections(markdown: string): Section[] {
 
 interface PreviewProps {
   markdown: string;
+  artifact?: boolean;
   scrollRef?: (node: ScrollRef | undefined) => void;
   onScroll?: (y: number) => void;
   onSelection?: (text: string, start?: number | null) => void;
@@ -55,6 +57,10 @@ function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps })
       offsets.push(start);
       if (start >= 0) cursor = start + text.length;
     }
+  }
+  const artifact = props.preview.artifact;
+  if (artifact && headings[0]?.level === 1 && headings.slice(1).every((heading) => heading.level > 1)) {
+    headings.shift();
   }
   const firstHeading = headings[0]?.index;
   const firstLevel = headings.reduce((level, heading) => Math.min(level, heading.level), 6);
@@ -91,7 +97,7 @@ function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps })
       onLayout={({ bounds }) => wide.set(bounds.size.width >= outlineWidth + minimumReadingWidth)}>
       <Scroll ref={props.preview.scrollRef} accessibilityLabel="Markdown preview" class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5"
         onScroll={trackScroll}>
-        <View selectable class="w-full max-w-[740px] gap-5 pb-8 pt-6">
+        <View selectable class={artifact ? "w-full max-w-[780px] gap-6 pb-10 pt-8" : "w-full max-w-[740px] gap-5 pb-8 pt-6"}>
           {sections.map(({ document, heading }, index) => (
             <View
               ref={(node) => targets.set(index, node)}
@@ -111,7 +117,11 @@ function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps })
           : "shrink-0 border-t border-[#24242a] bg-[#111115]"}
           style={wide() ? { width: outlineWidth } : undefined}>
           {wide() ? (
-            <Text class="mx-2 mb-2 border-b border-dev-divider pb-2 pt-3 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>
+            <View class="mx-2 mb-2 flex-row items-center gap-1 border-b border-dev-divider pb-2 pt-3">
+              {artifact && <Icon name="listView" size={10} color="#848491" />}
+              <Text class="flex-1 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>
+              {artifact && <Text class="font-mono text-[10px] text-dev-caption">{headings.length}</Text>}
+            </View>
           ) : (
             <Button accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
               class="h-8 items-center justify-center px-3 hover:bg-[#1c1c24]">
@@ -120,14 +130,14 @@ function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps })
           )}
           {(wide() || outlineOpen()) && (
             <Scroll accessibilityLabel="Markdown outline" class={wide() ? "min-h-0 flex-1" : "max-h-[160px]"}
-              contentClass="gap-0.5 px-2 pb-2">
+              contentClass={artifact ? "px-2 pb-2" : "gap-0.5 px-2 pb-2"}>
               {headings.map(({ title, level, index }) => (
                 <Button
                   accessibilityLabel={`Jump to ${title}`}
                   selected={index === currentHeading()}
                   onPress={() => jumpTo(index)}
                   class="min-w-0 shrink-0 justify-center border-l border-dev-divider px-2 py-1 hover:bg-[#ffffff0a] selected:border-[#93c5fd]"
-                  style={{ paddingLeft: 8 + (level - firstLevel) * 10 }}
+                  style={{ paddingLeft: artifact ? 12 + (level - firstLevel) * 12 : 8 + (level - firstLevel) * 10 }}
                 >
                   <Text class={`line-clamp-2 text-[11.5px] leading-4 ${index === currentHeading() ? "text-dev-foreground" : "text-dev-caption"}`}>{title}</Text>
                 </Button>

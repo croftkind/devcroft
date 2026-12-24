@@ -174,7 +174,7 @@ const HEADER_DIALOG_SCOPE_IDS: Record<string, string> = {
   usage: "usage-popover",
 };
 
-function resolvePanelTerminalActionId(registry: ActionRegistry): "session.terminal" | "repo.terminal" | null {
+function resolveScopedTerminalActionId(registry: ActionRegistry): "session.terminal" | "repo.terminal" | null {
   if (registry.canRun("session.terminal")) return "session.terminal";
   if (registry.canRun("repo.terminal")) return "repo.terminal";
   return null;
@@ -416,8 +416,8 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+j": () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
         "mod+shift+p": () => runGlobalShortcut("palette.commands", { toggleHeaderDialog: "switcher" }),
         [sessionTerminalShortcut]: () => {
-          const actionId = resolvePanelTerminalActionId(registry);
-          if (actionId) runGlobalShortcut(actionId);
+          const actionId = resolveScopedTerminalActionId(registry);
+          if (actionId) runGlobalShortcut(actionId, { toggleHeaderDialog: "terminal" });
         },
         [keybindingsHelpShortcut]: () => runGlobalShortcut("help.keybindings", { toggleHeaderDialog: "keybindingsHelp" }),
         "mod+p": () => runGlobalShortcut("search.quickOpen"),

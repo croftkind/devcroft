@@ -48,7 +48,7 @@ export type PaneController = {
 
 const SPATIAL_NEIGHBORS: Record<PaneId, Partial<Record<PaneDirection, PaneId[]>>> = {
   sidebar: {
-    right: ["center", "diff-files", "editor-tree", "editor-code", "pr-list", "wiki-tree", "settings-nav", "settings-body", "inspector"],
+    right: ["center", "diff-files", "editor-code", "pr-list", "wiki-tree", "settings-nav", "settings-body", "inspector"],
     down: ["terminal"],
   },
   center: {
@@ -75,13 +75,8 @@ const SPATIAL_NEIGHBORS: Record<PaneId, Partial<Record<PaneDirection, PaneId[]>>
     right: ["inspector"],
     down: ["terminal"],
   },
-  "editor-tree": {
-    left: ["sidebar"],
-    right: ["editor-code", "inspector"],
-    down: ["terminal"],
-  },
   "editor-code": {
-    left: ["editor-tree", "sidebar"],
+    left: ["sidebar"],
     right: ["inspector"],
     down: ["terminal"],
   },
@@ -116,7 +111,6 @@ const PANE_CYCLE_ORDER: PaneId[] = [
   "wiki-tree",
   "pr-list",
   "diff-files",
-  "editor-tree",
   "center",
   "diff-body",
   "editor-code",
