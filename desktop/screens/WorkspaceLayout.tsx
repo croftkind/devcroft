@@ -326,7 +326,7 @@ function SidebarConversationRow(props: {
           { label: "Delete", onSelect: props.onDelete },
         ], pagePosition);
       }}
-      class={`group min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 ${
+      class={`group min-w-0 gap-0.5 rounded-[10px] border px-[9px] py-1.5 ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
@@ -344,21 +344,6 @@ function SidebarConversationRow(props: {
           onPress={props.onPress}
           class="min-w-0 flex-1 flex-row items-start gap-1.5"
         >
-          <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
-            {props.status === "running" ? (
-              <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
-            ) : props.status === "attention" ? (
-              <Icon name="alert" size={12} color="#d9a441" />
-            ) : props.status === "unread" ? (
-              <UnreadResult completedAt={props.completedAt} />
-            ) : props.status === "approval" ? (
-              <Spinner size={10} color="#fbbf24" />
-            ) : props.status === "failed" ? (
-              <Icon name="failed" size={12} color="#e47b80" />
-            ) : !quiet ? (
-              <Icon name="pause" size={11} color="#cf996a" />
-            ) : null}
-          </View>
           <Text
             class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
               emphasized ? "font-medium text-[#f4f4f8]"
@@ -367,6 +352,23 @@ function SidebarConversationRow(props: {
           >
             {props.entry.title}
           </Text>
+          {!quiet && (
+            <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
+              {props.status === "running" ? (
+                <Spinner size={10} color="#7eaaf7" label={sidebarSessionStatusLabels[props.status]} />
+              ) : props.status === "attention" ? (
+                <Icon name="alert" size={12} color="#d9a441" />
+              ) : props.status === "unread" ? (
+                <UnreadResult completedAt={props.completedAt} />
+              ) : props.status === "approval" ? (
+                <Spinner size={10} color="#fbbf24" />
+              ) : props.status === "failed" ? (
+                <Icon name="failed" size={12} color="#e47b80" />
+              ) : (
+                <Icon name="pause" size={11} color="#cf996a" />
+              )}
+            </View>
+          )}
         </Button>
 
         <Text class={`shrink-0 font-mono text-[10px] ${
@@ -419,7 +421,7 @@ function SidebarConversationRow(props: {
           accessibilityLabel={`Open ${props.entry.title}`}
           selected={props.selected}
           onPress={props.onPress}
-          class="min-w-0 flex-row items-center gap-1.5 pl-[18px]"
+          class="min-w-0 flex-row items-center gap-1.5"
         >
           {secondary && (
             <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#898999]"}`}>
@@ -2734,6 +2736,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const timer = setTimeout(() => sidebarDay.set(new Date()), tomorrow.getTime() - Date.now());
     cleanup(() => clearTimeout(timer));
   });
+  const collapsedSessionGroups = signal<string[]>([]);
+  const collapsedSearchGroups = signal<string[]>([]);
+  const collapsedGroups = () => query().trim() ? collapsedSearchGroups : collapsedSessionGroups;
+  const toggleSessionGroup = (label: string) => {
+    const groups = collapsedGroups();
+    groups.set(groups().includes(label) ? groups().filter((name) => name !== label) : [...groups(), label]);
+  };
   const sidebarGroups = computed(() => {
     const statuses = sidebarStatusById();
     const active: SidebarEntry[] = [];
@@ -2753,7 +2762,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         ? active : buckets.find(({ since }) => entry.updatedAtMs >= since)!.items;
       group.push(entry);
     }
-    return [{ label: "Active", items: active }, ...buckets];
+    const collapsed = collapsedGroups()();
+    return [{ label: "Active", items: active }, ...buckets]
+      .filter(({ items }) => items.length > 0)
+      .map(({ label, items }) => ({ label, count: items.length, items: collapsed.includes(label) ? [] : items }));
   });
   const filteredSidebarEntries = computed(() => sidebarGroups().flatMap(({ items }) => items));
 
@@ -4478,15 +4490,21 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   const renderThreadsSidebarList = () => {
-    const groups = sidebarGroups().filter(({ items }) => items.length > 0);
+    const groups = sidebarGroups();
     return groups.length ? (
       <View class="gap-4">
-        {groups.map(({ label, items }) => (
+        {groups.map(({ label, count, items }) => (
           <View class="gap-0.5">
-            <View class="flex-row items-center gap-1.5 px-2.5 pb-1 pt-1">
+            <Button
+              accessibilityLabel={`${items.length ? "Collapse" : "Expand"} ${label} sessions`}
+              onPress={() => toggleSessionGroup(label)}
+              class="flex-row items-center gap-1.5 rounded-md px-2.5 py-1 hover:bg-[#ffffff0c]"
+            >
               <Text class="text-[10px] font-semibold tracking-[0.8px] text-dev-subtle">{label.toUpperCase()}</Text>
-              <Text class="font-mono text-[10px] text-dev-placeholder">{items.length}</Text>
-            </View>
+              <Text class="font-mono text-[10px] text-dev-placeholder">{count}</Text>
+              <View class="flex-1" />
+              <Icon name={items.length ? "chevron" : "chevronRight"} size={12} color="#878798" />
+            </Button>
             {items.map(renderSidebarRow)}
           </View>
         ))}
@@ -4568,7 +4586,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
             accessibilityLabel={page() === "artifacts" ? "Search artifacts" : label}
             placeholder={`${label}…`} autoCorrect={false} value={query()}
-            onFocus={() => { focusSearchOnMount = false; }} onChange={({ value }) => query.set(value)} />
+            onFocus={() => { focusSearchOnMount = false; }} onChange={({ value }) => {
+              collapsedSearchGroups.set([]);
+              query.set(value);
+            }} />
           {query() ? <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
             : <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>}
         </View>

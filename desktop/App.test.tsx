@@ -4685,6 +4685,16 @@ test("session sidebar groups quiet sessions by local calendar day", async () => 
   for (let i = 1; i < rows.length; i++) {
     expect(app.layout(rows[i])!.y).toBeGreaterThan(app.layout(rows[i - 1])!.y);
   }
+  expect(app.layout("text:Quiet session 0")!.x).toBe(app.layout("TODAY")!.x);
+  await app.press("label:Collapse Today sessions");
+  expect(app.shows("Quiet session 0")).toBe(false);
+  expect(app.shows("Quiet session 1")).toBe(true);
+  await app.type("label:Filter sessions", "Quiet session 0");
+  await app.waitFor("Quiet session 0");
+  await app.press("label:Clear search");
+  expect(app.shows("Quiet session 0")).toBe(false);
+  await app.press("label:Expand Today sessions");
+  await app.waitFor("Quiet session 0");
 });
 
 test("session sidebar moves viewed results to Today and refreshes uncommitted changes", async () => {
