@@ -11,6 +11,7 @@ export function EditorFileList(props: {
   expansion: FolderExpansion;
   repository?: boolean;
   filter?: string;
+  changes?: ReadonlyMap<string, { additions: number; deletions: number }>;
   activePath: string;
   selectedFolder?: string;
   onSelectFolder?: (path: string) => void;
@@ -27,7 +28,7 @@ export function EditorFileList(props: {
     const emptyFolders = entries
       .filter((entry) => entry.isDir && (!q || entry.relPath.toLowerCase().includes(q)))
       .map((entry) => entry.relPath);
-    return buildFileTree(files, (entry) => entry.relPath, emptyFolders);
+    return buildFileTree(files, (entry) => entry.relPath, emptyFolders, !props.repository);
   });
   const effectiveExpansion: FolderExpansion = {
     isOpen: (path) => (normalizedFilter() ? true : props.expansion.isOpen(path)),
@@ -57,6 +58,7 @@ export function EditorFileList(props: {
             onSelectFolder={props.onSelectFolder}
             renderFile={(file, name) => {
               const path = file.relPath;
+              const change = () => props.changes?.get(path);
               const selected = () => props.activePath === path;
               return (
                 <Button
@@ -69,6 +71,8 @@ export function EditorFileList(props: {
                   <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-[#eaedf7]" : "text-dev-muted"}`}>
                     {name}
                   </Text>
+                  {!!change()?.additions && <Text class="shrink-0 font-mono text-[10px] text-[#58dbaa]">+{change()!.additions}</Text>}
+                  {!!change()?.deletions && <Text class="shrink-0 font-mono text-[10px] text-[#ff5364]">−{change()!.deletions}</Text>}
                   {props.isDirty(path) && <StatusDot color="#e9b343" />}
                 </Button>
               );

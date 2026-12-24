@@ -1,3 +1,4 @@
+import { terminalCommand } from "./screens/terminalCommand";
 import { expect, open, test } from "nsh/test";
 import {
   createVimEditorController,
@@ -1892,6 +1893,10 @@ test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows s
   await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Session editor");
   await app.waitFor("label:Write lock warning");
+  await app.type("label:Filter files", "limiter");
+  await app.waitFor("label:Open file limiter.rs >> text:+2");
+  expect(app.shows("label:Open file schema.rs")).toBe(false);
+  await app.press("label:Clear file filter");
   await app.waitFor("label:Folder src");
   expect(app.shows("label:Open file limiter.rs")).toBe(false);
   expect(app.shows("label:Open file schema.rs")).toBe(false);
@@ -1907,10 +1912,14 @@ test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows s
   await app.waitFor("label:Open file schema.rs");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
-  await app.waitFor("Read-only (Agent Lock)");
+  await app.waitFor("Read-only");
   await app.waitFor("label:Open lock owner thread");
   await app.waitFor("Rust · 3 lines");
   expect(app.shows("label:New file")).toBe(false);
+  expect(app.shows("label:Session chat pane")).toBe(false);
+  await app.press("label:Ask about file");
+  await app.waitFor("label:Session chat pane");
+  await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs"));
   await app.press("label:Toggle session inspector");
   await app.waitUntil(() => !app.shows("label:Session chat pane"));
   await app.press("label:Open lock owner thread");
@@ -1927,7 +1936,7 @@ test("opens lock-aware SessionEditor, blocks writes on locked repo, and allows s
   await app.waitFor("Writable");
 });
 
-test("workspace tabs remain in the toolbar when switching between chat, diff and editor", async () => {
+test("session diff and editor use dedicated toolbars and restore workspace tabs on exit", async () => {
   for (const width of [1506, 1505, 1200, 760]) {
     const app = await open("./App.tsx", {
       width, height: 900, platform: "macos",
@@ -1940,8 +1949,25 @@ test("workspace tabs remain in the toolbar when switching between chat, diff and
     const initial = app.layout("label:Workspace sections")!;
     for (const view of ["Diff", "Editor", "Chat"]) {
       if (view === "Diff") await app.keyboard.press("mod+shift+d");
-      else await app.press(`label:${view}`);
+      else await app.press(view === "Chat" ? "label:Close session tools" : `label:${view}`);
       await app.waitFor(view === "Chat" ? "label:Conversation messages" : `label:Session ${view.toLowerCase()}`);
+      if (view === "Diff") {
+        await app.waitFor("label:Session diff toolbar");
+        const bar = app.layout("label:Session diff toolbar")!;
+        expect(bar.y).toBeGreaterThan(51);
+        expect(app.shows("label:Workspace sections")).toBe(false);
+        expect(app.layout("label:Against base")!.x).toBeLessThan(width / 2);
+        expect(app.layout("label:Uncommitted")!.x).toBeGreaterThan(width / 2 - 12);
+        continue;
+      }
+      if (view === "Editor") {
+        const bar = app.layout("label:Session editor toolbar")!;
+        expect(bar.y).toBeGreaterThan(51);
+        expect(app.shows("label:Workspace sections")).toBe(false);
+        expect(app.shows("label:Session chat pane")).toBe(false);
+        await app.waitFor("label:Choose external editor");
+        continue;
+      }
       const current = app.layout("label:Workspace sections")!;
       expect(Math.abs(current.x - initial.x)).toBeLessThan(24);
       expect(current.width).toBe(initial.width);
@@ -1964,6 +1990,15 @@ test("opens grouped SessionDiff and switches between Against base, Uncommitted, 
   await app.waitFor("label:Session diff");
   await app.waitFor("label:Diff file limiter.rs");
 
+  await app.type("label:Filter changed files", "missing-file");
+  await app.waitFor("No matching files.");
+  await app.press("label:Clear file filter");
+  await app.waitFor("label:Diff viewer: limiter.rs");
+  await app.press("label:Toggle session inspector");
+  await app.waitUntil(() => !app.shows("label:Session chat pane"));
+  await app.press("label:Ask about src/limiter.rs");
+  await app.waitFor("label:Session chat pane");
+  await app.waitUntil(() => String(app.value("label:Message")).includes("@api/src/limiter.rs"));
   await app.press("label:Uncommitted");
   await app.waitFor("No uncommitted changes in this session.");
   await app.waitFor("label:Choose external editor");
@@ -2324,7 +2359,7 @@ test("auto-reloads clean SessionEditor buffer on lock release and shows conflict
   await app.press("label:Folder src");
   await app.waitFor("label:Open file limiter.rs");
   await app.press("label:Open file limiter.rs");
-  await app.waitFor("Read-only (Agent Lock)");
+  await app.waitFor("Read-only");
 
   // Simulate lock release + updated file content on disk -> clean buffer auto-reloads & becomes editable.
   state.sessions["session-1"].repos[0].writeLockAttemptId = "";
@@ -2646,7 +2681,7 @@ test("supports exploratory sessions before and after their first checkout", asyn
   await app.waitFor("label:Inspector actions");
   await app.keyboard.press("mod+shift+d");
   await app.waitFor("No repositories checked out.");
-  await app.press("label:Chat");
+  await app.press("label:Close session tools");
   await app.keyboard.press("mod+/");
   await app.waitFor("Workspace repositories");
   expect(state.terminals[0].cwd).toBe("/tmp/ws/repos");
@@ -3352,7 +3387,7 @@ test("keepDraft rebases savedContent onto disk version in both SessionEditor and
   ).toBe(true);
 
   // 2. RepositoryView scope: return to main layout to access sidebar, then repeat for workspace_root repo file.
-  await app.press("label:Chat");
+  await app.press("label:Close session tools");
   await app.waitFor("label:Workspace Repositories");
   await app.press("label:Workspace Repositories");
   await app.waitFor("label:Select repository");
@@ -5132,6 +5167,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.press("label:Add rate limiting");
   await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Tab limiter.rs");
+  await app.waitFor("label:Open file limiter.rs");
   expect(app.shows("label:Tab auth.rs")).toBe(false);
 });
 
@@ -7560,7 +7596,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
   expect(checkpointCallsAfter).toBeGreaterThan(checkpointCallsBefore);
 
   // Finding 1: Navigating to Artifacts opens the first artifact and Back restores the prior page.
-  await app.press("label:Chat");
+  await app.press("label:Close session tools");
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Rollout Plan");
   await app.waitFor("Unique artifact body marker");
@@ -8898,6 +8934,14 @@ test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE 
   await app.keyboard.press("d");
   await app.waitFor("label:Diff viewer: limiter.rs");
 
+  await app.waitFor("label:Diff viewer: metrics.rs");
+  expect(app.layout("label:Diff viewer: metrics.rs")!.y).toBeGreaterThan(app.layout("label:Diff viewer: limiter.rs")!.y);
+  await app.press("Collapse all");
+  await app.waitFor("label:Expand diff src/metrics.rs");
+  expect(app.shows("label:Diff viewer: limiter.rs")).toBe(false);
+  await app.press("Expand all");
+  await app.waitFor("label:Diff viewer: limiter.rs");
+
   // Focus diff-body via Ctrl-l (from diff-files -> diff-body) and navigate files with ]f / [f.
   await app.keyboard.press("ctrl+h");
   await app.keyboard.press("ctrl+l");
@@ -9327,7 +9371,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("v");
   await app.waitFor("label:Navigation mode: V-LINE");
-  await app.press("label:Chat");
+  await app.press("label:Close session tools");
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(navigationMode()).toBe("normal");
 
@@ -10407,7 +10451,7 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   expect(app.accessibility("label:Workspace Repositories")?.selected).toBe(true);
 });
 
-test("all workspace and session tabs share one persistent sidebar with identical width and header geometry", async () => {
+test("workspace and session tools preserve the shared sidebar width across header changes", async () => {
   for (const width of [1440, 1100]) {
     const state = createFixtureState();
     const baseMocks = buildNativeMocks(state);
@@ -10488,21 +10532,24 @@ test("all workspace and session tabs share one persistent sidebar with identical
     // Switch across Session sub-tabs (Diff, Editor, Chat)
     await app.keyboard.press("mod+shift+d");
     await app.waitFor("label:Diff changed files");
-    expectSharedSidebar();
+    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + 13);
+    expect(app.layout("label:Filter changed files")!.y).toBeGreaterThan(app.layout("label:Session diff toolbar")!.y);
     await app.waitFor("label:Search in Files");
 
     await app.press("label:Editor");
     await app.waitFor("label:Editor explorer");
-    expectSharedSidebar();
+    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + 13);
+    expect(app.layout("label:Filter files")!.y).toBeGreaterThan(app.layout("label:Session editor toolbar")!.y);
     await app.press("label:Search in Files");
     await app.waitFor("label:Search in files query");
     await app.keyboard.press("escape");
     if (app.shows("label:Search in files query")) await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("label:Search in files query"));
     await app.waitFor("label:Editor explorer");
-    expectSharedSidebar();
+    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + 13);
+    expect(app.layout("label:Filter files")!.y).toBeGreaterThan(app.layout("label:Session editor toolbar")!.y);
 
-    await app.press("label:Chat");
+    await app.press("label:Close session tools");
     await app.waitFor("label:Conversation messages");
     expectSharedSidebar();
   }
@@ -10822,6 +10869,17 @@ test("narrow PR headers separate navigation from the action buttons", async () =
   }
 });
 
+test("session terminal captures split command boundaries, exit status and path without shell echo", () => {
+  const command = terminalCommand("echo 'test'", "abc");
+  expect(command.read(command.input + "\x1ea")).toBe(undefined);
+  expect(command.read("bc\x1f\x1b[32mhello\x1b[0m\r\n")?.output).toBe("hello");
+  command.read("world\x1eabc:2:");
+  const result = command.read("/tmp/a b\x1fprompt");
+  expect(result?.output).toBe("hello\nworld");
+  expect(result?.code).toBe(2);
+  expect(result?.cwd).toBe("/tmp/a b");
+});
+
 test("repository actions show tooltips on hover and open the requested checkout", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -10843,7 +10901,36 @@ test("repository actions show tooltips on hover and open the requested checkout"
   await app.press("label:Terminal: web");
   await app.waitFor("label:Session terminal tab web #1");
   expect(state.terminals[0].cwd).toBe("/tmp/ws/sessions/session-1/repos/web");
+  await app.waitFor("label:Run a command");
+  expect(app.shows("label:Session chat pane")).toBe(false);
+  expect(app.shows("label:Workspace sections")).toBe(false);
+  expect(app.layout("label:Session terminal toolbar")!.y).toBeGreaterThan(51);
+  expect(app.layout("label:Run a command")!.y).toBeGreaterThan(700);
+  await app.type("label:Run a command", "echo ready");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Command: echo ready");
+  expect(app.viewStyle("label:Ask about command")!.effectiveOpacity).toBe(0);
+  await app.hover("label:Command: echo ready");
+  for (const label of ["Ask about command", "Copy command and output", "Rerun command"]) {
+    expect(app.viewStyle("label:" + label)!.effectiveOpacity).toBe(1);
+  }
+  await app.press("label:Copy command and output");
+  await app.waitUntil(() => (app.clipboard() ?? "").includes("$ echo ready"));
+  await app.press("label:Ask about command");
   await app.waitFor("label:Session chat pane");
+  await app.waitUntil(() => String(app.value("label:Message")).includes("$ echo ready"));
+  await app.press("label:Toggle terminal chat");
+  await app.waitUntil(() => !app.shows("label:Session chat pane"));
+  await app.press("label:Clear session terminal");
+  await app.waitUntil(() => !app.shows("label:Command: echo ready"));
+  await app.press("label:Toggle terminal chat");
+  await app.waitFor("label:Session chat pane");
+  await app.press("label:Close terminal chat");
+  await app.waitUntil(() => !app.shows("label:Session chat pane"));
+  await app.press("label:Show live terminal");
+  await app.waitUntil(() => !app.shows("label:Run a command"));
+  await app.press("label:Show commands");
+  await app.waitFor("label:Run a command");
   await app.press("label:Close session tools");
   await app.waitFor("label:Conversation messages");
   expect(app.shows("label:Session terminal panel")).toBe(false);

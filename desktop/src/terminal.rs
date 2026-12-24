@@ -358,6 +358,9 @@ impl TerminalEscapeState {
 pub struct GhosttyTerminalProps {
     /// Host PTY ID to attach over gRPC `AttachTerminal`.
     pub terminal_id: Prop<Option<SharedString>>,
+    /// Forward live output to the session command transcript.
+    #[prop(default = false)]
+    pub report_output: Prop<bool>,
     /// Maximum scrollback lines kept in the local `libghostty-vt` instance.
     #[prop(default = 2000)]
     pub scrollback: Prop<u32>,
@@ -378,6 +381,9 @@ pub enum GhosttyTerminalEvent {
     /// Stream attachment status update (`connecting`, `attached`, `detached`, `exited`, or error).
     #[args(status)]
     StatusChange(SharedString),
+    /// Live UTF-8 PTY output for command transcripts.
+    #[args(text)]
+    Output(SharedString),
     /// Host PTY exited with an exit status code.
     #[args(code)]
     Exit(i32),
@@ -656,6 +662,9 @@ pub fn GhosttyTerminal(
                             }
                             Some(OutputPayload::Data(bytes)) => {
                                 let text = utf8.push(&bytes);
+                                if !text.is_empty() && props.report_output.get() {
+                                    cx.emit(GhosttyTerminalEvent::Output(text.clone().into()));
+                                }
                                 if !text.is_empty() {
                                     if let Some(api) = inner_ref.api::<TerminalApi>() {
                                         batch(|| api.write(text));

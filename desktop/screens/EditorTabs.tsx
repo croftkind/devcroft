@@ -49,7 +49,7 @@ export function EditorTabs(props: {
             <Button
               accessibilityLabel={`${repository ? "Close repo tab" : "Close tab"} ${name}`}
               onPress={() => props.store.closeTab(...target)}
-              class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+              class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${repository && active() ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
             >
               <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
             </Button>

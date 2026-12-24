@@ -1,20 +1,20 @@
-import { View, cleanup, computed, effect, keymap, signal, type ViewRef } from "nsh";
+import { View, cleanup, computed, effect, keymap, signal, untracked, windowSize, type InputRef, type JSX, type ViewRef } from "nsh";
 import { Text, Input, scaleFont } from "./fontScale";
 import { Button, DiffView, Menu, MenuButton, MenuItem, type EditorRef } from "nsh/base";
-import { HostBridge, type SessionDto, type SessionRepoDto, type WorkspaceRepoDto } from "devcroft-next/native";
+import { WorkspaceHost, type SessionDto, type SessionRepoDto, type WorkspaceRepoDto } from "devcroft-next/native";
 import {
   bufferKeyFor,
   repoKeyFor,
   scopeIdFor,
   type EditorStore,
 } from "./editorStore";
-import { preferredExternalEditor } from "./editorPreference";
-import { EditorIcon } from "./BrandIcons";
+import { parseUnifiedPatch } from "./hostUtils";
+import { ExternalEditorButton } from "./ExternalEditorButton";
 import { EditorFileList } from "./EditorFileList";
 import { EditorTabs, editorTabBarClass } from "./EditorTabs";
 import { FileEditor } from "./FileEditor";
 import { createFolderExpansion } from "./FileTree";
-import { Icon, type SidebarSlot } from "./workspaceUI";
+import { Icon, IconButton, type SidebarSlot } from "./workspaceUI";
 import { focusPane, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
@@ -22,6 +22,15 @@ export function SessionEditor(props: {
   workspaceId: string;
   session: SessionDto;
   initialRepoId?: string;
+  refreshToken: number;
+  chatOpen: boolean;
+  onClose: () => void;
+  onToggleChat: () => void;
+  onToggleSidebar: () => void;
+  onChatStart: () => void;
+  onAsk: (token: string) => void;
+  onSearch: () => void;
+  renderSessionActions: () => JSX.Element;
   store: EditorStore;
   workspaceRepos: readonly WorkspaceRepoDto[];
   onCheckoutRepo: (repoId: string) => Promise<void>;
@@ -31,7 +40,7 @@ export function SessionEditor(props: {
   onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
 }) {
   const explorerActions = signal(false);
-  const externalStatus = signal("");
+  const filter = signal("");
   const selectedFolder = signal("");
   const treeAction = signal<null | {
     kind: "create-file" | "create-folder" | "rename" | "delete";
@@ -102,12 +111,40 @@ export function SessionEditor(props: {
   const folderExpansion = createFolderExpansion(activeRepoKey, { defaultExpanded: false });
   const fileListState = computed(() => props.store.fileListsByRepo()[activeRepoKey()]);
   const openTabPaths = computed(() => props.store.openTabsByRepo()[activeRepoKey()] ?? []);
-  const fileCount = computed(() => fileListState()?.entries.filter((entry) => !entry.isDir).length ?? 0);
+  const changes = signal(new Map<string, { additions: number; deletions: number }>());
+  effect(() => {
+    const repoId = activeRepo()?.workspaceRepoId;
+    props.refreshToken;
+    changes.set(new Map());
+    if (!repoId) return;
+    let stale = false;
+    void WorkspaceHost.getSessionDiff(props.workspaceId, props.session.summary.sessionId, "against_base", "", repoId)
+      .then(({ repos }) => {
+        if (stale) return;
+        const repo = repos.find((item) => item.workspaceRepoId === repoId);
+        if (repo) changes.set(new Map(parseUnifiedPatch(repo).map(({ path, additions, deletions }) => [path, { additions, deletions }])));
+      })
+      .catch(() => { /* File browsing remains available when Git cannot compute the diff. */ });
+    return () => { stale = true; };
+  });
   const activePath = computed(() => {
     const saved = props.store.activeTabByRepo()[activeRepoKey()];
     const tabs = openTabPaths();
     if (saved && tabs.includes(saved)) return saved;
     return tabs[0] ?? "";
+  });
+
+  // Reveal the selected file when restoring tabs or opening a filtered result.
+  effect(() => {
+    activeRepoKey();
+    const folders = activePath().split("/").slice(0, -1);
+    untracked(() => {
+      let path = "";
+      for (const segment of folders) {
+        path = path ? path + "/" + segment : segment;
+        if (!folderExpansion.isOpen(path)) folderExpansion.toggle(path);
+      }
+    });
   });
 
   const activeBufferKey = computed(() => {
@@ -151,19 +188,24 @@ export function SessionEditor(props: {
     }
   };
 
+  let filterInput: InputRef | undefined;
   let treeContainerRef: ViewRef | undefined;
   let codeContainerRef: ViewRef | undefined;
   let activeEditorRef: EditorRef | undefined;
-  const treeFileEntries = computed(() =>
-    (fileListState()?.entries ?? []).filter((entry) => !entry.isDir),
-  );
+  const treeFileEntries = computed(() => {
+    const query = filter().trim().toLowerCase();
+    return (fileListState()?.entries ?? []).filter((entry) => !entry.isDir && entry.relPath.toLowerCase().includes(query));
+  });
   const treeCursorPath = signal("");
+  effect(() => { activeRepoKey(); filter.set(""); });
+  effect(() => { filter(); treeCursorPath.set(""); });
 
   effect(() => {
     const unregTree = registerPane({
       id: "editor-tree",
       isVisible: () => showExplorer(),
       focusTarget: () => treeContainerRef,
+      focusFilter: () => filterInput?.focus(),
       move: (delta) => {
         const files = treeFileEntries();
         if (!files.length) return;
@@ -183,7 +225,7 @@ export function SessionEditor(props: {
       },
       activate: () => {
         const repo = activeRepo();
-        const target = treeCursorPath() || activePath() || treeFileEntries()[0]?.relPath;
+        const target = treeCursorPath() || treeFileEntries().find((entry) => entry.relPath === activePath())?.relPath || treeFileEntries()[0]?.relPath;
         if (repo && target) {
           void props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, target);
           focusPane("editor-code");
@@ -215,19 +257,6 @@ export function SessionEditor(props: {
   });
 
   cleanup(keymap.bind("mod+s", () => saveActive(), { when: "always", overFocused: true }));
-
-  const openExternal = async () => {
-    const repo = activeRepo();
-    if (!repo) return;
-    const editorPref = preferredExternalEditor();
-    externalStatus.set("Opening…");
-    try {
-      await HostBridge.openExternalEditor(editorPref.target, props.workspaceId, repo.canonicalRelPath);
-      externalStatus.set("Opened");
-    } catch (err) {
-      externalStatus.set(String(err));
-    }
-  };
 
   const activeTreeTarget = computed(() => {
     const folder = selectedFolder();
@@ -390,218 +419,264 @@ export function SessionEditor(props: {
       accessibilityLabel="Editor explorer"
       class="min-h-0 flex-1 pt-1.5"
     >
-              <View class="border-b border-[#222228] px-1.5 pb-1.5">
-                {activeRepo() ? (
-                  <Menu
-                    align="start"
-                    offset={4}
-                    popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-                    popupStyle={{ width: 224 }}
-                    trigger={
-                      <View
-                        role="button"
-                        accessibilityLabel="Editor repository"
-                        accessibilityHint={activeRepo()!.repoName}
-                        class="h-[30px] flex-row items-center gap-1.5 rounded-lg border border-[#2a2a32] bg-[#19191f] px-2 hover:bg-[#1c1c23]"
-                      >
-                        <Icon name="folder" size={12} color="#779cf2" />
-                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#e4e4ec]">
-                          {activeRepo()!.repoName}
-                        </Text>
-                        {isLocked() && <Icon name="lock" size={11} color="#eaa735" />}
-                        <Icon name="chevron" size={11} color="#7c7c8a" />
-                      </View>
-                    }
-                  >
-                    {repositories().map((repo) => (
-                      <MenuItem
-                        accessibilityLabel={`Editor repository: ${repo.repoName}`}
-                        role="menuitemradio"
-                        checked={repo.workspaceRepoId === activeRepo()!.workspaceRepoId}
-                        class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329]"
-                        indicatorClass="absolute right-2"
-                        indicator={
-                          <View>
-                            {repo.workspaceRepoId === activeRepo()!.workspaceRepoId && (
-                              <Icon name="check" size={11} color="#62c99d" />
-                            )}
-                          </View>
-                        }
-                        onSelect={() => props.store.setSelectedRepo(sessionScopeId(), repo.workspaceRepoId)}
-                      >
-                        <Icon
-                          name={repo.writeLockAttemptId ? "lock" : "folder"}
-                          size={11}
-                          color={repo.writeLockAttemptId ? "#eaa735" : "#8b8b99"}
-                        />
-                        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-body">
-                          {repo.repoName}
-                        </Text>
-                      </MenuItem>
-                    ))}
-                  </Menu>
-                ) : (
-                  <Text class="text-[11px] text-[#8a8a9a]">No repositories checked out.</Text>
-                )}
-                {props.session.summary.cleanupPhase === "active" && availableRepos().length > 0 && (
-                  <MenuButton
-                    accessibilityLabel="Check out to edit"
-                    disabled={checkingOut()}
-                    class="h-7 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card"
-                    items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
-                    onSelect={({ id }) => void checkoutForEditor(id)}
-                  >
-                    <Icon name="plus" size={10} />
-                    <Text class="text-[11px] text-[#a4baf0]">{checkingOut() ? "Checking out…" : "Check out to edit"}</Text>
-                  </MenuButton>
-                )}
-                {checkoutError() && <Text role="alert" class="text-[11px] text-dev-error">{checkoutError()}</Text>}
-              </View>
+      <View class="mx-2 my-1 h-7 shrink-0 flex-row items-center gap-1 rounded-lg border border-[#29292e] bg-[#19191c] px-2">
+        <Icon name="search" size={12} color="#737381" />
+        <Input ref={(node) => { filterInput = node; }} accessibilityLabel="Filter files" placeholder="Filter files…" value={filter()}
+          onChange={({ value }) => filter.set(value)} autoCorrect={false} autoCapitalize="none"
+          class="h-full min-w-0 flex-1 text-[11.5px] text-dev-body placeholder:text-dev-subtle" />
+        {filter() && <IconButton label="Clear file filter" icon="close" size={10} onPress={() => filter.set("")} />}
+      </View>
+      <View class="shrink-0 px-2">
+        {props.session.summary.cleanupPhase === "active" && availableRepos().length > 0 && (
+          <MenuButton
+            accessibilityLabel="Check out to edit"
+            disabled={checkingOut()}
+            class="h-7 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card"
+            items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
+            onSelect={({ id }) => void checkoutForEditor(id)}
+          >
+            <Icon name="plus" size={10} />
+            <Text class="text-[11px] text-[#a4baf0]">{checkingOut() ? "Checking out…" : "Check out to edit"}</Text>
+          </MenuButton>
+        )}
+        {checkoutError() && <Text role="alert" class="text-[11px] text-dev-error">{checkoutError()}</Text>}
+      </View>
 
-              <View class="h-8 shrink-0 flex-row items-center gap-1 px-2.5">
-                <Text class="flex-1 text-[10px] uppercase tracking-[0.6px] text-[#777785]">Explorer</Text>
-                <Text class="font-mono text-[10px] text-[#777785]">{fileCount()}{fileListState()?.truncated ? "+" : ""}</Text>
-                <Button accessibilityLabel="Explorer actions" accessibilityState={{ expanded: explorerActions() }}
-                  onPress={() => explorerActions.update((open) => !open)}
-                  class="h-6 w-5 items-center justify-center rounded-md hover:bg-[#292931]">
-                  <Icon name="more" size={13} />
-                </Button>
-              </View>
-              {explorerActions() && (
-                <View class="mx-1.5 mb-1 flex-row flex-wrap items-center gap-1">
-                  <Button
-                    accessibilityLabel="New file"
-                    disabled={isLocked() || !activeRepo()}
-                    onPress={() => openTreeAction("create-file")}
-                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
-                  >
-                    <Text class="text-[10px] font-medium text-[#c8c8d4]">+ File</Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel="New folder"
-                    disabled={isLocked() || !activeRepo()}
-                    onPress={() => openTreeAction("create-folder")}
-                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
-                  >
-                    <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Folder</Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel="Rename selected entry"
-                    disabled={isLocked() || !activeTreeTarget()}
-                    onPress={() => openTreeAction("rename")}
-                    class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
-                  >
-                    <Text class="text-[10px] font-medium text-[#c8c8d4]">Rename</Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel="Delete selected entry"
-                    disabled={isLocked() || !activeTreeTarget()}
-                    onPress={() => openTreeAction("delete")}
-                    class="h-5 items-center justify-center rounded border border-[#3a262a] bg-[#1a1316] px-1.5 hover:bg-[#2a1a1f] disabled:opacity-40"
-                  >
-                    <Text class="text-[10px] font-medium text-[#e69ca1]">Delete</Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel="Refresh file list"
-                    onPress={() => {
-                      const repo = activeRepo();
-                      if (repo) {
-                        void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
-                        void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
-                      }
-                    }}
-                    class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
-                  >
-                    <Icon name="refresh" size={11} color="#9b9ba9" />
-                  </Button>
-                </View>
-              )}
+      <View class="h-8 shrink-0 flex-row items-center gap-1 px-2.5">
+        <Text class="text-[11px] font-medium text-[#9292a0]">Files</Text>
+        <Text class="font-mono text-[10px] text-[#777785]">{treeFileEntries().length}{fileListState()?.truncated ? "+" : ""}</Text>
+        <View class="flex-1" />
+        <IconButton label="Search in Files" icon="search" size={11} onPress={props.onSearch} />
+        <Button accessibilityLabel="Explorer actions" accessibilityState={{ expanded: explorerActions() }}
+          onPress={() => explorerActions.update((open) => !open)}
+          class="h-6 w-5 items-center justify-center rounded-md hover:bg-[#292931]">
+          <Icon name="more" size={13} />
+        </Button>
+      </View>
+      {explorerActions() && (
+        <View class="mx-1.5 mb-1 flex-row flex-wrap items-center gap-1">
+          {props.renderSessionActions()}
+          <Button
+            accessibilityLabel="New file"
+            disabled={isLocked() || !activeRepo()}
+            onPress={() => openTreeAction("create-file")}
+            class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
+          >
+            <Text class="text-[10px] font-medium text-[#c8c8d4]">+ File</Text>
+          </Button>
+          <Button
+            accessibilityLabel="New folder"
+            disabled={isLocked() || !activeRepo()}
+            onPress={() => openTreeAction("create-folder")}
+            class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
+          >
+            <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Folder</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Rename selected entry"
+            disabled={isLocked() || !activeTreeTarget()}
+            onPress={() => openTreeAction("rename")}
+            class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
+          >
+            <Text class="text-[10px] font-medium text-[#c8c8d4]">Rename</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Delete selected entry"
+            disabled={isLocked() || !activeTreeTarget()}
+            onPress={() => openTreeAction("delete")}
+            class="h-5 items-center justify-center rounded border border-[#3a262a] bg-[#1a1316] px-1.5 hover:bg-[#2a1a1f] disabled:opacity-40"
+          >
+            <Text class="text-[10px] font-medium text-[#e69ca1]">Delete</Text>
+          </Button>
+          <Button
+            accessibilityLabel="Refresh file list"
+            onPress={() => {
+              const repo = activeRepo();
+              if (repo) {
+                void props.store.loadFiles("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId);
+                void props.store.refreshOpenBuffersForSession(props.workspaceId, props.session.summary.sessionId);
+              }
+            }}
+            class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#27272e] bg-[#151519] px-2 hover:bg-[#202028]"
+          >
+            <Icon name="refresh" size={11} color="#9b9ba9" />
+          </Button>
+        </View>
+      )}
 
-              {() => {
-                const action = treeAction();
-                if (!action) return null;
-                const title =
-                  action.kind === "create-file"
-                    ? "New file path"
-                    : action.kind === "create-folder"
-                      ? "New folder path"
-                      : action.kind === "rename"
-                        ? "Rename file"
-                        : `Delete ${action.targetPath}?`;
-                return (
-                  <View class="mx-2 mb-2 gap-1.5 rounded-lg border border-[#2e2e38] bg-[#14141a] p-2">
-                    <Text class="text-[10.5px] font-medium text-[#d8d8e4]">{title}</Text>
-                    {action.kind !== "delete" && (
-                      <Input
-                        accessibilityLabel="File tree mutation path"
-                        value={treeInput()}
-                        onChange={({ value }) => treeInput.set(value)}
-                        submitBehavior="submit"
-                        onSubmit={() => void submitTreeAction()}
-                        placeholder="src/new_file.ts"
-                        class="h-7 rounded border border-[#2d2d37] bg-[#0f0f13] px-2 font-mono text-[11px] text-dev-foreground"
-                      />
-                    )}
-                    {treeError() && (
-                      <Text role="alert" class="text-[10.5px] text-dev-error-label">{treeError()}</Text>
-                    )}
-                    <View class="flex-row items-center justify-end gap-1.5">
-                      <Button
-                        accessibilityLabel="Cancel file tree action"
-                        onPress={() => {
-                          treeAction.set(null);
-                          treeError.set("");
-                        }}
-                        class="h-6 items-center justify-center rounded border border-[#2a2a33] bg-[#17171d] px-2 hover:bg-[#23232c]"
-                      >
-                        <Text class="text-[10.5px] text-[#b4b4c2]">Cancel</Text>
-                      </Button>
-                      <Button
-                        accessibilityLabel="Confirm file tree action"
-                        disabled={treeBusy()}
-                        onPress={() => void submitTreeAction()}
-                        class={`h-6 items-center justify-center rounded px-2 ${
-                          action.kind === "delete"
-                            ? "bg-[#9c323b] hover:bg-[#b53d47]"
-                            : "bg-[#3d6ee8] hover:bg-[#4c7cf0]"
-                        }`}
-                      >
-                        <Text class="text-[10.5px] font-medium text-white">
-                          {treeBusy() ? "…" : action.kind === "delete" ? "Delete" : "Apply"}
-                        </Text>
-                      </Button>
-                    </View>
-                  </View>
-                );
-              }}
-
-              <EditorFileList
-                state={fileListState()}
-                expansion={folderExpansion}
-                activePath={selectedFolder() ? "" : activePath()}
-                selectedFolder={selectedFolder()}
-                onSelectFolder={(path) => selectedFolder.set(path)}
-                isDirty={(path) => {
-                  const repo = activeRepo();
-                  if (!repo) return false;
-                  const buffer = props.store.buffers()[bufferKeyFor(
-                    "session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path,
-                  )];
-                  return !!buffer && buffer.content !== buffer.savedContent;
-                }}
-                onOpen={(path) => {
-                  selectedFolder.set("");
-                  setActivePane("editor-tree");
-                  const repo = activeRepo();
-                  if (repo) props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
-                }}
+      {() => {
+        const action = treeAction();
+        if (!action) return null;
+        const title =
+          action.kind === "create-file"
+            ? "New file path"
+            : action.kind === "create-folder"
+              ? "New folder path"
+              : action.kind === "rename"
+                ? "Rename file"
+                : `Delete ${action.targetPath}?`;
+        return (
+          <View class="mx-2 mb-2 gap-1.5 rounded-lg border border-[#2e2e38] bg-[#14141a] p-2">
+            <Text class="text-[10.5px] font-medium text-[#d8d8e4]">{title}</Text>
+            {action.kind !== "delete" && (
+              <Input
+                accessibilityLabel="File tree mutation path"
+                value={treeInput()}
+                onChange={({ value }) => treeInput.set(value)}
+                submitBehavior="submit"
+                onSubmit={() => void submitTreeAction()}
+                placeholder="src/new_file.ts"
+                class="h-7 rounded border border-[#2d2d37] bg-[#0f0f13] px-2 font-mono text-[11px] text-dev-foreground"
               />
+            )}
+            {treeError() && (
+              <Text role="alert" class="text-[10.5px] text-dev-error-label">{treeError()}</Text>
+            )}
+            <View class="flex-row items-center justify-end gap-1.5">
+              <Button
+                accessibilityLabel="Cancel file tree action"
+                onPress={() => {
+                  treeAction.set(null);
+                  treeError.set("");
+                }}
+                class="h-6 items-center justify-center rounded border border-[#2a2a33] bg-[#17171d] px-2 hover:bg-[#23232c]"
+              >
+                <Text class="text-[10.5px] text-[#b4b4c2]">Cancel</Text>
+              </Button>
+              <Button
+                accessibilityLabel="Confirm file tree action"
+                disabled={treeBusy()}
+                onPress={() => void submitTreeAction()}
+                class={`h-6 items-center justify-center rounded px-2 ${
+                  action.kind === "delete"
+                    ? "bg-[#9c323b] hover:bg-[#b53d47]"
+                    : "bg-[#3d6ee8] hover:bg-[#4c7cf0]"
+                }`}
+              >
+                <Text class="text-[10.5px] font-medium text-white">
+                  {treeBusy() ? "…" : action.kind === "delete" ? "Delete" : "Apply"}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        );
+      }}
+
+      <EditorFileList
+        state={fileListState()}
+        filter={filter()}
+        changes={changes()}
+        expansion={folderExpansion}
+        activePath={selectedFolder() ? "" : activePath()}
+        selectedFolder={selectedFolder()}
+        onSelectFolder={(path) => selectedFolder.set(path)}
+        isDirty={(path) => {
+          const repo = activeRepo();
+          if (!repo) return false;
+          const buffer = props.store.buffers()[bufferKeyFor(
+            "session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path,
+          )];
+          return !!buffer && buffer.content !== buffer.savedContent;
+        }}
+        onOpen={(path) => {
+          selectedFolder.set("");
+          setActivePane("editor-tree");
+          const repo = activeRepo();
+          if (repo) props.store.openFile("session_repo", props.workspaceId, props.session.summary.sessionId, repo.workspaceRepoId, path);
+        }}
+      />
+    </View>
+  );
+
+  const Toolbar = () => (
+    <View accessibilityLabel="Session editor toolbar" class="h-12 shrink-0 flex-row items-center gap-2 border-b border-dev-divider bg-[#111217] px-3">
+      <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
+        <IconButton label={props.sidebarOpen ? "Hide sidebar" : "Show sidebar"} icon="panelLeft" onPress={props.onToggleSidebar} />
+        {activeRepo() ? (
+          <Menu
+            align="start"
+            offset={4}
+            popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+            popupStyle={{ width: 224 }}
+            trigger={
+              <View
+                role="button"
+                accessibilityLabel="Editor repository"
+                accessibilityHint={activeRepo()!.repoName}
+                class="h-7 min-w-0 shrink flex-row items-center gap-1.5 rounded-md px-1 hover:bg-[#1c1c23]"
+              >
+                <Icon name={isLocked() ? "lock" : "folder"} size={12} color={isLocked() ? "#efb742" : "#779cf2"} />
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[12px] font-semibold text-[#e4e4ec]">
+                  {activeRepo()!.repoName}
+                </Text>
+                <Icon name="chevron" size={11} color="#7c7c8a" />
+              </View>
+            }
+          >
+            {repositories().map((repo) => (
+              <MenuItem
+                accessibilityLabel={`Editor repository: ${repo.repoName}`}
+                role="menuitemradio"
+                checked={repo.workspaceRepoId === activeRepo()!.workspaceRepoId}
+                class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026] checked:bg-[#232329]"
+                indicatorClass="absolute right-2"
+                indicator={
+                  <View>
+                    {repo.workspaceRepoId === activeRepo()!.workspaceRepoId && (
+                      <Icon name="check" size={11} color="#62c99d" />
+                    )}
+                  </View>
+                }
+                onSelect={() => props.store.setSelectedRepo(sessionScopeId(), repo.workspaceRepoId)}
+              >
+                <Icon
+                  name={repo.writeLockAttemptId ? "lock" : "folder"}
+                  size={11}
+                  color={repo.writeLockAttemptId ? "#eaa735" : "#8b8b99"}
+                />
+                <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-body">
+                  {repo.repoName}
+                </Text>
+              </MenuItem>
+            ))}
+          </Menu>
+        ) : (
+          <Text class="text-[11px] text-[#8a8a9a]">No repositories checked out.</Text>
+        )}
+        {windowSize().width >= 980 && activeRepo() && (
+          <View class="min-w-0 shrink flex-row items-center gap-1">
+            <Icon name="branch" size={11} />
+            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-muted">
+              {activeRepo()!.baseRef.replace(/^(refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "")} → {activeRepo()!.branchName}
+            </Text>
+          </View>
+        )}
+        <Button accessibilityLabel="Go to beginning of chat" onPress={props.onChatStart} class="min-w-0 flex-1 flex-row items-center gap-1">
+          {isLocked() && <Icon name="lock" size={10} color="#efb742" />}
+          <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#efb742]">{props.session.summary.title}</Text>
+        </Button>
+      </View>
+      <View class="flex-row items-center gap-1.5">
+        <Icon name="file" size={13} />
+        <Text class="text-[12px] font-medium text-dev-body">Session Editor</Text>
+      </View>
+      <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1.5">
+        {activeRepo() && windowSize().width >= 740 && <ExternalEditorButton workspaceId={props.workspaceId} targetRel={activeRepo()!.canonicalRelPath} />}
+        <Button accessibilityLabel="Toggle session inspector" selected={props.chatOpen} onPress={props.onToggleChat}
+          class="h-7 flex-row items-center gap-1 rounded-lg border border-[#313137] bg-[#1d1e22] px-2 selected:bg-[#303034]">
+          <Icon name="panelRight" size={12} /><Text class="text-[11px] text-dev-body">Chat</Text>
+        </Button>
+        <Button accessibilityLabel="Close session tools" onPress={props.onClose} class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-divider bg-[#1d1e22] px-2">
+          <Text class="font-mono text-[10px] text-dev-muted">Esc</Text><Icon name="close" size={11} />
+        </Button>
+      </View>
     </View>
   );
 
   const sidebarSlot: SidebarSlot = {
     pane: () => "editor-tree",
     render: renderExplorerSidebar,
+    surfaceToolbar: Toolbar,
   };
   props.onSidebar?.(sidebarSlot);
   cleanup(() => props.onSidebar?.(null, sidebarSlot));
@@ -620,32 +695,13 @@ export function SessionEditor(props: {
               <EditorTabs store={props.store} scope="session_repo" workspaceId={props.workspaceId}
                 sessionId={props.session.summary.sessionId} repoId={activeRepo()?.workspaceRepoId ?? ""}
                 paths={openTabPaths()} activePath={activePath()} />
-              <View class="mr-0.5 h-full w-px bg-[#24242a]" />
-              <Button
-                accessibilityLabel={isDirty() ? "Save file" : "Saved"}
-                disabled={!isDirty() || !!activeBuffer()?.saving}
-                onPress={saveActive}
-                class={`h-6 shrink-0 flex-row items-center gap-1 rounded-md border px-2 ${
-                  isDirty()
-                    ? "border-[#355c4c] bg-[#162922] hover:bg-[#1d362c]"
-                    : "border-[#27272e] bg-[#151519] opacity-80"
-                }`}
-              >
-                <Icon name="check" size={11} color={isDirty() ? "#62c99d" : "#6c6c79"} />
-                <Text class={`text-[11px] font-medium ${isDirty() ? "text-[#74d6af]" : "text-[#7a7a88]"}`}>
-                  {activeBuffer()?.saving ? "Saving…" : isDirty() ? "Save" : "Saved"}
-                </Text>
-              </Button>
-              <Button
-                accessibilityLabel={`Open in ${preferredExternalEditor().label}`}
-                onPress={() => void openExternal()}
-                class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#29292e] bg-[#161619] px-2 hover:bg-[#1e2433]"
-              >
-                <EditorIcon editor={preferredExternalEditor().target} size={13} fallbackColor="#7aa2f7" />
-                <Text class="text-[11px] font-medium text-[#dce4f7]">
-                  {externalStatus() || preferredExternalEditor().label}
-                </Text>
-              </Button>
+              {isDirty() && (
+                <Button accessibilityLabel="Save file" disabled={isLocked() || !!activeBuffer()?.saving} onPress={saveActive}
+                  class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-[#355c4c] bg-[#162922] px-2 hover:bg-[#1d362c]">
+                  <Icon name="check" size={11} color="#62c99d" />
+                  <Text class="text-[11px] font-medium text-[#74d6af]">{activeBuffer()?.saving ? "Saving…" : "Save"}</Text>
+                </Button>
+              )}
             </View>
 
             {editorState() !== "file" && <LockNotice />}
@@ -737,7 +793,8 @@ export function SessionEditor(props: {
                   buffer={activeBuffer()!}
                   location={activeRepo()!.repoName}
                   editorLabel="Code editor"
-                  belowHeader={<LockNotice />}
+                  onOpenLockOwner={owner() ? () => props.onOpenThread(owner()!.conversationId) : undefined}
+                  onAsk={() => props.onAsk(`@${activeRepo()!.repoName}/${activePath()} `)}
                   readOnly={isLocked()}
                   onTogglePreview={() => props.store.togglePreview(key)}
                   onChange={(value) => {

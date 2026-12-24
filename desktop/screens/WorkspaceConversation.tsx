@@ -1642,7 +1642,7 @@ export function WorkspaceConversation(props: {
       return `Steer "${props.snapshot?.summary.title || "Child thread"}"...`;
     }
     if (props.toolPane === "terminal") return "Ask Main about this terminal…";
-    if (props.toolPane) return props.toolPane === "diff" ? "Ask Main about this diff…" : "Ask Main about this file…";
+    if (props.toolPane) return props.toolPane === "diff" ? "Ask your agent about this diff or request edits…" : "Ask Main about this file…";
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
 

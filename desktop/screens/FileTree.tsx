@@ -14,6 +14,7 @@ export function buildFileTree<T>(
   files: readonly T[],
   pathFor: (file: T) => string,
   emptyFolders?: readonly string[],
+  compact = false,
 ): Branch<T> {
   const root: Branch<T> = { folders: [], files: [] };
   const foldersByPath = new Map<string, Folder<T>>();
@@ -50,6 +51,17 @@ export function buildFileTree<T>(
   for (const branch of [root, ...foldersByPath.values()]) {
     branch.folders.sort(compareNames);
     branch.files.sort(compareNames);
+  }
+  if (compact) {
+    for (const folder of foldersByPath.values()) {
+      while (!folder.files.length && folder.folders.length === 1) {
+        const child = folder.folders[0];
+        folder.name += "/" + child.name;
+        folder.path = child.path;
+        folder.files = child.files;
+        folder.folders = child.folders;
+      }
+    }
   }
   return root;
 }

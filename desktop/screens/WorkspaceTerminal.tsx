@@ -1,5 +1,8 @@
+import { createSessionCommands } from "./SessionCommands";
+import type { SidebarSlot } from "./workspaceUI";
 import { homedir } from "os";
-import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, untracked, windowSize } from "nsh";
+import { Scroll, View, batch, cleanup, computed, effect, keymap, platform, signal, untracked, windowSize } from "nsh";
+import { titleBar } from "nsh/desktop";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog, Menu, MenuItem } from "nsh/base";
 import {
@@ -305,14 +308,21 @@ export function WorkspaceTerminal(props: {
       accessibilityLabel="Workspace Terminal"
       open={props.open}
       animation="fade"
-      class="absolute inset-0 items-center justify-center"
+      class="absolute inset-0"
       backdropClass="bg-[#00000099]"
       onOpen={() => termRef?.focus()}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-[18px] border bg-[#0d0e10] shadow-2xl"
-        style={{ ...paneBorderStyle("terminal"), borderColor: "#ffffff28", width: windowSize().width - 20, height: windowSize().height - 24 }}
+        class="absolute overflow-hidden rounded-[18px] border bg-[#0d0e10] shadow-2xl"
+        style={{
+          ...paneBorderStyle("terminal"),
+          borderColor: "#ffffff28",
+          top: platform.os === "macos" ? Math.max(52, titleBar().height) : 12,
+          bottom: 12,
+          left: 10,
+          right: 10,
+        }}
       >
         <View class="h-12 shrink-0 flex-row items-center gap-1.5 border-b border-[#24252a] bg-[#111217] px-3">
           <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle, width: 264 }}
@@ -669,11 +679,18 @@ export function RepositoryTerminal(props: {
 
 export function SessionTerminal(props: {
   requestedRepo?: string;
+  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+  chatOpen?: boolean;
+  onToggleChat?: () => void;
+  onAsk?: (text: string) => void;
   open: boolean;
   workspaceId: string;
   session: SessionDto | null;
   onClose: () => void;
 }) {
+  const sheet = !!props.onSidebar;
+  const terminalFocused = signal(false);
+  const cwd = signal("");
   const terminalsBySession = signal<Record<string, TerminalInfoDto[]>>({});
   const activeTabBySession = signal<Record<string, string>>({});
   const pendingSessions = signal(new Set<string>());
@@ -696,6 +713,7 @@ export function SessionTerminal(props: {
       id: "terminal",
       isVisible: () => props.open && Boolean(props.session),
       focus: () => {
+        if (!live()) { commands.focus(); return; }
         if (termRef) {
           pendingFocus = false;
           try {
@@ -720,6 +738,32 @@ export function SessionTerminal(props: {
     return tabs().find((t) => t.terminalId === chosen) ?? tabs()[0];
   });
   const activeTerminalId = computed(() => activeTab()?.terminalId);
+  const commands = createSessionCommands({
+    send: (text) => status() === "attached" && termRef ? termRef.sendText(text) : Promise.resolve(false),
+    ask: (text) => props.onAsk?.(text),
+    setCwd: (path) => cwd.set(path),
+    fail: (message) => error.set(message),
+  });
+  const Transcript = commands.Transcript;
+  const live = () => !sheet || commands.live();
+  const clear = () => {
+    commands.clear();
+    termRef?.reset();
+  };
+  effect(() => {
+    if (!sheet) return;
+    const tab = activeTab();
+    cwd.set(tab?.cwd ?? "");
+    commands.switchTerminal(tab?.terminalId ?? "");
+  });
+  effect(() => {
+    if (!sheet || !props.open) return;
+    if (!terminalFocused()) return;
+    return keymap.bind({
+      "mod+k": clear,
+      ...(!live() ? { "escape": props.onClose } : {}),
+    }, { when: "always", overFocused: true });
+  });
   const selectedRepoName = computed(() => activeTab()?.repoName ?? "");
   const readyRepos = computed(() => props.session?.repos.filter((repo) => repo.checkoutPhase === "ready") ?? []);
   const defaultRepo = computed(() => (readyRepos().find((repo) => repo.modified) ?? readyRepos()[0])?.repoName ?? "");
@@ -774,6 +818,7 @@ export function SessionTerminal(props: {
     });
 
   const selectRepo = (repoName: string) => {
+    if (commands.running()) return;
     const current = activeTab();
     if (current?.alive && current.repoName === repoName) return;
     const existing = tabs().find((tab) => tab.alive && tab.repoName === repoName);
@@ -836,10 +881,9 @@ export function SessionTerminal(props: {
     if (next) activateTab(sessionKey(), next);
   };
 
-  const terminalFocused = signal(false);
 
   effect(() => {
-    if (!visible() || !(terminalFocused() || (activePane() === "terminal" && navigationMode() === "terminal"))) return;
+    if (sheet || !visible() || !(terminalFocused() || (activePane() === "terminal" && navigationMode() === "terminal"))) return;
     const unbindKeys = keymap.bind(
       {
         "mod+shift+[": () => cycleRepo(-1),
@@ -885,6 +929,85 @@ export function SessionTerminal(props: {
     });
   });
 
+  const RepositoryPicker = () => (
+    <Menu
+      align="start"
+      offset={4}
+      popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+      popupStyle={{ width: 220 }}
+      trigger={
+        <View
+          role="button"
+          accessibilityLabel="Session terminal repository"
+          class={sheet ? "h-7 min-w-0 shrink flex-row items-center gap-1.5 rounded-md px-1 hover:bg-[#232329]" : "h-[26px] shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#17171b] px-2 hover:bg-[#232329]"}
+        >
+          <Icon name={sheet ? activeRepoLock() ? "lock" : "folder" : "terminal"} size={12} color={sheet && activeRepoLock() ? "#efb742" : undefined} />
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[12px] font-medium text-[#eeeef2]">
+            {selectedRepoName() || defaultRepo() || "Workspace repositories"}
+          </Text>
+          <Icon name="chevron" size={10} />
+        </View>
+      }
+    >
+      {readyRepos().map((repo) => (
+        <MenuItem
+          accessibilityLabel={`Terminal repository: ${repo.repoName}`}
+          role="menuitemradio"
+          checked={selectedRepoName() === repo.repoName}
+          class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
+          indicatorClass="absolute right-2"
+          indicator={<View>{selectedRepoName() === repo.repoName && <Icon name="check" size={11} color="#62c99d" />}</View>}
+          disabled={loading() || commands.running()}
+          onSelect={() => selectRepo(repo.repoName)}
+        >
+          <Icon name={repo.writeLockAttemptId ? "lock" : "folder"} size={11} color={repo.writeLockAttemptId ? "#eaa735" : undefined} />
+          <Text class="font-mono text-[11px] text-dev-body">{repo.repoName}</Text>
+        </MenuItem>
+      ))}
+    </Menu>
+  );
+
+  const repo = () => readyRepos().find((item) => item.repoName === (selectedRepoName() || defaultRepo()));
+  const Toolbar = () => (
+    <View accessibilityLabel="Session terminal toolbar" class="h-12 shrink-0 flex-row items-center gap-2 border-b border-dev-divider bg-[#111217] px-3">
+      <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
+        <RepositoryPicker />
+        {windowSize().width >= 980 && repo() && (
+          <View class="min-w-0 shrink flex-row items-center gap-1">
+            <Icon name="branch" size={11} />
+            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-muted">
+              {repo()!.baseRef.replace(/^(refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "")} → {repo()!.branchName}
+            </Text>
+          </View>
+        )}
+        {windowSize().width >= 800 && (
+          <View class="min-w-0 flex-1 flex-row items-center gap-1">
+            {activeRepoLock() && <Icon name="lock" size={10} color="#efb742" />}
+            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#efb742]">{props.session?.summary.title}</Text>
+          </View>
+        )}
+      </View>
+      <View class="flex-row items-center gap-1.5">
+        <Icon name="terminal" size={13} />
+        <Text class="text-[12px] font-medium text-dev-body">Session Terminal</Text>
+      </View>
+      <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1.5">
+        <Button accessibilityLabel="Toggle terminal chat" selected={props.chatOpen} onPress={props.onToggleChat}
+          class="h-7 flex-row items-center gap-1 rounded-lg border border-[#313137] bg-[#1d1e22] px-2 selected:bg-[#303034]">
+          <Icon name="panelRight" size={12} /><Text class="text-[11px] text-dev-body">Chat</Text>
+        </Button>
+        <Button accessibilityLabel="Close session tools" onPress={props.onClose} class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-divider bg-[#1d1e22] px-2">
+          <Text class="font-mono text-[10px] text-dev-muted">Esc</Text><Icon name="close" size={11} />
+        </Button>
+      </View>
+    </View>
+  );
+  if (sheet) {
+    const slot: SidebarSlot = { render: () => null, surfaceToolbar: Toolbar };
+    props.onSidebar?.(slot);
+    cleanup(() => props.onSidebar?.(null, slot));
+  }
+
   return (
     <>
       {visible() && (
@@ -892,42 +1015,24 @@ export function SessionTerminal(props: {
           accessibilityLabel="Session terminal panel"
           class="min-h-0 min-w-0 flex-1 border border-transparent bg-[#0e0e11]"
         >
+          {sheet ? (
+            <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#191a1d] bg-[#0b0c0e] px-4">
+              <Text accessibilityLabel={`Session terminal tab ${activeTab()?.label ?? ""}`} class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#797b8a]">
+                {cwd().startsWith(homedir() + "/") ? "~" + cwd().slice(homedir().length) : cwd()}
+              </Text>
+              <IconButton label={live() ? "Show commands" : "Show live terminal"} icon="terminal" size={12}
+                selected={live()} onPress={() => {
+                  commands.live.update((value) => !value);
+                  if (live()) termRef?.focus();
+                }} />
+              <Button accessibilityLabel="Clear session terminal" onPress={clear} class="h-6 flex-row items-center gap-1 px-1 hover:bg-[#202026]">
+                <Text class="text-[11px] text-dev-muted">Clear</Text>
+                <Text class="font-mono text-[10px] text-dev-subtle">{keymap.label("mod+k")}</Text>
+              </Button>
+            </View>
+          ) : (
           <View class="h-[38px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#121215] px-2.5">
-            <Menu
-              align="start"
-              offset={4}
-              popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
-              popupStyle={{ width: 220 }}
-              trigger={
-                <View
-                  role="button"
-                  accessibilityLabel="Session terminal repository"
-                  class="h-[26px] shrink-0 flex-row items-center gap-1.5 rounded-md border border-[#2d2d33] bg-[#17171b] px-2 hover:bg-[#232329]"
-                >
-                  <Icon name="terminal" size={12} />
-                  <Text class="font-mono text-[11px] text-[#eeeef2]">
-                    {selectedRepoName() || defaultRepo() || "Workspace repositories"}
-                  </Text>
-                  <Icon name="chevron" size={10} />
-                </View>
-              }
-            >
-              {readyRepos().map((repo) => (
-                <MenuItem
-                  accessibilityLabel={`Terminal repository: ${repo.repoName}`}
-                  role="menuitemradio"
-                  checked={selectedRepoName() === repo.repoName}
-                  class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-[#202026]"
-                  indicatorClass="absolute right-2"
-                  indicator={<View>{selectedRepoName() === repo.repoName && <Icon name="check" size={11} color="#62c99d" />}</View>}
-                  disabled={loading()}
-                  onSelect={() => selectRepo(repo.repoName)}
-                >
-                  <Icon name={repo.writeLockAttemptId ? "lock" : "folder"} size={11} color={repo.writeLockAttemptId ? "#eaa735" : undefined} />
-                  <Text class="font-mono text-[11px] text-dev-body">{repo.repoName}</Text>
-                </MenuItem>
-              ))}
-            </Menu>
+            <RepositoryPicker />
 
             <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1">
               {() => tabs().map((tab) => {
@@ -982,6 +1087,7 @@ export function SessionTerminal(props: {
             <Text class="shrink-0 font-mono text-[10px] text-[#808090]">{status()}</Text>
             <IconButton label="Close session terminal" icon="close" size={13} class="h-6 w-6" onPress={props.onClose} />
           </View>
+          )}
 
           {error() ? (
             <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1">
@@ -990,8 +1096,8 @@ export function SessionTerminal(props: {
           ) : null}
 
           <View
-            class="min-h-0 flex-1 bg-dev-field"
-            onFocusIn={() => { terminalFocused.set(true); if (termRef) registerFocusedTerminal(termRef, "center"); }}
+            class="relative min-h-0 flex-1 bg-dev-field"
+            onFocusIn={() => { terminalFocused.set(true); if (live() && termRef) registerFocusedTerminal(termRef, "center"); }}
             onFocusOut={() => { terminalFocused.set(false); if (termRef) unregisterFocusedTerminal(termRef); }}
           >
             {() => {
@@ -1009,6 +1115,8 @@ export function SessionTerminal(props: {
                     }
                   }}
                   terminalId={terminalId}
+                  reportOutput={sheet}
+                  onOutput={({ text }) => commands.read(text)}
                   fontSize={scaleFont(13)}
                   scrollback={2000}
                   neovimEscape={isNeovimPreset()}
@@ -1017,12 +1125,17 @@ export function SessionTerminal(props: {
                   onStatusChange={({ status: next }) => {
                     if (activeTerminalId() !== terminalId) return;
                     status.set(next);
-                    if (next === "attached" && termRef) {
+                    if (sheet && (next === "host offline" || next.includes("error:"))) {
+                      error.set(next);
+                      commands.exit(1);
+                    }
+                    if (next === "attached" && live() && termRef) {
                       termRef.focus();
                       registerFocusedTerminal(termRef, "center");
                     }
                   }}
-                  onExit={() => {
+                  onExit={({ code }) => {
+                    if (activeTerminalId() === terminalId) commands.exit(code);
                     terminalsBySession.update((prev) => ({
                       ...prev,
                       [key]: (prev[key] ?? []).map((item) =>
@@ -1046,6 +1159,7 @@ export function SessionTerminal(props: {
                 </View>
               );
             }}
+            {!live() && activeTab()?.alive && <Transcript />}
           </View>
         </TerminalPaneContainer>
       )}

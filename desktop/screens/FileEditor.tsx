@@ -1,4 +1,4 @@
-import { type JSX, View, cleanup, computed, signal } from "nsh";
+import { View, cleanup, computed, signal } from "nsh";
 import { Button, Editor, type EditorRef } from "nsh/base";
 import type { EditorBuffer } from "./editorStore";
 import { Input, Text, scaleFont } from "./fontScale";
@@ -13,7 +13,7 @@ export function FileEditor(props: {
   location: string;
   editorLabel: string;
   readOnly?: boolean;
-  belowHeader?: JSX.Element;
+  onOpenLockOwner?: () => void;
   onTogglePreview: () => void;
   onChange: (value: string) => void;
   onAsk?: () => void;
@@ -96,17 +96,39 @@ export function FileEditor(props: {
   return (
     <>
       <View class="min-h-[33px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-dev-canvas px-3">
-        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-          <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{props.location}</Text>
-          <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#d8d8e2]">{props.buffer.relPath}</Text>
-        </View>
-        <Text class={`shrink-0 font-mono text-[10px] ${props.readOnly ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
-          {props.readOnly ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Writable"}
-        </Text>
-        <Text class="shrink-0 font-mono text-[10px] text-[#858594]">
-          {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
-        </Text>
+        {props.buffer.scope === "session_repo" ? (
+          <>
+            <View class="min-w-0 flex-1 flex-row items-center">
+              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#747484]">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
+              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-dev-body">{name()}</Text>
+            </View>
+            <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">
+              {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
+            </Text>
+            {props.readOnly ? (
+              <Button accessibilityLabel={props.onOpenLockOwner ? "Open lock owner thread" : "Read-only"}
+                disabled={!props.onOpenLockOwner} onPress={props.onOpenLockOwner}
+                class="h-6 shrink-0 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-[#ffffff08]">
+                <Icon name="lock" size={10} color="#efb742" />
+                <Text class="text-[11px] text-[#efb742]">Read-only</Text>
+              </Button>
+            ) : <Text class="shrink-0 text-[11px] text-dev-muted">{isDirty() ? "Modified" : "Writable"}</Text>}
+          </>
+        ) : (
+          <>
+            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <Text class="shrink-0 font-mono text-[11px] text-[#6d6d7b]">{props.location}</Text>
+              <Text class="shrink-0 font-mono text-[11px] text-[#4c4c58]">/</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#d8d8e2]">{props.buffer.relPath}</Text>
+            </View>
+            <Text class={`shrink-0 font-mono text-[10px] ${props.readOnly ? "text-[#eaa735]" : isDirty() ? "text-[#e9b343]" : "text-[#6d6d7b]"}`}>
+              {props.readOnly ? "Read-only (Agent Lock)" : isDirty() ? "Modified" : "Writable"}
+            </Text>
+            <Text class="shrink-0 font-mono text-[10px] text-[#858594]">
+              {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
+            </Text>
+          </>
+        )}
         {props.onAsk && (
           <Button accessibilityLabel="Ask about file" onPress={props.onAsk}
             class="h-6 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-[#ffffff08]">
@@ -123,7 +145,6 @@ export function FileEditor(props: {
           </Button>
         )}
       </View>
-      {props.belowHeader}
       {previewOpen() && <MarkdownPreview markdown={props.buffer.content} />}
       <View class={previewOpen() ? "hidden" : "min-h-0 flex-1 bg-dev-canvas pt-1.5"}>
         <Editor
@@ -138,10 +159,10 @@ export function FileEditor(props: {
           onScroll={({ offset }) => props.onScroll?.(offset.y)}
           readOnly={props.readOnly || previewOpen()}
           fontSize={scaleFont(props.buffer.scope === "session_repo" ? 12 : 13)}
-          lineHeight={21}
+          lineHeight={props.buffer.scope === "session_repo" ? 19 : 21}
           folding
           indentGuides={false}
-          activeLine={!props.readOnly}
+          activeLine={props.buffer.scope === "session_repo" || !props.readOnly}
           search={searchQuery() ? { query: searchQuery() } : null}
           classes={{
             gutter: "bg-dev-canvas px-3",
