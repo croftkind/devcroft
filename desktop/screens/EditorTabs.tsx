@@ -28,6 +28,9 @@ export function EditorTabs(props: {
         const dirty = () => !!buf() && buf()!.content !== buf()!.savedContent;
         return (
           <View
+            onAuxClick={({ button }) => {
+              if (button === "middle") props.store.closeTab(...target);
+            }}
             class={`group h-full shrink-0 flex-row items-center rounded-t-md border border-b-0 ${
               active()
                 ? "border-[#24242a] bg-dev-canvas"

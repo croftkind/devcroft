@@ -7,12 +7,12 @@ root="$PWD"
 dev_data_dir="$root/.dev-data/fixtures-v1"
 nsh="${NSH_BIN:-nsh}"
 if ! command -v "$nsh" >/dev/null 2>&1; then
-  echo "NSH 0.9.0 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
+  echo "NSH 0.11.0 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
   exit 1
 fi
 version=$("$nsh" --version)
-if [[ "$version" != "nsh 0.9.0" && "$version" != "nsh 0.9.0 "* ]]; then
-  echo "Devcroft Next expects NSH 0.9.0, found $version" >&2
+if [[ "$version" != "nsh 0.11.0" && "$version" != "nsh 0.11.0 "* ]]; then
+  echo "Devcroft Next expects NSH 0.11.0, found $version" >&2
   exit 1
 fi
 
@@ -51,6 +51,8 @@ stage_bundle() {
   else
     staged_out=$(mktemp -d "$root/dist/preview.XXXXXX")
   fi
+  # On macOS, NSH 0.10+ leaves the bundle unsigned when --sign is omitted;
+  # we sign both devcroft-next-host and the final .app once the helper is installed.
   (cd desktop && "$nsh" package --target "$platform" --out "$staged_out")
   local helper="$target_dir/release/devcroft-next-host"
   if [[ "$platform" == macos ]]; then

@@ -1,11 +1,10 @@
-import { View, cleanup, effect, keymap, signal, type KeyEvent, type ViewRef } from "nsh";
-import { Button } from "nsh/base";
+import { View, cleanup, effect, keymap, signal } from "nsh";
+import { Button, ShortcutInput } from "nsh/base";
 import { Input, Text } from "../fontScale";
 import {
   DEFAULT_TERMINAL_ESCAPE_KEY,
   TERMINAL_ESCAPE_PRESETS,
   formatShortcutHint,
-  keyEventToKeystroke,
   keybindingsHelpShortcut,
   navigationPreset,
   setNavigationPreset,
@@ -50,13 +49,12 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
       { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+j")} · :` },
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
-      { action: "Go to Tab (Sessions · Tasks · PRs · Artifacts · Editor)", binding: "gc · gt · gp · ga · gr" },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Spatial Pane Focus", binding: "⌃H · ⌃J · ⌃K · ⌃L" },
       { action: "Workspace / Inbox / Usage", binding: "w · m · u" },
       { action: "Session Diff / Editor / Terminal", binding: `d · e · ${keymap.label(sessionTerminalShortcut)}` },
-      { action: "Sidebar / Inspector / Focus Mode", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")} · ${keymap.label("mod+.")}` },
-      { action: "Terminal Repo / Checkout / Tab", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+shift+b")} · ${keymap.label("mod+t")}` },
+      { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
+      { action: "Terminal Repo / Tab Switch", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+t")}` },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
     ];
   }
@@ -66,160 +64,12 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
     { action: "Keyboard Shortcuts Help", binding: keymap.label(keybindingsHelpShortcut) },
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+k") },
-    { action: "Switch Tabs (Sessions · Tasks · PRs · Artifacts · Editor)", binding: `${keymap.label("mod+1")} – ${keymap.label("mod+5")}` },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
-    { action: "Inbox / Usage / Workspace Switcher", binding: `${keymap.label("mod+shift+i")} · ${keymap.label("mod+shift+u")} · ${keymap.label("mod+shift+o")}` },
+    { action: "Inbox / Usage / Workspace Switcher", binding: "M · U · W" },
     { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+`")}` },
-    { action: "Sidebar / Inspector / Focus Mode", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")} · ${keymap.label("mod+.")}` },
-    { action: "New Session / Item", binding: keymap.label("mod+n") },
+    { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
+    { action: "New Session", binding: keymap.label("mod+n") },
   ];
-}
-
-const RECORDER_BASE_KEYS = [
-  "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-  "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-  "space", "escape", "enter", "tab", "backspace",
-  ",", ".", "/", ";", "'", "[", "]", "\\", "`", "-", "=",
-  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
-] as const;
-
-const RECORDER_MOD_PREFIXES = [
-  "ctrl+",
-  "alt+",
-  "mod+",
-  "shift+",
-  "mod+shift+",
-  "ctrl+shift+",
-  "alt+shift+",
-  "ctrl+mod+",
-  "mod+alt+",
-] as const;
-
-const PLATFORM_UNBINDABLE_KEYS = new Set([
-  "mod+q",
-  "mod+h",
-  "mod+m",
-  "ctrl+mod+f",
-  "mod+alt+h",
-]);
-
-const RECORDER_KEYMAP_KEYS: readonly string[] = (() => {
-  const keys: string[] = [...RECORDER_BASE_KEYS];
-  for (const prefix of RECORDER_MOD_PREFIXES) {
-    for (const base of RECORDER_BASE_KEYS) {
-      const chord = `${prefix}${base}`;
-      if (!PLATFORM_UNBINDABLE_KEYS.has(chord)) {
-        keys.push(chord);
-      }
-    }
-  }
-  return keys;
-})();
-
-function bindRecorderKeys(onChord: (chord: string) => void): () => void {
-  const buildMap = (exclude: Set<string>) => {
-    const bindings: Record<string, (e: { keystroke: string }) => void> = {};
-    for (const key of RECORDER_KEYMAP_KEYS) {
-      if (exclude.has(key)) continue;
-      bindings[key] = (e) => onChord(e.keystroke);
-    }
-    return bindings;
-  };
-  try {
-    return keymap.bind(buildMap(new Set()), { when: "always", overFocused: true });
-  } catch {
-    // Non-Apple platforms also reject ctrl+q, alt+f4, f11 at the native keymap layer.
-    return keymap.bind(
-      buildMap(new Set(["ctrl+q", "alt+f4", "f11"])),
-      { when: "always", overFocused: true },
-    );
-  }
-}
-
-function ShortcutRecorder(props: {
-  label: string;
-  captureLabel: string;
-  recording: () => boolean;
-  onStart: () => void;
-  onStop: () => void;
-  onRecord: (chord: string) => void;
-}) {
-  let captureRef: ViewRef | undefined;
-
-  const commitChord = (chord: string | null) => {
-    if (!props.recording() || !chord) return;
-    props.onStop();
-    if (chord === "escape") return;
-    props.onRecord(chord);
-  };
-
-  effect(() => {
-    if (!props.recording()) return;
-    queueMicrotask(() => {
-      try {
-        captureRef?.focus();
-      } catch {
-        // Ignore if unmounted
-      }
-    });
-    return bindRecorderKeys(commitChord);
-  });
-
-  const handleKeyDown = (event: KeyEvent) => {
-    if (!props.recording() || event.repeat) return;
-    commitChord(keyEventToKeystroke(event));
-  };
-
-  return () => {
-    if (!props.recording()) {
-      return (
-        <Button
-          accessibilityLabel={props.label}
-          onPress={props.onStart}
-          class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#324670] bg-[#142038] px-3 hover:bg-[#1a2b4d]"
-        >
-          <Text class="text-[11.5px] font-medium text-[#b8d2ff]">Record</Text>
-        </Button>
-      );
-    }
-
-    return (
-      <View class="flex-row items-center gap-1.5">
-        <View
-          ref={(node) => {
-            captureRef = node;
-            if (props.recording()) {
-              try {
-                node.focus();
-              } catch {
-                // Ignore if unmounted
-              }
-            }
-          }}
-          focusable
-          captureKeys="all"
-          accessibilityLabel={props.captureLabel}
-          onKeyDown={handleKeyDown}
-          onBlur={() => {
-            if (props.recording()) props.onStop();
-          }}
-          class="h-8 flex-row items-center justify-center rounded-lg border border-[#5f8df0] bg-[#162442] px-3"
-        >
-          <Text class="font-mono text-[11px] font-semibold text-[#cde0ff]">
-            Press shortcut… (Esc to cancel)
-          </Text>
-        </View>
-        <Button
-          accessibilityLabel={`Cancel ${props.label.toLowerCase()}`}
-          onPress={props.onStop}
-          class={secondaryBtnClass}
-        >
-          <Text class="text-[11.5px] font-medium text-[#c4c4d0]">Cancel</Text>
-        </Button>
-      </View>
-    );
-  };
 }
 
 export function KeybindingsSettings() {
@@ -299,18 +149,25 @@ export function KeybindingsSettings() {
             </Text>
           </View>
           <View class="flex-row items-center gap-1.5">
-            <ShortcutRecorder
-              label="Record terminal escape shortcut"
-              captureLabel="Recording terminal escape shortcut"
-              recording={() => recordingEscape()}
-              onStart={() => {
+            <ShortcutInput
+              accessibilityLabel="Record terminal escape shortcut"
+              value={terminalEscapeKey()}
+              placeholder="Press shortcut…"
+              onFocus={() => {
                 escapeError.set("");
                 recordingEscape.set(true);
               }}
-              onStop={() => {
+              onBlur={() => {
                 recordingEscape.set(false);
               }}
-              onRecord={applyTerminalEscape}
+              onChange={({ value }) => {
+                if (!value) {
+                  applyTerminalEscape(DEFAULT_TERMINAL_ESCAPE_KEY);
+                  return;
+                }
+                applyTerminalEscape(value);
+              }}
+              class="h-8 min-w-[96px] shrink-0 items-center justify-center rounded-lg border border-[#324670] bg-[#142038] px-3 font-mono text-[11.5px] font-medium text-[#b8d2ff] hover:bg-[#1a2b4d] focus:border-[#5f8df0] focus:bg-[#162442] focus:text-[#cde0ff]"
             />
             <Button
               accessibilityLabel="Reset terminal escape shortcut"

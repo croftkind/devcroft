@@ -2,6 +2,7 @@ import { Scroll, View, cleanup, computed, effect, host, signal } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
+import { pickFolder } from "./fileDialogs";
 import {
   HostBridge,
   WorkspaceHost,
@@ -283,7 +284,7 @@ export function OnboardingView(props: {
     storageMessage.set("");
     try {
       const initial = storagePath().trim() || props.dataDir?.activeDir || props.dataDir?.defaultDir || "";
-      const picked = await HostBridge.pickDirectory("Choose Devcroft Next Storage Folder", initial);
+      const picked = await pickFolder("Choose Devcroft Next Storage Folder", initial);
       if (!picked) return;
       storagePath.set(picked);
       await applyStorageDir(picked);
@@ -294,7 +295,7 @@ export function OnboardingView(props: {
 
   const browseFieldDir = async (title: string, current: string, onPicked: (dir: string) => void) => {
     try {
-      const picked = await HostBridge.pickDirectory(title, current);
+      const picked = await pickFolder(title, current);
       if (picked) onPicked(picked);
     } catch (err) {
       profileError.set(err instanceof Error ? err.message : String(err));
@@ -397,7 +398,7 @@ export function OnboardingView(props: {
     if (wsBusy()) return;
     repoError.set("");
     try {
-      const picked = await HostBridge.pickDirectory("Choose Local Git Repository", "");
+      const picked = await pickFolder("Choose Local Git Repository");
       if (picked) appendRepo(picked);
     } catch (err) {
       repoError.set(err instanceof Error ? err.message : String(err));

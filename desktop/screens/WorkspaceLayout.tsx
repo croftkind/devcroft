@@ -1917,34 +1917,44 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
   };
 
-  const navigate = (next: Page) => batch(() => {
-    if (next === "settings" || next === "workspace-settings") {
-      if (next === "settings" && (settingsSection() === "Workspace & Repos" || settingsSection() === "PR Watch Rules")) {
-        settingsSection.set("Profiles & Usage");
-      } else if (next === "workspace-settings" && settingsSection() !== "PR Watch Rules") {
-        settingsSection.set("Workspace & Repos");
+  const navigate = (next: Page) => {
+    const preserveSidebar =
+      activePane() === "sidebar" &&
+      (next === "sessions" || next === "tasks" || next === "pull-requests" || next === "artifacts" || next === "repositories");
+    batch(() => {
+      if (next === "settings" || next === "workspace-settings") {
+        if (next === "settings" && (settingsSection() === "Workspace & Repos" || settingsSection() === "PR Watch Rules")) {
+          settingsSection.set("Profiles & Usage");
+        } else if (next === "workspace-settings" && settingsSection() !== "PR Watch Rules") {
+          settingsSection.set("Workspace & Repos");
+        }
+        headerDialog.set(undefined);
+        settingsPage.set(next);
+        return;
       }
-      headerDialog.set(undefined);
-      settingsPage.set(next);
-      return;
+      settingsPage.set(undefined);
+      inboxNavigationGen += 1;
+      inboxFocus.set(undefined);
+      if (page() !== "artifacts" && next === "artifacts") {
+        sidebarBeforeArtifact = sidebarOverride();
+        artifactOrigin.set(null);
+        artifactOriginError.set(false);
+        artifactInspectorOverride.set(undefined);
+      }
+      if (next !== "sessions") sessionDraft.set(null);
+      page.set(next);
+      tool.set(undefined);
+      toolInitialRepoId.set(undefined);
+      query.set("");
+      artifactFilter.set("all");
+      sidebarOverride.set(sidebarDocked());
+    });
+    if (preserveSidebar) {
+      queueMicrotask(() => {
+        if (page() === next && !settingsPage()) setActivePane("sidebar");
+      });
     }
-    settingsPage.set(undefined);
-    inboxNavigationGen += 1;
-    inboxFocus.set(undefined);
-    if (page() !== "artifacts" && next === "artifacts") {
-      sidebarBeforeArtifact = sidebarOverride();
-      artifactOrigin.set(null);
-      artifactOriginError.set(false);
-      artifactInspectorOverride.set(undefined);
-    }
-    if (next !== "sessions") sessionDraft.set(null);
-    page.set(next);
-    tool.set(undefined);
-    toolInitialRepoId.set(undefined);
-    query.set("");
-    artifactFilter.set("all");
-    sidebarOverride.set(sidebarDocked());
-  });
+  };
 
   const openTask = (taskId: string) => batch(() => {
     selectedTaskId.set(taskId);
@@ -3173,6 +3183,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         const targetPage = loc.page as Page;
         if (targetPage !== "settings" && targetPage !== "workspace-settings") settingsPage.set(undefined);
         if (targetPage === "sessions") {
+          const leavingTool = Boolean(tool());
           if (loc.entryId) {
             sessionDraft.set(null);
             selectedEntryId.set(loc.entryId);
@@ -3183,6 +3194,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           diffInitialMode.set(loc.diffMode as DiffModeOption["id"] | undefined);
           diffInitialAttemptId.set(loc.diffAttemptId);
           page.set("sessions");
+          if (leavingTool && !loc.tool) {
+            queueMicrotask(() => {
+              if (page() === "sessions" && !tool()) setActivePane("center");
+            });
+          }
         } else if (targetPage === "tasks") {
           selectedTaskId.set(loc.entryId ?? "");
           navigate("tasks");

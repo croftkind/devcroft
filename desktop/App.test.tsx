@@ -757,17 +757,6 @@ function buildNativeMocks(state: MockState) {
       record("HostBridge.openExternalEditor", args);
       return true;
     },
-    "HostBridge.pickDirectory": async (...args: unknown[]) => {
-      record("HostBridge.pickDirectory", args);
-      const [title] = args as [string];
-      if (title.includes("Repository")) return "/Users/dev/repos/solo-app";
-      if (title.includes("CODEX_HOME")) return "/Users/dev/.codex-work";
-      return "/Users/dev/CustomDevcroftNext";
-    },
-    "HostBridge.pickFiles": async (...args: unknown[]) => {
-      record("HostBridge.pickFiles", args);
-      return ["/tmp/mock-screenshot.png"];
-    },
     "HostBridge.savePastedImage": async (...args: unknown[]) => {
       record("HostBridge.savePastedImage", args);
       return "/tmp/direct-paste.png";
@@ -2023,13 +2012,32 @@ test("opens grouped SessionDiff and switches between Against base, Uncommitted, 
   ).toBe(true);
 });
 
+function buildDesktopMocks(state: MockState) {
+  return {
+    "FileDialog.openFolder": async (options?: { title?: string | null; directory?: string | null } | null) => {
+      state.calls.push({ name: "FileDialog.openFolder", args: [options] });
+      const title = options?.title ?? "";
+      if (title.includes("Repository")) return "/Users/dev/repos/solo-app";
+      if (title.includes("CODEX_HOME")) return "/Users/dev/.codex-work";
+      return "/Users/dev/CustomDevcroftNext";
+    },
+    "FileDialog.openFiles": async (options?: { title?: string | null; directory?: string | null } | null) => {
+      state.calls.push({ name: "FileDialog.openFiles", args: [options] });
+      return ["/tmp/mock-screenshot.png"];
+    },
+  };
+}
+
 test("opens Data Directory and Profile Settings and saves a custom data directory", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
     platform: "macos",
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
+    modules: {
+      "nsh/desktop": buildDesktopMocks(state),
+      "devcroft-next/native": buildNativeMocks(state),
+    },
   });
 
   await app.waitFor("Add rate limiting");
@@ -2043,7 +2051,7 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   expect(app.shows("Implement per-account rate limiting in api.")).toBe(true);
   await app.press("label:Choose data directory");
   await app.waitFor("label:Restart host and app");
-  expect(state.calls.some((c) => c.name === "HostBridge.pickDirectory")).toBe(true);
+  expect(state.calls.some((c) => c.name === "FileDialog.openFolder")).toBe(true);
   expect(
     state.calls.some((c) => c.name === "HostBridge.setDataDirectory" && c.args[0] === "/Users/dev/CustomDevcroftNext"),
   ).toBe(true);
@@ -3145,7 +3153,10 @@ test("walks a new user through 2-step onboarding: storage + profile/providers ->
     width: 1440,
     height: 900,
     platform: "macos",
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
+    modules: {
+      "nsh/desktop": buildDesktopMocks(state),
+      "devcroft-next/native": buildNativeMocks(state),
+    },
   });
 
   await app.waitFor("Welcome to Devcroft Next");
@@ -5240,6 +5251,10 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Editor: api");
   await app.keyboard.press("mod+shift+e");
   await app.waitFor("label:Tab auth.rs");
+
+  // Middle-click (onAuxClick) closes the editor tab.
+  await app.press("label:Tab auth.rs", { button: "middle" });
+  await app.waitUntil(() => !app.shows("label:Tab auth.rs"));
 });
 
 test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after switching to a child thread", async () => {
@@ -7157,7 +7172,10 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
     height: 820,
     platform: "macos",
     host: {},
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
+    modules: {
+      "nsh/desktop": buildDesktopMocks(state),
+      "devcroft-next/native": buildNativeMocks(state),
+    },
   });
 
   // 1. In workspace thread, test @ file autocomplete (verifying supported bridge scope),
@@ -9549,34 +9567,9 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(app.shows("label:Record leader key")).toBe(false);
 
-  // Record a custom Terminal Escape shortcut ('ctrl+escape') via the live Shortcut Recorder widget.
-  await app.press("label:Record terminal escape shortcut");
-  await app.waitFor("label:Recording terminal escape shortcut");
-  await app.waitFor("label:Shortcut esc: Cancel");
-  await app.keyboard.press("ctrl+escape");
+  // Select custom Terminal Escape shortcut ('ctrl+escape') and verify macOS cheat sheet rendering.
+  await app.press("label:Terminal escape preset: ctrl+escape");
   await app.waitUntil(() => storageMap.get("devcroft.nav.terminalEscape") === "ctrl+escape");
-
-  // Recording an OS-reserved chord ('f11') must be rejected and preserve 'ctrl+escape'.
-  await app.press("label:Record terminal escape shortcut");
-  await app.waitFor("label:Recording terminal escape shortcut");
-  await app.keyboard.press("f11");
-  await app.waitFor("This shortcut is reserved by the operating system.");
-  expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
-
-  // Recording a bare unmodified key ('a') for Terminal Escape must be rejected and preserve 'ctrl+escape'.
-  await app.press("label:Record terminal escape shortcut");
-  await app.waitFor("label:Recording terminal escape shortcut");
-  await app.keyboard.press("a");
-  await app.waitFor(
-    'Terminal escape "a" must include a modifier (e.g. "mod+escape", "ctrl+escape", "alt+escape") or a function key so typing and bare Esc still reach the terminal.',
-  );
-  expect(storageMap.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
-
-  // Recording cancelled with Escape keeps previous state cleanly.
-  await app.press("label:Record terminal escape shortcut");
-  await app.waitFor("label:Recording terminal escape shortcut");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Recording terminal escape shortcut"));
 
   await app.press("label:Close settings");
   await app.waitFor("Add rate limiting");
@@ -9593,6 +9586,49 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.waitFor("EDITOR, DIFF & WIKI VIM");
   await app.waitFor("⌃⎋");
   await app.waitFor("Word & line motions (<Editor>)");
+
+  // 3. Live NSH ShortcutInput recording checks (NSH 0.11.0 headless dispatches KeyDown to focused ShortcutInput on linux).
+  const recStorage = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
+  const recApp = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "linux",
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => recStorage.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { recStorage.set(key, value); },
+      },
+      "devcroft-next/native": buildNativeMocks(createFixtureState()),
+    },
+  });
+  await recApp.waitFor("Add rate limiting");
+  await recApp.press("label:Workspace");
+  await recApp.press("label:Settings");
+  await recApp.waitFor("Keybindings");
+  await recApp.press("Keybindings");
+  await recApp.waitFor("label:Record terminal escape shortcut");
+
+  await recApp.press("label:Record terminal escape shortcut");
+  await recApp.waitFor("label:Shortcut esc: Cancel");
+  await recApp.keyboard.press("ctrl+escape");
+  await recApp.waitUntil(() => recStorage.get("devcroft.nav.terminalEscape") === "ctrl+escape");
+
+  // Recording an OS-reserved chord ('f11') must be rejected and preserve 'ctrl+escape'.
+  await recApp.keyboard.press("f11");
+  await recApp.waitFor("This shortcut is reserved by the operating system.");
+  expect(recStorage.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
+
+  // Recording a bare unmodified key ('a') for Terminal Escape must be rejected and preserve 'ctrl+escape'.
+  await recApp.keyboard.press("a");
+  await recApp.waitFor(
+    'Terminal escape "a" must include a modifier (e.g. "mod+escape", "ctrl+escape", "alt+escape") or a function key so typing and bare Esc still reach the terminal.',
+  );
+  expect(recStorage.get("devcroft.nav.terminalEscape")).toBe("ctrl+escape");
+
+  // Recording cancelled with Escape blurs ShortcutInput cleanly.
+  await recApp.keyboard.press("escape");
+  await recApp.waitUntil(() => !recApp.shows("label:Shortcut esc: Cancel"));
   await app.waitFor("Wiki <RichEditor> Vim");
   await app.waitFor("h / j / k / l · w / b · 0 / ^ / $ · gg / G · ⌃D / ⌃U");
   await app.keyboard.press("escape");

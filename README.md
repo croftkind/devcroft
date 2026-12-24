@@ -6,7 +6,7 @@ side-by-side with stable **Devcroft.app** without replacing it.
 ## Run an isolated dev sandbox (safe for self-hosting)
 
 The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0, and
-[NSH 0.9.0](https://github.com/longbridge/nsh/releases/tag/v0.9.0). On first
+[NSH 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0). On first
 launch, mise downloads the toolchain for your platform. You can run
 `mise install` separately to set it up ahead of time.
 

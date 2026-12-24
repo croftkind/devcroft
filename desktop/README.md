@@ -1,6 +1,6 @@
 # Devcroft Next desktop
 
-Native macOS desktop client built with NSH 0.9.0.
+Native macOS desktop client built with NSH 0.11.0.
 
 ## Architecture
 

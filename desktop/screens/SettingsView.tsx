@@ -23,16 +23,8 @@ import {
 } from "./editorPreference";
 import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
-import {
-  HostBridge,
-  WorkspaceHost,
-  type AgentRoleBindingDto,
-  type AgentRoleDto,
-  type DataDirectoryInfoDto,
-  type ProfileDto,
-  type ProviderInstanceInputDto,
-  type WorkspaceDto,
-} from "devcroft-next/native";
+import { HostBridge, WorkspaceHost, type AgentRoleBindingDto, type AgentRoleDto, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft-next/native";
+import { pickFolder } from "./fileDialogs";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import {
@@ -323,7 +315,7 @@ export function SettingsView(props: {
     dataDirMessage.set("");
     try {
       const initial = dataDirInput().trim() || props.dataDir?.activeDir || props.dataDir?.defaultDir || "";
-      const picked = await HostBridge.pickDirectory("Choose Devcroft Next Data Directory", initial);
+      const picked = await pickFolder("Choose Devcroft Next Data Directory", initial);
       if (!picked) return;
       dataDirInput.set(picked);
       await saveDataDir(picked);
@@ -512,7 +504,7 @@ export function SettingsView(props: {
 
   const browseProfileDir = async (title: string, current: string, onPicked: (dir: string) => void) => {
     try {
-      const picked = await HostBridge.pickDirectory(title, current);
+      const picked = await pickFolder(title, current);
       if (picked) onPicked(picked);
     } catch (err) {
       profileError.set(err instanceof Error ? err.message : String(err));

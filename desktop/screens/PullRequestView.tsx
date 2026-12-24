@@ -1164,10 +1164,10 @@ export function PullRequestView(props: {
     });
     return () => {
       prDiffVisual.dispose();
-      unregHomeSidebar();
-      unregList();
-      unregDiffFiles();
       unregDiff();
+      unregDiffFiles();
+      unregList();
+      unregHomeSidebar();
     };
   });
 

@@ -3,6 +3,7 @@ import { Buffer } from "buffer";
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, token, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, TextView } from "./fontScale";
 import { Button, Popover } from "nsh/base";
+import { pickFiles } from "./fileDialogs";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   HostBridge,
@@ -1425,7 +1426,7 @@ export function WorkspaceConversation(props: {
     const originWorkspaceId = props.workspaceId;
     attachError.set("");
     try {
-      const picked = await HostBridge.pickFiles("Attach Files or Images", "");
+      const picked = await pickFiles("Attach Files or Images");
       if (
         props.snapshot?.summary.conversationId !== originConvId
         || props.workspaceId !== originWorkspaceId

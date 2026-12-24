@@ -2,6 +2,7 @@ import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, ty
 import { Text, Input } from "./fontScale";
 import { Button, Dialog, Select } from "nsh/base";
 import { HostBridge, WorkspaceHost, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft-next/native";
+import { pickFolder } from "./fileDialogs";
 import {
   nextCommandId,
   subscribeWorkspaceCloneProgress,
@@ -316,7 +317,7 @@ export function CreateWorkspaceDialog(props: {
                 accessibilityLabel="Browse local repository folder"
                 disabled={submitting()}
                 onPress={() => {
-                  void HostBridge.pickDirectory("Choose Local Git Repository", "")
+                  void pickFolder("Choose Local Git Repository")
                     .then((picked) => { if (picked) appendRepository(picked); })
                     .catch((err) => repositoryError.set(err instanceof Error ? err.message : String(err)));
                 }}
