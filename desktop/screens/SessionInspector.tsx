@@ -23,7 +23,7 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, runningColor, StatusDot, inspectorBodyClass, sessionSectionClass, floatingPaneFrameClass, paneSurfaceClass, paneGlassStyle, paneMacosProps } from "./workspaceUI";
+import { Icon, IconButton, Spinner, runningColor, StatusDot, inspectorBodyClass, sessionSectionClass, paneSurfaceClass, paneGlassStyle, paneMacosProps } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -812,19 +812,16 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`${props.inactive ? "hidden" : ""} max-w-full ${props.overlay ? "absolute bottom-2 right-2 top-2 z-20 w-[320px]" : "relative min-h-0 flex-1 py-2 pl-1 pr-2"}`}
+      class={`${props.inactive ? "hidden" : ""} max-w-full ${paneSurfaceClass} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-20 w-[320px] border-l border-dev-divider shadow-2xl" : "relative min-h-0 flex-1"}`}
+      style={paneGlassStyle}
+      macos={paneMacosProps}
       onFocusIn={() => setActivePane("inspector")}
     >
-      <View
-        class={`relative min-h-0 flex-1 ${floatingPaneFrameClass} ${paneSurfaceClass}`}
-        style={paneGlassStyle}
-        macos={paneMacosProps}
-      >
-        <PaneFocusRing pane="inspector" style={{ borderRadius: 18, borderCurve: "continuous" }} />
-        <View class="h-[44px] shrink-0 flex-row items-center justify-between px-3">
-          <Text class="text-[13px] font-semibold text-dev-foreground">Session</Text>
-          {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
-        </View>
+      <PaneFocusRing pane="inspector" />
+      <View class="h-[52px] shrink-0 flex-row items-center justify-between px-3">
+        <Text class="text-[13px] font-semibold text-dev-foreground">Session</Text>
+        {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
+      </View>
       <Scroll
         ref={(node) => { scrollRef = node; }}
         onScroll={({ offset }) => {
@@ -1113,7 +1110,6 @@ export function SessionInspector(props: {
           </Collapsible>
         )}
       </Scroll>
-      </View>
     </View>
   );
 }
