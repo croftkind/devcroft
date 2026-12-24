@@ -576,6 +576,7 @@ fn stdio_servers(servers: &[McpServerSpec]) -> Result<(Vec<Value>, BTreeSet<Stri
 struct Session {
     id: String,
     reused: bool,
+    system_prompt_appended: bool,
     usage: crate::usage::ProviderUsage,
     approved_tools: BTreeSet<String>,
 }
@@ -747,23 +748,44 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
         None
     };
     let mut options;
-    let (id, reused, usage) = if let (Some(id), Some(result)) = (session_id, loaded) {
-        options = result["configOptions"].clone();
-        (id.to_owned(), true, crate::usage::antigravity_plan(&result))
-    } else {
-        let result = acp
-            .rpc("session/new", json!({"cwd":req.cwd,"mcpServers":servers}))
-            .await?;
-        options = result["configOptions"].clone();
-        (
-            result["sessionId"]
-                .as_str()
-                .context("Antigravity did not return a session ID")?
-                .to_owned(),
-            false,
-            crate::usage::antigravity_plan(&result),
-        )
-    };
+    let (id, reused, system_prompt_appended, usage) =
+        if let (Some(id), Some(result)) = (session_id, loaded) {
+            options = result["configOptions"].clone();
+            (
+                id.to_owned(),
+                true,
+                false,
+                crate::usage::antigravity_plan(&result),
+            )
+        } else {
+            let mut params = json!({"cwd":req.cwd,"mcpServers":servers});
+            let system_prompt_appended =
+                if caps["_meta"]["antigravity"]["systemPrompt"]["append"] == true
+                    && let Some(system_prompt) = req.launch_context.instructions_for_session(true)
+                {
+                    params["_meta"] = json!({
+                        "antigravity": {
+                            "systemPrompt": {
+                                "append": system_prompt,
+                            }
+                        }
+                    });
+                    true
+                } else {
+                    false
+                };
+            let result = acp.rpc("session/new", params).await?;
+            options = result["configOptions"].clone();
+            (
+                result["sessionId"]
+                    .as_str()
+                    .context("Antigravity did not return a session ID")?
+                    .to_owned(),
+                false,
+                system_prompt_appended,
+                crate::usage::antigravity_plan(&result),
+            )
+        };
     let mode = acp_mode_for_approval_policy(&options, req.approval_policy);
     set_config_option(acp, &id, &mut options, "mode", mode).await?;
     if let Some(model) = req.model.as_deref() {
@@ -778,6 +800,7 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
     Ok(Session {
         id,
         reused,
+        system_prompt_appended,
         usage,
         approved_tools,
     })
@@ -978,14 +1001,14 @@ async fn send_prompt(
             "No resumable Antigravity session to compact"
         );
         req.prompt.clone()
-    } else if !first {
+    } else if !first || session.system_prompt_appended {
         req.prompt.clone()
     } else {
         req.launch_context
             .instructions_for_session(!session.reused)
             .map_or_else(
                 || req.prompt.clone(),
-                |context| format!("{context}\n\n## User request\n\n{}", req.prompt),
+                |context| format!("{}\n\n{context}", req.prompt),
             )
     };
     let prompt_text = crate::format_non_image_attachments_for_prompt(&prompt, &req.attachments);

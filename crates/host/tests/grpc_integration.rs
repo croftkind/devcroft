@@ -2132,7 +2132,7 @@ for raw in sys.stdin:
         for item in params.get("input", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 prompt_text += item.get("text", "")
-        prompt_text = prompt_text.split("\n\n## User request\n\n")[-1]
+        prompt_text = prompt_text.split("\n\n## ")[0]
         sandbox_policy = params.get("sandboxPolicy") or {{}}
         info = {{
             "pid": os.getpid(),
@@ -3015,7 +3015,7 @@ for raw in sys.stdin:
         for item in params.get("input", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 prompt_text += item.get("text", "")
-        prompt_text = prompt_text.split("\n\n## User request\n\n")[-1]
+        prompt_text = prompt_text.split("\n\n## ")[0]
         append_log({{
             "thread_method": thread_method,
             "resumed_from": resumed_from,
@@ -5222,7 +5222,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
+        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
         sp = params.get("sandboxPolicy") or {{}}
         writable_roots = sp.get("writableRoots") or []
         turn_id = f"turn-{{os.getpid()}}"
@@ -5639,7 +5639,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
+        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
         sp = params.get("sandboxPolicy") or {{}}
         writable_roots = sp.get("writableRoots") or []
         turn_id = f"turn-{{os.getpid()}}"
@@ -6052,7 +6052,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
+        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
         turn_id = f"turn-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
         task_root = os.environ.get("DEVCROFT_SESSION_ROOT", "")
@@ -7024,7 +7024,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{os.getpid()}"
         send({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": tid}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
+        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
         turn_id = f"turn-{os.getpid()}"
         send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": turn_id}}})
         if prompt_text == "UI_CHILD_BLOCKER":
@@ -8585,7 +8585,7 @@ for raw in sys.stdin:
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "turn/start":
         turn_no += 1
-        prompt = params["input"][0]["text"].split("\n\n## User request\n\n")[-1]
+        prompt = params["input"][0]["text"].split("\n\n## ")[0]
         tid = f"turn-{{os.getpid()}}-{{turn_no}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": tid}}}}}})
         if prompt == "START_BG":
@@ -8826,7 +8826,7 @@ for raw in sys.stdin:
     elif method == "session/set_config_option":
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "session/prompt":
-        prompt = params["prompt"][0]["text"].split("\n\n## User request\n\n")[-1]
+        prompt = params["prompt"][0]["text"].split("\n\n## ")[0]
         if prompt == "START_BG":
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg-1", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "agy started"}}}}}}}})

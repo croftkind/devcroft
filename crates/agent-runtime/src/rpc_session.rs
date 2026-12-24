@@ -14,7 +14,7 @@ pub(super) fn apply_turn(req: &mut DispatchTurnRequest, turn: SendTurnRequest) -
     req.prompt = if scope.is_empty() || turn.prompt.trim() == "/compact" {
         turn.prompt
     } else {
-        format!("{scope}\n\n## User request\n\n{}", turn.prompt)
+        format!("{}\n\n{scope}", turn.prompt)
     };
     req.attachments = turn.attachments;
     req.options_json = turn.options_json;

@@ -353,7 +353,7 @@ while True:
         tid = f"turn-{{turn_no}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": tid}}}}}})
         if turn_no == 1:
-            assert "scope-first" in prompt
+            assert prompt.startswith("hello\n\nscope-first"), prompt
             send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-1", "turnId": tid, "item": {{"id": "cmd-bg", "type": "commandExecution", "command": "sleep 30"}}}}}})
             send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-1", "turnId": tid, "delta": "launched"}}}})
             send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-1", "turn": {{"id": tid, "status": "completed"}}}}}})
@@ -507,7 +507,7 @@ while True:
         turn_no += 1
         prompt = params["prompt"][0]["text"]
         if turn_no == 1:
-            assert "scope-first" in prompt
+            assert prompt.startswith("hello\n\nscope-first"), prompt
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "started"}}}}}}}})
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
@@ -826,4 +826,95 @@ async fn persistent_session_handle_drop_stops_claude_and_antigravity_without_spi
     }
     drop(handle);
     assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}
+
+#[tokio::test]
+async fn antigravity_uses_system_prompt_append_and_keeps_user_prompt_first() {
+    for advertise_append in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        let agy_home = dir.path().join("agy-home");
+        fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+        let script = dir.path().join("agy");
+        let caps = if advertise_append {
+            r#"{"loadSession": True, "sessionCapabilities": {"close": {}}, "_meta": {"antigravity": {"systemPrompt": {"append": True}}}}"#
+        } else {
+            r#"{"loadSession": True, "sessionCapabilities": {"close": {}}}"#
+        };
+        let expect_append = if advertise_append { "True" } else { "False" };
+        fs::write(
+            &script,
+            format!(
+                r###"#!/usr/bin/env python3
+import json, sys
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+def read():
+    line = sys.stdin.readline()
+    return json.loads(line) if line else None
+expect_append = {expect_append}
+while True:
+    msg = read()
+    if msg is None:
+        break
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": 1, "agentCapabilities": {caps}}}}})
+    elif method == "session/new":
+        meta_append = (((params.get("_meta") or {{}}).get("antigravity") or {{}}).get("systemPrompt") or {{}}).get("append")
+        if expect_append:
+            assert meta_append == "## Workspace Repository Index\nrepo-a", meta_append
+        else:
+            assert meta_append is None, meta_append
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"sessionId": "agy-sp", "configOptions": [{{"category": "mode", "id": "mode", "currentValue": "auto", "options": [{{"value": "auto", "name": "Auto"}}]}}]}}}})
+    elif method == "session/set_config_option":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "session/prompt":
+        prompt = params["prompt"][0]["text"]
+        assert prompt.startswith("Fix auto-generated title\n\nscope-first"), prompt
+        if expect_append:
+            assert "Workspace Repository Index" not in prompt, prompt
+        else:
+            assert prompt.endswith("\n\n## Workspace Repository Index\nrepo-a"), prompt
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+    elif method == "session/close":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        break
+"###
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let data_root = dir.path().join("data");
+        fs::create_dir_all(&data_root).unwrap();
+        let adapter = AntigravityAdapter::with_binary(data_root, script);
+
+        let mut req = start(&repo_dir, ProviderDriver::Antigravity);
+        req.account.home_dir = Some(agy_home);
+        req.launch_context.developer_instructions = "## Workspace Repository Index\nrepo-a".into();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = adapter.start_session(req, tx).unwrap();
+        handle
+            .send_turn(SendTurnRequest {
+                request_id: "req-1".into(),
+                prompt: "Fix auto-generated title".into(),
+                turn_scope_refresh_md: Some("scope-first".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(matches!(
+            next(&mut rx).await,
+            ProviderEvent::Acknowledged { .. }
+        ));
+        assert!(matches!(
+            next(&mut rx).await,
+            ProviderEvent::TurnCompleted { .. }
+        ));
+        handle.shutdown(false).unwrap();
+        assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+    }
 }
