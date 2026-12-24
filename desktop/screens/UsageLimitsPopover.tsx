@@ -12,7 +12,7 @@ import {
   parseUsage,
 } from "./providerUsage";
 import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
-import { Icon, WorkspaceBadge, StatusDot } from "./workspaceUI";
+import { Icon, WorkspaceBadge, StatusDot, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 
 type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
@@ -198,8 +198,9 @@ export function UsageLimitsPopover(props: {
       }}
       placement="bottom" align="end"
       offset={10}
-      popupClass="overflow-hidden rounded-xl border border-[#30323a] bg-[#101116] shadow-xl"
-      popupStyle={{ width: Math.min(404, windowSize().width - 16) }}
+      popupClass={glassPopupClass}
+      popupStyle={{ ...glassStyle, width: Math.min(404, windowSize().width - 16) }}
+      popupMacos={popoverMacosProps}
       trigger={
         <Button accessibilityLabel="Usage & Limits" selected={open()}
           class="h-6 flex-row items-center gap-1 rounded-full px-2 hover:bg-[#ffffff10] selected:bg-[#ffffff18]">

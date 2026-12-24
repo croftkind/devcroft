@@ -77,6 +77,7 @@ import {
   glassControlStyle,
   glassPopupClass,
   glassStyle,
+  popoverMacosProps,
   headerIconButtonClass,
   headerPillButtonClass,
   sidebarFilterClass, inspectorBodyClass, inspectorCardClass,
@@ -2372,7 +2373,7 @@ export function PullRequestView(props: {
             <Popover placement="bottom" align="start" offset={6}
               open={listOptions() === "filter"}
               onOpenChange={({ open }) => listOptions.set(open ? "filter" : null)}
-              popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 256 }}
+              popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 256 }} popupMacos={popoverMacosProps}
               trigger={
                 <Button accessibilityLabel="Filter pull requests" selected={listOptions() === "filter"} class={optionTrigger}>
                   <Icon name="sliders" size={12} />
@@ -2435,7 +2436,7 @@ export function PullRequestView(props: {
           <Popover placement="bottom" align="end" offset={6}
             open={listOptions() === "view"}
             onOpenChange={({ open }) => listOptions.set(open ? "view" : null)}
-            popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 228 }}
+            popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 228 }} popupMacos={popoverMacosProps}
             trigger={
               <Button accessibilityLabel="View pull requests" selected={listOptions() === "view"} class={optionTrigger}>
                 <Icon name="listView" size={12} />
@@ -3520,6 +3521,7 @@ export function PullRequestView(props: {
         offset={2}
         popupClass={glassPopupClass}
         popupStyle={{ ...glassStyle, width: Math.min(270, props.width - 24) }}
+        popupMacos={popoverMacosProps}
         trigger={
           <Button accessibilityLabel="Toggle PR CI checks" selected={showChecks()}
             class="h-5 shrink-0 flex-row items-center gap-1 rounded-md border px-1.5"

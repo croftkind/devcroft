@@ -4,7 +4,7 @@ import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, popupMacosProps, type IconName } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-[#2b6ef2] hover:bg-[#2b6ef2]";
@@ -68,6 +68,7 @@ export function WorkspaceSwitcher(props: {
         offset={2}
         popupClass={`${glassPopupClass} w-[276px] p-[5px]`}
         popupStyle={glassStyle}
+        popupMacos={popupMacosProps}
         trigger={(
           <View
             role="button"

@@ -152,6 +152,7 @@ import {
   runningColor,
   appSidebarWidth,
   centerPaneSurfaceClass,
+  continuousCornerStyle,
   glassControlClass,
   glassControlStyle,
   glassPillClass,
@@ -159,6 +160,7 @@ import {
   glassStyle,
   headerIconButtonClass,
   headerPillButtonClass,
+  popupMacosProps,
   rightPaneSurfaceClass,
   segmentedToolbarClass,
   setAppSidebarWidth,
@@ -4608,7 +4610,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </Text>
           </Button>
         ) : (
-          <View role="toolbar" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} h-8 p-[3px] shadow-lg`} style={glassStyle}>
+          <View role="toolbar" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} h-8 p-[3px] ${platform.os === "macos" ? "" : "shadow-lg"}`} style={glassStyle}>
             {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
               <Button accessibilityLabel={label} selected={page() === id}
                 class={`relative h-6 items-center justify-center rounded-full hover:bg-[#ffffff10] selected:bg-[#ffffff24] ${compactHeader() ? "w-7" : "px-2"}`}
@@ -4632,7 +4634,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const label = page() === "sessions" ? "Filter sessions" : page() === "repositories" ? "Filter files" : "Filter artifacts";
     return (
       <View class="shrink-0 flex-row items-center gap-1.5 px-2 pb-2 pt-0.5">
-        <View class={sidebarFilterClass}>
+        <View class={sidebarFilterClass} style={continuousCornerStyle}>
           <Icon name="search" size={12} color={sidebarIconColor} />
           <Input ref={(node) => { searchInput = node; }} autoFocus={focusSearchOnMount}
             class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
@@ -4662,7 +4664,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         class={headerIconButtonClass} style={glassControlStyle} onPress={() => toggleHeaderDialog("terminal")}>
         <Icon name="terminal" size={14} color="#a1a5b2" />
       </Button>
-      <View class="h-8 shrink-0 flex-row items-center rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5 shadow-lg" style={glassStyle}>
+      <View class={`h-8 shrink-0 flex-row items-center rounded-full p-0.5 ${platform.os === "macos" ? "" : "border border-dev-toolbar-outline bg-dev-toolbar shadow-lg"}`} style={glassStyle}>
         <UsageLimitsPopover open={headerDialog() === "usage"}
           onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
           profiles={profiles()} activeProfileId={activeProfile()?.profileId}
@@ -4694,6 +4696,74 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return keymap.bind("escape", returnToSessionChat, { when: "notEditing" });
   });
 
+  if (desktopAvailable && platform.os === "macos") {
+    DesktopMenu.setApplicationMenu([
+      {
+        label: "Devcroft Next",
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          { label: "Settings…", symbol: "gearshape", onSelect: () => navigate("settings") },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "showAll" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: "File",
+        submenu: [
+          { label: "New Session", symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
+          { label: "Open Terminal", symbol: "terminal", onSelect: () => toggleHeaderDialog("terminal") },
+          { type: "separator" },
+          { role: "close" },
+        ],
+      },
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: "View",
+        submenu: [
+          { label: "Toggle Sidebar", symbol: "sidebar.left", onSelect: () => sidebarOverride.set(!sidebarOpen()) },
+          { label: "Command Palette", symbol: "command", onSelect: () => toggleHeaderDialog("switcher") },
+          { type: "separator" },
+          { label: "Actual Size", symbol: "textformat.size", onSelect: () => resetAppFontScale() },
+          { label: "Zoom In", symbol: "plus.magnifyingglass", onSelect: () => stepAppFontScale(1) },
+          { label: "Zoom Out", symbol: "minus.magnifyingglass", onSelect: () => stepAppFontScale(-1) },
+          { type: "separator" },
+          { role: "toggleFullScreen" },
+        ],
+      },
+      {
+        label: "Window",
+        submenu: [
+          { role: "minimize" },
+          { role: "zoom" },
+        ],
+      },
+    ]);
+    DesktopMenu.setDockMenu([
+      { label: "New Session", symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
+      { label: "Settings…", symbol: "gearshape", onSelect: () => navigate("settings") },
+    ]);
+    cleanup(() => {
+      DesktopMenu.setApplicationMenu(null);
+      DesktopMenu.setDockMenu(null);
+    });
+  }
+
   const SessionActions = () => () => {
     const session = activeSession();
     if (!session) return null;
@@ -4703,6 +4773,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         offset={2}
         popupClass={actionMenuClass}
         popupStyle={glassStyle}
+        popupMacos={popupMacosProps}
         trigger={
           <View role="button" accessibilityLabel="Session actions" class={windowActionButtonClass} style={glassControlStyle}>
             <Icon name="more" size={15} />
@@ -4781,7 +4852,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     ];
     return (
       <View class="min-w-0 flex-1 flex-row items-center gap-1">
-        <Menu align="start" offset={4} popupClass={`${glassPopupClass} w-[240px] p-1`} popupStyle={glassStyle}
+        <Menu align="start" offset={4} popupClass={`${glassPopupClass} w-[240px] p-1`} popupStyle={glassStyle} popupMacos={popupMacosProps}
           trigger={
             <View role="button" accessibilityLabel="Select session thread"
               class="h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg px-2 hover:bg-[#232329]">

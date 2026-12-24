@@ -3,7 +3,7 @@ import { Text, Input } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 import {
   ensureModelsLoadedForInstance,
@@ -212,6 +212,7 @@ export function WorkspaceModelPicker(props: {
       offset={8}
       popupClass={glassPopupClass}
       popupStyle={{ ...glassStyle, width: Math.min(340, windowSize().width - 24) }}
+      popupMacos={popoverMacosProps}
       trigger={
         <Button
           accessibilityLabel={props.accessibilityLabel ?? "Model"}

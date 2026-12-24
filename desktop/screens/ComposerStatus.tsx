@@ -2,7 +2,7 @@ import { Canvas, View, computed, signal, windowSize } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { Text } from "./fontScale";
 import { formatCompactTokens, type ContextUsage } from "./providerUsage";
-import { Icon, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 
 function ContextRing(props: { percent: number; size?: number }) {
   const size = props.size ?? 14;
@@ -87,6 +87,7 @@ export function ComposerStatus(props: {
         offset={8}
         popupClass={glassPopupClass}
         popupStyle={{ ...glassStyle, width: Math.min(312, windowSize().width - 24) }}
+        popupMacos={popoverMacosProps}
         trigger={
           <Button
             testID="composer-context-trigger"

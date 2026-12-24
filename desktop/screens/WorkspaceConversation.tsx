@@ -58,7 +58,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import { Icon, StatusDot, runningColor, glassPopupClass, glassStyle, workspaceSurfaceClass, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, runningColor, glassPopupClass, glassStyle, popoverMacosProps, workspaceSurfaceClass, type IconName } from "./workspaceUI";
 import {
   getPaneCursor,
   paneBorderStyle,
@@ -2492,6 +2492,7 @@ export function WorkspaceConversation(props: {
                 offset={8}
                 popupClass={`${glassPopupClass} p-1.5`}
                 popupStyle={{ ...glassStyle, width: Math.min(248, windowSize().width - 24) }}
+                popupMacos={popoverMacosProps}
                 trigger={
                   <Button
                     accessibilityLabel="Add context or attachment"

@@ -6,7 +6,7 @@ import { formatRelativeTime, nextCommandId } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, runningColor, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, Spinner, runningColor, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 
 const RUNNING_PREVIEW = 3;
 
@@ -430,6 +430,7 @@ export function WorkspaceInbox(props: {
         width: Math.min(380, windowSize().width - 16),
         height: Math.min(560, Math.max(120, windowSize().height - 88)),
       }}
+      popupMacos={popoverMacosProps}
       trigger={
         <Button
           accessibilityLabel="Inbox"

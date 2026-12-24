@@ -66,17 +66,34 @@ export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = "#71a9fe";
-export const paneSurfaceClass = platform.os === "macos" ? "bg-[#16171cc2]" : "bg-[#1c1d21d8]";
+const isMacos = platform.os === "macos";
+
+export const paneSurfaceClass = isMacos ? "bg-transparent" : "bg-[#1c1d21d8]";
 export const paneGlassStyle = {
   backdropFilter: "blur(40px)",
 } satisfies ViewStyle;
 export const paneMacosProps = {
   backdrop: {
-    material: "underWindowBackground",
+    material: "sidebar",
     blending: "behindWindow",
     state: "followsWindowActiveState",
   },
 } as const;
+export const popupMacosProps = {
+  backdrop: {
+    material: "menu",
+    blending: "behindWindow",
+    state: "followsWindowActiveState",
+  },
+} as const;
+export const popoverMacosProps = {
+  backdrop: {
+    material: "popover",
+    blending: "behindWindow",
+    state: "followsWindowActiveState",
+  },
+} as const;
+export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;
 export const rightPaneSurfaceClass = `border-l border-dev-divider ${paneSurfaceClass}`;
 export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
 export const inspectorCardClass = "overflow-hidden rounded-[12px] border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
@@ -84,17 +101,25 @@ export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
 export const sidebarFilterClass = "h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] bg-[#ffffff10] px-2.5";
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
-export const glassControlClass = `${toolbarButtonClass} border-dev-toolbar-outline bg-[linear-gradient(to_bottom,#343842dc,#1b1e25df)] shadow-lg`;
+export const glassControlClass = isMacos
+  ? toolbarButtonClass
+  : `${toolbarButtonClass} border-dev-toolbar-outline bg-[linear-gradient(to_bottom,#343842dc,#1b1e25df)] shadow-lg`;
 export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0`;
 export const headerPillButtonClass = `${glassControlClass} h-8`;
-export const glassPillClass = "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-2.5";
-export const segmentedToolbarClass = "shrink-0 flex-row items-center gap-0.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5";
+export const glassPillClass = isMacos
+  ? "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full px-2.5"
+  : "h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-2.5";
+export const segmentedToolbarClass = isMacos
+  ? "shrink-0 flex-row items-center gap-0.5 rounded-full p-0.5"
+  : "shrink-0 flex-row items-center gap-0.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5";
 export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolbar-outline bg-dev-toolbar";
 export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-[3px]`;
 export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] selected:bg-[#ffffff20] focus-visible:border-dev-focus";
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] selected:bg-[#ffffff20] focus-visible:border-dev-focus`;
 export const sidebarIconColor = "#7e7e8c";
-export const glassPopupClass = "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
+export const glassPopupClass = isMacos
+  ? "overflow-hidden rounded-2xl bg-[#18191e28]"
+  : "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
 export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(36px)", borderCurve: "continuous" } satisfies ViewStyle;
 export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
 export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
