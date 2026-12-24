@@ -22,7 +22,8 @@ import {
   listenHostEvents,
   parseEventPayload,
   parseTextDelta,
-  parseToolActivity,
+  parseThoughtDelta,
+  parseToolCallEvent,
   payloadString,
 } from "./conversationStream";
 import { applyContextUpdate } from "./providerUsage";
@@ -177,6 +178,12 @@ export function GeneralChatsView(props: {
       const switchingConv = prevConvId !== snap.summary.conversationId;
       batch(() => {
         activeSnapshot.set(snap);
+        const hasActive = snap.attempts.some((a) =>
+          ["dispatching", "running", "waiting_for_input", "cancelling"].includes(a.status),
+        );
+        if (!hasActive || stream.stepsFor(snap.summary.conversationId).length === 0) {
+          stream.hydrateFromSnapshot(snap.summary.conversationId, snap.liveTraceJson, hasActive);
+        }
         if (!validSel || (switchingConv && snap.summary.providerInstanceId && curSel.providerInstanceId !== snap.summary.providerInstanceId)) {
           selection.set(defaultSelectionForProfile(instances, snap.summary.providerInstanceId));
         }
@@ -245,18 +252,26 @@ export function GeneralChatsView(props: {
       return;
     }
 
-    if (event.kind === "text_delta") {
-      const delta = parseTextDelta(payload);
+    if (event.kind === "thought_delta") {
+      const delta = parseThoughtDelta(payload);
       if (delta && delta.conversationId === activeId) {
-        stream.pushTextDelta(delta.conversationId, delta.text);
+        stream.pushThoughtDelta(delta.conversationId, delta.text, delta.timestampMs);
       }
       return;
     }
 
-    if (event.kind === "tool_activity") {
-      const activity = parseToolActivity(payload);
-      if (activity && activity.conversationId === activeId) {
-        stream.setToolActivity(activity.conversationId, activity.summary);
+    if (event.kind === "text_delta") {
+      const delta = parseTextDelta(payload);
+      if (delta && delta.conversationId === activeId) {
+        stream.pushTextDelta(delta.conversationId, delta.text, delta.timestampMs);
+      }
+      return;
+    }
+
+    if (event.kind === "tool_call") {
+      const toolEvent = parseToolCallEvent(payload);
+      if (toolEvent && toolEvent.conversationId === activeId) {
+        stream.applyToolCall(toolEvent);
       }
       return;
     }
@@ -386,6 +401,12 @@ export function GeneralChatsView(props: {
       batch(() => {
         activeConversationId.set(snap.summary.conversationId);
         activeSnapshot.set(snap);
+        const hasActive = snap.attempts.some((a) =>
+          ["dispatching", "running", "waiting_for_input", "cancelling"].includes(a.status),
+        );
+        if (!hasActive || stream.stepsFor(snap.summary.conversationId).length === 0) {
+          stream.hydrateFromSnapshot(snap.summary.conversationId, snap.liveTraceJson, hasActive);
+        }
         draft.set("");
         stream.clearConversation(snap.summary.conversationId);
       });
@@ -827,8 +848,7 @@ export function GeneralChatsView(props: {
             onOpenArtifactRevision={() => {}}
             onOpenWiki={props.onOpenWiki}
             onLoadEarlier={loadEarlier}
-            streamingText={stream.textFor(activeSnapshot()?.summary.conversationId ?? "")}
-            toolActivity={stream.toolFor(activeSnapshot()?.summary.conversationId ?? "")}
+            liveSteps={stream.stepsFor(activeSnapshot()?.summary.conversationId ?? "")}
             actionBusy={actionBusy()}
             actionError={actionError()}
             onDraft={(value) => draft.set(value)}
@@ -837,6 +857,7 @@ export function GeneralChatsView(props: {
             onSelectionChange={(next) => selection.set(next)}
             onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
+            onCancelQueuedWork={(requestId) => void convActions.cancelQueuedWork(requestId)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
             onResolveUncertain={(attemptId, res) => void convActions.resolveUncertain(attemptId, res)}
             onAnswerRequest={(rrId, decision, answerJson) => void convActions.answerRequest(rrId, decision, answerJson)}

@@ -917,6 +917,88 @@ impl Orchestrator {
         })
     }
 
+    pub(crate) async fn cancel_queued_general_work(
+        &self,
+        req: devcroft_next_protocol::v1::CancelQueuedWorkRequest,
+    ) -> Result<devcroft_next_protocol::v1::CancelQueuedWorkResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let request_id = require_text(&req.request_id, "request_id is required")?;
+        let command_kind = "cancel_queued_general_work";
+        let payload_hash = hash_payload(&json!({
+            "profile_id": req.profile_id.trim(),
+            "request_id": request_id,
+        }));
+        let ((work_request, deduplicated), _) = self.host_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
+                    let rec = load_general_work_request_record(tx, request_id)?;
+                    return Ok(((rec, true), Vec::new()));
+                }
+                let row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT conversation_id, status FROM general_work_requests WHERE request_id = ?1",
+                        params![request_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((conversation_id, status)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "general work request '{request_id}' was not found"
+                    )));
+                };
+                if status != "queued" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "general work request '{request_id}' is '{status}', not queued"
+                    )));
+                }
+                let now = now_ms();
+                tx.execute(
+                    "UPDATE general_work_requests SET status = 'cancelled', updated_at_ms = ?1 WHERE request_id = ?2",
+                    params![now, request_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM general_timeline_items
+                     WHERE conversation_id = ?1
+                       AND role = 'user'
+                       AND json_extract(metadata_json, '$.request_id') = ?2",
+                    params![conversation_id, request_id],
+                )?;
+                tx.execute(
+                    "UPDATE general_conversations SET revision = revision + 1, updated_at_ms = ?1 WHERE conversation_id = ?2",
+                    params![now, conversation_id],
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "work_request_cancelled",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": request_id,
+                    }),
+                )?;
+                let rec = load_general_work_request_record(tx, request_id)?;
+                insert_receipt(
+                    tx,
+                    command_id,
+                    command_kind,
+                    &payload_hash,
+                    &json!({ "request_id": request_id }).to_string(),
+                )?;
+                Ok(((rec, false), vec![evt]))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    self.events.publish_host(evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(devcroft_next_protocol::v1::CancelQueuedWorkResponse {
+            work_request: Some(work_request),
+            deduplicated,
+        })
+    }
+
     pub(crate) async fn try_admit_general_conversation(
         self: &Arc<Self>,
         conversation_id: &str,
@@ -1069,6 +1151,13 @@ impl Orchestrator {
                     "UPDATE general_work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
                     params![now, request_id],
                 )?;
+                crate::orchestrator::promote_admitted_user_item_in_tx(
+                    tx,
+                    "general_",
+                    conversation_id,
+                    &request_id,
+                    now,
+                )?;
                 tx.execute(
                     "INSERT INTO general_attempts (
                          attempt_id, request_id, attempt_no, status, cwd, created_at_ms
@@ -1159,6 +1248,7 @@ impl Orchestrator {
                 cancel_grace_ms: dispatch.cancel_grace_ms,
                 handle: Mutex::new(None),
                 process_pid: Mutex::new(None),
+                live_trace: Mutex::new(crate::orchestrator::trace::TurnTrace::new()),
                 cancel_requested: AtomicBool::new(false),
                 force_kill_requested: AtomicBool::new(false),
                 watchdog_started: AtomicBool::new(false),
@@ -1654,9 +1744,38 @@ impl Orchestrator {
                         },
                     );
                     }
+                    ProviderEvent::ThoughtDelta { text } => {
+                        if !text.is_empty() {
+                            let now = now_ms();
+                            runtime
+                                .live_trace
+                                .lock()
+                                .expect("live_trace lock")
+                                .push_thought(&text, now);
+                            self.events.publish_host(EventEnvelope {
+                                seq: 0,
+                                scope: format!("conversation:{}", dispatch.conversation_id),
+                                kind: "thought_delta".to_owned(),
+                                payload_json: json!({
+                                    "conversation_id": dispatch.conversation_id,
+                                    "attempt_id": dispatch.attempt_id,
+                                    "text": text,
+                                    "timestamp_ms": now,
+                                })
+                                .to_string(),
+                                resnapshot_required: false,
+                            });
+                        }
+                    }
                     ProviderEvent::TextDelta { text } => {
                         if !text.is_empty() {
+                            let now = now_ms();
                             streamed_text.push_str(&text);
+                            runtime
+                                .live_trace
+                                .lock()
+                                .expect("live_trace lock")
+                                .push_text(&text, now);
                             self.events.publish_host(EventEnvelope {
                                 seq: 0,
                                 scope: format!("conversation:{}", dispatch.conversation_id),
@@ -1665,55 +1784,113 @@ impl Orchestrator {
                                     "conversation_id": dispatch.conversation_id,
                                     "attempt_id": dispatch.attempt_id,
                                     "text": text,
+                                    "timestamp_ms": now,
                                 })
                                 .to_string(),
                                 resnapshot_required: false,
                             });
                         }
                     }
-                    ProviderEvent::ToolActivity { summary } => {
+                    ProviderEvent::ToolCallStarted {
+                        tool_call_id,
+                        kind,
+                        title,
+                        target,
+                    } => {
+                        let now = now_ms();
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .tool_started(
+                                tool_call_id.clone(),
+                                kind,
+                                title.clone(),
+                                target.clone(),
+                                now,
+                            );
                         self.events.publish_host(EventEnvelope {
                             seq: 0,
                             scope: format!("conversation:{}", dispatch.conversation_id),
-                            kind: "tool_activity".to_owned(),
+                            kind: "tool_call".to_owned(),
                             payload_json: json!({
                                 "conversation_id": dispatch.conversation_id,
                                 "attempt_id": dispatch.attempt_id,
-                                "summary": summary,
+                                "phase": "started",
+                                "tool_call_id": tool_call_id,
+                                "kind": kind.as_str(),
+                                "title": title,
+                                "target": target,
+                                "timestamp_ms": now,
                             })
                             .to_string(),
                             resnapshot_required: false,
                         });
                     }
-                    ProviderEvent::CommandCompleted {
-                        command,
+                    ProviderEvent::ToolCallUpdated {
+                        tool_call_id,
+                        title,
+                        target,
+                        detail,
+                    } => {
+                        let now = now_ms();
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .tool_updated(
+                                &tool_call_id,
+                                title.clone(),
+                                target.clone(),
+                                detail.clone(),
+                            );
+                        self.events.publish_host(EventEnvelope {
+                            seq: 0,
+                            scope: format!("conversation:{}", dispatch.conversation_id),
+                            kind: "tool_call".to_owned(),
+                            payload_json: json!({
+                                "conversation_id": dispatch.conversation_id,
+                                "attempt_id": dispatch.attempt_id,
+                                "phase": "updated",
+                                "tool_call_id": tool_call_id,
+                                "title": title,
+                                "target": target,
+                                "detail": detail,
+                                "timestamp_ms": now,
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        });
+                    }
+                    ProviderEvent::ToolCallFinished {
+                        tool_call_id,
+                        status,
                         exit_code,
                         output,
                     } => {
                         let now = now_ms();
-                        let _ = self.host_db.with_tx_post_commit(
-                            |tx| {
-                                let (_, _, evt) = append_general_timeline_item_in_tx(
-                                    tx,
-                                    &dispatch.conversation_id,
-                                    "tool",
-                                    "command_output",
-                                    &output,
-                                    "[]",
-                                    Some(&dispatch.attempt_id),
-                                    &json!({
-                                        "command": command,
-                                        "exit_code": exit_code,
-                                    }),
-                                    now,
-                                )?;
-                                Ok(evt)
-                            },
-                            |evt| {
-                                self.events.publish_host(evt.clone());
-                                Ok(())
-                            },
-                        );
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .tool_finished(&tool_call_id, status, exit_code, output.clone(), now);
+                        self.events.publish_host(EventEnvelope {
+                            seq: 0,
+                            scope: format!("conversation:{}", dispatch.conversation_id),
+                            kind: "tool_call".to_owned(),
+                            payload_json: json!({
+                                "conversation_id": dispatch.conversation_id,
+                                "attempt_id": dispatch.attempt_id,
+                                "phase": "finished",
+                                "tool_call_id": tool_call_id,
+                                "status": status.as_str(),
+                                "exit_code": exit_code,
+                                "output": output,
+                                "timestamp_ms": now,
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        });
                     }
                     ProviderEvent::RuntimeRequest {
                         native_request_id,
@@ -1734,8 +1911,12 @@ impl Orchestrator {
                         );
                     }
                     ProviderEvent::Completed { final_text } => {
-                        terminal_outcome =
-                            Some(SettlementOutcome::completed(&streamed_text, final_text));
+                        let steps = runtime.finalize_trace(&final_text, now_ms());
+                        terminal_outcome = Some(SettlementOutcome::completed_with_steps(
+                            &streamed_text,
+                            final_text,
+                            steps,
+                        ));
                         break;
                     }
                     ProviderEvent::Failed { message } => {
@@ -1973,6 +2154,14 @@ impl Orchestrator {
                 if !already_completed && let Some(text) = &assistant_text
                     && !text.trim().is_empty()
                 {
+                    let mut metadata = json!({
+                        "request_id": dispatch.request_id,
+                        "status": status_str,
+                        "progress": outcome.progress(),
+                    });
+                    if !outcome.steps().is_empty() {
+                        metadata["steps"] = json!(outcome.steps());
+                    }
                     let (_, _, item_evt) = append_general_timeline_item_in_tx(
                         tx,
                         &dispatch.conversation_id,
@@ -1981,7 +2170,7 @@ impl Orchestrator {
                         text,
                         "[]",
                         Some(&dispatch.attempt_id),
-                        &json!({ "request_id":dispatch.request_id,"status": status_str, "progress": outcome.progress() }),
+                        &metadata,
                         now,
                     )?;
                     events.push(item_evt);

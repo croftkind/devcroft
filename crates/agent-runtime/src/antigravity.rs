@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
-    RuntimeRequestKind, ScrubbedEnv,
+    RuntimeRequestKind, ScrubbedEnv, ToolCallKind, ToolCallStatus,
     process::{
         is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
         terminate_process_group, terminate_remaining_process_group,
@@ -1035,6 +1035,153 @@ fn observe_job(update: &Value, jobs: &mut Jobs, events: &mpsc::UnboundedSender<P
     }
 }
 
+fn classify_acp_tool_kind(update: &Value) -> ToolCallKind {
+    let name = update["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let kind = update["kind"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name.starts_with("mcp_") || name == "call_mcp_tool" {
+        return ToolCallKind::Mcp;
+    }
+    match kind.as_str() {
+        "execute" => ToolCallKind::Shell,
+        "read" => ToolCallKind::Read,
+        "edit" | "delete" | "move" => ToolCallKind::Edit,
+        "search" => ToolCallKind::Search,
+        "fetch" => ToolCallKind::Web,
+        _ => match name.as_str() {
+            "run_command" | "command_status" | "send_command_input" => ToolCallKind::Shell,
+            "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
+                ToolCallKind::Read
+            }
+            "edit_file" | "write_file" | "replace_file_content" | "multi_replace_file_content" => {
+                ToolCallKind::Edit
+            }
+            "grep_search" | "find_by_name" | "list_dir" => ToolCallKind::Search,
+            "search_web" | "read_url_content" => ToolCallKind::Web,
+            "invoke_subagent" | "send_message" => ToolCallKind::Subagent,
+            _ => ToolCallKind::Other,
+        },
+    }
+}
+
+fn extract_acp_tool_target(update: &Value) -> String {
+    let input = &update["rawInput"];
+    let raw = input["CommandLine"]
+        .as_str()
+        .or_else(|| input["Path"].as_str())
+        .or_else(|| input["TargetFile"].as_str())
+        .or_else(|| input["AbsolutePath"].as_str())
+        .or_else(|| input["Query"].as_str())
+        .or_else(|| input["query"].as_str())
+        .or_else(|| input["ToolName"].as_str())
+        .or_else(|| input["Url"].as_str())
+        .unwrap_or_default();
+    raw.chars().take(240).collect()
+}
+
+fn extract_acp_tool_output(update: &Value) -> String {
+    if let Some(arr) = update["content"].as_array() {
+        let joined = arr
+            .iter()
+            .filter_map(|item| {
+                item["content"]["text"]
+                    .as_str()
+                    .or_else(|| item["text"].as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            return joined.chars().take(4000).collect();
+        }
+    }
+    if let Some(s) = update["rawOutput"].as_str() {
+        return s.chars().take(4000).collect();
+    }
+    if let Some(s) = update["rawOutput"]["output"].as_str() {
+        return s.chars().take(4000).collect();
+    }
+    String::new()
+}
+
+fn emit_acp_tool_call_started(update: &Value, events: &mpsc::UnboundedSender<ProviderEvent>) {
+    let tool_call_id = update["toolCallId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let kind = classify_acp_tool_kind(update);
+    let title = summarize(
+        &update["title"],
+        update["name"].as_str().unwrap_or("Tool call"),
+    );
+    let target = extract_acp_tool_target(update);
+    let _ = events.send(ProviderEvent::ToolCallStarted {
+        tool_call_id,
+        kind,
+        title,
+        target,
+    });
+}
+
+fn emit_acp_tool_call_update(update: &Value, events: &mpsc::UnboundedSender<ProviderEvent>) {
+    let Some(tool_call_id) = update["toolCallId"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    match update["status"].as_str() {
+        Some("completed") => {
+            let _ = events.send(ProviderEvent::ToolCallFinished {
+                tool_call_id: tool_call_id.to_owned(),
+                status: ToolCallStatus::Completed,
+                exit_code: update["rawOutput"]["exitCode"].as_i64(),
+                output: extract_acp_tool_output(update),
+            });
+        }
+        Some("failed") => {
+            let _ = events.send(ProviderEvent::ToolCallFinished {
+                tool_call_id: tool_call_id.to_owned(),
+                status: ToolCallStatus::Failed,
+                exit_code: update["rawOutput"]["exitCode"].as_i64().or(Some(1)),
+                output: extract_acp_tool_output(update),
+            });
+        }
+        Some("cancelled") => {
+            let _ = events.send(ProviderEvent::ToolCallFinished {
+                tool_call_id: tool_call_id.to_owned(),
+                status: ToolCallStatus::Cancelled,
+                exit_code: None,
+                output: extract_acp_tool_output(update),
+            });
+        }
+        _ => {
+            let title = update["title"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(500).collect());
+            let target = {
+                let t = extract_acp_tool_target(update);
+                (!t.is_empty()).then_some(t)
+            };
+            let detail = {
+                let d = extract_acp_tool_output(update);
+                (!d.is_empty()).then_some(d)
+            };
+            if title.is_some() || target.is_some() || detail.is_some() {
+                let _ = events.send(ProviderEvent::ToolCallUpdated {
+                    tool_call_id: tool_call_id.to_owned(),
+                    title,
+                    target,
+                    detail,
+                });
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run(
     persistent: bool,
@@ -1152,6 +1299,13 @@ async fn run(
                             Some("usage_update") => {
                                 crate::usage::report(&events, crate::usage::antigravity_context(update));
                             }
+                            Some("agent_thought_chunk") => {
+                                if let Some(chunk) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) {
+                                    let _ = events.send(ProviderEvent::ThoughtDelta {
+                                        text: chunk.to_owned(),
+                                    });
+                                }
+                            }
                             Some("agent_message_chunk") => {
                                 if let Some(chunk) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) {
                                     ensure!(text.len() + chunk.len() <= MAX_FRAME, "Antigravity exceeded the turn text limit");
@@ -1168,9 +1322,10 @@ async fn run(
                             }
                             Some("tool_call") => {
                                 after_tool = true;
-                                let _ = events.send(ProviderEvent::ToolActivity {
-                                    summary: summarize(&update["title"], "Antigravity tool call"),
-                                });
+                                emit_acp_tool_call_started(update, &events);
+                            }
+                            Some("tool_call_update") => {
+                                emit_acp_tool_call_update(update, &events);
                             }
                             _ => {}
                         }

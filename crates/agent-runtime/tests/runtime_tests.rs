@@ -409,12 +409,9 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
             } => {
                 ack_thread = native_conversation_id;
             }
-            ProviderEvent::CommandCompleted {
-                command,
-                exit_code,
-                output,
+            ProviderEvent::ToolCallFinished {
+                exit_code, output, ..
             } => {
-                assert_eq!(command, "cargo test");
                 assert_eq!(exit_code, Some(0));
                 assert!(output.contains("1 passed"));
                 saw_command_completed = true;
@@ -1598,8 +1595,8 @@ async fn claude_adapter_supports_models_approvals_questions_resume_and_cancel() 
                     }
                 }
             }
-            ProviderEvent::CommandCompleted { command, .. } => {
-                if command == "echo hi" {
+            ProviderEvent::ToolCallStarted { target, .. } => {
+                if target == "echo hi" {
                     saw_command = true;
                 }
             }

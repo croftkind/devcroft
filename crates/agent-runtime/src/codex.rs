@@ -27,7 +27,7 @@ use crate::process::{
 use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
-    RuntimeRequestKind, ScrubbedEnv, canonical_or_normalized,
+    RuntimeRequestKind, ScrubbedEnv, ToolCallKind, ToolCallStatus, canonical_or_normalized,
 };
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
@@ -1031,6 +1031,15 @@ async fn run_codex_turn(
                             });
                         }
                     }
+                    "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                        if let Some(delta) = params.get("delta").and_then(Value::as_str)
+                            && !delta.is_empty()
+                        {
+                            let _ = events.send(ProviderEvent::ThoughtDelta {
+                                text: delta.to_owned(),
+                            });
+                        }
+                    }
                     "item/agentMessage/delta" => {
                         if let Some(delta) = params.get("delta").and_then(Value::as_str)
                             && !delta.is_empty()
@@ -1049,8 +1058,8 @@ async fn run_codex_turn(
                         if persistent && item["type"]=="commandExecution" && let Some(id)=item["id"].as_str() {
                             jobs.start(id,item["command"].as_str().unwrap_or("Shell command"));
                         }
-                        if let Some(summary) = summarize_item_started(params.get("item")) {
-                            let _ = events.send(ProviderEvent::ToolActivity { summary });
+                        if let Some(event) = codex_item_started_event(params.get("item")) {
+                            let _ = events.send(event);
                         }
                     }
                     "item/completed" => {
@@ -1065,30 +1074,8 @@ async fn run_codex_turn(
                                 }
                                 last_agent_text = Some(owned);
                                 new_message = true;
-                            } else {
-                                if item.get("type").and_then(Value::as_str)
-                                    == Some("commandExecution")
-                                {
-                                    let command = item
-                                        .get("command")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_owned();
-                                    let exit_code = item.get("exitCode").and_then(Value::as_i64);
-                                    let output = item
-                                        .get("aggregatedOutput")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_owned();
-                                    let _ = events.send(ProviderEvent::CommandCompleted {
-                                        command,
-                                        exit_code,
-                                        output,
-                                    });
-                                }
-                                if let Some(summary) = summarize_item_completed(Some(item)) {
-                                    let _ = events.send(ProviderEvent::ToolActivity { summary });
-                                }
+                            } else if let Some(event) = codex_item_completed_event(Some(item)) {
+                                let _ = events.send(event);
                             }
                         }
                     }
@@ -1304,14 +1291,24 @@ async fn setup_codex_turn(
         let req_id = rpc
             .send_request("skills/extraRoots/set", json!({ "extraRoots": roots }))
             .await?;
-        // Best-effort: surface rejections via ToolActivity without aborting the turn because
+        // Best-effort: surface rejections without aborting the turn because
         // skills are also cataloged in `developerInstructions`.
         if let Err(err) = rpc
             .wait_response(req_id, timeout, control_rx, cancel_requested, force_killed)
             .await?
         {
-            let _ = events.send(ProviderEvent::ToolActivity {
-                summary: format!("Codex skills/extraRoots/set skipped: {err}"),
+            let call_id = format!("skills-roots-{req_id}");
+            let _ = events.send(ProviderEvent::ToolCallStarted {
+                tool_call_id: call_id.clone(),
+                kind: ToolCallKind::Other,
+                title: "Codex skills/extraRoots/set skipped".to_owned(),
+                target: err.to_string(),
+            });
+            let _ = events.send(ProviderEvent::ToolCallFinished {
+                tool_call_id: call_id,
+                status: ToolCallStatus::Failed,
+                exit_code: None,
+                output: err.to_string(),
             });
         }
     }
@@ -1858,51 +1855,136 @@ fn normalize_approval_decision(raw: &str) -> &'static str {
     }
 }
 
-fn summarize_item_started(item: Option<&Value>) -> Option<String> {
+fn codex_item_id(item: &Value) -> String {
+    item.get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "codex-item".to_owned())
+}
+
+fn codex_item_started_event(item: Option<&Value>) -> Option<ProviderEvent> {
     let item = item?;
+    let tool_call_id = codex_item_id(item);
     match item.get("type").and_then(Value::as_str)? {
         "commandExecution" => {
             let cmd = item.get("command").and_then(Value::as_str).unwrap_or("");
-            Some(format!("Running command: {}", truncate_chars(cmd, 120)))
+            Some(ProviderEvent::ToolCallStarted {
+                tool_call_id,
+                kind: ToolCallKind::Shell,
+                title: "Run command".to_owned(),
+                target: truncate_chars(cmd, 240),
+            })
         }
-        "fileChange" => Some("Applying file changes".to_owned()),
+        "fileChange" => {
+            let target = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|c| c.get("path").and_then(Value::as_str))
+                .unwrap_or_default();
+            Some(ProviderEvent::ToolCallStarted {
+                tool_call_id,
+                kind: ToolCallKind::Edit,
+                title: "Apply file changes".to_owned(),
+                target: truncate_chars(target, 240),
+            })
+        }
         "mcpToolCall" => {
             let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
-            Some(format!("Calling MCP tool `{tool}`"))
+            Some(ProviderEvent::ToolCallStarted {
+                tool_call_id,
+                kind: ToolCallKind::Mcp,
+                title: format!("MCP: {tool}"),
+                target: tool.to_owned(),
+            })
+        }
+        "webSearch" => {
+            let query = item.get("query").and_then(Value::as_str).unwrap_or("");
+            Some(ProviderEvent::ToolCallStarted {
+                tool_call_id,
+                kind: ToolCallKind::Web,
+                title: "Web search".to_owned(),
+                target: truncate_chars(query, 240),
+            })
         }
         _ => None,
     }
 }
 
-fn summarize_item_completed(item: Option<&Value>) -> Option<String> {
+fn codex_item_completed_event(item: Option<&Value>) -> Option<ProviderEvent> {
     let item = item?;
+    let tool_call_id = codex_item_id(item);
+    let status = match item
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("completed")
+    {
+        "failed" | "error" | "declined" => ToolCallStatus::Failed,
+        "cancelled" | "interrupted" => ToolCallStatus::Cancelled,
+        _ => ToolCallStatus::Completed,
+    };
     match item.get("type").and_then(Value::as_str)? {
         "commandExecution" => {
-            let cmd = item.get("command").and_then(Value::as_str).unwrap_or("");
-            let code = item
-                .get("exitCode")
-                .and_then(Value::as_i64)
-                .map(|c| format!(" (exit {c})"))
-                .unwrap_or_default();
-            Some(format!(
-                "Command finished{code}: {}",
-                truncate_chars(cmd, 120)
-            ))
+            let exit_code = item.get("exitCode").and_then(Value::as_i64);
+            let output = item
+                .get("aggregatedOutput")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(4000)
+                .collect();
+            let final_status = if matches!(exit_code, Some(code) if code != 0)
+                && status == ToolCallStatus::Completed
+            {
+                ToolCallStatus::Failed
+            } else {
+                status
+            };
+            Some(ProviderEvent::ToolCallFinished {
+                tool_call_id,
+                status: final_status,
+                exit_code,
+                output,
+            })
         }
         "fileChange" => {
-            let status = item
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("completed");
-            Some(format!("File change {status}"))
+            let files = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| c.get("path").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            Some(ProviderEvent::ToolCallFinished {
+                tool_call_id,
+                status,
+                exit_code: None,
+                output: files,
+            })
         }
-        "mcpToolCall" => {
-            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
-            let status = item
-                .get("status")
+        "mcpToolCall" | "webSearch" => {
+            let output = item
+                .get("result")
                 .and_then(Value::as_str)
-                .unwrap_or("completed");
-            Some(format!("MCP tool `{tool}` {status}"))
+                .or_else(|| {
+                    item.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("")
+                .chars()
+                .take(4000)
+                .collect();
+            Some(ProviderEvent::ToolCallFinished {
+                tool_call_id,
+                status,
+                exit_code: None,
+                output,
+            })
         }
         _ => None,
     }

@@ -401,7 +401,7 @@ async fn codex_persistent_session_tracks_background_command_followup_and_cleanup
     ));
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::ToolActivity { .. }
+        ProviderEvent::ToolCallStarted { .. }
     ));
     assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "launched"));
     assert!(matches!(
@@ -433,7 +433,7 @@ async fn codex_persistent_session_tracks_background_command_followup_and_cleanup
     ));
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::ToolActivity { .. }
+        ProviderEvent::ToolCallStarted { .. }
     ));
     assert!(matches!(
         next(&mut rx).await,
@@ -561,7 +561,7 @@ async fn antigravity_persistent_session_tracks_background_tool_followup_and_sess
     ));
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::ToolActivity { .. }
+        ProviderEvent::ToolCallStarted { .. }
     ));
     assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "started"));
     assert!(matches!(
@@ -590,6 +590,10 @@ async fn antigravity_persistent_session_tracks_background_tool_followup_and_sess
         next(&mut rx).await,
         ProviderEvent::BackgroundTaskCompleted { task_id, status, .. }
             if task_id == "tc-bg" && status == "completed"
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::ToolCallFinished { tool_call_id, .. } if tool_call_id == "tc-bg"
     ));
     assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "finished"));
     assert!(matches!(

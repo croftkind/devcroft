@@ -159,6 +159,54 @@ pub struct NativeSessionRecord {
     pub coverage_item_seq: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallKind {
+    Shell,
+    Read,
+    Edit,
+    Search,
+    Mcp,
+    Web,
+    Subagent,
+    Other,
+}
+
+impl ToolCallKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Search => "search",
+            Self::Mcp => "mcp",
+            Self::Web => "web",
+            Self::Subagent => "subagent",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCallStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl ToolCallStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
     BackgroundTaskStarted {
@@ -202,14 +250,27 @@ pub enum ProviderEvent {
         native_turn_id: String,
         cwd: PathBuf,
     },
+    ThoughtDelta {
+        text: String,
+    },
     TextDelta {
         text: String,
     },
-    ToolActivity {
-        summary: String,
+    ToolCallStarted {
+        tool_call_id: String,
+        kind: ToolCallKind,
+        title: String,
+        target: String,
     },
-    CommandCompleted {
-        command: String,
+    ToolCallUpdated {
+        tool_call_id: String,
+        title: Option<String>,
+        target: Option<String>,
+        detail: Option<String>,
+    },
+    ToolCallFinished {
+        tool_call_id: String,
+        status: ToolCallStatus,
         exit_code: Option<i64>,
         output: String,
     },

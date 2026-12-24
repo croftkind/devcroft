@@ -3,15 +3,15 @@ use std::sync::Arc;
 use devcroft_next_agent_runtime::usage::ContextUsage;
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
-    CancelAttemptRequest, CancelAttemptResponse, ConversationKind, ConversationSnapshot,
-    ConversationSummary, CreateConversationRequest, DelegateChildRequest, DelegateChildResponse,
-    DelegationRecord, DelegationStatus, DeleteGeneralChatRequest, DeleteGeneralChatResponse,
-    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetConversationRequest,
-    ListConversationsRequest, ListConversationsResponse, RenameConversationRequest,
-    ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
-    RetryAttemptResponse, RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus,
-    StartReviewRequest, StartReviewResponse, SubscribeEventsRequest, TimelineItem,
-    WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    CancelAttemptRequest, CancelAttemptResponse, CancelQueuedWorkRequest, CancelQueuedWorkResponse,
+    ConversationKind, ConversationSnapshot, ConversationSummary, CreateConversationRequest,
+    DelegateChildRequest, DelegateChildResponse, DelegationRecord, DelegationStatus,
+    DeleteGeneralChatRequest, DeleteGeneralChatResponse, EnqueueWorkRequest, EnqueueWorkResponse,
+    EventEnvelope, GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
+    RenameConversationRequest, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
+    RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind, RuntimeRequestRecord,
+    RuntimeRequestStatus, StartReviewRequest, StartReviewResponse, SubscribeEventsRequest,
+    TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -157,6 +157,13 @@ impl ThreadManager {
         self.orchestrator.cancel_attempt(req).await
     }
 
+    pub async fn cancel_queued_work(
+        &self,
+        req: CancelQueuedWorkRequest,
+    ) -> Result<CancelQueuedWorkResponse, HostError> {
+        self.orchestrator.cancel_queued_work(req).await
+    }
+
     pub async fn retry_attempt(
         &self,
         req: RetryAttemptRequest,
@@ -227,16 +234,24 @@ impl ThreadManager {
             req.limit.min(500)
         };
         let ws_id = req.workspace_id.trim();
-        if ws_id.is_empty() {
-            return self.host_db.with_conn(|conn| {
+        let mut snapshot = if ws_id.is_empty() {
+            self.host_db.with_conn(|conn| {
                 load_general_conversation_snapshot(conn, conv_id, limit, req.before_item_seq)
-            });
-        }
-
-        let ws_db = self.workspaces.open(ws_id)?;
-        ws_db.with_conn(|conn| {
-            load_workspace_conversation_snapshot(conn, ws_id, conv_id, limit, req.before_item_seq)
-        })
+            })?
+        } else {
+            let ws_db = self.workspaces.open(ws_id)?;
+            ws_db.with_conn(|conn| {
+                load_workspace_conversation_snapshot(
+                    conn,
+                    ws_id,
+                    conv_id,
+                    limit,
+                    req.before_item_seq,
+                )
+            })?
+        };
+        snapshot.live_trace_json = self.orchestrator.live_trace_json_for_conversation(conv_id);
+        Ok(snapshot)
     }
 
     pub fn delete_general_chat(
@@ -1117,6 +1132,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
         pending_child_request_ids,
         delegations,
         artifact_publications,
+        live_trace_json: String::new(),
     })
 }
 
@@ -1266,6 +1282,7 @@ fn load_general_conversation_snapshot(
         pending_child_request_ids: Vec::new(),
         delegations: Vec::new(),
         artifact_publications: Vec::new(),
+        live_trace_json: String::new(),
     })
 }
 

@@ -343,6 +343,7 @@ function createFixtureState(): MockState {
     ],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
 
@@ -380,6 +381,7 @@ function createFixtureState(): MockState {
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
 
@@ -886,7 +888,7 @@ function buildNativeMocks(state: MockState) {
         },
         highWaterSeq: 1, items: [], workRequests: [], attempts: [], pendingChildRequestIds: [],
         backgroundTasks: [],
-        pendingRequests: [], artifactPublications: [], delegations: [],
+        pendingRequests: [], artifactPublications: [], delegations: [], liveTraceJson: "",
       };
       await enqueueWork([command, wsId, "", conversationId, provider, model, effort, options, prompt, [], anchors]);
       const workspace = state.workspaces.find((entry) => entry.summary.workspaceId === wsId)!;
@@ -1047,6 +1049,7 @@ function buildNativeMocks(state: MockState) {
         pendingRequests: [],
         backgroundTasks: [],
         artifactPublications: [],
+    liveTraceJson: "",
         delegations: [],
       };
       state.conversations[convId] = snap;
@@ -1157,6 +1160,7 @@ function buildNativeMocks(state: MockState) {
         pendingRequests: [],
         backgroundTasks: [],
         artifactPublications: [],
+    liveTraceJson: "",
         delegations: [
           {
             delegationId: delId,
@@ -1298,6 +1302,7 @@ function buildNativeMocks(state: MockState) {
         pendingRequests: [],
         backgroundTasks: [],
         artifactPublications: [],
+    liveTraceJson: "",
         delegations: [],
       };
       state.conversations[convId] = reviewSnap;
@@ -1317,6 +1322,28 @@ function buildNativeMocks(state: MockState) {
     "ThreadHost.cancelAttempt": async (...args: unknown[]) => {
       record("ThreadHost.cancelAttempt", args);
       return { attempt: null, deduplicated: false };
+    },
+    "ThreadHost.cancelQueuedWork": async (...args: unknown[]) => {
+      record("ThreadHost.cancelQueuedWork", args);
+      const [, , , requestId] = args as string[];
+      for (const conv of Object.values(state.conversations)) {
+        const req = conv.workRequests.find((r) => r.requestId === requestId);
+        if (req && req.status === "queued") {
+          req.status = "cancelled";
+          conv.summary.queuedCount = Math.max(0, conv.summary.queuedCount - 1);
+          conv.items = conv.items.filter((item) => {
+            if (item.role !== "user") return true;
+            try {
+              const meta = JSON.parse(item.metadataJson) as Record<string, unknown>;
+              return meta.request_id !== requestId;
+            } catch {
+              return true;
+            }
+          });
+          return { workRequest: req, deduplicated: false };
+        }
+      }
+      return { workRequest: null, deduplicated: false };
     },
     "ThreadHost.retryAttempt": async (...args: unknown[]) => {
       record("ThreadHost.retryAttempt", args);
@@ -3975,6 +4002,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
   state.sessions["session-1"].childConversations = [child.summary];
@@ -4905,6 +4933,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
 
@@ -4949,6 +4978,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
 
@@ -5193,6 +5223,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
   state.files["session_repo:session-2:repo-api:src/auth.rs"] = {
@@ -5304,6 +5335,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
 
@@ -5442,6 +5474,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
   state.conversations["conv-session-1"].items.push({
@@ -5569,6 +5602,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
     pendingRequests: [],
     backgroundTasks: [],
     artifactPublications: [],
+    liveTraceJson: "",
     delegations: [],
   };
 
@@ -10174,8 +10208,16 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   await app.host.send("devcroft:event", {
     seq: 0,
     scope: `conversation:${prConvId}`,
-    kind: "tool_activity",
-    payloadJson: JSON.stringify({ conversation_id: prConvId, summary: "Drafting PR comment on src/limiter.rs" }),
+    kind: "tool_call",
+    payloadJson: JSON.stringify({
+      conversation_id: prConvId,
+      phase: "started",
+      tool_call_id: "tc-pr-draft",
+      kind: "mcp",
+      title: "Drafting PR comment on src/limiter.rs",
+      target: "draft_pr_comment",
+      timestamp_ms: Date.now(),
+    }),
     resnapshotRequired: false,
   });
   await app.waitFor("Drafting PR comment on src/limiter.rs");
@@ -10312,8 +10354,16 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
     app.host.send("devcroft:event", {
       seq: 0,
       scope: `conversation:${convId}`,
-      kind: "tool_activity",
-      payloadJson: JSON.stringify({ conversation_id: convId, summary: "Checking /etc/hosts" }),
+      kind: "tool_call",
+      payloadJson: JSON.stringify({
+        conversation_id: convId,
+        phase: "started",
+        tool_call_id: "tc-hosts",
+        kind: "read",
+        title: "Checking /etc/hosts",
+        target: "/etc/hosts",
+        timestamp_ms: Date.now(),
+      }),
       resnapshotRequired: false,
     }),
   ]);
@@ -11215,4 +11265,151 @@ test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Task
   await app.waitUntil(() => app.accessibility("label:Tools")?.selected === true);
   await app.keyboard.press("mod+1");
   await app.waitUntil(() => app.accessibility("label:General Chat")?.selected === true);
+});
+
+test("session chat renders queued tray with cancel/edit, live interleaved turn activity rail, and persisted steps + checkpoint diff pill", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const now = Date.now();
+
+  // Add a queued work request + its pending user item (should be hidden from transcript and shown in Queued tray).
+  conv.summary.queuedCount = 1;
+  conv.workRequests.push({
+    requestId: "req-queued-1",
+    commandId: "cmd-queued-1",
+    conversationId: "conv-session-1",
+    ownerAttemptId: "",
+    sourceKind: "user",
+    providerInstanceId: "pi-codex",
+    model: "gpt-6.2-sol",
+    effort: "high",
+    optionsJson: "{}",
+    targetRepos: ["api"],
+    anchorsJson: "[]",
+    prompt: "Create a PR once done.",
+    wakeDepth: 0,
+    status: "queued",
+    createdAtMs: now - 2000,
+    updatedAtMs: now - 2000,
+  });
+  conv.items.push({
+    itemId: "item-queued-user",
+    conversationId: "conv-session-1",
+    itemSeq: 3,
+    role: "user",
+    kind: "message",
+    content: "Create a PR once done.",
+    anchorsJson: "[]",
+    attemptId: "",
+    metadataJson: JSON.stringify({ request_id: "req-queued-1" }),
+    createdAtMs: now - 2000,
+  });
+
+  // Attach persisted steps and checkpoint diff stats to the completed assistant reply.
+  conv.items[1].metadataJson = JSON.stringify({
+    request_id: "req-1",
+    status: "completed",
+    steps: [
+      {
+        type: "tool_call",
+        tool_call_id: "tc-past-1",
+        kind: "shell",
+        title: "Run cargo test",
+        target: "cargo test -p api",
+        status: "completed",
+        started_at_ms: now - 15000,
+        completed_at_ms: now - 12000,
+        exit_code: 0,
+        output: "test result: ok. 12 passed",
+      },
+      {
+        type: "commentary",
+        id: "c-past-1",
+        text: "All API unit tests passed.",
+        started_at_ms: now - 11000,
+        completed_at_ms: now - 10000,
+      },
+    ],
+    checkpoints: {
+      total_added: 42,
+      total_deleted: 7,
+      repos: ["api"],
+    },
+  });
+
+  // Provide live hydrated trace on the running attempt.
+  conv.attempts[0].status = "running";
+  conv.pendingRequests = [];
+  conv.summary.pendingRequestCount = 0;
+  conv.summary.activeAttemptStatus = "running";
+  conv.liveTraceJson = JSON.stringify([
+    {
+      type: "thought",
+      id: "th-1",
+      text: "Checking rate limiter edge cases before running tests.",
+      started_at_ms: now - 8000,
+      completed_at_ms: now - 6000,
+    },
+    {
+      type: "tool_call",
+      tool_call_id: "tc-r1",
+      kind: "read",
+      title: "Read limiter.rs",
+      target: "src/limiter.rs",
+      status: "completed",
+      started_at_ms: now - 5500,
+      completed_at_ms: now - 5000,
+    },
+    {
+      type: "tool_call",
+      tool_call_id: "tc-r2",
+      kind: "search",
+      title: "Search tests",
+      target: "check_limit",
+      status: "completed",
+      started_at_ms: now - 4900,
+      completed_at_ms: now - 4500,
+    },
+    {
+      type: "tool_call",
+      tool_call_id: "tc-live-cmd",
+      kind: "shell",
+      title: "Run tests",
+      target: "cargo test --workspace",
+      status: "running",
+      started_at_ms: now - 4000,
+    },
+  ]);
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    host: {},
+    modules: {
+      "devcroft-next/native": buildNativeMocks(state),
+    },
+  });
+  await app.waitFor("Add rate limiting");
+
+  // 1. Queued tray displays queued message; user bubble is NOT in committed transcript.
+  await app.waitFor("Queued (1)");
+  await app.waitFor("Create a PR once done.");
+  expect(app.shows("testID:user-bubble-item-queued-user")).toBe(false);
+
+  // 2. Live trace hydrated: grouped read/search exploration + running command.
+  await app.waitFor("Explored 1 file, 1 search");
+  await app.waitFor("cargo test --workspace");
+
+  // 3. Persisted turn summary + checkpoint diff pill on completed assistant message.
+  await app.waitFor("1 command · 1 update");
+  await app.waitFor("+42");
+  await app.waitFor("-7");
+
+  // 4. Removing queued item invokes ThreadHost.cancelQueuedWork and clears tray.
+  await app.press("label:Remove queued message");
+  await app.waitUntil(() =>
+    state.calls.some((c) => c.name === "ThreadHost.cancelQueuedWork" && c.args[3] === "req-queued-1"),
+  );
+  await app.waitUntil(() => !app.shows("Queued (1)"));
 });

@@ -8,7 +8,8 @@ import {
   createStreamingBuffers,
   parseEventPayload,
   parseTextDelta,
-  parseToolActivity,
+  parseThoughtDelta,
+  parseToolCallEvent,
   payloadString,
 } from "./conversationStream";
 import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
@@ -1067,6 +1068,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         && firstPrevious < firstLatest && firstLatest <= lastPrevious + 1
         ? mergeTimeline(previous, latest) : latest;
       activeSnapshot.set(snap);
+      const hasActive = snap.attempts.some((a) =>
+        ["dispatching", "running", "waiting_for_input", "cancelling"].includes(a.status),
+      );
+      if (!hasActive || stream.stepsFor(snap.summary.conversationId).length === 0) {
+        stream.hydrateFromSnapshot(snap.summary.conversationId, snap.liveTraceJson, hasActive);
+      }
       if (snap.summary.kind === "session_main") {
         sessionMainSummary.set(snap.summary);
       }
@@ -1284,18 +1291,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       return;
     }
 
-    if (env.kind === "text_delta") {
-      const delta = parseTextDelta(payload);
+    if (env.kind === "thought_delta") {
+      const delta = parseThoughtDelta(payload);
       if (delta) {
-        stream.pushTextDelta(delta.conversationId, delta.text);
+        stream.pushThoughtDelta(delta.conversationId, delta.text, delta.timestampMs);
       }
       return;
     }
 
-    if (env.kind === "tool_activity") {
-      const activity = parseToolActivity(payload);
-      if (activity) {
-        stream.setToolActivity(activity.conversationId, activity.summary);
+    if (env.kind === "text_delta") {
+      const delta = parseTextDelta(payload);
+      if (delta) {
+        stream.pushTextDelta(delta.conversationId, delta.text, delta.timestampMs);
+      }
+      return;
+    }
+
+    if (env.kind === "tool_call") {
+      const toolEvent = parseToolCallEvent(payload);
+      if (toolEvent) {
+        stream.applyToolCall(toolEvent);
       }
       return;
     }
@@ -4120,8 +4135,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           ...all,
           [convId()]: (all[convId()] ?? []).filter((item) => item !== anchor),
         }))}
-        streamingText={stream.textFor(convId())}
-        toolActivity={stream.toolFor(convId())}
+        liveSteps={stream.stepsFor(convId())}
         actionBusy={actionBusy()}
         actionError={actionError()}
         sessionRepos={props.session?.repos}
@@ -4133,6 +4147,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
         onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
         onCancelAttempt={(attId) => void convActions.cancelAttempt(attId)}
+        onCancelQueuedWork={(reqId) => void convActions.cancelQueuedWork(reqId)}
         onRetryRequest={(reqId) => void convActions.retryRequest(reqId)}
         onResolveUncertain={(attId, res) => void convActions.resolveUncertain(attId, res)}
         onAnswerRequest={(reqId, dec, ans) => void convActions.answerRequest(reqId, dec, ans)}

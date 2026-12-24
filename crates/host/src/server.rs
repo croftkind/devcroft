@@ -1089,6 +1089,17 @@ impl ThreadService for ThreadServiceImpl {
             .map_err(Status::from)
     }
 
+    async fn cancel_queued_work(
+        &self,
+        request: Request<devcroft_next_protocol::v1::CancelQueuedWorkRequest>,
+    ) -> Result<Response<devcroft_next_protocol::v1::CancelQueuedWorkResponse>, Status> {
+        self.manager
+            .cancel_queued_work(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
+    }
+
     async fn retry_attempt(
         &self,
         request: Request<RetryAttemptRequest>,

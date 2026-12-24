@@ -233,6 +233,7 @@ message ConversationSnapshot {
   repeated DelegationRecord delegations = 7;
   repeated ArtifactPublication artifact_publications = 8;
   repeated string pending_child_request_ids = 9;
+  string live_trace_json = 11;
 }
 
 message CleanupArtifact {
@@ -302,6 +303,18 @@ message CancelAttemptRequest {
 
 message CancelAttemptResponse {
   AttemptRecord attempt = 1;
+  bool deduplicated = 2;
+}
+
+message CancelQueuedWorkRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  string profile_id = 3;
+  string request_id = 4;
+}
+
+message CancelQueuedWorkResponse {
+  WorkRequestRecord work_request = 1;
   bool deduplicated = 2;
 }
 
@@ -400,6 +413,7 @@ service ThreadService {
   rpc EnqueueWork(EnqueueWorkRequest) returns (EnqueueWorkResponse);
   rpc StopBackgroundWork(StopBackgroundWorkRequest) returns (StopBackgroundWorkResponse);
   rpc CancelAttempt(CancelAttemptRequest) returns (CancelAttemptResponse);
+  rpc CancelQueuedWork(CancelQueuedWorkRequest) returns (CancelQueuedWorkResponse);
   rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
   rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);
   rpc DelegateChild(DelegateChildRequest) returns (DelegateChildResponse);

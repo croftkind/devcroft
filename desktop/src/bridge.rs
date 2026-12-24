@@ -466,6 +466,7 @@ pub struct ConversationSnapshotDto {
     pub pending_child_request_ids: Vec<String>,
     pub delegations: Vec<DelegationDto>,
     pub artifact_publications: Vec<ArtifactPublicationDto>,
+    pub live_trace_json: String,
 }
 
 #[derive(JsObject)]
@@ -480,6 +481,12 @@ pub struct EnqueueWorkResultDto {
 #[derive(JsObject)]
 pub struct CancelAttemptResultDto {
     pub attempt: Option<AttemptDto>,
+    pub deduplicated: bool,
+}
+
+#[derive(JsObject)]
+pub struct CancelQueuedWorkResultDto {
+    pub work_request: Option<WorkRequestDto>,
     pub deduplicated: bool,
 }
 
@@ -1948,6 +1955,33 @@ impl ThreadHost {
         .await?;
         Ok(CancelAttemptResultDto {
             attempt: resp.attempt.map(attempt_to_dto),
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    /// Cancels a queued work request before it starts running and removes its pending user item.
+    pub async fn cancel_queued_work(
+        command_id: String,
+        workspace_id: String,
+        profile_id: String,
+        request_id: String,
+    ) -> Result<CancelQueuedWorkResultDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .thread_service()
+                .cancel_queued_work(devcroft_next_protocol::v1::CancelQueuedWorkRequest {
+                    command_id,
+                    workspace_id,
+                    profile_id,
+                    request_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(CancelQueuedWorkResultDto {
+            work_request: resp.work_request.map(work_request_to_dto),
             deduplicated: resp.deduplicated,
         })
     }
@@ -3687,6 +3721,7 @@ fn conversation_snapshot_to_dto(
                 created_at_ms: publication.created_at_ms,
             })
             .collect(),
+        live_trace_json: snap.live_trace_json,
     })
 }
 

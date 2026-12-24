@@ -14,7 +14,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::{
     DispatchTurnRequest, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderTurnHandle,
-    RuntimeRequestKind,
+    RuntimeRequestKind, ToolCallKind, ToolCallStatus,
     usage::{ContextUsage, ProviderUsage, RateLimitWindow, TurnUsage},
 };
 
@@ -379,15 +379,25 @@ async fn run_scripted_turn(
     }
 
     if !spec.write_files_before_requests.is_empty() {
-        for file_write in &spec.write_files_before_requests {
+        for (idx, file_write) in spec.write_files_before_requests.iter().enumerate() {
             if let Err(err) = apply_script_file_write(&req.cwd, file_write) {
                 let _ = events.send(ProviderEvent::Failed {
                     message: format!("{err:#}"),
                 });
                 return;
             }
-            let _ = events.send(ProviderEvent::ToolActivity {
-                summary: format!("wrote {}", file_write.rel_path),
+            let call_id = format!("script-write-pre-{idx}");
+            let _ = events.send(ProviderEvent::ToolCallStarted {
+                tool_call_id: call_id.clone(),
+                kind: ToolCallKind::Edit,
+                title: "Write file".to_owned(),
+                target: file_write.rel_path.clone(),
+            });
+            let _ = events.send(ProviderEvent::ToolCallFinished {
+                tool_call_id: call_id,
+                status: ToolCallStatus::Completed,
+                exit_code: None,
+                output: String::new(),
             });
         }
     }
@@ -472,15 +482,25 @@ async fn run_scripted_turn(
     }
 
     if !spec.write_files.is_empty() {
-        for file_write in &spec.write_files {
+        for (idx, file_write) in spec.write_files.iter().enumerate() {
             if let Err(err) = apply_script_file_write(&req.cwd, file_write) {
                 let _ = events.send(ProviderEvent::Failed {
                     message: format!("{err:#}"),
                 });
                 return;
             }
-            let _ = events.send(ProviderEvent::ToolActivity {
-                summary: format!("wrote {}", file_write.rel_path),
+            let call_id = format!("script-write-{idx}");
+            let _ = events.send(ProviderEvent::ToolCallStarted {
+                tool_call_id: call_id.clone(),
+                kind: ToolCallKind::Edit,
+                title: "Write file".to_owned(),
+                target: file_write.rel_path.clone(),
+            });
+            let _ = events.send(ProviderEvent::ToolCallFinished {
+                tool_call_id: call_id,
+                status: ToolCallStatus::Completed,
+                exit_code: None,
+                output: String::new(),
             });
         }
     }

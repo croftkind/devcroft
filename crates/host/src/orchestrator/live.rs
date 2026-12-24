@@ -207,6 +207,7 @@ impl ActiveAttemptRuntime {
         request: &str,
         text: &str,
         progress: &str,
+        steps: &[trace::TurnStep],
     ) -> Result<(), HostError> {
         let p = self.prefix();
         let id = &self.conversation_id;
@@ -241,7 +242,11 @@ impl ActiveAttemptRuntime {
             } else {
                 "assistant_message"
             };
-            let metadata = json!({"request_id":request,"status":"completed","progress":progress});
+            let mut metadata =
+                json!({"request_id":request,"status":"completed","progress":progress});
+            if !steps.is_empty() {
+                metadata["steps"] = json!(steps);
+            }
             let seq: i64 = tx.query_row(
                 &format!(
                     "INSERT INTO {p}timeline_items(item_id,conversation_id,item_seq,role,kind,
@@ -457,6 +462,7 @@ impl LiveProviderSession {
             tx.execute(&format!(
                     "UPDATE {p}work_requests SET status='running',owner_attempt_id=?1,updated_at_ms=?2
                      WHERE request_id=?3"),params![owner,now,request_id])?;
+            promote_admitted_user_item_in_tx(tx, p, id, &request_id, now)?;
             SendTurnRequest {
                 request_id,
                 prompt: prompt_with_artifact_anchors(prompt, &anchors),
@@ -586,7 +592,8 @@ pub(crate) async fn next(
                     } else {
                         final_text
                     };
-                    let result = rt.background(host, current, text, outcome.progress());
+                    let steps = rt.finalize_trace(text, now_ms());
+                    let result = rt.background(host, current, text, outcome.progress(), &steps);
                     stream.clear();
                     live.idle = true;
                     rt.queued.notify_one();

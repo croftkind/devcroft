@@ -28,7 +28,8 @@ import {
   listenHostEvents,
   parseEventPayload,
   parseTextDelta,
-  parseToolActivity,
+  parseThoughtDelta,
+  parseToolCallEvent,
   payloadString,
 } from "./conversationStream";
 import { TaskLinkMenu } from "./TaskLinkMenu";
@@ -656,18 +657,26 @@ export function PullRequestView(props: {
         return;
       }
       const payload = parseEventPayload(event.payloadJson);
-      if (event.kind === "text_delta") {
-        const delta = parseTextDelta(payload);
+      if (event.kind === "thought_delta") {
+        const delta = parseThoughtDelta(payload);
         if (delta && delta.conversationId === convId) {
-          convStream.pushTextDelta(convId, delta.text);
+          convStream.pushThoughtDelta(convId, delta.text, delta.timestampMs);
         }
         return;
       }
-      if (event.kind === "tool_activity") {
-        const activity = parseToolActivity(payload);
-        if (activity && activity.conversationId === convId) {
-          convStream.setToolActivity(convId, activity.summary);
-          if (/draft|checkout|comment/i.test(activity.summary)) {
+      if (event.kind === "text_delta") {
+        const delta = parseTextDelta(payload);
+        if (delta && delta.conversationId === convId) {
+          convStream.pushTextDelta(convId, delta.text, delta.timestampMs);
+        }
+        return;
+      }
+      if (event.kind === "tool_call") {
+        const toolEvent = parseToolCallEvent(payload);
+        if (toolEvent && toolEvent.conversationId === convId) {
+          convStream.applyToolCall(toolEvent);
+          const text = `${toolEvent.title ?? ""} ${toolEvent.target ?? ""}`;
+          if (/draft|checkout|comment/i.test(text)) {
             scheduleDraftRefresh(wsId, prId, gen);
           }
         }
@@ -3109,8 +3118,7 @@ export function PullRequestView(props: {
                 convSnapshot.update((prev) => prev ? { ...prev, items: [...earlier.items, ...prev.items] } : earlier);
               }
             }}
-            streamingText={convStream.textFor(snap.summary.conversationId)}
-            toolActivity={convStream.toolFor(snap.summary.conversationId)}
+            liveSteps={convStream.stepsFor(snap.summary.conversationId)}
             actionBusy={convActionBusy()}
             actionError={convActionError()}
             onDraft={(text) => convDraft.set(text)}
@@ -3119,6 +3127,7 @@ export function PullRequestView(props: {
             onSelectionChange={(selection) => convSelection.set(selection)}
             onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
+            onCancelQueuedWork={(requestId) => void convActions.cancelQueuedWork(requestId)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
             onResolveUncertain={(attemptId, resolution) => void convActions.resolveUncertain(attemptId, resolution)}
             onAnswerRequest={(requestId, decision, answerJson) => void convActions.answerRequest(requestId, decision, answerJson)}

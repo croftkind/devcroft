@@ -22,7 +22,7 @@ use uuid::Uuid;
 use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
-    RuntimeRequestKind, ScrubbedEnv, canonical_or_normalized,
+    RuntimeRequestKind, ScrubbedEnv, ToolCallKind, ToolCallStatus, canonical_or_normalized,
     process::{
         is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
         terminate_process_group, terminate_remaining_process_group,
@@ -848,7 +848,7 @@ fn user_content(req: &DispatchTurnRequest, prompt_text: &str) -> Value {
 struct ClaudeOutput {
     accumulated_text: String,
     streamed_partial_for_msg: bool,
-    bash_commands: HashMap<String, String>,
+    tracked_tools: HashMap<String, ToolCallKind>,
     last_context_input: Option<(String, u64)>,
 }
 impl ClaudeOutput {
@@ -861,7 +861,14 @@ impl ClaudeOutput {
                         self.streamed_partial_for_msg = false;
                     }
                     "content_block_delta" => {
-                        if ev["delta"]["type"] == "text_delta"
+                        if ev["delta"]["type"] == "thinking_delta"
+                            && let Some(thinking) = ev["delta"]["thinking"].as_str()
+                            && !thinking.is_empty()
+                        {
+                            let _ = events.send(ProviderEvent::ThoughtDelta {
+                                text: thinking.to_owned(),
+                            });
+                        } else if ev["delta"]["type"] == "text_delta"
                             && let Some(text) = ev["delta"]["text"].as_str()
                             && !text.is_empty()
                         {
@@ -907,16 +914,21 @@ impl ClaudeOutput {
                             }
                             "tool_use" => {
                                 let name = block["name"].as_str().unwrap_or("tool");
-                                let id = block["id"].as_str().unwrap_or_default();
+                                let id = block["id"]
+                                    .as_str()
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| Uuid::new_v4().to_string());
                                 let input = &block["input"];
-                                if name == "Bash"
-                                    && let Some(command) = input["command"].as_str()
-                                    && !id.is_empty()
-                                {
-                                    self.bash_commands.insert(id.to_owned(), command.to_owned());
-                                }
-                                let summary = summarize_tool_use(name, input);
-                                let _ = events.send(ProviderEvent::ToolActivity { summary });
+                                let kind = classify_claude_tool_kind(name);
+                                let (title, target) = describe_claude_tool_use(name, input);
+                                self.tracked_tools.insert(id.clone(), kind);
+                                let _ = events.send(ProviderEvent::ToolCallStarted {
+                                    tool_call_id: id,
+                                    kind,
+                                    title,
+                                    target,
+                                });
                             }
                             _ => {}
                         }
@@ -929,16 +941,22 @@ impl ClaudeOutput {
                     for block in blocks {
                         if block["type"] == "tool_result"
                             && let Some(tool_id) = block["tool_use_id"].as_str()
-                            && let Some(command) = self.bash_commands.remove(tool_id)
+                            && let Some(kind) = self.tracked_tools.remove(tool_id)
                         {
                             let output = extract_tool_result_text(&block["content"]);
-                            let exit_code = if block["is_error"].as_bool() == Some(true) {
-                                Some(1)
+                            let is_error = block["is_error"].as_bool() == Some(true);
+                            let exit_code = if kind == ToolCallKind::Shell {
+                                Some(if is_error { 1 } else { 0 })
                             } else {
-                                Some(0)
+                                None
                             };
-                            let _ = events.send(ProviderEvent::CommandCompleted {
-                                command,
+                            let _ = events.send(ProviderEvent::ToolCallFinished {
+                                tool_call_id: tool_id.to_owned(),
+                                status: if is_error {
+                                    ToolCallStatus::Failed
+                                } else {
+                                    ToolCallStatus::Completed
+                                },
                                 exit_code,
                                 output,
                             });
@@ -1212,19 +1230,39 @@ async fn run_turn(
     let _ = events.send(final_event);
 }
 
-fn summarize_tool_use(name: &str, input: &Value) -> String {
-    let detail = input["description"]
+fn classify_claude_tool_kind(name: &str) -> ToolCallKind {
+    if name.starts_with("mcp__") {
+        return ToolCallKind::Mcp;
+    }
+    match name {
+        "Bash" => ToolCallKind::Shell,
+        "Read" => ToolCallKind::Read,
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ToolCallKind::Edit,
+        "Grep" | "Glob" | "LS" => ToolCallKind::Search,
+        "WebFetch" | "WebSearch" => ToolCallKind::Web,
+        "Task" | "Agent" => ToolCallKind::Subagent,
+        _ => ToolCallKind::Other,
+    }
+}
+
+fn describe_claude_tool_use(name: &str, input: &Value) -> (String, String) {
+    let target = input["command"]
         .as_str()
-        .or_else(|| input["command"].as_str())
         .or_else(|| input["file_path"].as_str())
         .or_else(|| input["pattern"].as_str())
-        .unwrap_or_default();
-    if detail.is_empty() {
-        name.to_owned()
-    } else {
-        let short: String = detail.chars().take(120).collect();
-        format!("{name}: {short}")
-    }
+        .or_else(|| input["query"].as_str())
+        .or_else(|| input["url"].as_str())
+        .or_else(|| input["path"].as_str())
+        .unwrap_or_default()
+        .chars()
+        .take(240)
+        .collect::<String>();
+    let title = input["description"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.chars().take(160).collect::<String>())
+        .unwrap_or_else(|| name.to_owned());
+    (title, target)
 }
 
 fn extract_tool_result_text(content: &Value) -> String {

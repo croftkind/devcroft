@@ -33,6 +33,8 @@ import {
   turnUsageLabels,
 } from "./providerUsage";
 import { RichMessage } from "./RichMessage";
+import { parseTurnSteps, type TurnStep } from "./conversationStream";
+import { TurnActivityRail } from "./TurnActivityRail";
 import {
   buildReviewRepoPills,
   extractFullReviewFindings,
@@ -653,8 +655,22 @@ function TimelineEntry(props: {
   }
 
   const progressOpen = signal(false);
+  const itemMeta = computed(() => parseMetadataObject(props.item.metadataJson));
+  const turnSteps = computed(() => parseTurnSteps(itemMeta().steps));
+  const turnCheckpoints = computed(() => {
+    const raw = itemMeta().checkpoints;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const rec = raw as Record<string, unknown>;
+    const added = typeof rec.total_added === "number" ? rec.total_added : 0;
+    const deleted = typeof rec.total_deleted === "number" ? rec.total_deleted : 0;
+    const repos = Array.isArray(rec.repos)
+      ? rec.repos.filter((r): r is string => typeof r === "string")
+      : [];
+    if (added === 0 && deleted === 0 && repos.length === 0) return undefined;
+    return { added, deleted, repos };
+  });
   const progress = computed(() => {
-    const text = parseMetadataObject(props.item.metadataJson).progress;
+    const text = itemMeta().progress;
     return typeof text === "string" ? text.trim() : "";
   });
   const usageOpen = signal(false);
@@ -712,7 +728,16 @@ function TimelineEntry(props: {
           Background update{triggerTask() ? ` · ${triggerTask()}` : ""}
         </Text>
       )}
-      {progress() && (
+      {turnSteps().length > 0 ? (
+        <TurnActivityRail
+          steps={turnSteps()}
+          workspaceId={props.workspaceId}
+          live={false}
+          durationText={turnDurationText()}
+          onOpenWiki={props.onOpenWiki}
+          onOpenArtifact={props.onOpenArtifactRevision}
+        />
+      ) : progress() ? (
         <View class="gap-1.5">
           <Button
             accessibilityLabel={progressOpen() ? "Hide progress updates" : "Show progress updates"}
@@ -733,7 +758,7 @@ function TimelineEntry(props: {
             </View>
           )}
         </View>
-      )}
+      ) : null}
       <If when={hasContent()}>
         <RichMessage
           markdown={props.item.content}
@@ -777,6 +802,34 @@ function TimelineEntry(props: {
           {replySettings() ? (
             <Text class="font-mono text-[11px] text-dev-metadata">{replySettings()}</Text>
           ) : null}
+          {() => {
+            const cp = turnCheckpoints();
+            if (!cp || !props.attempt?.attemptId) return null;
+            const hasDiffStats = cp.added > 0 || cp.deleted > 0;
+            const content = (
+              <View class="flex-row items-center gap-1">
+                {hasDiffStats ? (
+                  <>
+                    <Text class="font-mono text-[11px] font-medium text-[#58b78f]">+{cp.added}</Text>
+                    <Text class="font-mono text-[11px] font-medium text-[#e16764]">-{cp.deleted}</Text>
+                  </>
+                ) : (
+                  <Text class="font-mono text-[11px] text-[#84b8a1]">diff</Text>
+                )}
+              </View>
+            );
+            if (!props.onOpenCheckpointDiff) return content;
+            return (
+              <Button
+                accessibilityLabel="Inspect turn diff"
+                tooltip={cp.repos.length > 0 ? `View diff (${cp.repos.join(", ")})` : "View turn diff"}
+                onPress={() => props.onOpenCheckpointDiff?.(props.attempt!.attemptId, cp.repos[0])}
+                class="h-5 shrink-0 flex-row items-center rounded border border-[#2a2e38] bg-[#15171e] px-1.5 hover:bg-[#1f222c]"
+              >
+                {content}
+              </Button>
+            );
+          }}
           {() => {
             const b = usageBreakdown();
             if (!b) return null;
@@ -944,8 +997,7 @@ export function WorkspaceConversation(props: {
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
   onOpenWiki?: (slug: string) => void;
   onLoadEarlier: () => Promise<void>;
-  streamingText: string;
-  toolActivity: string;
+  liveSteps: readonly TurnStep[];
   actionBusy: boolean;
   actionError: string;
   sessionRepos?: SessionRepoDto[];
@@ -957,6 +1009,7 @@ export function WorkspaceConversation(props: {
   onSelectionChange: (selection: ThreadModelSelection) => void;
   onStopBackgroundWork: (ownerAttemptId: string) => void;
   onCancelAttempt: (attemptId: string) => void;
+  onCancelQueuedWork?: (requestId: string) => void;
   onRetryRequest: (requestId: string) => void;
   onResolveUncertain: (attemptId: string, resolution: string) => void;
   onAnswerRequest: (requestId: string, decision: string, answerJson: string) => void;
@@ -971,6 +1024,7 @@ export function WorkspaceConversation(props: {
   let input: InputRef | undefined;
   let timeline: ScrollRef | undefined;
   let followingLatest = true;
+  const scrolledAway = signal(false);
   let scrollOffset = 0;
   let timelineHeaderHeight = 0;
   let transcriptHeight = 0;
@@ -1015,6 +1069,7 @@ export function WorkspaceConversation(props: {
   effect(() => {
     conversationId();
     followingLatest = true;
+    scrolledAway.set(false);
     scrollOffset = 0;
     untracked(() => props.onTimelineHeaderHiddenChange?.(false));
     historyPosition = undefined;
@@ -1071,14 +1126,23 @@ export function WorkspaceConversation(props: {
 
   const kind = () => props.snapshot?.summary.kind ?? "session_main";
   const isGeneralChat = () => kind() === "general";
+  const queuedRequests = computed(() =>
+    (props.snapshot?.workRequests ?? []).filter((req) => req.status === "queued"),
+  );
+  const queuedRequestIds = computed(() => new Set(queuedRequests().map((req) => req.requestId)));
   const transcript = computed(() => {
     const snap = props.snapshot;
     if (!snap) return [];
+    const queuedIds = queuedRequestIds();
     const entries: Array<TimelineItemDto | ArtifactPublicationDto> = [];
     const publications = snap.artifactPublications;
     const pendingChildRequests = new Set(snap.pendingChildRequestIds);
     let next = 0;
     for (const item of snap.items) {
+      if (item.role === "user" && queuedIds.size > 0) {
+        const reqId = parseMetadataObject(item.metadataJson).request_id;
+        if (typeof reqId === "string" && queuedIds.has(reqId)) continue;
+      }
       if (item.kind === "child_approval_needed") {
         const card = parseCoordinationCard(item);
         if (card?.type === "child_approval_needed" && !pendingChildRequests.has(card.runtimeRequestId)) continue;
@@ -1104,7 +1168,7 @@ export function WorkspaceConversation(props: {
   const stopLabel = () => activeAttempt() ? "Stop turn & background work" : "Stop background work";
   const now = signal(Date.now());
   effect(() => {
-    if (!background()) return;
+    if (!background() && !activeAttempt()) return;
     let timer: ReturnType<typeof setTimeout>;
     const tick = () => {
       now.set(Date.now());
@@ -1197,14 +1261,49 @@ export function WorkspaceConversation(props: {
       if (context) return context;
     }
   });
-  const showLiveResponse = computed(() => !!activeAttempt() || !!props.streamingText);
+  const hydratedLiveSteps = computed(() =>
+    activeAttempt() ? parseTurnSteps(props.snapshot?.liveTraceJson ?? "") : [],
+  );
+  const effectiveLiveSteps = computed(() =>
+    props.liveSteps.length > 0 ? props.liveSteps : hydratedLiveSteps(),
+  );
+  const showLiveResponse = computed(() => !!activeAttempt() || effectiveLiveSteps().length > 0);
   const showEmptyState = computed(() => !!props.emptyState && transcript().length === 0 && !showLiveResponse());
+  const activeRunRequest = computed(() => {
+    const attempt = activeAttempt();
+    if (!attempt) return undefined;
+    return props.snapshot?.workRequests.find((req) =>
+      req.ownerAttemptId === attempt.attemptId && req.status === "running",
+    ) ?? requestById().get(attempt.requestId);
+  });
+  const activeRunMeta = computed(() => {
+    const req = activeRunRequest();
+    const parts: string[] = [];
+    if (req?.model?.trim()) parts.push(req.model.trim());
+    if (req?.effort?.trim()) parts.push(formatEffortLabel(req.effort.trim()));
+    const startedAt = activeAttempt()?.createdAtMs;
+    if (startedAt && startedAt > 0) {
+      const elapsed = formatDurationCompact(Math.max(0, now() - startedAt)) || "0s";
+      parts.push(elapsed);
+    }
+    return parts.join(" · ");
+  });
   const activeRunStatus = () => {
     switch (activeAttempt()?.status) {
       case "dispatching": return "Starting…";
       case "waiting_for_input": return "Waiting for your approval or answer…";
       case "cancelling": return "Stopping active run…";
-      default: return props.toolActivity || (props.streamingText ? "Responding…" : "Working…");
+      default: {
+        const steps = effectiveLiveSteps();
+        if (steps.length === 0) return "Working…";
+        const runningTool = [...steps].reverse().find((s) => s.type === "tool_call" && s.status === "running");
+        if (runningTool && runningTool.type === "tool_call") {
+          return runningTool.title || "Running tool…";
+        }
+        const last = steps[steps.length - 1];
+        if (last.type === "thought" && last.completed_at_ms === undefined) return "Thinking…";
+        return "Responding…";
+      }
     }
   };
   const uncertainAttempts = computed(() =>
@@ -1632,6 +1731,7 @@ export function WorkspaceConversation(props: {
     props.actionBusy || pendingPastes() > 0 || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
 
   const composerPlaceholder = () => {
+    if (activeAttempt()) return "Queue a follow-up message…";
     if (isPrReview()) return "Ask about this PR or draft comments…";
     if (isGeneralChat()) {
       return "Ask anything on this machine (unsandboxed host access, approval-gated)...";
@@ -1644,6 +1744,23 @@ export function WorkspaceConversation(props: {
     }
     if (props.toolPane) return "Ask your agent about this diff or request edits…";
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
+  };
+
+  const editQueuedRequest = (req: WorkRequestDto) => {
+    if (!props.onCancelQueuedWork) return;
+    const anchors = parseMessageAnchors(req.anchorsJson);
+    props.onDraft(req.prompt);
+    for (const anchor of anchors) {
+      props.onAddDraftAnchor?.(anchor);
+    }
+    props.onCancelQueuedWork(req.requestId);
+    input?.focus();
+  };
+
+  const jumpToLatest = () => {
+    followingLatest = true;
+    scrolledAway.set(false);
+    timeline?.scrollToEnd({ animated: false });
   };
 
   const paneId = computed<PaneId>(() => {
@@ -1975,7 +2092,9 @@ export function WorkspaceConversation(props: {
         onScroll={({ offset, contentSize, size }) => {
           viewportRevision.update(n => n + 1);
           scrollOffset = offset.y;
-          followingLatest = contentSize.height - offset.y - size.height <= 32;
+          const atBottom = contentSize.height - offset.y - size.height <= 32;
+          followingLatest = atBottom;
+          scrolledAway.set(!atBottom && contentSize.height > size.height + 64);
           reportTimelineHeaderVisibility();
         }}
       >
@@ -2088,10 +2207,15 @@ export function WorkspaceConversation(props: {
               <View class="flex-row items-center gap-1.5">
                 <StatusDot color={activeAttempt()?.status === "waiting_for_input" ? "#f0b649" : "#62a0ff"} />
                 <Text class="shrink-0 text-[11.5px] font-medium text-[#9cb3db]">{activeProviderName()}</Text>
+                {activeRunMeta() ? (
+                  <>
+                    <Text class="text-[11.5px] text-[#5e5e6c]">·</Text>
+                    <Text class="shrink-0 font-mono text-[11px] text-[#8a93a8]">{activeRunMeta()}</Text>
+                  </>
+                ) : null}
                 <Text class="text-[11.5px] text-[#5e5e6c]">·</Text>
-                <Text class="min-w-0 flex-1 text-[11.5px] text-[#8ea8d4]">
+                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#8ea8d4]">
                   {activeRunStatus()}
-                  {(props.snapshot?.summary.queuedCount ?? 0) > 0 ? ` · ${props.snapshot?.summary.queuedCount} queued` : ""}
                 </Text>
                 {activeAttempt() && !background() && (
                   <Button
@@ -2108,13 +2232,14 @@ export function WorkspaceConversation(props: {
                   </Button>
                 )}
               </View>
-              {props.streamingText && (
-                <RichMessage
-                  markdown={props.streamingText}
+              {effectiveLiveSteps().length > 0 && (
+                <TurnActivityRail
+                  steps={effectiveLiveSteps()}
                   workspaceId={props.workspaceId}
+                  live={true}
+                  nowMs={now()}
                   onOpenWiki={props.onOpenWiki}
                   onOpenArtifact={props.onOpenArtifactRevision}
-                  streaming
                 />
               )}
             </View>
@@ -2159,9 +2284,114 @@ export function WorkspaceConversation(props: {
       ) : null}
 
       <View class={`${chatColumnClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
+        {scrolledAway() && (showLiveResponse() || (props.snapshot?.pendingRequests?.length ?? 0) > 0) && (
+          <View class="items-center">
+            <Button
+              accessibilityLabel={(props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "Jump to pending approval" : "Jump to latest activity"}
+              onPress={jumpToLatest}
+              class={`h-7 flex-row items-center gap-1.5 rounded-full border px-3 shadow-lg ${
+                (props.snapshot?.pendingRequests?.length ?? 0) > 0
+                  ? "border-[#775218] bg-[#281e0e] hover:bg-[#352813]"
+                  : "border-[#343a4d] bg-[#161924] hover:bg-[#1f2434]"
+              }`}
+            >
+              <Icon
+                name="chevron"
+                size={12}
+                color={(props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "#f6b64b" : "#8fb3f8"}
+              />
+              <Text
+                class={`text-[11.5px] font-medium ${
+                  (props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "text-[#f8d58f]" : "text-[#c8d8f8]"
+                }`}
+              >
+                {(props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "Approval needed" : "Jump to live output"}
+              </Text>
+            </Button>
+          </View>
+        )}
         {props.actionError || attachError() ? (
           <Text role="alert" class="text-[11.5px] text-dev-error">{props.actionError || attachError()}</Text>
         ) : null}
+        {queuedRequests().length > 0 && (
+          <View
+            testID="queued-messages-tray"
+            accessibilityLabel={`Queued messages (${queuedRequests().length})`}
+            class="gap-1.5 rounded-xl border border-[#2c3345] bg-[#131620] px-3 py-2"
+          >
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-1.5">
+                <Icon name="clock" size={11.5} color="#8fb3f8" />
+                <Text class="text-[11.5px] font-medium text-[#b5c9f0]">
+                  Queued ({queuedRequests().length})
+                </Text>
+              </View>
+              <Text class="text-[11px] text-[#7c8399]">Runs next when the current turn finishes</Text>
+            </View>
+            <View class="gap-1">
+              {queuedRequests().map((req, idx) => {
+                const anchors = parseMessageAnchors(req.anchorsJson);
+                const metaParts = [
+                  req.model?.trim(),
+                  req.effort?.trim() ? formatEffortLabel(req.effort.trim()) : "",
+                  anchors.length > 0 ? `${anchors.length} ${anchors.length === 1 ? "attachment" : "attachments"}` : "",
+                ].filter(Boolean);
+                return (
+                  <View
+                    testID={`queued-request-${req.requestId}`}
+                    class="flex-row items-center gap-2 rounded-lg border border-[#252a38] bg-[#181c28] px-2.5 py-1.5"
+                  >
+                    <Text class="shrink-0 font-mono text-[10.5px] text-[#7a849e]">{idx + 1}.</Text>
+                    <View class="min-w-0 flex-1 gap-0.5">
+                      <Text class="line-clamp-2 text-[12.5px] leading-[17px] text-[#e4e8f4]">
+                        {req.prompt}
+                      </Text>
+                      {metaParts.length > 0 && (
+                        <Text class="font-mono text-[10.5px] text-[#848ca3]">{metaParts.join(" · ")}</Text>
+                      )}
+                    </View>
+                    {idx === 0 && activeAttempt() && activeAttempt()?.status !== "cancelling" && (
+                      <Button
+                        accessibilityLabel="Interrupt active run and send now"
+                        tooltip="Stop current run and send this now"
+                        disabled={props.actionBusy}
+                        onPress={() => {
+                          const attempt = activeAttempt();
+                          if (attempt) props.onCancelAttempt(attempt.attemptId);
+                        }}
+                        class="h-6 shrink-0 items-center justify-center rounded-md border border-[#32466e] bg-[#1a253d] px-2 hover:bg-[#233252] disabled:opacity-45"
+                      >
+                        <Text class="text-[10.5px] font-medium text-[#b8d2ff]">Send now</Text>
+                      </Button>
+                    )}
+                    {props.onCancelQueuedWork && (
+                      <>
+                        <Button
+                          accessibilityLabel="Edit queued message"
+                          tooltip="Move back to composer"
+                          disabled={props.actionBusy}
+                          onPress={() => editQueuedRequest(req)}
+                          class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[#24293a] disabled:opacity-45"
+                        >
+                          <Icon name="edit" size={11.5} color="#9aa4bf" />
+                        </Button>
+                        <Button
+                          accessibilityLabel="Remove queued message"
+                          tooltip="Remove from queue"
+                          disabled={props.actionBusy}
+                          onPress={() => props.onCancelQueuedWork?.(req.requestId)}
+                          class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-[#341c20] disabled:opacity-45"
+                        >
+                          <Icon name="close" size={11.5} color="#c28e93" />
+                        </Button>
+                      </>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
         {background() && (
           <View class="gap-1 rounded-lg border border-[#354561] bg-[#161e2b] px-3 py-2">
             <View class="flex-row flex-wrap items-center justify-between gap-2">
@@ -2449,11 +2679,12 @@ export function WorkspaceConversation(props: {
               />
               <Button
                 accessibilityLabel="Send message"
+                tooltip={activeAttempt() ? "Queue follow-up message" : "Send message"}
                 disabled={sendDisabled()}
                 class="h-6 w-6 shrink-0 items-center justify-center rounded-full border border-transparent bg-dev-foreground hover:bg-white focus-visible:border-dev-focus disabled:border-[#303037] disabled:bg-[#232328]"
                 onPress={() => submit(props.draft)}
               >
-                <Icon name="send" size={13} color={sendDisabled() ? "#777785" : "#141418"} />
+                <Icon name={activeAttempt() ? "clock" : "send"} size={13} color={sendDisabled() ? "#777785" : "#141418"} />
               </Button>
             </View>
           </View>

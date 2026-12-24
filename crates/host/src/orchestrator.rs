@@ -20,12 +20,12 @@ use devcroft_next_agent_runtime::{
 };
 use devcroft_next_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
-    CancelAttemptResponse, CreateSessionRequest, DelegateChildRequest, DelegateChildResponse,
-    EnqueueWorkRequest, EnqueueWorkResponse, EventEnvelope, GetSessionRequest, Profile,
-    ProviderInstance, ProviderKind, ResolveUncertainAttemptRequest,
-    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse,
-    RuntimeRequestRecord, Session, StartReviewRequest, StartReviewResponse, TimelineItem,
-    WorkRequestRecord,
+    CancelAttemptResponse, CancelQueuedWorkRequest, CancelQueuedWorkResponse, CreateSessionRequest,
+    DelegateChildRequest, DelegateChildResponse, EnqueueWorkRequest, EnqueueWorkResponse,
+    EventEnvelope, GetSessionRequest, Profile, ProviderInstance, ProviderKind,
+    ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
+    RetryAttemptResponse, RuntimeRequestRecord, Session, StartReviewRequest, StartReviewResponse,
+    TimelineItem, WorkRequestRecord,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -129,6 +129,7 @@ pub struct PinnedReviewRepo {
 }
 
 pub(crate) mod live;
+pub(crate) mod trace;
 
 pub(crate) struct ActiveAttemptRuntime {
     pub(crate) queued: tokio::sync::Notify,
@@ -141,6 +142,7 @@ pub(crate) struct ActiveAttemptRuntime {
     pub(crate) cancel_grace_ms: u64,
     pub(crate) handle: Mutex<Option<Box<dyn ProviderTurnHandle>>>,
     pub(crate) process_pid: Mutex<Option<(u32, i64)>>,
+    pub(crate) live_trace: Mutex<trace::TurnTrace>,
     pub(crate) cancel_requested: AtomicBool,
     pub(crate) force_kill_requested: AtomicBool,
     pub(crate) watchdog_started: AtomicBool,
@@ -235,6 +237,20 @@ impl ActiveAttemptRuntime {
             .await
             .is_ok_and(|res| res.is_ok())
     }
+
+    pub(crate) fn live_trace_json(&self) -> String {
+        self.live_trace
+            .lock()
+            .expect("live_trace lock")
+            .snapshot_json()
+    }
+
+    pub(crate) fn finalize_trace(&self, final_text: &str, now: i64) -> Vec<trace::TurnStep> {
+        self.live_trace
+            .lock()
+            .expect("live_trace lock")
+            .finalize_for_settlement(final_text, now)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +297,7 @@ pub(crate) enum SettlementOutcome {
     Completed {
         final_text: String,
         progress: String,
+        steps: Vec<trace::TurnStep>,
     },
     Failed {
         message: String,
@@ -296,10 +313,19 @@ pub(crate) enum SettlementOutcome {
 
 impl SettlementOutcome {
     pub(crate) fn completed(stream: &str, final_text: String) -> Self {
+        Self::completed_with_steps(stream, final_text, Vec::new())
+    }
+
+    pub(crate) fn completed_with_steps(
+        stream: &str,
+        final_text: String,
+        steps: Vec<trace::TurnStep>,
+    ) -> Self {
         if final_text.trim().is_empty() {
             return Self::Completed {
                 final_text: stream.to_owned(),
                 progress: String::new(),
+                steps,
             };
         }
         // Providers may stream the answer after the updates, or only send it at completion.
@@ -314,6 +340,7 @@ impl SettlementOutcome {
         Self::Completed {
             final_text,
             progress: progress.to_owned(),
+            steps,
         }
     }
 
@@ -321,6 +348,13 @@ impl SettlementOutcome {
         match self {
             Self::Completed { progress, .. } => progress,
             _ => "",
+        }
+    }
+
+    pub(crate) fn steps(&self) -> &[trace::TurnStep] {
+        match self {
+            Self::Completed { steps, .. } => steps,
+            _ => &[],
         }
     }
 
@@ -640,6 +674,102 @@ impl Orchestrator {
 
         self.recover_general_attempts_on_startup(&mut summary)?;
         Ok(summary)
+    }
+
+    pub fn live_trace_json_for_conversation(&self, conversation_id: &str) -> String {
+        let guard = self.active_attempts.lock().expect("active_attempts lock");
+        guard
+            .values()
+            .find(|rt| rt.conversation_id == conversation_id && !rt.is_settled())
+            .map(|rt| rt.live_trace_json())
+            .unwrap_or_default()
+    }
+
+    pub async fn cancel_queued_work(
+        &self,
+        req: CancelQueuedWorkRequest,
+    ) -> Result<CancelQueuedWorkResponse, HostError> {
+        let command_id = require_text(&req.command_id, "command_id is required")?;
+        let request_id = require_text(&req.request_id, "request_id is required")?;
+        let ws_id = req.workspace_id.trim();
+        if ws_id.is_empty() {
+            return self.cancel_queued_general_work(req).await;
+        }
+        let command_kind = "cancel_queued_work";
+        let payload_hash = hash_payload(&json!({
+            "workspace_id": ws_id,
+            "request_id": request_id,
+        }));
+        let ws_db = self.workspaces.open(ws_id)?;
+        let ((work_request, deduplicated), _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
+                    let rec = load_work_request_record(tx, request_id)?;
+                    return Ok(((rec, true), Vec::new()));
+                }
+                let row: Option<(String, String)> = tx
+                    .query_row(
+                        "SELECT conversation_id, status FROM work_requests WHERE request_id = ?1",
+                        params![request_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((conversation_id, status)) = row else {
+                    return Err(HostError::NotFound(format!(
+                        "work request '{request_id}' was not found"
+                    )));
+                };
+                if status != "queued" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "work request '{request_id}' is '{status}', not queued"
+                    )));
+                }
+                let now = now_ms();
+                tx.execute(
+                    "UPDATE work_requests SET status = 'cancelled', updated_at_ms = ?1 WHERE request_id = ?2",
+                    params![now, request_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM timeline_items
+                     WHERE conversation_id = ?1
+                       AND role = 'user'
+                       AND json_extract(metadata_json, '$.request_id') = ?2",
+                    params![conversation_id, request_id],
+                )?;
+                tx.execute(
+                    "UPDATE conversations SET revision = revision + 1, updated_at_ms = ?1 WHERE conversation_id = ?2",
+                    params![now, conversation_id],
+                )?;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("conversation:{conversation_id}"),
+                    "work_request_cancelled",
+                    &json!({
+                        "conversation_id": conversation_id,
+                        "request_id": request_id,
+                    }),
+                )?;
+                let rec = load_work_request_record(tx, request_id)?;
+                insert_receipt(
+                    tx,
+                    command_id,
+                    command_kind,
+                    &payload_hash,
+                    &json!({ "request_id": request_id }).to_string(),
+                )?;
+                Ok(((rec, false), vec![evt]))
+            },
+            |(_, evts)| {
+                for evt in evts {
+                    self.events.publish_workspace(ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(CancelQueuedWorkResponse {
+            work_request: Some(work_request),
+            deduplicated,
+        })
     }
 
     pub async fn enqueue_work(
@@ -1978,6 +2108,7 @@ impl Orchestrator {
                                         "completed" => SettlementOutcome::Completed {
                                             final_text: summary.clone(),
                                             progress: String::new(),
+                                            steps: Vec::new(),
                                         },
                                         "cancelled" => SettlementOutcome::Cancelled {
                                             partial_text: String::new(),
@@ -2452,6 +2583,7 @@ impl Orchestrator {
                 cancel_grace_ms: dispatch.cancel_grace_ms,
                 handle: Mutex::new(None),
                 process_pid: Mutex::new(None),
+                live_trace: Mutex::new(trace::TurnTrace::new()),
                 cancel_requested: AtomicBool::new(false),
                 force_kill_requested: AtomicBool::new(false),
                 watchdog_started: AtomicBool::new(false),
@@ -3172,8 +3304,40 @@ impl Orchestrator {
                         );
                     }
                 }
+                ProviderEvent::ThoughtDelta { text } => {
+                    if !text.is_empty() {
+                        let now = now_ms();
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .push_thought(&text, now);
+                        self.events.publish_workspace(
+                            &dispatch.workspace_id,
+                            EventEnvelope {
+                                seq: 0,
+                                scope: format!("conversation:{}", dispatch.conversation_id),
+                                kind: "thought_delta".to_owned(),
+                                payload_json: json!({
+                                    "conversation_id": dispatch.conversation_id,
+                                    "attempt_id": dispatch.attempt_id,
+                                    "text": text,
+                                    "timestamp_ms": now,
+                                })
+                                .to_string(),
+                                resnapshot_required: false,
+                            },
+                        );
+                    }
+                }
                 ProviderEvent::TextDelta { text } => {
+                    let now = now_ms();
                     streamed_text.push_str(&text);
+                    runtime
+                        .live_trace
+                        .lock()
+                        .expect("live_trace lock")
+                        .push_text(&text, now);
                     // Ephemeral delta (`seq = 0`) never hits SQLite.
                     self.events.publish_workspace(
                         &dispatch.workspace_id,
@@ -3185,46 +3349,112 @@ impl Orchestrator {
                                 "conversation_id": dispatch.conversation_id,
                                 "attempt_id": dispatch.attempt_id,
                                 "text": text,
+                                "timestamp_ms": now,
                             })
                             .to_string(),
                             resnapshot_required: false,
                         },
                     );
                 }
-                ProviderEvent::ToolActivity { summary } => {
+                ProviderEvent::ToolCallStarted {
+                    tool_call_id,
+                    kind,
+                    title,
+                    target,
+                } => {
+                    let now = now_ms();
+                    runtime
+                        .live_trace
+                        .lock()
+                        .expect("live_trace lock")
+                        .tool_started(
+                            tool_call_id.clone(),
+                            kind,
+                            title.clone(),
+                            target.clone(),
+                            now,
+                        );
                     self.events.publish_workspace(
                         &dispatch.workspace_id,
                         EventEnvelope {
                             seq: 0,
                             scope: format!("conversation:{}", dispatch.conversation_id),
-                            kind: "tool_activity".to_owned(),
+                            kind: "tool_call".to_owned(),
                             payload_json: json!({
                                 "conversation_id": dispatch.conversation_id,
                                 "attempt_id": dispatch.attempt_id,
-                                "summary": summary,
+                                "phase": "started",
+                                "tool_call_id": tool_call_id,
+                                "kind": kind.as_str(),
+                                "title": title,
+                                "target": target,
+                                "timestamp_ms": now,
                             })
                             .to_string(),
                             resnapshot_required: false,
                         },
                     );
                 }
-                ProviderEvent::CommandCompleted {
-                    command,
+                ProviderEvent::ToolCallUpdated {
+                    tool_call_id,
+                    title,
+                    target,
+                    detail,
+                } => {
+                    let now = now_ms();
+                    runtime
+                        .live_trace
+                        .lock()
+                        .expect("live_trace lock")
+                        .tool_updated(&tool_call_id, title.clone(), target.clone(), detail.clone());
+                    self.events.publish_workspace(
+                        &dispatch.workspace_id,
+                        EventEnvelope {
+                            seq: 0,
+                            scope: format!("conversation:{}", dispatch.conversation_id),
+                            kind: "tool_call".to_owned(),
+                            payload_json: json!({
+                                "conversation_id": dispatch.conversation_id,
+                                "attempt_id": dispatch.attempt_id,
+                                "phase": "updated",
+                                "tool_call_id": tool_call_id,
+                                "title": title,
+                                "target": target,
+                                "detail": detail,
+                                "timestamp_ms": now,
+                            })
+                            .to_string(),
+                            resnapshot_required: false,
+                        },
+                    );
+                }
+                ProviderEvent::ToolCallFinished {
+                    tool_call_id,
+                    status,
                     exit_code,
                     output,
                 } => {
+                    let now = now_ms();
+                    runtime
+                        .live_trace
+                        .lock()
+                        .expect("live_trace lock")
+                        .tool_finished(&tool_call_id, status, exit_code, output.clone(), now);
                     self.events.publish_workspace(
                         &dispatch.workspace_id,
                         EventEnvelope {
                             seq: 0,
                             scope: format!("conversation:{}", dispatch.conversation_id),
-                            kind: "command_completed".to_owned(),
+                            kind: "tool_call".to_owned(),
                             payload_json: json!({
                                 "conversation_id": dispatch.conversation_id,
                                 "attempt_id": dispatch.attempt_id,
-                                "command": command,
+                                "phase": "finished",
+                                "tool_call_id": tool_call_id,
+                                "status": status.as_str(),
                                 "exit_code": exit_code,
                                 "output": output,
+                                "timestamp_ms": now,
                             })
                             .to_string(),
                             resnapshot_required: false,
@@ -3301,7 +3531,12 @@ impl Orchestrator {
                     }
                 }
                 ProviderEvent::Completed { final_text } => {
-                    terminal = Some(Ok(SettlementOutcome::completed(&streamed_text, final_text)));
+                    let steps = runtime.finalize_trace(&final_text, now_ms());
+                    terminal = Some(Ok(SettlementOutcome::completed_with_steps(
+                        &streamed_text,
+                        final_text,
+                        steps,
+                    )));
                     break;
                 }
                 ProviderEvent::Cancelled => {
@@ -7814,6 +8049,7 @@ fn admit_conversation_locked(
                     "UPDATE work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
                     params![now, candidate.request_id],
                 )?;
+                promote_admitted_user_item_in_tx(tx, "", conversation_id, &candidate.request_id, now)?;
                 tx.execute(
                     "INSERT INTO attempts (
                          attempt_id, request_id, attempt_no, status, cwd,
@@ -8372,6 +8608,7 @@ fn admit_conversation_locked(
                      WHERE request_id = ?2",
                     params![now, candidate.request_id],
                 )?;
+                promote_admitted_user_item_in_tx(tx, "", conversation_id, &candidate.request_id, now)?;
 
                 tx.execute(
                     "INSERT INTO attempts (
@@ -8522,6 +8759,44 @@ fn admit_conversation_locked(
             attempt_record,
         }))
     })
+}
+
+pub(crate) fn promote_admitted_user_item_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    table_prefix: &str,
+    conversation_id: &str,
+    request_id: &str,
+    now: i64,
+) -> Result<(), HostError> {
+    let table = format!("{table_prefix}timeline_items");
+    let item: Option<(String, i64)> = tx
+        .query_row(
+            &format!(
+                "SELECT item_id, item_seq FROM {table}
+                 WHERE conversation_id = ?1
+                   AND role = 'user'
+                   AND json_extract(metadata_json, '$.request_id') = ?2
+                 LIMIT 1"
+            ),
+            params![conversation_id, request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((item_id, item_seq)) = item else {
+        return Ok(());
+    };
+    let max_seq: i64 = tx.query_row(
+        &format!("SELECT COALESCE(MAX(item_seq), 0) FROM {table} WHERE conversation_id = ?1"),
+        params![conversation_id],
+        |r| r.get(0),
+    )?;
+    if item_seq < max_seq {
+        tx.execute(
+            &format!("UPDATE {table} SET item_seq = ?1, created_at_ms = ?2 WHERE item_id = ?3"),
+            params![max_seq + 1, now, item_id],
+        )?;
+    }
+    Ok(())
 }
 
 /// Finalizes or prunes checkpoints under `checkout_io_locks` and commits checkpoint updates,
@@ -8703,6 +8978,37 @@ fn finalize_and_commit_attempt_settlement(
                         |r| r.get(0),
                     )?;
                     let item_id = format!("item-{}", Uuid::new_v4());
+                    let mut metadata = json!({
+                        "request_id": request_id,
+                        "status": outcome.status_str(),
+                        "progress": outcome.progress(),
+                    });
+                    if !outcome.steps().is_empty() {
+                        metadata["steps"] = json!(outcome.steps());
+                    }
+                    if !changed_stats.is_empty() {
+                        let total_added: i64 =
+                            changed_stats.iter().map(|s| i64::from(s.lines_added)).sum();
+                        let total_deleted: i64 =
+                            changed_stats.iter().map(|s| i64::from(s.lines_deleted)).sum();
+                        let mut repo_names = Vec::new();
+                        for stat in &changed_stats {
+                            let name: String = tx
+                                .query_row(
+                                    "SELECT repo_name FROM workspace_repos WHERE workspace_repo_id = ?1",
+                                    params![stat.workspace_repo_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?
+                                .unwrap_or_else(|| stat.workspace_repo_id.clone());
+                            repo_names.push(name);
+                        }
+                        metadata["checkpoints"] = json!({
+                            "total_added": total_added,
+                            "total_deleted": total_deleted,
+                            "repos": repo_names,
+                        });
+                    }
                     tx.execute(
                         "INSERT INTO timeline_items (
                              item_id, conversation_id, item_seq, role, kind, content,
@@ -8714,8 +9020,7 @@ fn finalize_and_commit_attempt_settlement(
                             next_seq,
                             text,
                             attempt_id,
-                            json!({ "request_id": request_id, "status": outcome.status_str(), "progress": outcome.progress() })
-                                .to_string(),
+                            metadata.to_string(),
                             now
                         ],
                     )?;

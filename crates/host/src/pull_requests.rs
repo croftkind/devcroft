@@ -2191,7 +2191,8 @@ impl PullRequestManager {
             .lock(db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)
             .await;
         let repo_meta = db.with_conn(|conn| {
-            let Some(current) = find_pr(conn, db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)?
+            let Some(current) =
+                find_pr(conn, db.workspace_id(), &pr.workspace_repo_id, pr.pr_number)?
             else {
                 return Ok(None);
             };
