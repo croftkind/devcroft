@@ -10153,7 +10153,8 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
     }),
     resnapshotRequired: false,
   });
-  await app.waitFor("Drafting PR comment on src/limiter.rs");
+  const activityLabel = "Drafting PR comment on src/limiter.rs · draft_pr_comment";
+  await app.waitFor(activityLabel);
 
   // Settle attempt with a new agent draft comment and final assistant message.
   state.conversations[prConvId].summary.activeAttemptStatus = "completed";
@@ -10214,7 +10215,7 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   await app.waitFor("PR #77 final review summary.");
   await app.waitFor("Check edge case when tokens == 0.");
   await app.waitUntil(() => !app.shows("Reviewing burst limit check."));
-  await app.waitUntil(() => !app.shows("Drafting PR comment on src/limiter.rs"));
+  await app.waitUntil(() => !app.shows(activityLabel));
   expect(prConvGetCount).toBe(1);
   expect(draftListCount).toBe(1);
 });
@@ -10567,7 +10568,8 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   expect(app.accessibility("label:Editor")?.selected).toBe(true);
 });
 
-test("session inspector restores its width and resizes independently of the sidebar", async () => {
+test("workspace tabs share inspector width and visibility independently of the sidebar", async () => {
+  const state = createFixtureState();
   const widths = new Map([["devcroft.ui.sessionInspectorWidth", "360"]]);
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos",
@@ -10576,7 +10578,13 @@ test("session inspector restores its width and resizes independently of the side
         "Storage.getItem": async (key: string) => widths.get(key) ?? null,
         "Storage.setItem": async (key: string, value: string) => { widths.set(key, value); },
       },
-      "devcroft-next/native": buildNativeMocks(createFixtureState()),
+      "devcroft-next/native": {
+        ...buildNativeMocks(state),
+        "TaskHost.get": async () => ({
+          summary: state.tickets[0], description: "", subtasks: [], comments: [],
+          sessions: [], artifacts: [], pullRequests: [],
+        }),
+      },
     },
   });
   const inspector = "label:Session inspector";
@@ -10589,10 +10597,25 @@ test("session inspector restores its width and resizes independently of the side
   expect(width).toBeGreaterThan(360);
   expect(app.layout("label:Resize sidebar")!.x).toBe(sidebar);
   await app.waitUntil(() => widths.get("devcroft.ui.sessionInspectorWidth") === String(width));
-  await app.press(toggle);
+  await app.press("label:Pull Requests");
+  await app.waitUntil(() => app.layout("label:Pull request inspector")?.width === width);
+  await app.drag("label:Resize PR review chat", { x: 45, y: 0 });
+  const resized = app.layout("label:Pull request inspector")!.width;
+  expect(resized).toBeLessThan(width);
+  await app.press("label:Workspace Tasks");
+  await app.waitUntil(() => app.layout("label:Task inspector")?.width === resized);
+  await app.press("label:Toggle task inspector");
+  await app.press("label:Sessions");
+  await app.waitFor(toggle);
   expect(app.shows(handle)).toBe(false);
   await app.press(toggle);
-  await app.waitUntil(() => app.layout(inspector)?.width === width);
+  await app.waitUntil(() => app.layout(inspector)?.width === resized);
+  expect(app.layout("label:Resize sidebar")!.x).toBe(sidebar);
+  await app.press("label:Hide sidebar");
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Show pull request views");
+  await app.press("label:Show pull request views");
+  await app.waitUntil(() => app.layout("label:Resize sidebar")?.x === sidebar);
 });
 
 test("workspace and session tools preserve the shared sidebar width across header changes", async () => {

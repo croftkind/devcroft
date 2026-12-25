@@ -122,6 +122,8 @@ export function createPullRequestView(props: {
   instances: readonly ProviderInstanceDto[];
   target?: PullRequestTarget;
   width: number;
+  inspectorOpen: boolean;
+  onInspectorOpen: (open: boolean) => void;
   sidebarOpen: boolean;
   onSidebarOpen: (open: boolean) => void;
   onOpenWiki?: (slug: string) => void;
@@ -175,8 +177,6 @@ export function createPullRequestView(props: {
   const detailError = signal("");
   const diffCardVersion = signal(0);
   const viewedByRevision = signal(new Map<string, ReadonlySet<string>>());
-  const chatOverride = signal<boolean | undefined>();
-  const chatDrawerOpen = signal(false);
   const showChecks = signal(false);
   const showGeneralComments = signal(false);
   const checkoutPath = signal("");
@@ -333,24 +333,13 @@ export function createPullRequestView(props: {
   });
   const viewedFiles = computed(() => viewedByRevision().get(revisionKey()));
   const chatDocked = computed(() => props.width >= 1024);
-  const sidebarDocked = computed(() => props.width >= 1024);
-  const chatOpen = computed(() => chatDocked() ? chatOverride() ?? true : chatDrawerOpen());
+  const chatOpen = computed(() => props.inspectorOpen);
   const selectionIsCurrent = (scope: number) => !disposed && scope === reviewScope;
 
   effect(() => props.onVisibleReview(selectedPr()?.pullRequestId ?? "",
     chatOpen() ? convSnapshot()?.summary.conversationId ?? "" : ""));
   cleanup(() => props.onVisibleReview("", ""));
-  const setChatOpen = (open: boolean) => {
-    if (chatDocked()) chatOverride.set(open);
-    else if (open) {
-      if (!sidebarDocked() && props.sidebarOpen) props.onSidebarOpen(false);
-      chatDrawerOpen.set(true);
-    }
-    else chatDrawerOpen.set(false);
-  };
-  effect(() => {
-    if (!sidebarDocked() && props.sidebarOpen) chatDrawerOpen.set(false);
-  });
+  const setChatOpen = props.onInspectorOpen;
 
   const activeFile = computed<PrDiffFileDto | null>(() => {
     const files = diff()?.files ?? [];
@@ -712,7 +701,7 @@ export function createPullRequestView(props: {
       queuedDraftIds.set({});
       activeFilePath.set("");
       fileTab.set("files");
-      chatDrawerOpen.set(false);
+      if (!chatDocked()) setChatOpen(false);
       showChecks.set(false);
       showGeneralComments.set(false);
       checkoutPath.set("");
@@ -1182,7 +1171,7 @@ export function createPullRequestView(props: {
     batch(() => {
       activeFilePath.set(path);
       selection.set(range ? { path, range } : null);
-      chatDrawerOpen.set(false);
+      if (!chatDocked()) setChatOpen(false);
     });
     file.jump(range);
   };
@@ -3416,17 +3405,7 @@ export function createPullRequestView(props: {
 
   const rightPaneSlot: RightPaneSlot = {
     available: () => !selectedPrId() || !!selectedPr(),
-    toggle: () => setChatOpen(!chatOpen()),
-    open: () => rightPaneSlot.available() && chatOpen(),
-    docked: chatDocked,
     label: () => selectedPrId() ? "PR review chat" : "Pull request inspector",
-    width: () => selectedPrId() && props.width >= 1280 ? 340 : 320,
-    resizable: {
-      size: () => selectedPrId() && props.width >= 1280 ? 340 : 320,
-      minSize: 255,
-      maxSize: 640,
-      handleLabel: "Resize PR review chat",
-    },
     header: () => () => {
       if (!selectedPrId()) return (
         <>

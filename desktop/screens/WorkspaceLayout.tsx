@@ -153,7 +153,7 @@ import { TerminalDrawer, type TerminalSelection } from "./TerminalDrawer";
 import {
   Icon,
   IconButton,
-  INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH, sessionInspectorWidth,
+  INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH, appInspectorWidth,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
   Spinner,
@@ -291,11 +291,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const artifactOrigin = signal<ConversationSummaryDto | null>(null);
   const artifactOriginError = signal(false);
   const loadedArtifactMetadata = signal<ArtifactSummaryDto | null>(null);
-  let sidebarBeforeArtifact: boolean | undefined;
   const artifactConversationOpen = computed(() => page() === "artifacts" && !!artifactOrigin());
   const artifactChatDraft = signal<ArtifactChatDraft | null>(null);
-  const artifactInspectorOverride = signal<boolean | undefined>();
-  const artifactInspectorOpen = () => artifactInspectorOverride() ?? inspectorDocked();
   const useOriginThread = signal(false);
   const showingOrigin = () => useOriginThread() && artifactConversationOpen();
   const hasArtifactSelection = computed(() => selectedArtifact() !== null);
@@ -397,7 +394,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sidebarDocked = computed(() => windowSize().width >= 1024);
   const inspectorDocked = sidebarDocked;
   const sidebarOverride = signal<boolean | undefined>();
-  const inspectorOverride = signal<boolean | undefined>();
+  const dockedInspectorOpen = signal(true);
+  const inspectorDrawerOpen = signal(false);
   const wikiScreen = signal<WorkspaceScreen | null>(null);
   const routedScreen = signal<WorkspaceScreen | null>(null);
   const currentScreen = computed(() => page() === "wiki" ? wikiScreen() : routedScreen());
@@ -653,7 +651,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     };
   });
   const hasConnection = computed(() => !!connection());
-  const inspectorOpen = computed(() => inspectorOverride() ?? inspectorDocked());
+  const inspectorOpen = computed(() => inspectorDocked() ? dockedInspectorOpen() : inspectorDrawerOpen());
+  const setInspectorOpen = (open: boolean) => {
+    if (inspectorDocked()) dockedInspectorOpen.set(open);
+    else {
+      if (open) closeSidebarDrawer();
+      inspectorDrawerOpen.set(open);
+    }
+  };
+  effect(() => {
+    if (sidebarDocked() || sidebarOpen()) inspectorDrawerOpen.set(false);
+  });
   const canvasWidth = signal(800);
   // The usage and inbox counters can widen as live data arrives. Reserve equal
   // space on either side to keep navigation centered without obscuring actions.
@@ -673,10 +681,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     !connecting() && !connectionError() && !onboardingActive(),
   );
   const sessionColumns = computed(() => isSessionSelected() && columnTitleBar());
-  const resizableRightPane = computed(() => {
-    const slot = rightPaneSlot();
-    return slot?.resizable && slot.open() && (slot.docked ? slot.docked() : true) ? slot : null;
-  });
   const floatingChatToolbarHeight = computed(() =>
     sessionColumns() && !sessionSurfaceOpen() && conversationLoaded() && !sessionDraft()
       ? Math.max(52, titleBar().height)
@@ -1609,7 +1613,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       diffInitialAttemptId.set(attemptId);
       toolInitialRepoId.set(matchedRepo?.workspaceRepoId);
       tool.set("diff");
-      sidebarOverride.set(undefined);
+      closeSidebarDrawer();
     });
   };
 
@@ -1694,10 +1698,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       inboxNavigationGen += 1;
       inboxFocus.set(undefined);
       if (page() !== "artifacts" && next === "artifacts") {
-        sidebarBeforeArtifact = sidebarOverride();
         artifactOrigin.set(null);
         artifactOriginError.set(false);
-        artifactInspectorOverride.set(undefined);
       }
       if (next !== "sessions") sessionDraft.set(null);
       page.set(next);
@@ -1705,7 +1707,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       toolInitialRepoId.set(undefined);
       query.set("");
       artifactFilter.set("all");
-      sidebarOverride.set(sidebarDocked());
+      closeSidebarDrawer();
+      inspectorDrawerOpen.set(false);
     });
     if (preserveSidebar) {
       queueMicrotask(() => {
@@ -1733,7 +1736,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
     page.set("sessions");
     artifactOrigin.set(null);
-    sidebarOverride.set(sidebarBeforeArtifact);
     query.set("");
   });
 
@@ -1754,7 +1756,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
     if (!sameArtifact) {
       loadedArtifactMetadata.set(null);
-      artifactInspectorOverride.set(undefined);
     }
     if (!sameArtifact || selectedArtifact()?.rev !== rev) {
       artifactChatDraft.set(null);
@@ -2011,7 +2012,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (!ws || ws.summary.workspaceId !== activeWorkspaceIdRef) return "The workspace has changed.";
     const origin = artifactOrigin();
     if (!showingOrigin() || !origin) {
-      artifactInspectorOverride.set(true);
+      setInspectorOpen(true);
       updateArtifactDraft({ anchor });
       return;
     }
@@ -2027,7 +2028,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       return `A message can attach up to ${maxArtifactAnchors} artifact selections.`;
     }
     batch(() => {
-      artifactInspectorOverride.set(true);
+      setInspectorOpen(true);
       if (!duplicate) draftAnchors.update((all) => ({ ...all, [conversationId]: [...previous, anchor] }));
       actionError.set("");
     });
@@ -2277,7 +2278,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     toolInitialRepoId.set(closingSame ? undefined : repoId);
     diffInitialMode.set(undefined);
     diffInitialAttemptId.set(undefined);
-    if (!closingSame) sidebarOverride.set(undefined);
+    if (!closingSame) closeSidebarDrawer();
     setActivePane(closingSame ? "center" : "diff-body");
   });
 
@@ -3093,12 +3094,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
   };
 
+  const inspectorAvailable = computed(() => !!rightPaneSlot()?.available()
+    || (page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection())
+    || (isSessionSelected() && !!sessionInspectorWorkspaceId()));
+  const rightOpen = computed(() => inspectorAvailable() && inspectorOpen());
   const rightSidebarToggle = () => {
-    const slot = rightPaneSlot();
-    if (slot?.available()) return () => { animateLayout("pane"); slot.toggle(); };
-    if (page() === "artifacts" && hasArtifactSelection())
-      return () => { animateLayout("pane"); artifactInspectorOverride.set(!artifactInspectorOpen()); };
-    if (isSessionSelected()) return () => { animateLayout("pane"); inspectorOverride.set(!inspectorOpen()); };
+    if (inspectorAvailable()) return () => { animateLayout("pane"); setInspectorOpen(!inspectorOpen()); };
   };
 
   // --- Central Action Registry & Keymap Engine ---
@@ -4124,7 +4125,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         focusable
         onFocusIn={() => setActivePane("inspector")}
         accessibilityLabel="Artifact chat"
-        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: windowSize().width >= 1280 ? 340 : 320 }}
+        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
         macos={paneMacosProps}
         class={`relative min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
       >
@@ -4140,7 +4141,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? "#34d399" : "#aa92ff"} />
             <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{title()}</Text>
             <Text class="font-mono text-[11px] text-dev-caption">v{location()?.rev}</Text>
-            {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
+            {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => setInspectorOpen(false)} />}
           </View>
         )}
         {artifactOrigin() && (
@@ -4223,14 +4224,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-[#dedee7]">{selected()?.label ?? conversationTitle(origin())}</Text>
           {threads().length > 1 && <Icon name="chevron" size={10} />}
         </MenuButton>
-        {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => artifactInspectorOverride.set(false)} />}
+        {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => setInspectorOpen(false)} />}
       </>
     );
 
     return (
       <View
         accessibilityLabel="Artifact session thread"
-        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: windowSize().width >= 1280 ? 340 : 320 }}
+        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
         macos={paneMacosProps}
         class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
       >
@@ -4638,7 +4639,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <View accessibilityLabel="Session chat pane"
         class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: Math.min(424, windowSize().width * (inspectorDocked() ? 0.3 : 0.9)) }}
+        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
         macos={paneMacosProps}>
         <View class="h-[42px] shrink-0 flex-row items-center gap-1 border-b border-dev-divider px-2">
           <ToolThreadPicker />
@@ -4859,8 +4860,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <Text class="shrink-0 rounded-full bg-[#332816] px-1.5 py-0.5 text-[9px] font-semibold text-[#f5c86b]">DEV</Text>
   );
 
-  const rightOpen = () => !!rightSidebarToggle() && (rightPaneSlot()?.open() ?? (page() === "artifacts" ? artifactInspectorOpen()
-    : inspectorOpen()));
   const RightToggle = () => () => {
     const toggle = rightSidebarToggle();
     if (!toggle) return null;
@@ -4868,7 +4867,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       : page() === "pull-requests"
       ? (activePrId() ? "Toggle PR review chat" : "Toggle PR inspector") : "Toggle session inspector";
     return (
-      <Button accessibilityLabel={label} selected={rightOpen()} class={headerIconButtonClass}
+      <Button accessibilityLabel={label} selected={inspectorOpen()} class={headerIconButtonClass}
         style={glassControlStyle} onPress={toggle}>
         <Icon name="panelRight" size={15} color={rightOpen() ? "#e2e2e9" : undefined} />
       </Button>
@@ -4938,9 +4937,27 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </>
   );
 
-  const dockSessionInspector = computed(() => inspectorDocked() && !sessionSurfaceOpen());
-  const showDockedInspector = computed(() => dockSessionInspector() && isSessionSelected()
-    && !!sessionInspectorWorkspaceId() && inspectorOpen());
+  const showArtifactInspector = computed(() => page() === "artifacts" && rightOpen());
+  const InspectorContent = () => (
+    <>
+      <SessionRightSidebar />
+      {() => {
+        const slot = rightPaneSlot();
+        if (!slot?.available() || !inspectorOpen()) return null;
+        const docked = inspectorDocked();
+        return (
+          <View accessibilityLabel={slot.label()}
+            class={docked ? `min-h-0 flex-1 ${chromePaneSurfaceClass()}` : `absolute bottom-0 right-0 top-0 z-20 max-w-full shadow-2xl ${rightPaneSurfaceClass()}`}
+            style={{ ...(!docked && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: docked ? undefined : appInspectorWidth.width() }}
+            macos={paneMacosProps}>
+            {renderRightPaneSlotContent(slot, docked)}
+          </View>
+        );
+      }}
+      <If when={showArtifactInspector() && showingOrigin()}><ArtifactThread /></If>
+      <If when={showArtifactInspector() && !showingOrigin()}><ArtifactWelcome /></If>
+    </>
+  );
   const SessionRightSidebar = () => () => {
     const workspaceId = sessionInspectorWorkspaceId();
     if (!workspaceId || !workspacePage() || !hasSelectedSession() || !inspectorOpen()) return null;
@@ -4967,7 +4984,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
         onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
         onUpdateRepoBase={(repo, baseRef) => updateSessionRepoBase(repo.workspaceRepoId, baseRef)}
-        onClose={() => inspectorOverride.set(false)}
+        onClose={() => setInspectorOpen(false)}
       />
     );
   };
@@ -5473,6 +5490,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               return sidebarOpen();
             },
             onSidebarOpen: (open) => sidebarOverride.set(open),
+            get inspectorOpen() { return inspectorOpen(); },
+            onInspectorOpen: setInspectorOpen,
             onSelect: (taskId) => selectedTaskId.set(taskId),
             onNewSession: openSessionDraft,
             onOpenSession: openTaskSession,
@@ -5506,6 +5525,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               return sidebarOpen();
             },
             onSidebarOpen: (open) => sidebarOverride.set(open),
+            get inspectorOpen() { return inspectorOpen(); },
+            onInspectorOpen: setInspectorOpen,
             onOpenWiki: openWikiEntry,
             onOpenArtifactRevision: (id, rev) => {
               const workspaceId = activeWorkspace()?.summary.workspaceId;
@@ -5601,7 +5622,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               returnToSessionChat();
             },
             onEditor: () => selectTool("editor"),
-            onToggleChat: () => inspectorOverride.set(!inspectorOpen()),
+            onToggleChat: () => setInspectorOpen(!inspectorOpen()),
             get chatOpen() {
               return inspectorOpen();
             },
@@ -5637,7 +5658,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               if (convId) {
                 drafts.update((prev) => ({ ...prev, [convId]: `${prev[convId] ?? ""}${token}` }));
               }
-              inspectorOverride.set(true);
+              setInspectorOpen(true);
             },
             get sidebarOpen() {
               return sidebarOpen();
@@ -5773,7 +5794,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 <ResizablePanelGroup
                   axis="horizontal"
                   class="min-h-0 min-w-0 flex-1"
-                  handleAccessibilityLabel={showDockedInspector() ? "Resize session inspector" : resizableRightPane()?.resizable?.handleLabel ?? "Resize right pane"}
+                  handleAccessibilityLabel={page() === "pull-requests" ? "Resize PR review chat"
+                    : page() === "tasks" ? "Resize task inspector" : page() === "artifacts" ? "Resize artifact inspector" : "Resize session inspector"}
                   handleClass={sidebarResizeHandleClass}
                 >
                   <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
@@ -5923,52 +5945,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   </ResizablePanel>
                   <ResizablePanel
                     fixed
-                    size={sessionInspectorWidth.width()}
+                    size={appInspectorWidth.width()}
                     minSize={INSPECTOR_MIN_WIDTH}
                     maxSize={INSPECTOR_MAX_WIDTH}
-                    visible={showDockedInspector()}
-                    onResize={({ size }) => sessionInspectorWidth.resize(size)}
+                    visible={inspectorDocked() && rightOpen()}
+                    onResize={({ size }) => appInspectorWidth.resize(size)}
                     class="min-h-0"
                   >
-                    {dockSessionInspector() && <SessionRightSidebar />}
-                  </ResizablePanel>
-                  <ResizablePanel
-                    size={resizableRightPane()?.resizable?.size() ?? 340}
-                    minSize={resizableRightPane()?.resizable?.minSize ?? 255}
-                    maxSize={resizableRightPane()?.resizable?.maxSize ?? 640}
-                    visible={!!resizableRightPane()}
-                    class="min-h-0"
-                  >
-                    {() => {
-                      const slot = resizableRightPane();
-                      if (!slot) return null;
-                      return (
-                        <View accessibilityLabel={slot.label()} class={`min-h-0 flex-1 ${chromePaneSurfaceClass()}`} style={paneGlassStyle} macos={paneMacosProps}>
-                          {renderRightPaneSlotContent(slot, true)}
-                        </View>
-                      );
-                    }}
+                    {inspectorDocked() && <InspectorContent />}
                   </ResizablePanel>
                 </ResizablePanelGroup>
-                {() => {
-                  const slot = rightPaneSlot();
-                  if (!slot || !slot.open()) return null;
-                  const docked = slot.docked ? slot.docked() : true;
-                  if (docked && slot.resizable) return null;
-                  return (
-                    <View
-                      accessibilityLabel={slot.label()}
-                      class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${docked ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-                      style={{ ...(!docked && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: slot.width?.() ?? 320 }}
-                      macos={paneMacosProps}
-                    >
-                      {renderRightPaneSlotContent(slot, docked)}
-                    </View>
-                  );
-                }}
-                <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && showingOrigin()}><ArtifactThread /></If>
-                <If when={page() === "artifacts" && !!artifactWorkspaceId() && hasArtifactSelection() && artifactInspectorOpen() && !showingOrigin()}><ArtifactWelcome /></If>
-                {!dockSessionInspector() && <SessionRightSidebar />}
+                {!inspectorDocked() && <InspectorContent />}
               </View>
             </ResizablePanel>
           </ResizablePanelGroup>

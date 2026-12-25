@@ -46,24 +46,10 @@ export interface CenterHeaderSlot {
 
 export interface RightPaneSlot {
   available: () => boolean;
-  toggle: () => void;
-  /** Whether the right pane is currently open. */
-  open: () => boolean;
-  /** Whether the right pane is docked inline (true) or overlaid on the center pane (false). */
-  docked?: () => boolean;
   /** Accessibility label for the right pane container. */
   label: () => string;
   /** Pane ID for keyboard navigation focus ring & focus tracking. */
   pane?: () => PaneId | null;
-  /** Fixed width in pixels (or overlay width when resizable is set). Defaults to 340. */
-  width?: () => number;
-  /** Optional resizable docked configuration (e.g., PR review chat). */
-  resizable?: {
-    size: () => number;
-    minSize: number;
-    maxSize: number;
-    handleLabel: string;
-  };
   /** Optional header content rendered inside the shared 52px right-pane header. */
   header?: () => JSX.Element;
   /** Optional extra classes for the right-pane header (e.g., "justify-center"). */
@@ -192,7 +178,7 @@ function storedPaneWidth(key: string, initial: number, min: number, max: number)
 
 export const { width: appSidebarWidth, resize: setAppSidebarWidth } =
   storedPaneWidth("devcroft.ui.sidebarWidth", 304, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
-export const sessionInspectorWidth =
+export const appInspectorWidth =
   storedPaneWidth("devcroft.ui.sessionInspectorWidth", 320, INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
 
 export function Spinner(props: { size?: number; color?: string; label?: string }) {

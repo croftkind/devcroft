@@ -119,6 +119,8 @@ export function createTasksView(props: {
   taskId: string;
   revision: number;
   width: number;
+  inspectorOpen: boolean;
+  onInspectorOpen: (open: boolean) => void;
   sidebarOpen: boolean;
   onSidebarOpen: (open: boolean) => void;
   onSelect: (taskId: string) => void;
@@ -133,9 +135,8 @@ export function createTasksView(props: {
   const { titleDraft, descriptionDraft, expansion, drafts } = props.tab;
   const artifacts = signal<ArtifactSummaryDto[]>([]);
   const pullRequests = signal<PullRequestDto[]>([]);
-  const inspectorOverride = signal<boolean | undefined>();
   const inspectorDocked = () => props.width >= 1024;
-  const inspectorOpen = () => inspectorOverride() ?? inspectorDocked();
+  const inspectorOpen = () => props.inspectorOpen;
   const listError = signal("");
   const detailError = signal("");
   const linkOptionsError = signal("");
@@ -795,7 +796,7 @@ export function createTasksView(props: {
 
   const addSubtask = () => {
     if (busy() || creating()) return;
-    if (!inspectorDocked()) inspectorOverride.set(false);
+    if (!inspectorDocked()) props.onInspectorOpen(false);
     mutationError.set("");
     creating.set("subtask");
   };
@@ -954,11 +955,7 @@ export function createTasksView(props: {
 
   const rightPaneSlot: RightPaneSlot = {
     available: () => !!displayedTaskId(),
-    toggle: () => inspectorOverride.set(!inspectorOpen()),
-    open: () => rightPaneSlot.available() && inspectorOpen(),
-    docked: inspectorDocked,
     label: () => "Task inspector",
-    width: () => 320,
     header: () => <Text class="text-[13px] font-semibold text-dev-foreground">Task</Text>,
     render: () => () => {
       const task = () => current()!;
@@ -973,7 +970,7 @@ export function createTasksView(props: {
           <PaneFocusRing pane="inspector" />
           {!inspectorDocked() && (
             <View class="shrink-0 flex-row justify-end px-2 py-1">
-              <IconButton label="Close task inspector" icon="close" onPress={() => inspectorOverride.set(false)} />
+              <IconButton label="Close task inspector" icon="close" onPress={() => props.onInspectorOpen(false)} />
             </View>
           )}
           <Scroll ref={(node) => { taskInspectorScroll = node; }} onScroll={({ offset }) => { taskInspectorScrollY = offset.y; }} class="min-h-0 flex-1" contentClass={inspectorBodyClass} scrollbar={false}>

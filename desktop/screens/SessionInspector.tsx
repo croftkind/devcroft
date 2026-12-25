@@ -23,7 +23,7 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { Icon, IconButton, Spinner, runningColor, StatusDot, inspectorBodyClass, sessionSectionClass, chromePaneSurfaceClass, isWindowInactive, overlayPaneGlassStyle, paneGlassStyle, paneMacosProps } from "./workspaceUI";
+import { appInspectorWidth, Icon, IconButton, Spinner, runningColor, StatusDot, inspectorBodyClass, sessionSectionClass, chromePaneSurfaceClass, isWindowInactive, overlayPaneGlassStyle, paneGlassStyle, paneMacosProps } from "./workspaceUI";
 import {
   getPaneCursor,
   isPaneFocused,
@@ -821,8 +821,8 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`${props.inactive ? "hidden" : ""} max-w-full ${chromePaneSurfaceClass()} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-20 w-[320px] border-l border-dev-divider shadow-2xl" : "relative min-h-0 flex-1"}`}
-      style={props.overlay && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle}
+      class={`${props.inactive ? "hidden" : ""} max-w-full ${chromePaneSurfaceClass()} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-20 border-l border-dev-divider shadow-2xl" : "relative min-h-0 flex-1"}`}
+      style={props.overlay ? { ...(!isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: appInspectorWidth.width() } : paneGlassStyle}
       macos={paneMacosProps}
       onFocusIn={() => setActivePane("inspector")}
     >
