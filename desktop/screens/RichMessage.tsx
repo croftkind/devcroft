@@ -387,22 +387,18 @@ export function RichMessage(props: {
       const id = node.attributes?.id ?? `${richId}:link:${url}`;
       const label = node.text || url;
       return (
-        <View
+        <Text
           role="link"
           accessibilityLabel={label}
           onPress={() => activateLink(url)}
-          class="group self-start"
+          class={
+            props.variant === "user"
+              ? "self-start text-[#b8d4ff] underline"
+              : "self-start text-[#7da5f8] hover:text-[#9cbdff] hover:underline"
+          }
         >
-          <Text
-            class={
-              props.variant === "user"
-                ? "text-[#b8d4ff] underline"
-                : "text-[#7da5f8] group-hover:text-[#9cbdff] group-hover:underline"
-            }
-          >
-            {label}
-          </Text>
-        </View>
+          {label}
+        </Text>
       );
     }
     return <MermaidDiagram onPreview={openPreview} source={node.text ?? ""} streaming={!!props.streaming} />;

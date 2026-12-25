@@ -16,7 +16,7 @@ import {
   parseToolCallEvent,
   payloadString,
 } from "./conversationStream";
-import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
+import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, Tab, Tabs, TitleBar } from "nsh/base";
 import { Menu as DesktopMenu, Window as DesktopWindow, isAvailable as desktopAvailable, titleBar, windowState } from "nsh/desktop";
 import {
   ContentHost,
@@ -4379,9 +4379,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </Text>
           </Button>
         ) : (
-          <View role="toolbar" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} h-8 p-[3px] ${platform.os === "macos" ? "" : "shadow-lg"}`} style={glassStyle}>
+          <Tabs orientation="horizontal" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} h-8 p-[3px] ${platform.os === "macos" ? "" : "shadow-lg"}`} style={glassStyle}>
             {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
-              <Button accessibilityLabel={label} selected={page() === id}
+              <Tab accessibilityLabel={label} selected={page() === id}
                 class={`relative h-6 items-center justify-center rounded-full hover:bg-[#ffffff10] selected:bg-[#ffffff24] ${compactHeader() ? "w-7" : "px-2"}`}
                 onPress={() => page() === id && titleVisible() ? scrollToTitle() : navigate(id)}>
                 {compactHeader() ? <Icon name={icon} size={13} color={page() === id ? "#f4f5f8" : "#a1a5b2"} /> :
@@ -4389,9 +4389,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 {id === "sessions" && page() !== id && sessionsHaveAttention() && (
                   <View accessibilityElementsHidden class="absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-[#fbbf24]" />
                 )}
-              </Button>
+              </Tab>
             ))}
-          </View>
+          </Tabs>
         )}
       </View>
     );

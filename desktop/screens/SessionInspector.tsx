@@ -902,9 +902,8 @@ export function SessionInspector(props: {
           }
         >
           <View class="h-6 flex-row items-center gap-1">
-            <View
+            <Button
               ref={bindRowRef("section:threads")}
-              role="button"
               accessibilityLabel="Threads & Reviews"
               accessibilityState={{ expanded: threadsOpen() }}
               class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
@@ -915,7 +914,7 @@ export function SessionInspector(props: {
                 Threads
               </Text>
               <Text class={`${mono} shrink-0 text-dev-placeholder`}>{totalThreads()}</Text>
-            </View>
+            </Button>
             {editable() && props.onNewChild && (
               <Button
                 accessibilityLabel="New Child Thread"
@@ -958,9 +957,8 @@ export function SessionInspector(props: {
             }
           >
             <View class="h-6 flex-row items-center gap-1">
-              <View
+              <Button
                 ref={bindRowRef("section:repositories")}
-                role="button"
                 accessibilityLabel="Repositories"
                 accessibilityState={{ expanded: reposOpen() }}
                 class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
@@ -973,7 +971,7 @@ export function SessionInspector(props: {
                 <Text class={`${mono} shrink-0 text-dev-placeholder`}>
                   {checkedOutRepos().length}
                 </Text>
-              </View>
+              </Button>
               {editable() && availableRepos().length > 0 && (
                 <MenuButton
                   accessibilityLabel="Check out repo"
@@ -1025,9 +1023,8 @@ export function SessionInspector(props: {
               </View>
             }
           >
-            <View
+            <Button
               ref={bindRowRef("section:artifacts")}
-              role="button"
               accessibilityLabel="Artifacts"
               accessibilityState={{ expanded: artifactsOpen() }}
               class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
@@ -1038,7 +1035,7 @@ export function SessionInspector(props: {
                 Artifacts
               </Text>
               <Text class={`${mono} shrink-0 text-dev-placeholder`}>{artifacts().length}</Text>
-            </View>
+            </Button>
           </Collapsible>
         )}
         {showTasks() && (
@@ -1095,9 +1092,8 @@ export function SessionInspector(props: {
             }
           >
             <View class="h-6 flex-row items-center gap-1">
-              <View
+              <Button
                 ref={bindRowRef("section:tasks")}
-                role="button"
                 accessibilityLabel="Tasks"
                 accessibilityState={{ expanded: tasksOpen() }}
                 class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
@@ -1108,7 +1104,7 @@ export function SessionInspector(props: {
                   Tasks
                 </Text>
                 <Text class={`${mono} shrink-0 text-dev-placeholder`}>{linkedTasks().length}</Text>
-              </View>
+              </Button>
               {editable() && (
                 <>
                   <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={openTaskLinker} class="rounded px-1.5 py-1 hover:bg-dev-card">

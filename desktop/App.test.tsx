@@ -2284,7 +2284,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("Checks passed");
-  expect(app.spanStyle("text:Result").color).toBe("#c8ccd6ff");
+  expect(app.spanStyle("text:Result").color).toBe("#3b4252ff");
   const body = app.spanStyle("Normal paragraph");
   expect(body.fontSize).toBe(14);
   expect(body.fontWeight).toBe(400);
@@ -6075,9 +6075,9 @@ test("compact session context from the command and context popover preserves unr
   const toggle = "label:Compact conversation view";
   await app.waitFor(toggle);
   await app.press(toggle);
-  expect(app.accessibility(toggle)?.selected).toBe(true);
+  expect(app.accessibility(toggle)?.checked).toBe("true");
   await app.press(toggle);
-  expect(app.accessibility(toggle)?.selected).toBe(false);
+  expect(app.accessibility(toggle)?.checked).toBe("false");
   expect(requests().length).toBe(2);
 });
 
@@ -8557,7 +8557,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("label:Navigation mode: NORMAL");
   expect(app.shows("Rollout notes")).toBe(true);
   expect(app.shows("label:Architecture diagram")).toBe(false);
-  expect(app.viewStyle("label:Rollout notes")?.backgroundColor).toBe("#162034ff");
+  expect(app.viewStyle("label:Rollout notes")?.backgroundColor).toBe("#e6efffff");
   await app.keyboard.press("enter");
   await app.waitUntil(() => requestedArtifacts.includes("art-md"));
   await app.waitFor("Preview of Rollout notes");

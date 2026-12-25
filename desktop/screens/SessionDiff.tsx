@@ -93,8 +93,7 @@ function FolderBranch(props: {
   const open = () => !props.collapsed.has(props.node.key);
   return (
     <View class="gap-0.5">
-      <View
-        role="button"
+      <Button
         accessibilityLabel={`Diff folder ${props.node.name}`}
         accessibilityState={{ expanded: open() }}
         onPress={() => props.onToggle(props.node.key)}
@@ -103,7 +102,7 @@ function FolderBranch(props: {
         <Icon name={open() ? "chevron" : "right"} size={10} color="#686876" />
         <Icon name="folder" size={12} color="#767684" />
         <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#8d8d9c]">{props.node.name}</Text>
-      </View>
+      </Button>
       {open() && (
         <View class="ml-1.5 gap-0.5 border-l border-[#202027] pl-1.5">
           {props.node.folders.map((child) => (
@@ -654,8 +653,7 @@ export function createSessionDiff(props: {
           const isActiveRepo = () => activeFile()?.workspaceRepoId === repoDiff.workspaceRepoId;
           return (
             <View class="gap-0.5">
-              <View
-                role="button"
+              <Button
                 accessibilityLabel={`Diff repository ${repoDiff.repoName}`}
                 accessibilityState={{ expanded: open() }}
                 onPress={() => toggleNode(repoKey)}
@@ -669,7 +667,7 @@ export function createSessionDiff(props: {
                   </Text>
                 </View>
                 <DiffCounts additions={additions} deletions={deletions} />
-              </View>
+              </Button>
               {open() && (
                 <View class="ml-1.5 gap-0.5 border-l border-[#202027] pl-1.5">
                   {tree.map((folder) => (

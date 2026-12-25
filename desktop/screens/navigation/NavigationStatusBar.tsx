@@ -1,15 +1,10 @@
 import { Overlay, Scroll, Text, View, cleanup, keymap, signal, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
+import { Toast } from "../../ui";
 import type { ActionRegistry } from "./actionRegistry";
 import { resolveStatusBarShortcuts, type PaneShortcut } from "./keymapEngine";
 import { navigationModeStyle } from "./modeStyle";
 import { focusNormalSink, setNavigationMode, showToast, activePane, navigationMode, feedbackToast, isNeovimPreset, pendingKeys, type StatusBarShortcut } from "./navigationStore";
-
-const TOAST_TONES = {
-  info: { bg: "#151a26", border: "#324566", text: "#c7d6f2" },
-  success: { bg: "#11221b", border: "#2a664b", text: "#8ee6bd" },
-  error: { bg: "#261417", border: "#6e3239", text: "#f2a8ac" },
-};
 
 const commands: Record<string, string> = {
   sessions: "nav.sessions", chat: "nav.sessions", tasks: "nav.tasks", prs: "nav.pullRequests",
@@ -139,21 +134,15 @@ export function NavigationStatusBar(props: {
 
         {toast && (
           <Overlay class="pointer-events-none absolute inset-0 items-end justify-end p-4 pb-8">
-            <View
+            <Toast
               accessibilityLabel="Status feedback toast"
-              class="rounded-lg border px-3 py-1.5 shadow-xl"
-              style={{
-                backgroundColor: TOAST_TONES[toast.tone].bg,
-                borderColor: TOAST_TONES[toast.tone].border,
-              }}
+              role="status"
+              tone={toast.tone}
             >
-              <Text
-                class="font-mono text-[11px] font-medium"
-                style={{ color: TOAST_TONES[toast.tone].text }}
-              >
+              <Text class="font-mono text-[11px] font-medium">
                 {toast.message}
               </Text>
-            </View>
+            </Toast>
           </Overlay>
         )}
       </>

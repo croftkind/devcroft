@@ -15,9 +15,9 @@ import {
   type KeybindingPreset,
 } from "./navigationStore";
 
-const cardClass = "gap-4 rounded-xl corner-squircle border border-[#24242b] bg-[#111115] p-4";
-const monoInputClass = "h-9 rounded-lg border border-[#2c2c35] bg-[#0b0b0e] px-3 font-mono text-[12px] text-[#dedee6] placeholder:text-[#666674] focus:border-[#729ce3]";
-const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#2d2d36] bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
+const cardClass = "gap-4 rounded-xl corner-squircle border border-border bg-card p-4";
+const monoInputClass = "min-h-9 rounded-(--radius) corner-squircle border border-input bg-dev-field px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-ring";
+const secondaryBtnClass = "min-h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius) corner-squircle border border-input bg-secondary px-3 text-secondary-foreground hover:bg-accent disabled:opacity-45";
 
 const PRESET_CARDS: {
   id: KeybindingPreset;

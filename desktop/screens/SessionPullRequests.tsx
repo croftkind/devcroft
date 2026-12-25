@@ -377,9 +377,8 @@ export function SessionPullRequests(props: {
       }
     >
       <View class="h-6 flex-row items-center gap-1">
-        <View
+        <Button
           ref={props.headerRef}
-          role="button"
           accessibilityLabel="Session pull requests"
           accessibilityState={{ expanded: props.open }}
           class={`min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 hover:bg-[#17171e] focus-visible:border-dev-focus ${
@@ -390,7 +389,7 @@ export function SessionPullRequests(props: {
           <Icon name={props.open ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
           <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">Pull Requests</Text>
           <Text class="shrink-0 font-mono text-[10.5px] text-dev-placeholder">{props.session.pullRequests.length}</Text>
-        </View>
+        </Button>
         {props.open && canCreate() && !creating() && (
           <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
             <Icon name="plus" size={11} color="rgba(255, 255, 255, 0.62)" />

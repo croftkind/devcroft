@@ -79,13 +79,13 @@ export const settingsSectionMeta = [
 export type SettingsSectionId = (typeof settingsSectionMeta)[number]["id"];
 export const settingsSections = settingsSectionMeta.map(({ id }) => id);
 
-const cardClass = "gap-4 rounded-xl corner-squircle border border-[#24242b] bg-[#111115] p-4";
-const inputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
-const monoInputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
-const labelClass = "text-[11.5px] font-medium text-[#b5b5c2]";
-const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
-const primaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45";
-const dangerBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#612d31] bg-[#2a1518] px-3 hover:bg-[#3a1c20] disabled:opacity-45";
+const cardClass = "gap-4 rounded-xl corner-squircle border border-border bg-card p-4";
+const inputClass = "min-h-9 rounded-(--radius) corner-squircle border border-input bg-dev-field px-3 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:border-ring";
+const monoInputClass = "min-h-9 rounded-(--radius) corner-squircle border border-input bg-dev-field px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-ring";
+const labelClass = "text-[11.5px] font-medium text-secondary-foreground";
+const secondaryBtnClass = "min-h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius) corner-squircle border border-input bg-secondary px-3 text-secondary-foreground hover:bg-accent disabled:opacity-45";
+const primaryBtnClass = "min-h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius) corner-squircle bg-primary px-3.5 text-primary-foreground hover:bg-primary/90 disabled:opacity-45";
+const dangerBtnClass = "min-h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-(--radius) corner-squircle border border-destructive/50 bg-destructive/15 px-3 text-destructive hover:bg-destructive/25 disabled:opacity-45";
 
 export function SettingsView(props: {
   section: SettingsSectionId;

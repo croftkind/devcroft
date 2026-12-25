@@ -1,5 +1,6 @@
 import { cleanup, mount, platform, signal } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable, type WindowRef } from "nsh/desktop";
+import "./screens/appearancePreference";
 import { createInboxStore } from "./screens/inboxStore";
 import { createNotificationCenter } from "./screens/notificationCenter";
 import { WorkspaceLayout } from "./screens/WorkspaceLayout";

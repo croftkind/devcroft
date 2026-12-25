@@ -87,88 +87,88 @@ export function ConversationCleanupDialog(props: {
       onOpenChange={({ open }) => { if (!open) void cancelAndClose(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl corner-squircle border border-[#37373e] bg-dev-panel shadow-2xl"
+        class="overflow-hidden rounded-2xl corner-squircle border border-border bg-card shadow-2xl"
         style={{ width: Math.min(478, windowSize().width - 24), maxHeight: windowSize().height - 32 }}
       >
-        <View class="h-[44px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#111115] px-4">
+        <View class="min-h-[44px] shrink-0 flex-row items-center gap-2 border-b border-border bg-muted px-4 py-2">
           <Icon name={archive ? "archive" : "trash"} size={15} color={archive ? "#a0a0ac" : "#ee526a"} />
-          <Text class="flex-1 text-[14px] font-semibold text-[#f1f1f5]">{label}</Text>
+          <Text class="flex-1 text-sm font-semibold text-foreground">{label}</Text>
           <IconButton label="Close cleanup dialog" icon="close" size={13} disabled={busy()} onPress={() => void cancelAndClose()} />
         </View>
 
         <Scroll class="min-h-0 shrink">
           <View class="gap-3 p-4">
-            <Text class="text-[13px] leading-[20px] text-[#d3d3dd]">{description}</Text>
+            <Text class="text-[13px] leading-[20px] text-secondary-foreground">{description}</Text>
 
             {loading() ? (
-              <Text class="text-[12px] text-[#9494a2]">
+              <Text class="text-xs text-muted-foreground">
                 Checking session checkouts for uncommitted files and local commits…
               </Text>
             ) : preview()?.warnings.length ? (
-              <View class="flex-row items-start gap-2 rounded-xl border border-[#694b24] bg-[#2b2117] p-3">
+              <View class="flex-row items-start gap-2 rounded-xl corner-squircle border border-warning/40 bg-warning/10 p-3">
                 <Icon name="alert" size={15} color="#f1aa43" />
                 <View class="min-w-0 flex-1 gap-1">
-                  <Text class="text-[12px] font-semibold text-[#f1aa43]">
+                  <Text class="text-xs font-semibold text-warning">
                     {archive ? "Local work will be discarded:" : "Unpushed work detected in session checkouts"}
                   </Text>
-                  <Text class="font-mono text-[11px] text-[#efae57]">
+                  <Text class="font-mono text-[11px] text-warning">
                     {`${uncommittedCount()} uncommitted ${uncommittedCount() === 1 ? "file" : "files"} · ${localCommitCount()} local ${localCommitCount() === 1 ? "commit" : "commits"}`}
                   </Text>
-                  <Text class="text-[11px] text-[#dbb37f]">
+                  <Text class="text-[11px] text-muted-foreground">
                     {preview()?.warnings.map((repo) => repo.repoName).join(", ")}
                   </Text>
                 </View>
               </View>
             ) : preview() && (
-              <Text class="text-[12px] text-[#8baa9b]">All session checkouts are clean with no local-only commits.</Text>
+              <Text class="text-xs text-success">All session checkouts are clean with no local-only commits.</Text>
             )}
 
             {artifacts().length > 0 && (
               <View class="gap-1.5">
-                <Text class="text-[11px] font-medium uppercase text-[#90909e]">Also clean up</Text>
+                <Text class="text-[11px] font-medium uppercase text-muted-foreground">Also clean up</Text>
                 <Checkbox
                   accessibilityLabel="Delete generated artifacts"
                   checked={deleteArtifacts()}
                   disabled={busy()}
                   onChange={({ checked }) => deleteArtifacts.set(checked)}
-                  class="flex-row items-start gap-2.5 rounded-xl border border-[#242429] bg-[#0e0e12] p-2.5 hover:bg-[#19191e]"
-                  indicatorClass="mt-0.5 h-[14px] w-[14px] items-center justify-center rounded border border-[#494951] bg-[#16161a] checked:border-[#d95b70] checked:bg-[#ad3349]"
+                  class="flex-row items-start gap-2.5 rounded-xl corner-squircle border border-border bg-dev-field p-2.5 hover:bg-accent"
+                  indicatorClass="mt-0.5 h-[14px] w-[14px] items-center justify-center rounded border border-input bg-card checked:border-destructive checked:bg-destructive"
                   indicator={deleteArtifacts() ? <Icon name="check" color="#ffffff" size={11} /> : undefined}
                 >
                   <View class="min-w-0 flex-1 gap-1">
                     <View class="flex-row items-center justify-between gap-3">
-                      <Text class="text-[13px] font-medium text-[#e4e4ea]">Delete generated artifacts</Text>
-                      <Text class="font-mono text-[11px] text-[#9393a1]">{artifacts().length}</Text>
+                      <Text class="text-[13px] font-medium text-foreground">Delete generated artifacts</Text>
+                      <Text class="font-mono text-[11px] text-muted-foreground">{artifacts().length}</Text>
                     </View>
-                    <Text class="line-clamp-2 text-[11px] text-[#9696a3]">{artifacts().map((artifact) => artifact.title).join(", ")}</Text>
+                    <Text class="line-clamp-2 text-[11px] text-muted-foreground">{artifacts().map((artifact) => artifact.title).join(", ")}</Text>
                   </View>
                 </Checkbox>
               </View>
             )}
 
             {!archive && (
-              <Text class="text-[11px] text-[#a3a3b0]">Local branches inside the isolated checkouts will be removed with them.</Text>
+              <Text class="text-[11px] text-muted-foreground">Local branches inside the isolated checkouts will be removed with them.</Text>
             )}
-            {error() && <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text>}
+            {error() && <Text role="alert" class="text-xs text-destructive">{error()}</Text>}
           </View>
         </Scroll>
 
-        <View class="shrink-0 flex-row items-center justify-end gap-2 border-t border-[#26262b] bg-[#111115] px-4 py-2.5">
+        <View class="shrink-0 flex-row items-center justify-end gap-2 border-t border-border bg-muted px-4 py-2.5">
           <Button
             accessibilityLabel="Cancel cleanup"
             disabled={busy()}
             onPress={() => void cancelAndClose()}
-            class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover"
+            class="min-h-8 items-center justify-center rounded-(--radius) corner-squircle px-3 hover:bg-accent disabled:opacity-45"
           >
-            <Text class="text-[12px] font-medium text-[#a9a9b9]">Cancel</Text>
+            <Text class="text-xs font-medium text-muted-foreground">Cancel</Text>
           </Button>
           <Button
             accessibilityLabel={confirmLabel}
             disabled={!canConfirm()}
             onPress={() => void confirmCleanup()}
-            class={`h-8 items-center justify-center rounded-lg px-3.5 disabled:opacity-45 ${archive ? "bg-[#38383f] hover:bg-[#464650]" : "bg-[#dd4961] hover:bg-[#ed5c73]"}`}
+            class={`min-h-8 items-center justify-center rounded-(--radius) corner-squircle px-3.5 disabled:opacity-45 ${archive ? "bg-secondary hover:bg-accent" : "bg-destructive hover:bg-destructive/90"}`}
           >
-            <Text class="text-[12px] font-semibold text-white">
+            <Text class={`text-xs font-semibold ${archive ? "text-secondary-foreground" : "text-destructive-foreground"}`}>
               {confirming() ? (archive ? "Archiving…" : "Deleting…") : confirmLabel}
             </Text>
           </Button>
