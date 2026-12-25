@@ -2,6 +2,7 @@ import { View, type JSX, type ViewStyle } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { Text } from "../screens/fontScale";
 import { Spinner as BaseSpinner } from "../screens/workspaceUI";
+import { rowPressClass } from "./motion";
 
 export function Surface(props: { class?: string; style?: ViewStyle; children?: JSX.Element }) {
   return (
@@ -46,7 +47,7 @@ export function ListItem(props: {
       selected={props.selected}
       disabled={props.disabled}
       onPress={props.onPress}
-      class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) corner-squircle px-2.5 py-1.5 text-foreground hover:bg-accent/70 selected:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${props.class ?? ""}`}
+      class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) corner-squircle px-2.5 py-1.5 text-foreground hover:bg-accent/70 selected:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${rowPressClass} ${props.class ?? ""}`}
     >
       {props.children}
     </BaseButton>

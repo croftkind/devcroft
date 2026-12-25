@@ -4,6 +4,7 @@ import { compactConversation } from "./conversationAppearance";
 import { Buffer } from "buffer";
 import { Clipboard, Scroll, View, cleanup, computed, effect, signal, token, untracked, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Text, Input, TextView } from "./fontScale";
+import { popupMotionProps, popupTransitionClass } from "../ui/motion";
 import { Button, Popover } from "nsh/base";
 import { pickFiles } from "./fileDialogs";
 import type { JSX } from "nsh/jsx-runtime";
@@ -1600,6 +1601,7 @@ export function WorkspaceConversation(props: {
                 popupClass={`${glassPopupClass} p-1.5`}
                 popupStyle={{ ...glassStyle, width: Math.min(248, windowSize().width - 24) }}
                 popupMacos={popoverMacosProps}
+                {...popupMotionProps("top")}
                 trigger={
                   <Button
                     accessibilityLabel="Add context or attachment"
@@ -1673,8 +1675,9 @@ export function WorkspaceConversation(props: {
                   placement="top"
                   align="start"
                   offset={8}
-                  popupClass="overflow-hidden rounded-xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
+                  popupClass={`overflow-hidden rounded-xl corner-squircle border border-[#2f2f38] bg-dev-panel shadow-2xl ${popupTransitionClass}`}
                   popupStyle={{ width: Math.min(304, windowSize().width - 24) }}
+                  {...popupMotionProps("top")}
                   trigger={
                     <Button
                       accessibilityLabel="Turn approval policy"

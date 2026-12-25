@@ -8,3 +8,19 @@ export { Select, type SelectProps } from "./Select";
 export { Badge, ListItem, Separator, Spinner, Surface, type BadgeTone } from "./Surface";
 export { Switch, type SwitchProps } from "./Switch";
 export { Tab, Tabs, Toggle, ToggleGroup } from "./Tabs";
+export {
+  MOTION_DISTANCE,
+  MOTION_DURATION,
+  MOTION_EASING,
+  MOTION_SCALE,
+  SCREEN_MOTION_INVENTORY,
+  animateLayout,
+  buttonPressClass,
+  colorTransitionClass,
+  dialogAnimation,
+  iconButtonPressClass,
+  popupMotionProps,
+  popupTransitionClass,
+  rowPressClass,
+  type PopupPlacementHint,
+} from "./motion";

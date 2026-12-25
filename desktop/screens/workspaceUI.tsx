@@ -1,10 +1,11 @@
-import { Canvas, Storage, View, createMotion, platform, signal, type MacOsBackdrop, type ViewRef, type ViewStyle } from "nsh";
+import { Canvas, Storage, View, createMotion, platform, reduceMotion, signal, type MacOsBackdrop, type ViewRef, type ViewStyle } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { isAvailable as desktopAvailable, windowState } from "nsh/desktop";
 import type { PaneId } from "./navigation/navigationStore";
 import { Icon, type IconName } from "../ui/Icon";
+import { buttonPressClass, colorTransitionClass, iconButtonPressClass, popupTransitionClass } from "../ui/motion";
 
 export { Icon, type IconName };
 
@@ -119,11 +120,11 @@ export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircl
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
 export const sidebarFilterClass = "min-h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] corner-squircle bg-[#ffffff10] px-2.5";
 export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel corner-squircle";
-export const toolbarButtonClass = "min-h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
+export const toolbarButtonClass = `min-h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] active:bg-[#ffffff1e] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6] ${buttonPressClass}`;
 export const glassControlClass = isMacos
   ? toolbarButtonClass
   : `${toolbarButtonClass} border-dev-toolbar-outline bg-[linear-gradient(to_bottom,#343842dc,#1b1e25df)] shadow-lg`;
-export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0`;
+export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0 active:scale-95 motion-reduce:active:scale-100`;
 export const headerPillButtonClass = `${glassControlClass} min-h-8`;
 export const glassPillClass = isMacos
   ? "min-h-8 shrink-0 flex-row items-center gap-1.5 rounded-full px-2.5"
@@ -133,12 +134,12 @@ export const segmentedToolbarClass = isMacos
   : "shrink-0 flex-row items-center gap-0.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5";
 export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolbar-outline bg-dev-toolbar";
 export const sidebarTabsClass = `${sidebarControlSurfaceClass} min-h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-[3px]`;
-export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] selected:bg-[#ffffff20] focus-visible:border-dev-focus";
-export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] selected:bg-[#ffffff20] focus-visible:border-dev-focus`;
+export const sidebarTabClass = `relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] active:bg-[#ffffff1c] selected:bg-[#ffffff20] focus-visible:border-dev-focus ${colorTransitionClass}`;
+export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] active:bg-[#ffffff1e] selected:bg-[#ffffff20] focus-visible:border-dev-focus ${iconButtonPressClass}`;
 export const sidebarIconColor = "rgba(255, 255, 255, 0.56)";
 export const glassPopupClass = isMacos
-  ? "overflow-hidden rounded-2xl corner-squircle bg-[#18191e48]"
-  : "overflow-hidden rounded-2xl corner-squircle border border-[#ffffff26] bg-[#22242dea] shadow-xl";
+  ? `overflow-hidden rounded-2xl corner-squircle bg-[#18191e48] ${popupTransitionClass}`
+  : `overflow-hidden rounded-2xl corner-squircle border border-[#ffffff26] bg-[#22242dea] shadow-xl ${popupTransitionClass}`;
 export const glassStyle: ViewStyle = {
   glassEffect: "regular",
   glassTintColor: "rgba(24, 25, 32, 0.55)",
@@ -197,12 +198,12 @@ export const sessionInspectorWidth =
 export function Spinner(props: { size?: number; color?: string; label?: string }) {
   const size = props.size ?? 14;
   const color = props.color ?? "#7aa2f7";
-  const motion = createMotion({ enter: "spin" });
+  const motion = reduceMotion() ? null : createMotion({ enter: "spin" });
   return (
     <View
       accessibilityLabel={props.label ?? "Loading"}
       class="shrink-0 items-center justify-center"
-      style={{ width: size, height: size, ...motion.style }}
+      style={reduceMotion() || !motion ? { width: size, height: size } : { width: size, height: size, ...motion.style }}
     >
       <Canvas
         accessibilityElementsHidden
@@ -248,7 +249,7 @@ export function IconButton(props: {
       selected={props.selected}
       disabled={props.disabled}
       style={props.style}
-      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] selected:bg-[#ffffff24] focus-visible:border-dev-focus disabled:opacity-40 ${props.class ?? ""}`}
+      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] active:bg-[#ffffff1e] selected:bg-[#ffffff24] focus-visible:border-dev-focus disabled:opacity-40 ${iconButtonPressClass} ${props.class ?? ""}`}
     >
       <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : props.color} />
       {props.badgeColor && (

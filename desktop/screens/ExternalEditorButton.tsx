@@ -5,6 +5,7 @@ import { preferredExternalEditor } from "./editorPreference";
 import { EditorIcon } from "./BrandIcons";
 import { Text } from "./fontScale";
 import { Icon } from "./workspaceUI";
+import { popupMotionProps, popupTransitionClass } from "../ui/motion";
 
 const externalEditors = ["VS Code", "Cursor", "Zed"] as const;
 
@@ -35,8 +36,9 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
       <Menu
         align="end"
         offset={4}
-        popupClass="rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl"
+        popupClass={`rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl ${popupTransitionClass}`}
         popupStyle={{ width: 132 }}
+        {...popupMotionProps("bottom")}
         trigger={
           <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-[#29292e] px-1.5 hover:bg-[#1e2433]">
             <Icon name="chevron" size={10} color="#7f93c2" />

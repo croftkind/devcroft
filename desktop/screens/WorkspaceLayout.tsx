@@ -3,7 +3,8 @@ import { createWorkspaceNavigation } from "./workspaceNavigation";
 import { createSessionStore } from "./sessionStore";
 import { createWorkspaceStore } from "./workspaceStore";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { animateLayout } from "../ui/motion";
 import { Text, Input, appFontPreset, canDecreaseFontScale, canIncreaseFontScale, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate, formatLocalClock } from "./providerUsage";
 import {
@@ -2245,8 +2246,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       branch: checkout ? checkout.branchName || "detached" : "",
     };
   });
+  const toggleSidebar = () => {
+    animateLayout("pane");
+    sidebarOverride.set(!sidebarOpen());
+  };
   const toggleTerminal = () => {
-    if (!modalOpen()) terminalOpen.update((open) => !open);
+    if (!modalOpen()) {
+      animateLayout("pane");
+      terminalOpen.update((open) => !open);
+    }
   };
 
   const selectTool = (id: SessionTool, repoId?: string) => batch(() => {
@@ -2348,17 +2356,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   let zenSavedLayout: { page: Page; sidebar: boolean; right: boolean } | undefined;
-  const toggleZenMode = () => batch(() => {
-    if (zenSavedLayout?.page === page() && !sidebarOpen() && !rightOpen()) {
-      sidebarOverride.set(zenSavedLayout.sidebar);
-      if (zenSavedLayout.right) rightSidebarToggle()?.();
-      zenSavedLayout = undefined;
-    } else {
-      zenSavedLayout = { page: page(), sidebar: sidebarOpen(), right: rightOpen() };
-      sidebarOverride.set(false);
-      if (rightOpen()) rightSidebarToggle()?.();
-    }
-  });
+  const toggleZenMode = () => {
+    animateLayout("pane");
+    batch(() => {
+      if (zenSavedLayout?.page === page() && !sidebarOpen() && !rightOpen()) {
+        sidebarOverride.set(zenSavedLayout.sidebar);
+        if (zenSavedLayout.right) rightSidebarToggle()?.();
+        zenSavedLayout = undefined;
+      } else {
+        zenSavedLayout = { page: page(), sidebar: sidebarOpen(), right: rightOpen() };
+        sidebarOverride.set(false);
+        if (rightOpen()) rightSidebarToggle()?.();
+      }
+    });
+  };
 
   const orderedSessionThreadIds = (): string[] => {
     const t = activeSession();
@@ -3084,10 +3095,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const rightSidebarToggle = () => {
     const slot = rightPaneSlot();
-    if (slot?.available()) return slot.toggle;
+    if (slot?.available()) return () => { animateLayout("pane"); slot.toggle(); };
     if (page() === "artifacts" && hasArtifactSelection())
-      return () => artifactInspectorOverride.set(!artifactInspectorOpen());
-    if (isSessionSelected()) return () => inspectorOverride.set(!inspectorOpen());
+      return () => { animateLayout("pane"); artifactInspectorOverride.set(!artifactInspectorOpen()); };
+    if (isSessionSelected()) return () => { animateLayout("pane"); inspectorOverride.set(!inspectorOpen()); };
   };
 
   // --- Central Action Registry & Keymap Engine ---
@@ -3559,7 +3570,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "View",
         icon: "panelLeft",
         defaultShortcut: "mod+b",
-        run: () => sidebarOverride.set(!sidebarOpen()),
+        run: () => toggleSidebar(),
       },
       {
         id: "view.toggleInspector",
@@ -4528,7 +4539,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         {
           label: "View",
           submenu: [
-            { label: sidebarShown ? "Hide Sidebar" : "Show Sidebar", shortcut: sc("mod+b"), symbol: "sidebar.left", onSelect: () => sidebarOverride.set(!sidebarOpen()) },
+            { label: sidebarShown ? "Hide Sidebar" : "Show Sidebar", shortcut: sc("mod+b"), symbol: "sidebar.left", onSelect: () => toggleSidebar() },
             { label: inspectorShown ? "Hide Inspector" : "Show Inspector", shortcut: sc("mod+\\"), disabled: !canToggleInspector, symbol: "sidebar.right", onSelect: () => rightSidebarToggle()?.() },
             { label: terminalShown ? "Hide Terminal" : "Show Terminal", shortcut: sc(terminalShortcut), disabled: !hasWorkspace, symbol: "terminal", onSelect: () => toggleTerminal() },
             { type: "separator" },
@@ -4941,7 +4952,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <Button
       accessibilityLabel={sidebarOpen() ? (toggle?.labels?.hide ?? "Hide sidebar") : (toggle?.labels?.show ?? "Show sidebar")}
       selected={sidebarOpen()}
-      onPress={() => sidebarOverride.set(!sidebarOpen())}
+      onPress={() => toggleSidebar()}
       class={windowActionButtonClass}
       style={glassControlStyle}
     >
@@ -5819,7 +5830,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 return pane ? <PaneFocusRing pane={pane} /> : null;
               }}
               <View class="h-[52px] flex-row items-center justify-between pr-2" style={{ paddingLeft: Math.max(12, windowControlInset()) }}>
-                <WorkspacePicker /><IconButton icon="close" label="Close sidebar" onPress={() => sidebarOverride.set(false)} />
+                <WorkspacePicker /><IconButton icon="close" label="Close sidebar" onPress={() => { animateLayout("pane"); sidebarOverride.set(false); }} />
               </View>
               <SidebarContent docked={false} />
             </View>

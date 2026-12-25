@@ -1,6 +1,7 @@
 import { View, split, type JSX, type ViewRef } from "nsh";
 import { Button as BaseButton, type ButtonProps as BaseButtonProps } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
+import { buttonPressClass, iconButtonPressClass } from "./motion";
 
 export type ButtonVariant = "default" | "primary" | "secondary" | "outline" | "ghost" | "danger";
 export type ButtonSize = "xs" | "sm" | "md" | "lg";
@@ -37,7 +38,7 @@ export interface ButtonProps extends Omit<BaseButtonProps, "class"> {
 export function Button(props: ButtonProps) {
   const [local, rest] = split(props, ["variant", "size", "class"]);
   const classes = () =>
-    `shrink-0 flex-row items-center justify-center corner-squircle font-medium focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${VARIANT_CLASSES[local.variant ?? "default"]} ${SIZE_CLASSES[local.size ?? "md"]} ${local.class ?? ""}`;
+    `shrink-0 flex-row items-center justify-center corner-squircle font-medium focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${buttonPressClass} ${VARIANT_CLASSES[local.variant ?? "default"]} ${SIZE_CLASSES[local.size ?? "md"]} ${local.class ?? ""}`;
   return <BaseButton {...rest} class={classes()} />;
 }
 
@@ -59,7 +60,7 @@ export interface IconButtonProps {
 
 export function IconButton(props: IconButtonProps) {
   const classes = () =>
-    `relative shrink-0 items-center justify-center corner-squircle focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 selected:bg-accent ${VARIANT_CLASSES[props.variant ?? "ghost"]} ${ICON_SIZE_CLASSES[props.size ?? "md"]} ${props.class ?? ""}`;
+    `relative shrink-0 items-center justify-center corner-squircle focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 selected:bg-accent ${iconButtonPressClass} ${VARIANT_CLASSES[props.variant ?? "ghost"]} ${ICON_SIZE_CLASSES[props.size ?? "md"]} ${props.class ?? ""}`;
   return (
     <BaseButton
       ref={props.buttonRef}

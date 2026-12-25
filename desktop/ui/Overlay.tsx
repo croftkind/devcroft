@@ -19,16 +19,27 @@ import {
   type TooltipProps,
 } from "nsh/base";
 import { glassPopupClass, glassStyle, popoverMacosProps, popupMacosProps } from "../screens/workspaceUI";
+import { dialogAnimation, popupMotionProps, popupTransitionClass, rowPressClass } from "./motion";
 
 export function Menu(props: MenuProps) {
-  const [local, rest] = split(props, ["offset", "popupClass", "popupStyle", "popupMacos"]);
+  const [local, rest] = split(props, [
+    "offset",
+    "popupClass",
+    "popupStyle",
+    "popupMacos",
+    "popupStartingStyle",
+    "popupEndingStyle",
+  ]);
+  const motion = () => popupMotionProps(rest.placement);
   return (
     <BaseMenu
       {...rest}
       offset={local.offset ?? 4}
-      popupClass={local.popupClass ?? `${glassPopupClass} min-w-[180px] gap-0.5 p-1`}
+      popupClass={local.popupClass ?? `${glassPopupClass} ${popupTransitionClass} min-w-[180px] gap-0.5 p-1`}
       popupStyle={local.popupStyle ?? glassStyle}
       popupMacos={local.popupMacos ?? popupMacosProps}
+      popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
+      popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}
     />
   );
 }
@@ -38,7 +49,7 @@ export function MenuItem(props: MenuItemProps) {
   return (
     <BaseMenuItem
       {...rest}
-      class={`min-h-7 flex-row items-center gap-2 rounded-(--radius) corner-squircle px-2 py-1 text-xs text-popover-foreground hover:bg-accent focus:bg-accent disabled:opacity-45 ${local.class ?? ""}`}
+      class={`min-h-7 flex-row items-center gap-2 rounded-(--radius) corner-squircle px-2 py-1 text-xs text-popover-foreground hover:bg-accent focus:bg-accent disabled:opacity-45 ${rowPressClass} ${local.class ?? ""}`}
     />
   );
 }
@@ -49,14 +60,24 @@ export function MenuSeparator(props: MenuSeparatorProps) {
 }
 
 export function Popover(props: PopoverProps) {
-  const [local, rest] = split(props, ["offset", "popupClass", "popupStyle", "popupMacos"]);
+  const [local, rest] = split(props, [
+    "offset",
+    "popupClass",
+    "popupStyle",
+    "popupMacos",
+    "popupStartingStyle",
+    "popupEndingStyle",
+  ]);
+  const motion = () => popupMotionProps(rest.placement);
   return (
     <BasePopover
       {...rest}
       offset={local.offset ?? 6}
-      popupClass={local.popupClass ?? `${glassPopupClass} p-1.5`}
+      popupClass={local.popupClass ?? `${glassPopupClass} ${popupTransitionClass} p-1.5`}
       popupStyle={local.popupStyle ?? glassStyle}
       popupMacos={local.popupMacos ?? popoverMacosProps}
+      popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
+      popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}
     />
   );
 }
@@ -66,7 +87,7 @@ export function Dialog(props: DialogProps) {
   return (
     <BaseDialog
       {...rest}
-      animation={local.animation ?? "fade"}
+      animation={local.animation ?? dialogAnimation("fade")}
       backdropClass={local.backdropClass ?? "bg-black/60"}
       class={local.class ?? "absolute inset-0 items-center justify-center"}
     />

@@ -1,8 +1,9 @@
-import { View, cleanup, createMotion, signal, type ViewRef } from "nsh";
+import { View, cleanup, createMotion, reduceMotion, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { type ConversationSummaryDto, type SessionSummaryDto } from "devcroft-next/native";
+import { colorTransitionClass } from "../ui/motion";
 import { Icon, Spinner, runningColor, glassPopupClass, headerIconButtonClass } from "./workspaceUI";
 
 export type SidebarEntry = { id: string; title: string; updatedAtMs: number; session: SessionSummaryDto };
@@ -43,12 +44,12 @@ export const hasLiveCheckout = (session: SessionSummaryDto) =>
 export const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-dev-focus";
 export const sidebarRowTone = (selected: boolean, cursor: boolean) =>
   cursor
-    ? "border-dev-cursor bg-dev-cursor-fill"
+    ? `border-dev-cursor bg-dev-cursor-fill ${colorTransitionClass}`
     : selected
-      ? "border-transparent bg-[#ffffff1a]"
-      : "border-transparent hover:bg-[#ffffff0f]";
+      ? `border-transparent bg-[#ffffff1a] active:bg-[#ffffff24] ${colorTransitionClass}`
+      : `border-transparent hover:bg-[#ffffff0f] active:bg-[#ffffff1a] ${colorTransitionClass}`;
 export const actionMenuClass = `${glassPopupClass} w-[184px] gap-0.5 rounded-[12px] p-1`;
-export const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
+export const actionMenuItemClass = `min-h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d] active:bg-[#31313a] ${colorTransitionClass}`;
 export const windowActionButtonClass = headerIconButtonClass;
 
 export function conversationTitle(conversation: ConversationSummaryDto) {
@@ -67,9 +68,9 @@ function UnreadResult(props: { completedAt: number }) {
     const timer = setTimeout(() => justFinished.set(false), Math.min(650, remaining));
     cleanup(() => clearTimeout(timer));
   }
-  const motion = createMotion({ enter: "popIn" });
+  const motion = reduceMotion() ? null : createMotion({ enter: "popIn" });
   return (
-    <View style={motion.style}>
+    <View style={reduceMotion() || !motion ? undefined : motion.style}>
       {justFinished() ? <Icon name="checkCircle" size={13} color="#54d9a3" />
         : <Icon name="mail" size={13} color="#34d399" />}
     </View>

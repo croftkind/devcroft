@@ -9,6 +9,7 @@ import {
   type ToggleGroupProps as BaseToggleGroupProps,
   type ToggleProps as BaseToggleProps,
 } from "nsh/base";
+import { buttonPressClass, colorTransitionClass } from "./motion";
 
 export function Tabs(props: BaseTabsProps) {
   const [local, rest] = split(props, ["orientation", "class"]);
@@ -26,7 +27,7 @@ export function Tab(props: BaseTabProps) {
   return (
     <BaseTab
       {...rest}
-      class={`min-h-6 items-center justify-center rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/60 selected:bg-card selected:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${local.class ?? ""}`}
+      class={`min-h-6 items-center justify-center rounded-full px-2.5 text-xs font-medium text-muted-foreground hover:bg-accent/60 active:bg-accent/80 selected:bg-card selected:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${colorTransitionClass} ${local.class ?? ""}`}
     />
   );
 }
@@ -47,7 +48,7 @@ export function Toggle(props: BaseToggleProps) {
   return (
     <BaseToggle
       {...rest}
-      class={`min-h-7 items-center justify-center rounded-(--radius) corner-squircle border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent aria-pressed:border-ring aria-pressed:bg-dev-cursor-fill aria-pressed:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${local.class ?? ""}`}
+      class={`min-h-7 items-center justify-center rounded-(--radius) corner-squircle border border-border bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-accent aria-pressed:border-ring aria-pressed:bg-dev-cursor-fill aria-pressed:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${buttonPressClass} ${local.class ?? ""}`}
     />
   );
 }

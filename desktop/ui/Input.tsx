@@ -1,6 +1,7 @@
 import { split } from "nsh";
 import type { InputProps as BaseInputProps } from "nsh/base";
 import { Input as FocusTrackedInput } from "../screens/fontScale";
+import { colorTransitionClass } from "./motion";
 
 export type InputSize = "sm" | "md" | "lg";
 
@@ -20,7 +21,7 @@ export interface InputProps extends Omit<BaseInputProps, "class"> {
 export function Input(props: InputProps) {
   const [local, rest] = split(props, ["size", "mono", "invalid", "class"]);
   const classes = () =>
-    `rounded-(--radius) corner-squircle border bg-dev-field text-foreground placeholder:text-muted-foreground focus:border-ring ${
+    `rounded-(--radius) corner-squircle border bg-dev-field text-foreground placeholder:text-muted-foreground focus:border-ring ${colorTransitionClass} ${
       local.invalid ? "border-destructive" : "border-input"
     } ${local.mono ? "font-mono" : ""} ${SIZE_CLASSES[local.size ?? "md"]} ${local.class ?? ""}`;
   return <FocusTrackedInput {...rest} class={classes()} />;

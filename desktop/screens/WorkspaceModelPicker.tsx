@@ -4,6 +4,7 @@ import { Button, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
+import { popupMotionProps } from "../ui/motion";
 import { ProviderIcon } from "./BrandIcons";
 import {
   ensureModelsLoadedForInstance,
@@ -213,6 +214,7 @@ export function WorkspaceModelPicker(props: {
       popupClass={glassPopupClass}
       popupStyle={{ ...glassStyle, width: Math.min(340, windowSize().width - 24) }}
       popupMacos={popoverMacosProps}
+      {...popupMotionProps("top")}
       trigger={
         <Button
           accessibilityLabel={props.accessibilityLabel ?? "Model"}
