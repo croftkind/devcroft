@@ -39,15 +39,15 @@ export function editorIconAsset(editor: string | undefined): ImageAsset | undefi
 }
 
 export function AppLogo(props: { size?: number }) {
-  const size = props.size ?? 24;
+  const size = () => props.size ?? 24;
   return (
     <Image
       src={devcroftIcon}
       accessibilityElementsHidden
       style={{
-        width: size,
-        height: size,
-        borderRadius: Math.max(4, Math.round(size * 0.22)),
+        width: size(),
+        height: size(),
+        borderRadius: Math.max(4, Math.round(size() * 0.22)),
         borderCurve: "continuous",
         objectFit: "cover",
         flexShrink: 0,
@@ -57,24 +57,31 @@ export function AppLogo(props: { size?: number }) {
 }
 
 export function ProviderIcon(props: { provider: string; size?: number }) {
-  const size = props.size ?? 14;
-  const asset = providerIconAsset(props.provider);
-  if (!asset) {
-    return <StatusDot color={providerMeta(props.provider).color} />;
-  }
-  const rounded = props.provider.trim().toLowerCase() === "codex";
+  const size = () => props.size ?? 14;
   return (
-    <Image
-      src={asset}
-      accessibilityElementsHidden
-      style={{
-        width: size,
-        height: size,
-        borderRadius: rounded ? Math.max(2, Math.round(size * 0.2)) : 0,
-        objectFit: "contain",
-        flexShrink: 0,
+    <>
+      {() => {
+        const asset = providerIconAsset(props.provider);
+        if (!asset) {
+          return <StatusDot color={providerMeta(props.provider).color} />;
+        }
+        const s = size();
+        const rounded = props.provider.trim().toLowerCase() === "codex";
+        return (
+          <Image
+            src={asset}
+            accessibilityElementsHidden
+            style={{
+              width: s,
+              height: s,
+              borderRadius: rounded ? Math.max(2, Math.round(s * 0.2)) : 0,
+              objectFit: "contain",
+              flexShrink: 0,
+            }}
+          />
+        );
       }}
-    />
+    </>
   );
 }
 
@@ -83,24 +90,31 @@ export function EditorIcon(props: {
   size?: number;
   fallbackColor?: string;
 }) {
-  const size = props.size ?? 14;
-  const asset = editorIconAsset(props.editor);
-  if (!asset) {
-    if (!props.fallbackColor) return null;
-    return <Icon name="externalLink" size={Math.max(11, size - 2)} color={props.fallbackColor} />;
-  }
-  const isDevcroft = asset === devcroftIcon;
+  const size = () => props.size ?? 14;
   return (
-    <Image
-      src={asset}
-      accessibilityElementsHidden
-      style={{
-        width: size,
-        height: size,
-        borderRadius: isDevcroft ? Math.max(3, Math.round(size * 0.22)) : 0,
-        objectFit: "contain",
-        flexShrink: 0,
+    <>
+      {() => {
+        const s = size();
+        const asset = editorIconAsset(props.editor);
+        if (!asset) {
+          if (!props.fallbackColor) return null;
+          return <Icon name="externalLink" size={Math.max(11, s - 2)} color={props.fallbackColor} />;
+        }
+        const isDevcroft = asset === devcroftIcon;
+        return (
+          <Image
+            src={asset}
+            accessibilityElementsHidden
+            style={{
+              width: s,
+              height: s,
+              borderRadius: isDevcroft ? Math.max(3, Math.round(s * 0.22)) : 0,
+              objectFit: "contain",
+              flexShrink: 0,
+            }}
+          />
+        );
       }}
-    />
+    </>
   );
 }

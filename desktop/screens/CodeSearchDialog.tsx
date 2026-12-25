@@ -1,4 +1,4 @@
-import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
+import { List, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
 import { ContentHost, type FileSearchMatchDto } from "devcroft-next/native";
@@ -182,7 +182,9 @@ export function CodeSearchDialog(props: {
         up: () => move(-1),
         "ctrl+j": () => move(1),
         "ctrl+k": () => move(-1),
-        ...(props.mode === "search" ? { "alt+c": () => caseSensitive.update((v) => !v) } : {}),
+        "alt+c": () => {
+          if (props.mode === "search") caseSensitive.update((v) => !v);
+        },
       },
       { when: "always", overFocused: true, repeat: true },
     ),
@@ -262,64 +264,78 @@ export function CodeSearchDialog(props: {
         </View>
       )}
 
-      <Scroll class="max-h-[420px]" contentClass="p-1.5 gap-0.5">
-        {loading() && itemCount() === 0 ? (
-          <View class="px-3 py-6">
-            <Text class="text-center text-[12px] text-[#7e7e8c]">Searching…</Text>
-          </View>
-        ) : props.mode === "quick-open" ? (
-          fileResults().length === 0 ? (
+      {loading() && itemCount() === 0 ? (
+        <View class="px-3 py-6">
+          <Text class="text-center text-[12px] text-[#7e7e8c]">Searching…</Text>
+        </View>
+      ) : props.mode === "quick-open" ? (
+        <List
+          each={fileResults()}
+          keyExtractor={(item) => `${item.workspaceRepoId}:${item.relPath}`}
+          estimatedItemSize={32}
+          style={{ height: Math.min(420, Math.max(140, windowSize().height - 260)) }}
+          contentClass="p-1.5 gap-0.5"
+          empty={
             <View class="px-3 py-6">
               <Text class="text-center text-[12px] text-[#7e7e8c]">No matching files.</Text>
             </View>
-          ) : (
-            fileResults().map((item, idx) => (
-              <Button
-                accessibilityLabel={`Open ${item.repoName}/${item.relPath}`}
-                onPress={() => {
-                  props.onClose();
-                  props.onOpenFile(item.workspaceRepoId, item.relPath);
-                }}
-                class={`flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                  idx === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
-                }`}
-              >
-                <Icon name="file" size={12} color="#7aa2f7" />
-                <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#e8e8f0]">
-                  {item.relPath}
-                </Text>
-                <Text class="shrink-0 font-mono text-[10px] text-[#7e7e8e]">{item.repoName}</Text>
-              </Button>
-            ))
-          )
-        ) : textMatches().length === 0 ? (
-          <View class="px-3 py-6">
-            <Text class="text-center text-[12px] text-[#7e7e8c]">
-              {query().trim() ? "No matches found." : "Type to search across files."}
-            </Text>
-          </View>
-        ) : (
-          textMatches().map((match, idx) => (
+          }
+        >
+          {(item, idx) => (
             <Button
-              accessibilityLabel={`Match ${match.repoName}/${match.relPath}:${match.lineNumber}`}
+              accessibilityLabel={`Open ${item().repoName}/${item().relPath}`}
               onPress={() => {
                 props.onClose();
-                props.onOpenFile(match.workspaceRepoId, match.relPath);
+                props.onOpenFile(item().workspaceRepoId, item().relPath);
+              }}
+              class={`flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 ${
+                idx() === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
+              }`}
+            >
+              <Icon name="file" size={12} color="#7aa2f7" />
+              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#e8e8f0]">
+                {item().relPath}
+              </Text>
+              <Text class="shrink-0 font-mono text-[10px] text-[#7e7e8e]">{item().repoName}</Text>
+            </Button>
+          )}
+        </List>
+      ) : (
+        <List
+          each={textMatches()}
+          keyExtractor={(match, idx) => `${match.workspaceRepoId}:${match.relPath}:${match.lineNumber}:${idx}`}
+          estimatedItemSize={44}
+          style={{ height: Math.min(420, Math.max(140, windowSize().height - 260)) }}
+          contentClass="p-1.5 gap-0.5"
+          empty={
+            <View class="px-3 py-6">
+              <Text class="text-center text-[12px] text-[#7e7e8c]">
+                {query().trim() ? "No matches found." : "Type to search across files."}
+              </Text>
+            </View>
+          }
+        >
+          {(match, idx) => (
+            <Button
+              accessibilityLabel={`Match ${match().repoName}/${match().relPath}:${match().lineNumber}`}
+              onPress={() => {
+                props.onClose();
+                props.onOpenFile(match().workspaceRepoId, match().relPath);
               }}
               class={`gap-0.5 rounded-lg px-2.5 py-1.5 ${
-                idx === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
+                idx() === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
               }`}
             >
               <View class="flex-row items-center gap-2">
                 <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#b8c8f5]">
-                  {match.repoName}/{match.relPath}:{match.lineNumber}
+                  {match().repoName}/{match().relPath}:{match().lineNumber}
                 </Text>
               </View>
-              <Text class="line-clamp-1 font-mono text-[11px] text-[#c8c8d4]">{match.lineText}</Text>
+              <Text class="line-clamp-1 font-mono text-[11px] text-[#c8c8d4]">{match().lineText}</Text>
             </Button>
-          ))
-        )}
-      </Scroll>
+          )}
+        </List>
+      )}
 
       <View class="flex-row items-center justify-between border-t border-[#22222a] bg-[#101015] px-3.5 py-1.5">
         <Text class="text-[10.5px] text-[#757584]">

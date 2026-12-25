@@ -344,12 +344,12 @@ export function classifyFileIcon(name: string): FileIconKind {
 }
 
 export function FileLanguageIcon(props: { name: string; size?: number }) {
-  const size = props.size ?? 14;
+  const size = () => props.size ?? 14;
   return (
     <Image
       src={FILE_ICON_ASSETS[classifyFileIcon(props.name)]}
       accessibilityElementsHidden
-      style={{ width: size, height: size, objectFit: "contain", flexShrink: 0 }}
+      style={{ width: size(), height: size(), objectFit: "contain", flexShrink: 0 }}
     />
   );
 }

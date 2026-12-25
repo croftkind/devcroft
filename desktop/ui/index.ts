@@ -1,5 +1,6 @@
 export { Button, IconButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export { PaneErrorBoundary, type PaneErrorBoundaryProps } from "./ErrorBoundary";
 export { UiGallery } from "./Gallery";
 export { Icon, type IconName } from "./Icon";
 export { Input, type InputProps, type InputSize } from "./Input";

@@ -2,7 +2,7 @@ import { type EditableMcpServer, makeEditableMcpServer, parseMcpServersJson, ser
 import { AppearanceSettings } from "./AppearanceSettings";
 import { DataDirectorySettings } from "./DataDirectorySettings";
 import { compactConversation, toggleCompactConversation } from "./conversationAppearance";
-import { Scroll, View, batch, computed, effect, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import { Scroll, View, batch, computed, effect, resource, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import {
@@ -107,7 +107,6 @@ export function SettingsView(props: {
   const ghConfigDir = signal("");
   const githubMode = signal<GitHubConfigMode>("default");
   const gitAdvanced = signal(false);
-  const githubStatus = signal("");
   const githubStatusVersion = signal(0);
   const gitAuthorName = signal("");
   const gitAuthorEmail = signal("");
@@ -203,21 +202,23 @@ export function SettingsView(props: {
       && (githubMode() !== "custom" || ghConfigDir().trim() === saved.ghConfigDir);
   });
 
-  effect(() => {
-    githubStatusVersion();
-    const profileId = selectedProfileId();
-    if (props.section !== "Profiles & Providers" || !savedGitHubConfig()) {
-      githubStatus.set("");
-      return;
-    }
-    let active = true;
-    githubStatus.set("Checking GitHub sign-in…");
-    void HostBridge.getGitHubAccount(profileId).then(
-      (login) => { if (active) githubStatus.set(login ? `Signed in as ${login}` : "Sign-in required"); },
-      (error) => { if (active) githubStatus.set(String(error)); },
-    );
-    return () => { active = false; };
-  });
+  const githubAccountResource = resource(
+    () => {
+      githubStatusVersion();
+      const profileId = selectedProfileId();
+      if (props.section !== "Profiles & Providers" || !savedGitHubConfig()) return false as const;
+      return profileId;
+    },
+    (profileId) => HostBridge.getGitHubAccount(profileId),
+  );
+  const githubStatus = () => {
+    if (props.section !== "Profiles & Providers" || !savedGitHubConfig()) return "";
+    if (githubAccountResource.loading()) return "Checking GitHub sign-in…";
+    const err = githubAccountResource.error();
+    if (err) return String(err);
+    const login = githubAccountResource();
+    return login ? `Signed in as ${login}` : "Sign-in required";
+  };
 
   const updateInstance = (index: number, patch: Partial<EditableInstance>) => {
     instances.update((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));

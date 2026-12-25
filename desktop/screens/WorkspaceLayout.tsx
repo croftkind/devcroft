@@ -5,6 +5,8 @@ import { createWorkspaceStore } from "./workspaceStore";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { animateLayout } from "../ui/motion";
+import { PaneErrorBoundary } from "../ui/ErrorBoundary";
+import { bindApplicationMenu } from "./workspace/applicationMenu";
 import { Text, Input, appFontPreset, canDecreaseFontScale, canIncreaseFontScale, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate, formatLocalClock } from "./providerUsage";
 import {
@@ -4480,145 +4482,40 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return keymap.bind("escape", returnToSessionChat, { when: "notEditing" });
   });
 
-  if (desktopAvailable && platform.os === "macos") {
-    effect(() => {
-      const recording = isRecordingShortcut();
-      const sc = (key: string) => (recording ? undefined : key);
-      const hasWorkspace = !!activeWorkspace();
-      const hasActiveSession = !!activeSession();
-      const sidebarShown = sidebarOpen();
-      const canToggleInspector = !!rightSidebarToggle();
-      const inspectorShown = rightOpen();
-      const terminalShown = terminalOpen();
-      const currentPage = page();
-      const diffActive = sessionDiffOpen();
-      const canZoomIn = canIncreaseFontScale();
-      const canZoomOut = canDecreaseFontScale();
-      const isDefaultZoom = appFontPreset().id === "default";
-
-      DesktopMenu.setApplicationMenu([
-        {
-          label: "Devcroft Next",
-          submenu: [
-            { role: "about" },
-            { type: "separator" },
-            { label: "Settings…", shortcut: sc("mod+,"), symbol: "gearshape", onSelect: () => navigate("settings") },
-            { label: "Workspace Settings…", disabled: !hasWorkspace, symbol: "slider.horizontal.3", onSelect: () => navigate("workspace-settings") },
-            { type: "separator" },
-            { role: "hide" },
-            { role: "hideOthers" },
-            { role: "showAll" },
-            { type: "separator" },
-            { role: "quit" },
-          ],
-        },
-        {
-          label: "File",
-          submenu: [
-            { label: "New Session", shortcut: sc("mod+n"), disabled: !hasWorkspace, symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
-            { label: "New Workspace…", symbol: "folder.badge.plus", onSelect: () => createWorkspaceOpen.set(true) },
-            { type: "separator" },
-            { label: "Quick Open…", shortcut: sc(quickOpenShortcut), disabled: !hasWorkspace, symbol: "doc.text.magnifyingglass", onSelect: () => codeSearchMode.set("quick-open") },
-            { label: "Search in Files…", shortcut: sc(codeSearchShortcut), disabled: !hasWorkspace, symbol: "magnifyingglass", onSelect: () => codeSearchMode.set("search") },
-            { type: "separator" },
-            { role: "close" },
-          ],
-        },
-        {
-          label: "Edit",
-          submenu: [
-            { role: "undo" },
-            { role: "redo" },
-            { type: "separator" },
-            { role: "cut" },
-            { role: "copy" },
-            { role: "paste" },
-            { role: "selectAll" },
-          ],
-        },
-        {
-          label: "View",
-          submenu: [
-            { label: sidebarShown ? "Hide Sidebar" : "Show Sidebar", shortcut: sc("mod+b"), symbol: "sidebar.left", onSelect: () => toggleSidebar() },
-            { label: inspectorShown ? "Hide Inspector" : "Show Inspector", shortcut: sc("mod+\\"), disabled: !canToggleInspector, symbol: "sidebar.right", onSelect: () => rightSidebarToggle()?.() },
-            { label: terminalShown ? "Hide Terminal" : "Show Terminal", shortcut: sc(terminalShortcut), disabled: !hasWorkspace, symbol: "terminal", onSelect: () => toggleTerminal() },
-            { type: "separator" },
-            { label: "Command Palette…", shortcut: sc(commandPaletteShortcut), symbol: "command", onSelect: () => toggleHeaderDialog("switcher") },
-            { type: "separator" },
-            { label: "Actual Size", shortcut: sc("mod+0"), disabled: isDefaultZoom, symbol: "textformat.size", onSelect: () => resetAppFontScale() },
-            { label: "Zoom In", shortcut: sc("mod+plus"), disabled: !canZoomIn, symbol: "plus.magnifyingglass", onSelect: () => stepAppFontScale(1) },
-            { label: "Zoom Out", shortcut: sc("mod+minus"), disabled: !canZoomOut, symbol: "minus.magnifyingglass", onSelect: () => stepAppFontScale(-1) },
-            { type: "separator" },
-            { role: "toggleFullScreen" },
-          ],
-        },
-        {
-          label: "Go",
-          submenu: [
-            { label: "Sessions", checked: currentPage === "sessions", disabled: !hasWorkspace, symbol: "bubble.left.and.bubble.right", onSelect: () => navigate("sessions") },
-            { label: "Tasks", checked: currentPage === "tasks", disabled: !hasWorkspace, symbol: "checklist", onSelect: () => navigate("tasks") },
-            { label: "Pull Requests", checked: currentPage === "pull-requests", disabled: !hasWorkspace, symbol: "arrow.triangle.pull", onSelect: () => navigate("pull-requests") },
-            { label: "Artifacts", checked: currentPage === "artifacts", disabled: !hasWorkspace, symbol: "square.stack.3d.up", onSelect: () => navigate("artifacts") },
-            { label: "Editor", checked: currentPage === "editor", disabled: !hasWorkspace, symbol: "folder", onSelect: () => navigate("editor") },
-            { type: "separator" },
-            { label: "General Chat", checked: currentPage === "general-chats", symbol: "message", onSelect: () => navigate("general-chats") },
-            { label: "Knowledge Wiki", checked: currentPage === "wiki", symbol: "book", onSelect: () => navigate("wiki") },
-            { type: "separator" },
-            { label: "Inbox", shortcut: sc("mod+shift+i"), symbol: "tray", onSelect: () => toggleHeaderDialog("inbox") },
-            { label: "Usage Limits", shortcut: sc("mod+shift+u"), symbol: "chart.bar", onSelect: () => toggleHeaderDialog("usage") },
-          ],
-        },
-        {
-          label: "Session",
-          submenu: [
-            {
-              label: "Session Diff",
-              disabled: !hasActiveSession,
-              checked: diffActive,
-              symbol: "doc.text.below.ecg",
-              onSelect: () => { if (activeSession()) tool.set(sessionDiffOpen() ? undefined : "diff"); },
-            },
-            {
-              label: "Start Review…",
-              disabled: !hasActiveSession,
-              symbol: "checkmark.shield",
-              onSelect: () => { if (activeSession()) startReviewDialog.set({}); },
-            },
-            {
-              label: "New Child Thread…",
-              disabled: !hasActiveSession,
-              symbol: "arrow.branch",
-              onSelect: () => { if (activeSession()) createChildDialog.set({}); },
-            },
-          ],
-        },
-        {
-          label: "Window",
-          submenu: [
-            { role: "minimize" },
-            { role: "zoom" },
-          ],
-        },
-        {
-          label: "Help",
-          submenu: [
-            { label: "Keyboard Shortcuts", shortcut: sc(keybindingsHelpShortcut), symbol: "keyboard", onSelect: () => toggleHeaderDialog("keybindingsHelp") },
-            { type: "separator" },
-            { label: "Devcroft Documentation", symbol: "book.closed", onSelect: () => { void openUrl("https://devcroft.dev"); } },
-            { label: "Report an Issue…", symbol: "exclamationmark.bubble", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft-next/issues"); } },
-          ],
-        },
-      ]);
-      DesktopMenu.setDockMenu([
-        { label: "New Session", disabled: !hasWorkspace, symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
-        { label: "Settings…", symbol: "gearshape", onSelect: () => navigate("settings") },
-      ]);
-    });
-    cleanup(() => {
-      DesktopMenu.setApplicationMenu(null);
-      DesktopMenu.setDockMenu(null);
-    });
-  }
+  bindApplicationMenu({
+    isRecordingShortcut: () => isRecordingShortcut(),
+    hasWorkspace: () => !!activeWorkspace(),
+    hasActiveSession: () => !!activeSession(),
+    sidebarShown: () => sidebarOpen(),
+    canToggleInspector: () => !!rightSidebarToggle(),
+    inspectorShown: () => rightOpen(),
+    terminalShown: () => terminalOpen(),
+    currentPage: () => page(),
+    diffActive: () => sessionDiffOpen(),
+    canZoomIn: () => canIncreaseFontScale(),
+    canZoomOut: () => canDecreaseFontScale(),
+    isDefaultZoom: () => appFontPreset().id === "default",
+    shortcuts: {
+      quickOpen: quickOpenShortcut,
+      codeSearch: codeSearchShortcut,
+      terminal: terminalShortcut,
+      commandPalette: commandPaletteShortcut,
+      keybindingsHelp: keybindingsHelpShortcut,
+    },
+    onNavigate: (next) => navigate(next),
+    onNewSession: () => openSessionDraft(),
+    onNewWorkspace: () => createWorkspaceOpen.set(true),
+    onOpenCodeSearch: (mode) => codeSearchMode.set(mode),
+    onToggleSidebar: () => toggleSidebar(),
+    onToggleInspector: () => { rightSidebarToggle()?.(); },
+    onToggleTerminal: () => toggleTerminal(),
+    onToggleDialog: (dialog) => toggleHeaderDialog(dialog),
+    onResetZoom: () => resetAppFontScale(),
+    onStepZoom: (delta) => stepAppFontScale(delta),
+    onToggleSessionDiff: () => { if (activeSession()) tool.set(sessionDiffOpen() ? undefined : "diff"); },
+    onStartReview: () => { if (activeSession()) startReviewDialog.set({}); },
+    onNewChildThread: () => { if (activeSession()) createChildDialog.set({}); },
+  });
 
   const SessionActions = () => () => {
     const session = activeSession();
@@ -5895,18 +5792,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <ResizablePanel minSize={160} class="relative min-h-0 flex-row">
                       {keepSessionChat() && (
                         <View class={page() === "sessions" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
-                          <ConversationSurface
-                            inactive={page() !== "sessions"}
-                            workspaceId={artifactWorkspaceId()}
-                            snapshot={activeSnapshot()!}
-                            session={activeSession()}
-                            focusRingInColumn={focusRingInChatColumn()}
-                          />
+                          <PaneErrorBoundary name="Conversation">
+                            <ConversationSurface
+                              inactive={page() !== "sessions"}
+                              workspaceId={artifactWorkspaceId()}
+                              snapshot={activeSnapshot()!}
+                              session={activeSession()}
+                              focusRingInColumn={focusRingInChatColumn()}
+                            />
+                          </PaneErrorBoundary>
                         </View>
                       )}
                       {wikiMounted() && (
                         <View class={page() === "wiki" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
-                          {() => wikiScreen()?.render() ?? null}
+                          <PaneErrorBoundary name="Wiki">
+                            {() => wikiScreen()?.render() ?? null}
+                          </PaneErrorBoundary>
                         </View>
                       )}
                       {() => {
@@ -5914,12 +5815,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         const destination = page();
                         const tabs = workspaceTabs();
                         if (destination === "general-chats") {
-                          return routedScreen()?.render() ?? null;
+                          return <PaneErrorBoundary name="General Chat">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
                         }
                         if (destination === "tasks") {
                           const workspaceId = tabs.workspaceId;
                           if (!workspaceId) return null;
-                          return routedScreen()?.render() ?? null;
+                          return <PaneErrorBoundary name="Tasks">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
                         }
                         if (destination === "pull-requests") {
                           // Keep the review mounted when workspace events replace its snapshot.
@@ -5930,7 +5831,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               </View>
                             );
                           }
-                          return routedScreen()?.render() ?? null;
+                          return <PaneErrorBoundary name="Pull Requests">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
                         }
 
                         if (page() === "editor" && artifactWorkspaceId()) {
@@ -5943,12 +5844,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               </Button>
                             </View>
                           );
-                          return routedScreen()?.render() ?? null;
+                          return <PaneErrorBoundary name="Editor">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
                         }
 
                         if (page() === "artifacts" && artifactWorkspaceId()) {
                           return hasArtifactSelection() ? (
-                            routedScreen()?.render() ?? null
+                            <PaneErrorBoundary name="Artifact">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>
                           ) : (
                             <View class="flex-1 items-center justify-center p-6">
                               <Text class="text-[13px] text-[#9696a3]">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
@@ -5972,7 +5873,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         }
 
                         if (sessionDiffOpen()) {
-                          return routedScreen()?.render() ?? null;
+                          return <PaneErrorBoundary name="Session Diff">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
                         }
 
                         if (sessionDraft()) {
@@ -6013,9 +5914,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       size={terminalHeight() ?? defaultTerminalHeight()}
                       onResize={({ size }) => terminalHeight.set(Math.round(size))}
                     >
-                      <TerminalDrawer open={terminalOpen()} selection={terminalSelection()}
-                        onSelect={selectTerminal} repos={activeRepos()} workspace={activeWorkspace()}
-                        onClose={() => terminalOpen.set(false)} />
+                      <PaneErrorBoundary name="Terminal">
+                        <TerminalDrawer open={terminalOpen()} selection={terminalSelection()}
+                          onSelect={selectTerminal} repos={activeRepos()} workspace={activeWorkspace()}
+                          onClose={() => terminalOpen.set(false)} />
+                      </PaneErrorBoundary>
                     </ResizablePanel>
                       </ResizablePanelGroup>
                       <NavigationStatusBar

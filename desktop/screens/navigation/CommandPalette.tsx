@@ -1,4 +1,4 @@
-import { Scroll, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { List, View, batch, cleanup, computed, effect, keymap, resource, signal, windowSize, type InputRef, type ListRef } from "nsh";
 import { Text, Input } from "../fontScale";
 import { Button, Dialog } from "nsh/base";
 import { ContentHost, TaskHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft-next/native";
@@ -73,8 +73,6 @@ export function CommandPalette(props: {
   const query = signal(props.initialQuery ?? "");
   const selected = signal(0);
   const wikiResult = signal<{ key: string; entries: PaletteEntry[] }>({ key: "", entries: [] });
-  const prEntries = signal<PaletteEntry[]>([]);
-  const taskEntries = signal<PaletteEntry[]>([]);
 
   const parsed = computed(() => parseQuery(query()));
   const wikiQueryKey = computed(() => {
@@ -90,73 +88,67 @@ export function CommandPalette(props: {
   });
 
   // Load workspace pull requests once when palette opens for a workspace
-  effect(() => {
-    const wsId = props.workspaceId;
-    const openPr = props.onOpenPullRequest;
-    prEntries.set([]);
-    if (!wsId || !openPr) return;
-    let active = true;
-    void ContentHost.listPullRequests({
-      workspaceId: wsId,
-      state: "",
-      watchedOnly: false,
-      sessionId: "",
-      author: "",
-      participatingOnly: false,
-      workspaceRepoId: "",
-    })
-      .then((prs) => {
-        if (!active) return;
+  const prResource = resource(
+    () => (props.workspaceId && props.onOpenPullRequest ? { wsId: props.workspaceId, openPr: props.onOpenPullRequest } : false as const),
+    async ({ wsId, openPr }) => {
+      try {
+        const prs = await ContentHost.listPullRequests({
+          workspaceId: wsId,
+          state: "",
+          watchedOnly: false,
+          sessionId: "",
+          author: "",
+          participatingOnly: false,
+          workspaceRepoId: "",
+        });
         const repoNames = props.repoNameById ?? {};
-        prEntries.set(
-          prs.map((pr) => {
-            const repo = repoNames[pr.workspaceRepoId] ?? "";
-            const detail = [repo, `#${pr.prNumber}`, pr.author ? `@${pr.author}` : ""].filter(Boolean).join(" · ");
-            return {
-              id: `pr:${pr.pullRequestId}`,
-              title: pr.title,
-              detail,
-              icon: "branch",
-              status: prStatusBadge(pr),
-              keywords: [String(pr.prNumber), `#${pr.prNumber}`, pr.headRef, pr.baseRef, pr.author, repo],
-              open: () => openPr(wsId, pr.pullRequestId),
-            };
-          }),
-        );
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  });
+        return prs.map((pr): PaletteEntry => {
+          const repo = repoNames[pr.workspaceRepoId] ?? "";
+          const detail = [repo, `#${pr.prNumber}`, pr.author ? `@${pr.author}` : ""].filter(Boolean).join(" · ");
+          return {
+            id: `pr:${pr.pullRequestId}`,
+            title: pr.title,
+            detail,
+            icon: "branch",
+            status: prStatusBadge(pr),
+            keywords: [String(pr.prNumber), `#${pr.prNumber}`, pr.headRef, pr.baseRef, pr.author, repo],
+            open: () => openPr(wsId, pr.pullRequestId),
+          };
+        });
+      } catch {
+        return [] as PaletteEntry[];
+      }
+    },
+    { initialValue: [] as PaletteEntry[] },
+  );
+  const prEntries = () => prResource();
 
   // Load workspace tasks once when palette opens for a workspace
-  effect(() => {
-    const wsId = props.workspaceId;
-    const openTask = props.onOpenTask;
-    taskEntries.set([]);
-    if (!wsId || !openTask) return;
-    let active = true;
-    void TaskHost.list({ workspaceId: wsId, includeArchived: false })
-      .then((tasks) => {
-        if (!active) return;
-        taskEntries.set(
-          tasks
-            .filter((task) => !task.archivedAtMs && !task.parentTaskId)
-            .map((task) => ({
-              id: `task:${task.taskId}`,
-              title: `#${task.taskNumber} ${task.title}`,
-              detail: task.progress?.checklistTotal
-                ? `${task.progress.checklistDone}/${task.progress.checklistTotal} criteria`
-                : "Task",
-              icon: "checkCircle",
-              status: taskStatusBadge(task),
-              keywords: [String(task.taskNumber), `#${task.taskNumber}`, task.status, taskStateToLabel(task.status)],
-              open: () => openTask(task.taskId),
-            })),
-        );
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  });
+  const taskResource = resource(
+    () => (props.workspaceId && props.onOpenTask ? { wsId: props.workspaceId, openTask: props.onOpenTask } : false as const),
+    async ({ wsId, openTask }) => {
+      try {
+        const tasks = await TaskHost.list({ workspaceId: wsId, includeArchived: false });
+        return tasks
+          .filter((task) => !task.archivedAtMs && !task.parentTaskId)
+          .map((task): PaletteEntry => ({
+            id: `task:${task.taskId}`,
+            title: `#${task.taskNumber} ${task.title}`,
+            detail: task.progress?.checklistTotal
+              ? `${task.progress.checklistDone}/${task.progress.checklistTotal} criteria`
+              : "Task",
+            icon: "checkCircle",
+            status: taskStatusBadge(task),
+            keywords: [String(task.taskNumber), `#${task.taskNumber}`, task.status, taskStateToLabel(task.status)],
+            open: () => openTask(task.taskId),
+          }));
+      } catch {
+        return [] as PaletteEntry[];
+      }
+    },
+    { initialValue: [] as PaletteEntry[] },
+  );
+  const taskEntries = () => taskResource();
 
   // Live Wiki FTS5 search (and full list when explicitly in `/` mode with empty query)
   effect(() => {
@@ -279,19 +271,33 @@ export function CommandPalette(props: {
     return out;
   });
 
+  type PaletteRow =
+    | { kind: "header"; id: string; title: string }
+    | { kind: "entry"; id: string; entry: PaletteEntry };
+
+  const rows = computed<PaletteRow[]>(() => {
+    const out: PaletteRow[] = [];
+    for (const group of groups()) {
+      out.push({ kind: "header", id: `header:${group.kind}:${group.title}`, title: group.title });
+      for (const entry of group.entries) {
+        out.push({ kind: "entry", id: entry.id, entry });
+      }
+    }
+    return out;
+  });
+
   const results = computed(() => groups().flatMap(({ entries }) => entries));
   const selectedIndex = () => Math.max(0, Math.min(selected(), results().length - 1));
   const active = () => results()[selectedIndex()];
-  const rowRefs = new Map<string, ViewRef>();
   let input: InputRef | undefined;
-  let list: ScrollRef | undefined;
+  let list: ListRef | undefined;
   const top = () => Math.min(140, Math.round(windowSize().height * 0.11));
 
   const search = (value: string) => batch(() => {
     query.set(value);
     wikiResult.set({ key: "", entries: [] });
     selected.set(0);
-    list?.scrollTo({ y: 0, animated: false });
+    list?.scrollToOffset({ offset: 0, animated: false });
   });
 
   const setPrefixMode = (prefix: string) => {
@@ -305,7 +311,11 @@ export function CommandPalette(props: {
     if (!entries.length) return;
     const next = (selectedIndex() + delta + entries.length) % entries.length;
     selected.set(next);
-    rowRefs.get(entries[next].id)?.reveal({ vertical: "nearest", animated: false });
+    const targetId = entries[next].id;
+    const rowIdx = rows().findIndex((r) => r.kind === "entry" && r.id === targetId);
+    if (rowIdx >= 0) {
+      list?.scrollToIndex({ index: rowIdx, animated: false, viewPosition: 0.5 });
+    }
     input?.focus();
   };
 
@@ -418,45 +428,58 @@ export function CommandPalette(props: {
           })}
         </View>
 
-        <Scroll
+        <List
           ref={(node) => { list = node; }}
+          each={rows()}
+          keyExtractor={(row) => row.id}
+          estimatedItemSize={44}
           accessibilityLabel="Command Palette results"
           class="min-h-0 flex-1"
           contentClass="px-1.5 pb-1.5"
+          empty={<Text class="px-3 py-5 text-[12px] text-[#a3a3b1]">{emptyMessage()}</Text>}
         >
-          {groups().map(({ title, entries }) => (
-            <View class="gap-0.5">
-              <Text class="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold uppercase text-[#858593]">{title}</Text>
-              {entries.map((entry) => (
-                <Button
-                  ref={(node) => { rowRefs.set(entry.id, node); }}
-                  accessibilityLabel={entry.title}
-                  accessibilityHint={entry.detail}
-                  selected={active()?.id === entry.id}
-                  onPress={() => openEntry(entry)}
-                  class="h-12 min-w-0 flex-row items-center gap-2.5 rounded-lg border border-transparent px-2.5 hover:bg-[#222227] selected:bg-[#202025] focus-visible:border-[#729ce3]"
-                >
-                  <Icon name={entry.icon} size={13} color={active()?.id === entry.id ? "#cbcbd4" : "#898997"} />
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <Text class="line-clamp-1 text-[13px] text-[#ebebf0]">{entry.title}</Text>
-                    {entry.detail && <Text class="line-clamp-1 font-mono text-[11px] text-[#8c8c9a]">{entry.detail}</Text>}
-                  </View>
-                  {entry.status && (
-                    <Text class="shrink-0 font-mono text-[10px]" style={{ color: entry.status.color }}>
-                      {entry.status.label}
+          {(row) => (
+            <View class="min-w-0">
+              {() => {
+                const current = row();
+                if (current.kind === "header") {
+                  return (
+                    <Text class="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold uppercase text-[#858593]">
+                      {current.title}
                     </Text>
-                  )}
-                  {entry.shortcut && (
-                    <View class="shrink-0 rounded border border-[#2c2c35] bg-[#101014] px-1.5 py-0.5">
-                      <Text class="font-mono text-[10px] text-[#a6a6b6]">{entry.shortcut}</Text>
+                  );
+                }
+                const entry = current.entry;
+                const isActive = () => active()?.id === entry.id;
+                return (
+                  <Button
+                    accessibilityLabel={entry.title}
+                    accessibilityHint={entry.detail}
+                    selected={isActive()}
+                    onPress={() => openEntry(entry)}
+                    class="min-h-12 min-w-0 flex-row items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-1.5 hover:bg-[#222227] selected:bg-[#202025] focus-visible:border-[#729ce3]"
+                  >
+                    <Icon name={entry.icon} size={13} color={isActive() ? "#cbcbd4" : "#898997"} />
+                    <View class="min-w-0 flex-1 gap-0.5">
+                      <Text class="line-clamp-1 text-[13px] text-[#ebebf0]">{entry.title}</Text>
+                      {entry.detail && <Text class="line-clamp-1 font-mono text-[11px] text-[#8c8c9a]">{entry.detail}</Text>}
                     </View>
-                  )}
-                </Button>
-              ))}
+                    {entry.status && (
+                      <Text class="shrink-0 font-mono text-[10px]" style={{ color: entry.status.color }}>
+                        {entry.status.label}
+                      </Text>
+                    )}
+                    {entry.shortcut && (
+                      <View class="shrink-0 rounded border border-[#2c2c35] bg-[#101014] px-1.5 py-0.5">
+                        <Text class="font-mono text-[10px] text-[#a6a6b6]">{entry.shortcut}</Text>
+                      </View>
+                    )}
+                  </Button>
+                );
+              }}
             </View>
-          ))}
-          {!groups().length && <Text class="px-3 py-5 text-[12px] text-[#a3a3b1]">{emptyMessage()}</Text>}
-        </Scroll>
+          )}
+        </List>
 
         <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-[#27272c] bg-[#121215] px-3">
           <Text class="font-mono text-[10px] text-[#9393a1]">↑↓ navigate · ↵ run · @ # / &gt; filter</Text>

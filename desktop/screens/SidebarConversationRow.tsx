@@ -95,10 +95,11 @@ export function SidebarConversationRow(props: {
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
-  const hasHoverActions = !!(props.onRename || props.onArchive || props.onDelete);
+  const hasHoverActions = () => !!(props.onRename || props.onArchive || props.onDelete);
 
-  const t = props.entry.session;
+  const session = () => props.entry.session;
   const secondaryNote = (): { text: string; tone: "warn" | "muted" } | null => {
+    const t = session();
     if (t.uncertainCount > 0) return { text: "uncertain", tone: "warn" };
     if (t.blockerCount > 0) {
       return { text: `${t.blockerCount} ${t.blockerCount === 1 ? "blocker" : "blockers"}`, tone: "warn" };
@@ -110,15 +111,15 @@ export function SidebarConversationRow(props: {
     if (t.cleanupPhase === "archived") return { text: "archived", tone: "muted" };
     return null;
   };
-  const secondary = secondaryNote();
-  const emphasized = props.selected || props.status === "unread";
-  const quiet = props.status === "completed" || props.status === "inactive" || props.status === "archived";
+  const emphasized = () => props.selected || props.status === "unread";
+  const quiet = () => props.status === "completed" || props.status === "inactive" || props.status === "archived";
 
   return (
     <View
       ref={props.rowRef}
       style={{ borderCurve: "continuous" }}
       onContextMenu={({ pagePosition }) => {
+        const t = session();
         void DesktopMenu.popup([
           props.onToggleRead && { label: props.unread ? "Mark as read" : "Mark as unread", onSelect: props.onToggleRead },
           t.cleanupPhase === "active" && { label: "Rename", onSelect: props.onRename },
@@ -152,13 +153,13 @@ export function SidebarConversationRow(props: {
         >
           <Text
             class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
-              emphasized ? "font-medium text-[#f4f4f8]"
-                : quiet ? "text-[#d3d4dc] group-hover:text-dev-foreground" : "text-[#dcdce6]"
+              emphasized() ? "font-medium text-[#f4f4f8]"
+                : quiet() ? "text-[#d3d4dc] group-hover:text-dev-foreground" : "text-[#dcdce6]"
             }`}
           >
             {props.entry.title}
           </Text>
-          {!quiet && (
+          {!quiet() && (
             <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
               {props.status === "running" ? (
                 <Spinner size={10} color={runningColor} label={sidebarSessionStatusLabels[props.status]} />
@@ -178,12 +179,12 @@ export function SidebarConversationRow(props: {
         </Button>
 
         <Text class={`shrink-0 font-mono text-[10px] tabular-nums ${
-          emphasized ? "text-dev-muted" : "text-dev-caption"
-        } ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
+          emphasized() ? "text-dev-muted" : "text-dev-caption"
+        } ${hasHoverActions() ? "group-hover:opacity-0" : ""}`}>
           {props.timestamp}
         </Text>
 
-        {hasHoverActions && (
+        {hasHoverActions() && (
           <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-[#18181de6] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
             {props.onToggleRead && (
               <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
@@ -191,7 +192,7 @@ export function SidebarConversationRow(props: {
                 <Icon name={props.unread ? "eye" : "mail"} size={12} color="#9ba5b5" />
               </Button>
             )}
-            {props.onRename && t.cleanupPhase === "active" && (
+            {props.onRename && session().cleanupPhase === "active" && (
               <Button
                 accessibilityLabel={`Rename ${props.entry.title}`}
                 onPress={props.onRename}
@@ -200,7 +201,7 @@ export function SidebarConversationRow(props: {
                 <Icon name="edit" size={11} color="#8e8e9c" />
               </Button>
             )}
-            {props.onArchive && t.cleanupPhase === "active" && (
+            {props.onArchive && session().cleanupPhase === "active" && (
               <Button
                 accessibilityLabel={`Archive ${props.entry.title}`}
                 onPress={props.onArchive}
@@ -222,19 +223,22 @@ export function SidebarConversationRow(props: {
         )}
       </View>
 
-      {(secondary || props.hasUncommittedChanges) && (
+      {(secondaryNote() || props.hasUncommittedChanges) && (
         <Button
           accessibilityLabel={`Open ${props.entry.title}`}
           selected={props.selected}
           onPress={props.onPress}
           class="min-w-0 flex-row items-center gap-1.5"
         >
-          {secondary && (
-            <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
-              {secondary.text}
-            </Text>
-          )}
-          {secondary && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
+          {(() => {
+            const secondary = secondaryNote();
+            return secondary && (
+              <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
+                {secondary.text}
+              </Text>
+            );
+          })()}
+          {secondaryNote() && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
           {props.hasUncommittedChanges && (
             <View class="min-w-0 flex-row items-center gap-1">
               <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
