@@ -1215,7 +1215,7 @@ export function WorkspaceConversation(props: {
           iconColor: "#7aa2f7",
           description: hostMode
             ? "Auto-approve safe edits; ask on shell"
-            : "Auto-approve worktree edits; ask on shell",
+            : "Auto-approve session checkout edits; ask on shell",
         };
       }
       return {
@@ -1225,7 +1225,7 @@ export function WorkspaceConversation(props: {
         iconColor: "#eab854",
         description: hostMode
           ? "Auto-approve edits & commands on host"
-          : "Auto-approve edits & commands in worktree",
+          : "Auto-approve edits & commands in session checkout",
       };
     });
   });
@@ -2518,30 +2518,17 @@ export function WorkspaceConversation(props: {
                     <Icon name="right" size={11} color="#6d6d7b" />
                   </Button>
                   {props.onAddDraftAnchor && (
-                    <>
-                      <Button
-                        accessibilityLabel="Upload Image"
-                        onPress={() => {
-                          insertMenuOpen.set(false);
-                          void attachFiles();
-                        }}
-                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
-                      >
-                        <Icon name="image" size={14} color="#8e8e9c" />
-                        <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload Image</Text>
-                      </Button>
-                      <Button
-                        accessibilityLabel="Upload File"
-                        onPress={() => {
-                          insertMenuOpen.set(false);
-                          void attachFiles();
-                        }}
-                        class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
-                      >
-                        <Icon name="clip" size={14} color="#8e8e9c" />
-                        <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload File</Text>
-                      </Button>
-                    </>
+                    <Button
+                      accessibilityLabel="Upload files or images"
+                      onPress={() => {
+                        insertMenuOpen.set(false);
+                        void attachFiles();
+                      }}
+                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                    >
+                      <Icon name="clip" size={14} color="#8e8e9c" />
+                      <Text class="flex-1 text-[12.5px] text-[#e2e2ea]">Upload files or images</Text>
+                    </Button>
                   )}
                   <Button
                     accessibilityLabel="Wiki Page"

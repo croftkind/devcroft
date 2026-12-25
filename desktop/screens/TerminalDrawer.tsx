@@ -1,9 +1,8 @@
 import { checkoutOptions } from "./checkoutOptions";
 import { homedir } from "os";
-import { View, batch, cleanup, computed, effect, keymap, platform, signal } from "nsh";
-import { titleBar } from "nsh/desktop";
+import { View, batch, cleanup, computed, effect, keymap, signal } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, Dialog, Menu, MenuItem } from "nsh/base";
+import { Button, Menu, MenuItem } from "nsh/base";
 import {
   GhosttyTerminal,
   TerminalHost,
@@ -12,7 +11,7 @@ import {
   type WorkspaceDto,
   type WorkspaceRepoDto,
 } from "devcroft-next/native";
-import { Icon, IconButton, StatusDot, glassStyle, popupMacosProps } from "./workspaceUI";
+import { Icon, StatusDot, glassStyle, popupMacosProps } from "./workspaceUI";
 import {
   activePane,
   escapeTerminalToNormal,
@@ -21,7 +20,7 @@ import {
   navigationMode,
   registerFocusedTerminal,
   registerShortcutScope,
-  sessionTerminalShortcut,
+  terminalShortcut,
   setTerminalEscapePending,
   terminalEscapeKey,
   unregisterFocusedTerminal,
@@ -38,30 +37,12 @@ function bracketPairLabel(prevChord: string, nextChord: string): string {
   return `${prev}/${next}`;
 }
 
-function TerminalPaneContainer(props: {
-  accessibilityLabel: string;
-  class: string;
-  children: unknown;
-}) {
-  return (
-    <View
-      accessibilityLabel={props.accessibilityLabel}
-      class={props.class}
-      style={paneBorderStyle("terminal")}
-    >
-      {props.children as any}
-    </View>
-  );
-}
-
-export const terminalShortcut = "mod+`";
-
 const tabClass =
   "h-6 shrink-0 flex-row items-center gap-1.5 rounded-md border border-transparent px-2 hover:bg-[#1e1e23] selected:border-[#30303a] selected:bg-[#212128]";
 
 export type TerminalSelection = { workspaceId: string; repo: string | null; sessionId: string; branch: string };
 
-export function WorkspaceTerminal(props: {
+export function TerminalDrawer(props: {
   selection: TerminalSelection | undefined;
   onSelect: (target: TerminalSelection) => void;
   open: boolean;
@@ -74,7 +55,7 @@ export function WorkspaceTerminal(props: {
   const globalShell = () => selected()?.repo === null || !workspaceId();
   const repo = computed(() => {
     if (globalShell() || selected()?.repo === "") return undefined;
-    return props.repos.find((r) => r.repoName === selected()?.repo) ?? props.repos[0];
+    return props.repos.find((r) => r.repoName === selected()?.repo);
   });
   const repoName = computed(() => repo()?.repoName ?? "");
   const choose = (name: string | null, sessionId = "", branch = "") => {
@@ -89,10 +70,15 @@ export function WorkspaceTerminal(props: {
       scope: globalShell() ? "unspecified" : sessionId ? "session_scoped" : "workspace_root",
       cwd: globalShell() ? homedir() : "",
     };
+  }, {
+    // Refreshing workspace metadata must not detach a live PTY or steal focus.
+    equals: (a, b) => a.scope === b.scope && a.workspaceId === b.workspaceId
+      && a.sessionId === b.sessionId && a.repoName === b.repoName && a.cwd === b.cwd,
   });
 
+  const focused = signal(false);
   const menu = signal<"repo" | "branch" | "tab" | null>(null);
-  effect(() => { if (!props.open) menu.set(null); });
+  effect(() => { if (!props.open && menu()) menu.set(null); });
   const { checkouts, fetching, failed } = checkoutOptions(() => props.workspace, () => props.open);
   const branches = computed(() => checkouts().filter((r) => r.workspaceRepoId === repo()?.workspaceRepoId));
   const canonical = () => repo()?.defaultBranch || "Canonical";
@@ -104,6 +90,11 @@ export function WorkspaceTerminal(props: {
   const hint = "font-mono text-[10px] text-[#85889b]";
   const terminals = signal<TerminalInfoDto[]>([]);
   const activeId = signal<string>("");
+  const activeTabs = new Map<string, string>();
+  const selectTab = (id: string) => {
+    activeTabs.set(JSON.stringify(terminalTarget()), id);
+    activeId.set(id);
+  };
   const loading = signal(false);
   const error = signal("");
   let termRef: GhosttyTerminalRef | undefined;
@@ -112,10 +103,15 @@ export function WorkspaceTerminal(props: {
   });
   effect(() => {
     if (!props.open && termRef) {
+      focused.set(false);
       unregisterFocusedTerminal(termRef);
     }
   });
 
+  effect(() => {
+    if (!props.open) return;
+    return registerPane({ id: "terminal", isVisible: () => props.open, focus: () => termRef?.focus() });
+  });
   const activeTerminal = computed(() =>
     terminals().find((t) => t.terminalId === activeId()) ?? terminals()[0],
   );
@@ -141,7 +137,7 @@ export function WorkspaceTerminal(props: {
       if (terminalTarget() !== target) return;
       batch(() => {
         terminals.update((prev) => [...prev, created]);
-        activeId.set(created.terminalId);
+        selectTab(created.terminalId);
       });
     } catch (err) {
       if (terminalTarget() === target) error.set(String(err));
@@ -154,7 +150,7 @@ export function WorkspaceTerminal(props: {
     batch(() => {
       const next = terminals().filter((t) => t.terminalId !== terminalId);
       terminals.set(next);
-      if (activeId() === terminalId) activeId.set(next[0]?.terminalId ?? "");
+      if (activeId() === terminalId) selectTab(next[0]?.terminalId ?? "");
     });
   };
 
@@ -185,7 +181,8 @@ export function WorkspaceTerminal(props: {
       if (!current) return;
       batch(() => {
         terminals.set(tabs);
-        if (!tabs.some((t) => t.terminalId === activeId())) activeId.set(tabs[0].terminalId);
+        const saved = activeTabs.get(JSON.stringify(target));
+        activeId.set(tabs.find((t) => t.terminalId === saved)?.terminalId ?? tabs[0].terminalId);
       });
     }).catch((err) => {
       if (current) error.set(String(err));
@@ -220,7 +217,7 @@ export function WorkspaceTerminal(props: {
     if (list.length <= 1) return;
     const idx = Math.max(0, list.findIndex((t) => t.terminalId === activeId()));
     const next = list[(idx + delta + list.length) % list.length];
-    if (next) activeId.set(next.terminalId);
+    if (next) selectTab(next.terminalId);
   };
 
   effect(() => {
@@ -238,10 +235,10 @@ export function WorkspaceTerminal(props: {
   });
 
   effect(() => {
-    if (!props.open) return;
+    if (!props.open || (!focused() && activePane() !== "terminal" && !menu())) return;
     const unregScope = registerShortcutScope({
       id: "workspace-terminal",
-      allowGlobalActions: ["workspace.terminal", "session.terminal", "repo.terminal"],
+      allowGlobalActions: ["workspace.terminal"],
       shortcuts: () => {
         const left: StatusBarShortcut[] = [];
         if (repoOptions().length > 1) {
@@ -263,10 +260,8 @@ export function WorkspaceTerminal(props: {
         const right: StatusBarShortcut[] = [];
         if (navigationMode() === "terminal") {
           right.push({ key: formatShortcutHint(terminalEscapeKey()), label: "Exit" });
-        } else {
-          right.push({ key: "esc", label: "Close" });
         }
-        right.push({ key: keymap.label(terminalShortcut), label: "Close" });
+        right.push({ key: keymap.label(terminalShortcut), label: "Hide" });
         return { left, right };
       },
     });
@@ -298,27 +293,8 @@ export function WorkspaceTerminal(props: {
   });
 
   return (
-    <Dialog
-      accessibilityLabel="Workspace Terminal"
-      open={props.open}
-      animation="fade"
-      class="absolute inset-x-0 top-0"
-      style={{ bottom: isNeovimPreset() ? 24 : 0 }}
-      backdropClass="bg-[#00000099]"
-      onOpen={() => termRef?.focus()}
-      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
-    >
-      <View
-        class="absolute overflow-hidden rounded-[18px] border bg-[#0d0e10] shadow-2xl"
-        style={{
-          borderColor: "#ffffff28",
-          ...paneBorderStyle("terminal"),
-          top: platform.os === "macos" ? Math.max(52, titleBar().height) : 12,
-          bottom: 12,
-          left: 10,
-          right: 10,
-        }}
-      >
+    <View accessibilityLabel="Workspace Terminal" class="min-h-0 flex-1 overflow-hidden border bg-[#0d0e10]"
+      style={paneBorderStyle("terminal")}>
         <View class="h-12 shrink-0 flex-row items-center gap-1.5 border-b border-[#24252a] bg-[#111217] px-3">
           <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle, width: 264 }} popupMacos={popupMacosProps}
             onOpenChange={({ open }) => menu.set(open ? "repo" : null)}
@@ -406,7 +382,7 @@ export function WorkspaceTerminal(props: {
                 </View>
               }>
               {() => terminals().map((term) => (
-                <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-selected" onSelect={() => activeId.set(term.terminalId)}>
+                <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-selected" onSelect={() => selectTab(term.terminalId)}>
                   <Icon name={term.terminalId === activeId() ? "check" : "terminal"} size={11} />
                   <Text class="text-[11px] text-[#dddddf]">{term.label || term.terminalId}</Text>
                 </MenuItem>
@@ -424,7 +400,7 @@ export function WorkspaceTerminal(props: {
             <Text class="text-[11px] text-[#9396a6]">Clear</Text>
           </Button>
           <Button accessibilityLabel="Close terminal" class="h-7 flex-row items-center gap-1 rounded-lg border border-[#ffffff18] bg-[#1d1e23] px-2 hover:bg-[#292a30]" onPress={props.onClose}>
-            <Text class={hint}>Esc</Text>
+            <Text class={hint}>{keymap.label(terminalShortcut)}</Text>
             <Icon name="close" size={11} />
           </Button>
         </View>
@@ -437,8 +413,8 @@ export function WorkspaceTerminal(props: {
 
         <View
           class="min-h-0 flex-1 p-3"
-          onFocusIn={() => { if (termRef) registerFocusedTerminal(termRef, undefined, props.onClose); }}
-          onFocusOut={() => { if (termRef) unregisterFocusedTerminal(termRef); }}
+          onFocusIn={() => { focused.set(true); if (termRef) registerFocusedTerminal(termRef); }}
+          onFocusOut={() => { focused.set(false); if (termRef) unregisterFocusedTerminal(termRef); }}
         >
           {() => props.open && activeTerminal() ? (
             <GhosttyTerminal
@@ -450,7 +426,7 @@ export function WorkspaceTerminal(props: {
                   } catch {
                     // Ignore if host focus unavailable
                   }
-                  registerFocusedTerminal(node, undefined, props.onClose);
+                  registerFocusedTerminal(node);
                 }
               }}
               terminalId={activeTerminal()!.terminalId}
@@ -463,7 +439,7 @@ export function WorkspaceTerminal(props: {
               onStatusChange={({ status: next }) => {
                 if (next === "attached" && termRef) {
                   termRef.focus();
-                  registerFocusedTerminal(termRef, undefined, props.onClose);
+                  registerFocusedTerminal(termRef);
                 }
               }}
               onExit={removeTab.bind(null, activeTerminal()!.terminalId)}
@@ -486,189 +462,5 @@ export function WorkspaceTerminal(props: {
           )}
         </View>
       </View>
-    </Dialog>
-  );
-}
-
-export function RepositoryTerminal(props: {
-  open: boolean;
-  workspaceId: string;
-  repoName: string;
-  onClose: () => void;
-}) {
-  const terminal = signal<TerminalInfoDto>();
-  const status = signal("connecting");
-  const error = signal("");
-  const retry = signal(0);
-  const terminalFocused = signal(false);
-  const pending = new Map<string, Promise<TerminalInfoDto>>();
-  let termRef: GhosttyTerminalRef | undefined;
-  cleanup(() => {
-    if (termRef) unregisterFocusedTerminal(termRef);
-  });
-  effect(() => {
-    if (!props.open) {
-      terminalFocused.set(false);
-      if (termRef) unregisterFocusedTerminal(termRef);
-    }
-  });
-  effect(() => {
-    if (!props.open) return;
-    return registerPane({
-      id: "terminal",
-      isVisible: () => props.open,
-      focus: () => {
-        if (termRef) {
-          termRef.focus();
-          registerFocusedTerminal(termRef, "editor-code");
-        }
-      },
-    });
-  });
-  const activeSession = computed(() => {
-    const session = terminal();
-    if (props.open && session?.workspaceId === props.workspaceId && session.repoName === props.repoName) {
-      return session;
-    }
-  });
-
-  const clearAction = {
-    chord: "mod+shift+k",
-    label: "Clear",
-    canRun: () => Boolean(activeSession()),
-    run: () => {
-      if (activeSession()) termRef?.reset();
-    },
-  };
-
-  effect(() => {
-    if (!props.open || !(terminalFocused() || (activePane() === "terminal" && navigationMode() === "terminal"))) return;
-    return keymap.bind(
-      {
-        [clearAction.chord]: clearAction.run,
-      },
-      { when: "always", overFocused: true },
-    );
-  });
-
-  effect(() => {
-    if (!props.open || activePane() !== "terminal" || navigationMode() !== "terminal") return;
-    return registerShortcutScope({
-      id: "repository-terminal",
-      blocksGlobal: false,
-      shortcuts: () => ({
-        left: clearAction.canRun() ? [{ key: keymap.label(clearAction.chord), label: clearAction.label }] : [],
-        right: [
-          { key: formatShortcutHint(terminalEscapeKey()), label: "Normal" },
-          { key: keymap.label(sessionTerminalShortcut), label: "Hide" },
-        ],
-      }),
-    });
-  });
-
-  const connect = (workspaceId: string, repoName: string) => {
-    const key = JSON.stringify([workspaceId, repoName]);
-    const connecting = pending.get(key);
-    if (connecting) return connecting;
-
-    const request = TerminalHost.list(workspaceId, "").then((sessions) =>
-      sessions.find((session) => session.scope === "workspace_root" && !session.sessionId && session.repoName === repoName && session.alive)
-        ?? TerminalHost.open("workspace_root", workspaceId, "", repoName, "", 100, 24, repoName || "Workspace Root"),
-    ).finally(() => pending.delete(key));
-    pending.set(key, request);
-    return request;
-  };
-
-  effect(() => {
-    const { open, workspaceId, repoName } = props;
-    retry();
-    if (!open || !workspaceId) return;
-
-    terminal.set(undefined);
-    status.set("connecting");
-    error.set("");
-    let current = true;
-    void connect(workspaceId, repoName).then(
-      (session) => { if (current) terminal.set(session); },
-      (err) => {
-        if (!current) return;
-        error.set(String(err));
-        status.set("disconnected");
-      },
-    );
-    return () => { current = false; };
-  });
-
-  return (
-    <>
-      {props.open && (
-        <TerminalPaneContainer
-          accessibilityLabel="Repository terminal panel"
-          class="min-h-0 min-w-0 flex-1 border border-transparent bg-dev-field"
-        >
-          <View class="h-8 shrink-0 flex-row items-center gap-2 border-b border-[#24242a] bg-[#111115] px-3">
-            <Icon name="terminal" size={12} color="#858594" />
-            <Text class="shrink-0 font-mono text-[11px] font-medium text-dev-foreground">{props.repoName || "Workspace Root"}</Text>
-            <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#888896]">{activeSession()?.cwd ?? ""}</Text>
-            {status() !== "attached" && <Text class="shrink-0 text-[10px] text-[#888896]">{status()}</Text>}
-            {(error() || status() === "exited") && (
-              <Button onPress={() => retry.update((attempt) => attempt + 1)} class="h-5 shrink-0 rounded px-2 hover:bg-[#23232a]">
-                <Text class="text-[10.5px] text-[#c7c7d2]">{status() === "exited" ? "New Shell" : "Retry"}</Text>
-              </Button>
-            )}
-            <Button accessibilityLabel="Clear repository terminal screen" disabled={!activeSession()}
-              onPress={() => termRef?.reset()} class="h-5 shrink-0 items-center justify-center rounded px-2 hover:bg-[#23232a] disabled:opacity-40">
-              <Text class="text-[10.5px] text-[#a6a6b3]">Clear</Text>
-            </Button>
-            <IconButton label="Close repository terminal" icon="close" size={11} class="h-5 w-5" onPress={props.onClose} />
-          </View>
-          {error() && (
-            <Text role="alert" class="px-3 py-2 text-[11px] text-dev-error-label">{error()}</Text>
-          )}
-          <View
-            class="min-h-0 flex-1"
-            onFocusIn={() => {
-              terminalFocused.set(true);
-              if (termRef) registerFocusedTerminal(termRef, "editor-code");
-            }}
-            onFocusOut={() => {
-              terminalFocused.set(false);
-              if (termRef) unregisterFocusedTerminal(termRef);
-            }}
-          >
-            {() => {
-              const session = activeSession();
-              if (!session) return null;
-              return (
-                <GhosttyTerminal
-                  ref={(node) => { termRef = node; }}
-                  terminalId={session.terminalId}
-                  fontSize={scaleFont(13)}
-                  scrollback={2000}
-                  neovimEscape={isNeovimPreset()}
-                  onEscapePendingChange={({ pending }) => setTerminalEscapePending(pending)}
-                  onTerminalEscape={() => escapeTerminalToNormal()}
-                  onStatusChange={({ status: next }) => {
-                    if (activeSession() !== session) return;
-                    if (next === "host offline" || next.startsWith("error:") || next.startsWith("stream error:")) {
-                      error.set(next);
-                      status.set("disconnected");
-                      return;
-                    }
-                    status.set(next);
-                    if (next === "attached" && termRef) {
-                      terminalFocused.set(true);
-                      termRef.focus();
-                      registerFocusedTerminal(termRef, "editor-code");
-                    }
-                  }}
-                  onExit={() => { if (activeSession() === session) status.set("exited"); }}
-                />
-              );
-            }}
-          </View>
-        </TerminalPaneContainer>
-      )}
-    </>
   );
 }

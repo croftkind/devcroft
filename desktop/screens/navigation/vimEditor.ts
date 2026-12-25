@@ -1,3 +1,4 @@
+import { charClass, previousWordStart, skipWord } from "./vimWords";
 import { Clipboard } from "nsh";
 import type { EditorPosition, EditorRange, EditorRef } from "nsh/base";
 import {
@@ -79,12 +80,6 @@ export function comparePos(a: EditorPosition, b: EditorPosition): number {
   return a.column - b.column;
 }
 
-function charClass(ch: string): 0 | 1 | 2 {
-  if (!ch || /\s/.test(ch)) return 0;
-  if (/[A-Za-z0-9_]/.test(ch)) return 1;
-  return 2;
-}
-
 export function firstNonBlankCol(line: string): number {
   const idx = line.search(/\S/);
   return idx >= 0 ? idx : 0;
@@ -123,10 +118,7 @@ export function moveWordForward(lines: string[], start: EditorPosition, count = 
   const len = text.length;
   let off = posToOffset(lines, start);
   for (let step = 0; step < count && off < len; step++) {
-    const startCls = charClass(text[off]);
-    if (startCls !== 0) {
-      while (off < len && charClass(text[off]) === startCls) off++;
-    }
+    off = skipWord(text, off);
     if (forOperator && step === count - 1) {
       while (off < len && text[off] !== "\n" && charClass(text[off]) === 0) off++;
       break;
@@ -146,10 +138,7 @@ export function moveWordBackward(lines: string[], start: EditorPosition, count =
   const text = lines.join("\n");
   let off = posToOffset(lines, start);
   for (let step = 0; step < count && off > 0; step++) {
-    off--;
-    while (off > 0 && charClass(text[off]) === 0) off--;
-    const cls = charClass(text[off]);
-    while (off > 0 && charClass(text[off - 1]) === cls) off--;
+    off = previousWordStart(text, off);
   }
   return offsetToPos(lines, Math.max(0, off));
 }

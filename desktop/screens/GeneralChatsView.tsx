@@ -1,9 +1,9 @@
 import { hasBackgroundWork } from "./threadUiHelpers";
 import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
-import { setActivePane } from "./navigation/navigationStore";
+import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { Text, Input } from "./fontScale";
-import { Button } from "nsh/base";
+import { Button, Dialog } from "nsh/base";
 import {
   ThreadHost,
   type ConversationSnapshotDto,
@@ -453,6 +453,14 @@ export function GeneralChatsView(props: {
     }
   };
 
+  const deleting = signal<ConversationSummaryDto>();
+  effect(() => {
+    if (!deleting()) return;
+    return registerShortcutScope({
+      id: "delete-general-chat",
+      shortcuts: () => ({ left: [], right: [{ key: "esc", label: "Cancel" }] }),
+    });
+  });
   const deleteChat = async (conversationId: string) => {
     const profile = selectedProfile();
     if (!profile || !conversationId || actionBusy()) return;
@@ -757,7 +765,7 @@ export function GeneralChatsView(props: {
                     accessibilityLabel={`Delete ${chat.title || "New general chat"}`}
                     class="shrink-0 rounded px-1.5 py-0.5 hover:bg-[#2c2226]"
                     disabled={actionBusy()}
-                    onPress={() => void deleteChat(chat.conversationId)}
+                    onPress={() => deleting.set(chat)}
                   >
                     <Text class="text-[11px] text-dev-caption">Delete</Text>
                   </Button>
@@ -779,6 +787,21 @@ export function GeneralChatsView(props: {
   cleanup(() => props.onSidebar(null, sidebar));
   return (
       <View class="min-h-0 min-w-0 flex-1">
+        {deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
+          backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
+          <View class="w-[380px] gap-3 rounded-xl border border-dev-divider bg-dev-card p-4">
+            <Text class="text-sm font-semibold text-dev-body">Permanently delete “{deleting()!.title || "New general chat"}”?</Text>
+            <Text class="text-xs text-dev-caption">This removes the entire conversation and cannot be undone.</Text>
+            <View class="flex-row justify-end gap-3">
+              <Button accessibilityLabel="Cancel chat deletion" onPress={() => deleting.set(undefined)}><Text class="text-dev-body">Cancel</Text></Button>
+              <Button accessibilityLabel="Permanently delete chat" disabled={actionBusy()} onPress={() => {
+                const id = deleting()!.conversationId;
+                deleting.set(undefined);
+                void deleteChat(id);
+              }}><Text class="text-dev-error">Delete permanently</Text></Button>
+            </View>
+          </View>
+        </Dialog>}
         <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-dev-divider bg-dev-canvas px-4 py-2">
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             {activeSnapshot() && isRenaming() ? (

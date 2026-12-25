@@ -56,7 +56,7 @@ function buildModalModeSections(preset: KeybindingPreset, termEscape: string): S
         ["Half-page down / up", "⌃D / ⌃U"],
         ["Jump to top / bottom", "gg / G"],
         ["Go to tab / surface", "gc · gt · gp · ga · gr · gd · ge", "Sessions · Tasks · PRs · Artifacts · Editor · Diff · Session Editor"],
-        ["Command line", ":", ":sessions :tasks :prs :artifacts :editor :diff :term :focus :ws :settings :wiki :general :tools :q"],
+        ["Command line", ":", ":sessions :tasks :prs :artifacts :editor :diff :term :focus :ws :settings :wiki :general :q"],
         ["Workspace switcher / Inbox / Usage", "w / m / u"],
         ["Spatial pane focus", "⌃H / ⌃J / ⌃K / ⌃L"],
         ["Collapse / expand or move pane", "h / l"],

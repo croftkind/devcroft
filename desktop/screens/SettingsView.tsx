@@ -48,7 +48,7 @@ import {
   type ApprovalPolicyId,
   type ProviderKindId,
 } from "./workspaceModels";
-import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 import { EditorIcon, ProviderIcon } from "./BrandIcons";
 
 import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
@@ -56,9 +56,7 @@ import { ProviderUsageSettings } from "./ProviderUsageSettings";
 import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
 
 export const globalSettingsSectionMeta = [
-  { id: "Profiles & Usage", subtitle: "Profile identities and usage limits", icon: "barChart" },
-  { id: "Profiles & Providers", subtitle: "Accounts and model defaults", icon: "agents" },
-  { id: "Provider Usage", subtitle: "Plans, subscription limits, and token usage by account", icon: "chip" },
+  { id: "Profiles & Providers", subtitle: "Accounts, model defaults, instructions, MCP servers and usage limits", icon: "agents" },
   { id: "Appearance", subtitle: "Font size & conversation spacing", icon: "sliders" },
   { id: "Keybindings", subtitle: "Default & Neovim presets, terminal escape & shortcuts", icon: "command" },
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
@@ -223,7 +221,7 @@ function makeInstance(kind: ProviderKindId): EditableInstance {
 
 export function SettingsView(props: {
   section: SettingsSectionId;
-  onSectionChange: (section: SettingsSectionId) => void;
+  usage: import("./usageStore").UsageStore;
   dataDir: DataDirectoryInfoDto | null;
   profiles: ProfileDto[];
   workspace: WorkspaceDto | null;
@@ -295,6 +293,8 @@ export function SettingsView(props: {
   };
 
   // --- Profile editor state ---
+  const profileGroups = ["Accounts & models", "Instructions", "MCP", "Usage"] as const;
+  const profileGroup = signal<(typeof profileGroups)[number]>("Accounts & models");
   const selectedProfileId = signal<string | "__new__">(props.profiles[0]?.profileId ?? "__new__");
   const profileName = signal("");
   const ghConfigDir = signal("");
@@ -734,7 +734,7 @@ export function SettingsView(props: {
         {props.section !== "PR Watch Rules" && (
           <View class="gap-1 pr-8">
             <Text class="text-[16px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
-            <Text class="text-[12px] text-dev-subtle">{props.section === "Profiles & Usage" && props.profiles.length ? props.profiles.map((profile) => profile.name).join(" & ") + " identities" : currentMeta().subtitle}</Text>
+            <Text class="text-[12px] text-dev-subtle">{currentMeta().subtitle}</Text>
           </View>
         )}
 
@@ -988,13 +988,6 @@ export function SettingsView(props: {
           </View>
         ) : props.section === "Keybindings" ? (
           <KeybindingsSettings />
-        ) : props.section === "Profiles & Usage" ? (
-          <ProviderUsageSettings profiles={props.profiles} onEditProfile={(id) => {
-            loadProfileForm(id);
-            props.onSectionChange("Profiles & Providers");
-          }} />
-        ) : props.section === "Provider Usage" ? (
-          <ProviderUsageSettings profiles={props.profiles} />
         ) : props.section === "Profiles & Providers" ? (
           <View class="gap-4">
             <View class="flex-row flex-wrap items-center gap-2">
@@ -1015,7 +1008,7 @@ export function SettingsView(props: {
               <Button
                 accessibilityLabel="New Profile"
                 selected={selectedProfileId() === "__new__"}
-                onPress={() => loadProfileForm("__new__")}
+                onPress={() => { loadProfileForm("__new__"); profileGroup.set("Accounts & models"); }}
                 class="h-8 flex-row items-center gap-1.5 rounded-lg border border-dashed border-[#363642] bg-[#111116] px-3 hover:bg-dev-card selected:border-[#60b990]"
               >
                 <Icon name="plus" size={12} color="#6cd09d" />
@@ -1023,7 +1016,19 @@ export function SettingsView(props: {
               </Button>
             </View>
 
+            <View class="flex-row flex-wrap gap-1">
+              {profileGroups.map((group) => (
+                <Button accessibilityLabel={`Profile ${group}`} selected={profileGroup() === group}
+                  class={`${toolbarButtonClass} selected:bg-dev-selected`} onPress={() => profileGroup.set(group)}>
+                  <Text class="text-xs text-dev-body">{group}</Text>
+                </Button>
+              ))}
+            </View>
+            {profileGroup() === "Usage" ? (
+              <ProviderUsageSettings profiles={props.profiles} usage={props.usage} />
+            ) : (
             <View class={cardClass}>
+              {profileGroup() === "Accounts & models" && <>
               <View class="flex-row gap-3">
                 <View class="min-w-0 flex-1 gap-1.5">
                   <Text class={labelClass}>Profile Name</Text>
@@ -1033,18 +1038,6 @@ export function SettingsView(props: {
                     onChange={({ value }) => profileName.set(value)}
                     placeholder="e.g. Work or Personal"
                     class={inputClass}
-                  />
-                </View>
-                <View class="min-w-0 flex-1 gap-1.5">
-                  <Text class={labelClass}>Skills Directory</Text>
-                  <Input
-                    accessibilityLabel="Skills Directory"
-                    value={skillsDir()}
-                    onChange={({ value }) => skillsDir.set(value)}
-                    placeholder="Optional absolute path to profile skills"
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    class={monoInputClass}
                   />
                 </View>
               </View>
@@ -1205,22 +1198,9 @@ export function SettingsView(props: {
                   </View>
                 )}
               </View>
-
-              <View class="gap-1.5">
-                <Text class={labelClass}>Profile Instructions (AGENTS.md)</Text>
-                <Input
-                  accessibilityLabel="Profile Instructions"
-                  multiline
-                  value={instructionsMd()}
-                  onChange={({ value }) => instructionsMd.set(value)}
-                  placeholder="Optional instructions inherited by every workspace in this profile..."
-                  class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-[11.5px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus"
-                />
-              </View>
-
               <View class="gap-2.5 border-t border-[#22222a] pt-3">
                 <View class="flex-row flex-wrap items-center justify-between gap-2">
-                  <Text class="text-[12.5px] font-semibold text-[#efeff4]">Provider Instances</Text>
+                  <Text class="text-[12.5px] font-semibold text-[#efeff4]">Provider accounts and models</Text>
                   <View class="flex-row flex-wrap gap-1.5">
                     {providerKindIds.map((kind) => (
                       <Button
@@ -1500,7 +1480,7 @@ export function SettingsView(props: {
                           )}
                           {!inst.networkAccess && inst.provider === "codex" && (
                             <Text class="min-w-0 flex-1 text-[10px] text-[#9a9aa8]">
-                              Codex defaults to offline sandbox; enable for cargo/npm/git/gh.
+                              Enable network access for commands that download packages or contact remote services.
                             </Text>
                           )}
                         </View>
@@ -1522,7 +1502,33 @@ export function SettingsView(props: {
                   );
                 })}
               </View>
-
+              </>}
+              {profileGroup() === "Instructions" && <>
+                <View class="min-w-0 gap-1.5">
+                  <Text class={labelClass}>Skills Directory</Text>
+                  <Input
+                    accessibilityLabel="Skills Directory"
+                    value={skillsDir()}
+                    onChange={({ value }) => skillsDir.set(value)}
+                    placeholder="Optional absolute path to profile skills"
+                    autoCorrect={false}
+                    autoCapitalize="none"
+                    class={monoInputClass}
+                  />
+                </View>
+              <View class="gap-1.5">
+                <Text class={labelClass}>Profile Instructions (AGENTS.md)</Text>
+                <Input
+                  accessibilityLabel="Profile Instructions"
+                  multiline
+                  value={instructionsMd()}
+                  onChange={({ value }) => instructionsMd.set(value)}
+                  placeholder="Optional instructions inherited by every workspace in this profile..."
+                  class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-[11.5px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus"
+                />
+              </View>
+              </>}
+              {profileGroup() === "MCP" && (
               <View class="gap-2.5 border-t border-[#22222a] pt-3">
                 <View class="flex-row items-start justify-between gap-3">
                   <View class="min-w-0 flex-1 gap-0.5">
@@ -1651,6 +1657,7 @@ export function SettingsView(props: {
                   </View>
                 )}
               </View>
+              )}
 
               {profileError() ? (
                 <Text role="alert" class="text-[12px] text-dev-error">{profileError()}</Text>
@@ -1683,6 +1690,7 @@ export function SettingsView(props: {
                 </Button>
               </View>
             </View>
+            )}
           </View>
         ) : props.section === "PR Watch Rules" ? (
           hasWorkspace() ? (

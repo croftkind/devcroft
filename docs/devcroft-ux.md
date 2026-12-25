@@ -30,7 +30,6 @@ Profile (Work / Personal subscriptions, GitHub identity, shared rules & skills)
 Global (Not workspace-scoped)
  ├── General Chats (Lightweight standalone chats scoped to a profile)
  ├── Wiki (Versioned personal knowledge base edited by both human and agents)
- ├── Tools (Everyday utilities: JSON formatter, diff viewer, Base64, etc.)
  ├── Agents (Cross-workspace agent sessions and attention)
  └── Inbox (Cross-workspace notifications)
 ```
@@ -40,6 +39,7 @@ Global (Not workspace-scoped)
 ## 3. Profiles & Workspaces
 
 ### Profiles
+- Settings groups Global and Workspace sections in one sidebar. **Profiles & Providers** includes account and model defaults, instructions, MCP servers, and usage limits. Refreshing limits also updates the Usage popover. Attach, remove, or refresh repositories under **Workspace & Repos**.
 - Developers keep distinct profiles (for example, **Work** and **Personal**) so the same provider can use different subscriptions and credentials without mixing them.
 - Each profile owns its provider accounts, GitHub identity, profile-level agent instructions and skills, and visibility into subscription usage where available.
 
@@ -62,7 +62,7 @@ See the [Session and Task redesign](session-and-task-redesign.md) for the worksp
 
 ## 5. Desktop Layout and Navigation
 
-- The Sessions sidebar shows a flat list by activity with linked task numbers. The workspace navigation also opens Tasks, Artifacts, Pull Requests, Repositories, and Workspace Settings.
+- The Sessions sidebar shows a flat list by activity with linked task numbers. The workspace navigation also opens Tasks, Artifacts, Pull Requests, Editor, and Workspace Settings.
 - The session header lets the developer switch between Main, Child, and Review threads. Each repository card in the inspector offers Diff, Editor, and Terminal. Child threads are interactive and can use any provider configured for the workspace. Coordination cards link to the relevant conversation or diff. Approvals and questions also appear under **Agents**.
 - A review opens with its own conversation and a snapshot pinned to the code state it reviews. The reviewer can run checks while implementation continues, and findings retain links to the reviewed code.
 - The session inspector shows linked tasks, checked-out repositories, threads, artifacts, and PRs. The Tasks sidebar groups tasks by status and supports search and filtering.
@@ -72,24 +72,22 @@ See the [Session and Task redesign](session-and-task-redesign.md) for the worksp
 ## 6. Supporting Product Surfaces
 
 ### Built-in Editor and Diff
-- Select code and click **Ask** to attach the selected text and line numbers to a repository question. Each checkout keeps its own draft. The assistant prepares a new session draft for review before sending.
+- Browse a read-only repository mirror in **Editor** before checkout. **Ask** opens a new session draft with the file path and any selected lines. Review the prompt before sending.
 
 - Opening a repository from a session selects its checkout in the workspace Editor. The branch menu above the file tree switches between the default branch and ready session checkouts. The **Session** button in the header returns to the session that owns the selected checkout.
 - Each checkout keeps its own tabs and drafts. When an agent holds the write lock, the editor shows a read-only notice and links to the owning thread when available.
 - After a repo lock clears, clean buffers reload from disk. Unsaved buffers offer a comparison and let the developer keep their draft.
 - The session diff groups changes by repo and offers changes against the checkout base, uncommitted changes, and per-turn checkpoint diffs. A diff selection can be attached to a prompt as a link back to the selected lines.
 
-### Terminal Sessions
-
-The workspace Terminal opens directly in the checkout selected from a session or the Editor. Its repository and branch menus switch between shells. The session shortcut opens the first ready checkout, or the workspace repositories directory if the session has none. Host-owned shells survive desktop restarts and workspace switches.
-
 ### Artifacts
+- Open the origin thread when available or choose **Discuss in new session**. Switching between them preserves the draft and its selection.
 - The sidebar shows each artifact’s last update and supports search and format filters. Choose a revision from the title, switch between Preview and Source, or jump to a Markdown section from On this page. The assistant can summarize the selected revision, explain decisions, and identify open questions and risks.
 - Rich **Markdown** and **sandboxed interactive HTML** outputs (including visual UI prototypes) rendered safely inside the app.
 - Artifacts are workspace-owned and versioned. They are discoverable from the workspace gallery, the producing session, and linked tasks.
 - **Targeted selection feedback:** Selecting a passage of text or a visual HTML element attaches a structured anchor reference directly into the active conversation (clickable back to that exact artifact revision and selection). The developer can also start a new session anchored to the artifact.
 
 ### Pull Request Review
+- PR Watch Rules loads saved rules immediately. Choose **Discover open PRs** to preview matches on GitHub.
 - The PR home page groups pull requests by repository. Selecting a row previews the PR and shows available checks, open threads, changed files, and linked work. Linked Work opens tasks, directly linked sessions, and sessions associated with those tasks.
 - Open Review puts the file tree, unresolved threads, and viewing progress on the left, the description and diffs in the center, and the review assistant on the right. All PRs returns to the selected row.
 - Workspace-scoped GitHub PR discovery (covering both task-linked and external PRs) with filters (`created by`, `participating`, `state`), CI check status, and GitHub comments.
@@ -103,13 +101,15 @@ The workspace Terminal opens directly in the checkout selected from a session or
 - Uses the same rich chat UI (Markdown, tables, Mermaid, Wiki references, local file/image attachments, approvals) without workspace artifacts, task, git, or child-thread machinery.
 
 ### Wiki (Versioned Personal Knowledge Base)
+- New entries suggest a slug from the title and optional folder. Edit the slug to override it. Edits autosave after a pause. A conflicting disk change opens a comparison before overwrite.
 - Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with a built-in NSH `RichEditor` UI (formatting bubble menu, `[[wiki-link]]` autocomplete, structured title/tags frontmatter header, optional Raw Markdown view toggle, backlinks panel, and history drawer).
 - **Shared by human and agents with effortless undo:** Both the developer and agents can search, read, and write to the Wiki directly (agents update Wiki entries directly without blocking on approval prompts). Every edit—human, external editor, or agent—is **versioned** with clean attribution (never bundling unrelated external edits into an agent's change), making it easy to inspect history/diffs and undo any change in one click.
 - Developers can reference Wiki entries in conversations, and agents can search the Wiki automatically when relevant.
 - *(Future)* The Wiki extends cleanly to remote workspaces via Git sync or a reachable Wiki endpoint.
 
-### Tools
-- Dedicated, easy-to-discover destination for everyday developer utilities: **JSON Formatter & Inspector**, **Diff Checker** (side-by-side or unified `<DiffView>`), and **Base64** (UTF-8 & URL-safe encode/decode with file encoding).
+### Terminal drawer
+- **Cmd+/** toggles the resizable drawer. In Neovim Normal mode, **t** opens it where the current pane offers Terminal. **Ctrl+\ Ctrl+n** or the configured escape shortcut returns focus to navigation.
+- The drawer opens in the current checkout when available. Use the repository and branch menus to choose a different checkout, the workspace root, or a global shell. Switching contexts or hiding the drawer leaves shell tabs running.
 
 ### Header activity
 - The right side of the header shows **Terminal**, **Quick Switcher**, **Agents**, and **Inbox** in that order.

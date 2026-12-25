@@ -8,7 +8,7 @@ import {
   type WorkspaceDto,
 } from "devcroft-next/native";
 import { nextCommandId } from "./hostUtils";
-import { Icon, IconButton, Spinner, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 
 type WatchRuleKind = "authored_by_me" | "review_requested" | "all_in_repo" | "author" | "label";
 
@@ -90,10 +90,12 @@ export function PrWatchRulesSettings(props: {
   const refreshDiscovery = async (wsId: string) => {
     const gen = ++discoveryGen;
     discovering.set(true);
+    error.set("");
     try {
       const discovery = await ContentHost.discoverOpenPullRequests(wsId, "").catch(() => null);
       if (disposed || workspaceId() !== wsId || gen !== discoveryGen) return;
-      if (discovery) {
+      if (!discovery) error.set("Could not load pull requests from GitHub.");
+      else {
         discovered.set(discovery.pullRequests);
         viewerLogin.set(discovery.viewerLogin);
         discoveryLoaded.set(true);
@@ -117,7 +119,8 @@ export function PrWatchRulesSettings(props: {
     error.set("");
     message.set("");
     void loadRules(wsId);
-    void refreshDiscovery(wsId);
+    ++discoveryGen;
+    discovering.set(false);
   });
 
   const readyToSyncKeys = computed(() => {
@@ -272,7 +275,7 @@ export function PrWatchRulesSettings(props: {
           ? `Added ${result.addedCount} matching ${result.addedCount === 1 ? "PR" : "PRs"}${result.watchedCount > 0 ? ` (${result.watchedCount} watched)` : ""}.`
           : "All matching open PRs are already tracked.",
       );
-      void refreshDiscovery(workspaceId());
+      if (discoveryLoaded()) void refreshDiscovery(workspaceId());
     } catch (err) {
       if (!disposed) error.set(err instanceof Error ? err.message : String(err));
     } finally {
@@ -430,13 +433,17 @@ export function PrWatchRulesSettings(props: {
             Configured Rules ({rules().length})
           </Text>
           <View class="flex-row items-center gap-1.5">
+            <Button class={toolbarButtonClass} accessibilityLabel="Discover open pull requests" disabled={discovering() || syncing()}
+              onPress={() => void refreshDiscovery(workspaceId())}>
+              <Text class="text-xs text-dev-body">{discoveryLoaded() ? "Refresh previews" : "Discover open PRs"}</Text>
+            </Button>
             {discovering() && <Spinner size={10} color="#7eaaf7" label="Checking GitHub" />}
             <Text class="font-mono text-[11px] text-dev-subtle">
               {viewerLogin()
                 ? `GitHub identity · @${viewerLogin()}`
                 : discovering()
                   ? "GitHub identity · checking…"
-                  : "GitHub identity · not connected"}
+                  : discoveryLoaded() ? "GitHub identity unavailable" : "Previews not loaded"}
             </Text>
           </View>
         </View>

@@ -38,7 +38,7 @@ Set `DEVCROFT_NEXT_DATA_DIR=/abs/path` to reuse a specific sandbox.
 | Artifacts | **Rate Limiter Rollout Plan** has two revisions. **Token Bucket Visual Explainer** opens in HTML preview. Select artifact text to try attaching it to a chat. |
 | Wiki | **Architecture Overview**, **Rate Limiting**, and **Local Dev Workflow** link to one another. **Rate Limiting** has revision history. |
 | Profiles, models, and usage | Switch between Work and Personal. The Scripted providers expose local responses and sample token, rate limit, and context data. |
-| Tools and navigation | Try `{"workspace":"cluster-platform","checks":["pass","fail"]}` in JSON Formatter or Base64. Paste two versions into Diff Checker. Use the populated lists and editor to try the command palette and Neovim keys. |
+| Navigation | Use the populated lists and editor to try the command palette and Neovim keys. Toggle the terminal drawer with Cmd+/. |
 
 GitHub sign-in, remote PR writes, and live provider authentication use a real
 test account. The bundled PR and Scripted providers are local fixtures.

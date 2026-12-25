@@ -1,6 +1,6 @@
 import { Scroll, View, computed, effect, keymap, signal, untracked, windowSize, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
-import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
+import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
 import { Text } from "./fontScale";
 import { formatRelativeTime } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
@@ -15,9 +15,7 @@ import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
 import { Icon, WorkspaceBadge, StatusDot, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 
-type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
-
-const REFRESH_INTERVAL_MS = 60_000;
+import type { UsageStore } from "./usageStore";
 const LOW_CAPACITY_THRESHOLD = 20;
 
 function usageWindows(entry: ProviderUsageEntryDto | undefined, now: number) {
@@ -38,6 +36,7 @@ function fiveHourRemaining(windows: ReturnType<typeof usageWindows>["windows"], 
 }
 
 export function UsageLimitsPopover(props: {
+  usage: UsageStore;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   selection: ThreadModelSelection;
@@ -46,11 +45,7 @@ export function UsageLimitsPopover(props: {
   onManageProfiles: () => void;
 }) {
   const open = () => props.open;
-  const refreshSeq = signal(0);
-  const loading = signal(false);
-  const lastFetchedMs = signal(0);
-  const nowMs = signal(Date.now());
-  const summaries = signal<Record<string, ProfileUsage>>({});
+  const { loading, summaries, lastFetchedMs, nowMs, refreshUsage } = props.usage;
   const collapsedProfiles = signal<Record<string, boolean>>({});
   const selectedProfileId = signal("");
   const profileRowRefs = new Map<string, ViewRef>();
@@ -62,10 +57,6 @@ export function UsageLimitsPopover(props: {
       ? props.activeProfileId
       : (props.profiles[0]?.profileId ?? "");
   });
-
-  const refreshUsage = () => {
-    if (!loading()) refreshSeq.update((v) => v + 1);
-  };
 
   const toggleProfile = (profileId: string) => {
     collapsedProfiles.update((prev) => ({ ...prev, [profileId]: !prev[profileId] }));
@@ -131,45 +122,6 @@ export function UsageLimitsPopover(props: {
 
   effect(() => {
     if (open()) untracked(refreshUsage);
-  });
-
-  effect(() => {
-    refreshSeq();
-    const profiles = props.profiles;
-    if (!profiles.length) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const fetchAll = async () => {
-      loading.set(true);
-      try {
-        const results = await Promise.all(
-          profiles.map(async ({ profileId }) => {
-            try {
-              return [profileId, { entries: await HostBridge.getUsageSummary(profileId, true) }] as const;
-            } catch (error) {
-              return [profileId, { entries: [], error: String(error) }] as const;
-            }
-          }),
-        );
-        if (!active) return;
-        summaries.set(Object.fromEntries(results));
-        const now = Date.now();
-        lastFetchedMs.set(now);
-        nowMs.set(now);
-      } finally {
-        if (active) {
-          loading.set(false);
-          timer = setTimeout(() => void fetchAll(), REFRESH_INTERVAL_MS);
-        }
-      }
-    };
-
-    void fetchAll();
-    return () => {
-      active = false;
-      if (timer !== undefined) clearTimeout(timer);
-    };
   });
 
   const provider = computed(() => {

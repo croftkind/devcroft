@@ -31,3 +31,9 @@ export function renderWikiLinks(markdown: string) {
     });
   }).join("\n");
 }
+
+export function suggestWikiSlug(title: string, folder = "") {
+  const segment = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 80).replace(/^-|-$/g, "");
+  const name = segment(title);
+  return name ? [...folder.split("/").map(segment).filter(Boolean), name].join("/") : "";
+}

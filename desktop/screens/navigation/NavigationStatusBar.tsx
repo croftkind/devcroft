@@ -13,10 +13,10 @@ const TOAST_TONES = {
 
 const commands: Record<string, string> = {
   sessions: "nav.sessions", chat: "nav.sessions", tasks: "nav.tasks", prs: "nav.pullRequests",
-  artifacts: "nav.artifacts", editor: "session.editor", repos: "nav.repositories",
+  artifacts: "nav.artifacts", editor: "session.editor",
   diff: "session.diff", term: "workspace.terminal", focus: "view.toggleZen",
   settings: "nav.settings", ws: "nav.workspaceSettings", workspaces: "nav.workspaces",
-  wiki: "nav.wiki", general: "nav.generalChats", tools: "nav.tools", help: "help.keybindings",
+  wiki: "nav.wiki", general: "nav.generalChats", help: "help.keybindings",
 };
 
 function CommandLine(props: { registry: ActionRegistry; close: () => void; quit: () => void }) {
@@ -34,7 +34,7 @@ function CommandLine(props: { registry: ActionRegistry; close: () => void; quit:
     if (name === "q") return props.quit();
     const primaryId = Object.hasOwn(commands, name) ? commands[name] : undefined;
     const id = primaryId === "session.editor" && !props.registry.canRun("session.editor")
-      ? "nav.repositories"
+      ? "nav.editor"
       : primaryId;
     if (!id) showToast(`Unknown command · :${name}`, "error");
     else if (!props.registry.canRun(id)) showToast(`:${name} is unavailable here`);

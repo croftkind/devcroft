@@ -10,7 +10,7 @@ import {
   setNavigationPreset,
   setRecordingShortcut,
   setTerminalEscapeKey,
-  sessionTerminalShortcut,
+  terminalShortcut,
   terminalEscapeKey,
   type KeybindingPreset,
 } from "./navigationStore";
@@ -30,7 +30,7 @@ const PRESET_CARDS: {
     title: "Default",
     tagline: "Non-modal desktop shortcuts",
     description:
-      "Familiar macOS/desktop shortcuts (⌘J Command Palette, ⌘P Quick Open, ⌘K Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Task Terminal) with zero modal chrome.",
+      "Familiar macOS/desktop shortcuts (⌘J Command Palette, ⌘P Quick Open, ⌘K Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Terminal) with zero modal chrome.",
   },
   {
     id: "neovim",
@@ -45,14 +45,14 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
   const escapeBadge = formatShortcutHint(termEscape);
   if (preset === "neovim") {
     return [
-      { action: "Workspace Terminal", binding: "t" },
+      { action: "Toggle Terminal", binding: `t · ${keymap.label(terminalShortcut)}` },
       { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+j")} · :` },
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
       { action: "Spatial Pane Focus", binding: "⌃H · ⌃J · ⌃K · ⌃L" },
       { action: "Workspace / Inbox / Usage", binding: "w · m · u" },
-      { action: "Session Diff / Editor / Terminal", binding: `d · e · ${keymap.label(sessionTerminalShortcut)}` },
+      { action: "Session Diff / Editor", binding: "d · e" },
       { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
       { action: "Terminal Repo / Tab Switch", binding: `${keymap.label("mod+shift+[")}/${keymap.label("mod+shift+]")} · ${keymap.label("mod+t")}` },
       { action: "Terminal Escape", binding: `⌃\\ ⌃n · ${escapeBadge}` },
@@ -65,8 +65,8 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
     { action: "Filter in Active Pane", binding: keymap.label("mod+k") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
-    { action: "Inbox / Usage / Workspace Switcher", binding: "M · U · W" },
-    { action: "Session / Workspace Terminal", binding: `${keymap.label(sessionTerminalShortcut)} · ${keymap.label("mod+`")}` },
+    { action: "Inbox / Usage / Workspace Switcher", binding: ["mod+shift+i", "mod+shift+u", "mod+shift+o"].map((key) => keymap.label(key)).join(" · ") },
+    { action: "Terminal", binding: `${keymap.label(terminalShortcut)}` },
     { action: "Sidebar / Inspector", binding: `${keymap.label("mod+b")} · ${keymap.label("mod+\\")}` },
     { action: "New Session", binding: keymap.label("mod+n") },
   ];

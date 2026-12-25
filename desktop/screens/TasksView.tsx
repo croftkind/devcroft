@@ -1,7 +1,7 @@
 import { isPaneFocused, registerPane } from "./navigation/paneRegistry";
 import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
-import { CreateTaskDialog } from "./CreateTaskDialog";
+import { TaskForm } from "./CreateTaskDialog";
 import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Checkbox, Collapsible, Dialog, MenuButton } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
@@ -753,6 +753,7 @@ export function TasksView(props: {
   });
 
   const addSubtask = () => {
+    if (busy() || creating()) return;
     if (!inspectorDocked()) inspectorOverride.set(false);
     mutationError.set("");
     creating.set("subtask");
@@ -1206,6 +1207,8 @@ export function TasksView(props: {
     <View accessibilityLabel="Tasks view" class="relative min-h-0 min-w-0 flex-1"
       ref={(node) => { taskPane = node; }} focusable onFocusIn={() => setActivePane("center")}>
       <PaneFocusRing pane="center" />
+      {creating() && <TaskForm subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
+        onCancel={() => creating.set(null)} onCreate={createTask} />}
       {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-dev-error-label">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (
         <View class="flex-1 items-center justify-center gap-2 p-4">
@@ -1213,8 +1216,6 @@ export function TasksView(props: {
           {props.taskId && !detailError() ? <Spinner /> : <Text class={mutedClass}>Select a task or create one.</Text>}
         </View>
       )}
-      {creating() && <CreateTaskDialog subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
-        onCancel={() => creating.set(null)} onCreate={createTask} />}
       {confirmDelete() && current() && (
         <Dialog accessibilityLabel="Delete task confirmation" animation="fade" backdropClass="bg-[#000000ba]"
           class="absolute inset-0 items-center justify-center" closeOnBackdropPress={false}

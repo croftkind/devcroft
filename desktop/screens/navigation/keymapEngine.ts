@@ -25,7 +25,7 @@ import {
   setNavigationMode,
   setPendingKeys,
   setTerminalEscapePending,
-  sessionTerminalShortcut,
+  terminalShortcut,
   terminalEscapeKey,
   terminalEscapePending,
   type StatusBarShortcut,
@@ -67,7 +67,7 @@ const PREFIX_BINDINGS: Record<Exclude<NormalPrefix, "">, PrefixBinding[]> = {
     { key: "t", keyLabel: "t", label: "Tasks", actionId: "nav.tasks" },
     { key: "p", keyLabel: "p", label: "PRs", actionId: "nav.pullRequests" },
     { key: "a", keyLabel: "a", label: "Artifacts", actionId: "nav.artifacts" },
-    { key: "r", keyLabel: "r", label: "Editor", actionId: "nav.repositories" },
+    { key: "r", keyLabel: "r", label: "Editor", actionId: "nav.editor" },
     { key: "d", keyLabel: "d", label: "Diff", actionId: "session.diff" },
     { key: "e", keyLabel: "e", label: "Session editor", actionId: "session.editor" },
   ],
@@ -98,55 +98,21 @@ const PREFIX_BINDINGS: Record<Exclude<NormalPrefix, "">, PrefixBinding[]> = {
 // take priority and emit their exact native sequences into GhosttyTerminal::on_data. This fallback
 // only fires for chords nsh_base::Terminal does not bind (e.g., Shift+Left, Alt+x, F-keys, Cmd+chords)
 // so they clear the pending prefix and flush \x1c instead of leaving Ctrl+\ armed for a later 'n'.
-const TERMINAL_FALLBACK_KEYS: string[] = (() => {
-  const nshTerminalNative = new Set([
-    "alt+left",
-    "alt+right",
-    "alt+backspace",
-    "ctrl+\\",
-  ]);
-  const bases = [
-    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
-    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-    "space", "enter", "tab", "backspace", "escape",
-    "up", "down", "left", "right", "home", "end", "insert", "delete", "pageup", "pagedown",
-    ";", "/", ",", ".", "[", "]", "-", "=", "`", "'", "\\",
-    "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f12",
-  ];
-  const modifiers = [
-    "shift+",
-    "ctrl+",
-    "alt+",
-    "mod+",
-    "ctrl+shift+",
-    "alt+shift+",
-    "mod+shift+",
-    "ctrl+alt+",
-    "mod+alt+",
-    "ctrl+alt+shift+",
-  ];
-  const out: string[] = [];
-  for (const base of ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f12"]) {
-    out.push(base);
-  }
-  for (const prefix of modifiers) {
-    for (const base of bases) {
-      // Shift+single printable character or Shift+Tab are handled by the terminal input/view natively.
-      if (prefix === "shift+" && (base.length === 1 || base === "tab" || base === "space" || base === "enter")) {
-        continue;
-      }
-      // Ctrl+a..z are handled by nsh_base::Terminal natively.
-      if (prefix === "ctrl+" && base.length === 1 && base >= "a" && base <= "z") {
-        continue;
-      }
-      const chord = `${prefix}${base}`;
-      if (nshTerminalNative.has(chord)) continue;
-      out.push(chord);
-    }
-  }
-  return out;
-})();
+const functionKeys = Array.from({ length: 12 }, (_, i) => `f${i + 1}`);
+const letters = [..."abcdefghijklmnopqrstuvwxyz"];
+const special = ["backspace", "escape", "up", "down", "left", "right", "home", "end",
+  "insert", "delete", "pageup", "pagedown", ...functionKeys];
+const other = [..."0123456789;/,.[]-=`'\\", "space", "enter", "tab", ...special];
+const allKeys = [...letters, ...other];
+const modified = (prefix: string, keys: string[]) => keys.map((key) => `${prefix}+${key}`);
+const TERMINAL_FALLBACK_KEYS = [
+  ...functionKeys,
+  ...modified("shift", special),
+  ...modified("ctrl", other.filter((key) => key !== "\\")),
+  ...modified("alt", allKeys.filter((key) => !["left", "right", "backspace"].includes(key))),
+  ...["mod", "ctrl+shift", "alt+shift", "mod+shift", "ctrl+alt", "mod+alt", "ctrl+alt+shift"]
+    .flatMap((prefix) => modified(prefix, allKeys)),
+];
 
 export type PaneShortcut = { key: string; label: string; run: () => void };
 
@@ -170,17 +136,10 @@ const workspaceShortcuts = [
 
 const HEADER_DIALOG_SCOPE_IDS: Record<string, string> = {
   switcher: "command-palette",
-  terminal: "workspace-terminal",
   keybindingsHelp: "keybindings-help",
   inbox: "inbox-popover",
   usage: "usage-popover",
 };
-
-function resolveScopedTerminalActionId(registry: ActionRegistry): "session.terminal" | "repo.terminal" | null {
-  if (registry.canRun("session.terminal")) return "session.terminal";
-  if (registry.canRun("repo.terminal")) return "repo.terminal";
-  return null;
-}
 
 function availablePrefixBindings(prefix: Exclude<NormalPrefix, "">, registry: ActionRegistry): PrefixBinding[] {
   const pane = getActivePaneController();
@@ -412,15 +371,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+k": () => runGlobalShortcut("search.filterPane"),
         "mod+j": () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
         "mod+shift+p": () => runGlobalShortcut("palette.commands", { toggleHeaderDialog: "switcher" }),
-        [sessionTerminalShortcut]: () => {
-          const actionId = resolveScopedTerminalActionId(registry);
-          if (actionId) runGlobalShortcut(actionId, { toggleHeaderDialog: "terminal" });
-        },
+        [terminalShortcut]: () => runGlobalShortcut("workspace.terminal"),
         [keybindingsHelpShortcut]: () => runGlobalShortcut("help.keybindings", { toggleHeaderDialog: "keybindingsHelp" }),
         "mod+p": () => runGlobalShortcut("search.quickOpen"),
         "mod+shift+f": () => runGlobalShortcut("search.code"),
         "mod+f": () => runGlobalShortcut("search.filterPane"),
-        "mod+`": () => runGlobalShortcut("workspace.terminal", { toggleHeaderDialog: "terminal" }),
         "mod+[": () => runGlobalShortcut("nav.back", { allowInSettings: true }),
         "mod+]": () => runGlobalShortcut("nav.forward", { allowInSettings: true }),
         "mod+shift+a": () => runGlobalShortcut("attention.next"),
@@ -442,9 +397,9 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         "mod+shift+e": () => runGlobalShortcut("session.editor"),
         "mod+1": () => runGlobalShortcut(options.isGlobalSpace?.() ? "nav.generalChats" : "nav.sessions"),
         "mod+2": () => runGlobalShortcut(options.isGlobalSpace?.() ? "nav.wiki" : "nav.tasks"),
-        "mod+3": () => runGlobalShortcut(options.isGlobalSpace?.() ? "nav.tools" : "nav.pullRequests"),
+        "mod+3": () => { if (!options.isGlobalSpace?.()) runGlobalShortcut("nav.pullRequests"); },
         "mod+4": () => runGlobalShortcut("nav.artifacts"),
-        "mod+5": () => runGlobalShortcut("nav.repositories"),
+        "mod+5": () => runGlobalShortcut("nav.editor"),
         "mod+alt+1": () => runGlobalShortcut("session.thread.1"),
         "mod+alt+2": () => runGlobalShortcut("session.thread.2"),
         "mod+alt+3": () => runGlobalShortcut("session.thread.3"),
@@ -462,14 +417,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     );
   });
 
-  // 2. Escape closes active header dialog (switcher / terminal / inbox / usage / keybindingsHelp),
-  //    except while TERMINAL mode is active inside WorkspaceTerminal so Esc passes raw to PTY,
-  //    or when a nested blocking scope is active on top of the header dialog.
+  // Nested blocking scopes own Escape until they close.
   effect(() => {
     if (isRecordingShortcut()) return;
     const dialog = activeHeaderDialog();
     if (!dialog) return;
-    if (dialog === "terminal" && navigationMode() === "terminal") return;
     const expectedScopeId = HEADER_DIALOG_SCOPE_IDS[dialog];
     return keymap.bind("escape", () => {
       const topBlocking = activeBlockingShortcutScope();
@@ -897,7 +849,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
         }
       };
       for (const chord of TERMINAL_FALLBACK_KEYS) {
-        if (chord === escapeChord || chord === sessionTerminalShortcut) continue;
+        if (chord === escapeChord || chord === terminalShortcut) continue;
         try {
           unbinds.push(
             keymap.bind(chord, flushPending, {

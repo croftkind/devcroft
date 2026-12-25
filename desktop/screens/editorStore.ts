@@ -142,6 +142,7 @@ export function createEditorStore() {
 
     try {
       const res = await ContentHost.readFile(workspaceId, scope, sessionId, workspaceRepoId, relPath);
+      const readOnly = res.readOnly || (scope === "workspace_root" && !!workspaceRepoId);
       buffers.update((prev) => {
         const latest = prev[key];
         const hasLoadedBefore = !!latest && !latest.loading && latest.contentSha256.length > 0;
@@ -153,7 +154,7 @@ export function createEditorStore() {
             ...prev,
             [key]: {
               ...latest,
-              readOnly: res.readOnly,
+              readOnly,
               lockedByAttemptId: res.lockedByAttemptId,
               lockedByConversationId: res.lockedByConversationId,
               diskChangedWhileDirty: true,
@@ -171,7 +172,7 @@ export function createEditorStore() {
             ...prev,
             [key]: {
               ...latest,
-              readOnly: res.readOnly,
+              readOnly,
               lockedByAttemptId: res.lockedByAttemptId,
               lockedByConversationId: res.lockedByConversationId,
               loading: false,
@@ -192,7 +193,7 @@ export function createEditorStore() {
             content: res.content,
             savedContent: res.content,
             contentSha256: res.contentSha256,
-            readOnly: res.readOnly,
+            readOnly,
             lockedByAttemptId: res.lockedByAttemptId,
             lockedByConversationId: res.lockedByConversationId,
             diskChangedWhileDirty: false,

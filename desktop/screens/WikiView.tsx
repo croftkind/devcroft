@@ -21,7 +21,7 @@ import {
   type SidebarSlot,
 } from "./workspaceUI";
 import { WikiButton, WikiEditor, wikiAssetPrefix } from "./WikiEditor";
-import { validWikiSlug } from "./wikiLinks";
+import { suggestWikiSlug, validWikiSlug } from "./wikiLinks";
 
 const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-[#303038] bg-[#121217] px-2 text-[13px] text-[#ececf4] placeholder:text-dev-caption focus-visible:border-[#82a7f0]";
 const labelClass = "text-[11px] font-semibold text-[#a8a8b7]";
@@ -85,6 +85,8 @@ export type WikiPageDraft = {
   raw: string;
   mode: Seed["mode"];
   fresh: boolean;
+  folder?: string;
+  manualSlug?: boolean;
 };
 
 export type WikiTarget = { slug: string };
@@ -95,7 +97,7 @@ export function WikiView(props: {
   target?: WikiTarget;
   drafts: Map<string, WikiPageDraft>;
   visible?: boolean;
-  onPastePending: (pending: boolean) => void;
+  onPendingChange: (pending: boolean) => void;
   onSelectedChange?: (slug: string) => void;
 }) {
   const entries = signal<WikiSummaryDto[]>([]);
@@ -113,10 +115,7 @@ export function WikiView(props: {
   const busy = signal(false);
   const pasting = signal(false);
   const locked = () => busy() || pasting();
-  const onPastePending = (pending: boolean) => batch(() => {
-    pasting.set(pending);
-    props.onPastePending(pending);
-  });
+  effect(() => props.onPendingChange(dirty() || locked()));
   const loading = signal(false);
   const error = signal("");
   const notice = signal("");
@@ -210,6 +209,7 @@ export function WikiView(props: {
   });
 
   effect(() => {
+    if (props.visible === false) return;
     const dialogKind = conflict() ? "conflict" : confirming() ? "confirm" : versions() ? "history" : "";
     if (!dialogKind) return;
     return registerShortcutScope({
@@ -228,10 +228,12 @@ export function WikiView(props: {
   let lastAttempt: { payload: string; id: string } | undefined;
 
   const keyFor = (value: WikiPageDraft) => value.fresh ? "" : value.slug;
+  let attemptedDraft: WikiPageDraft | undefined;
   const update = (patch: Partial<WikiPageDraft>) => {
     const value = draft();
     if (!value) return;
     const updated = { ...value, ...patch };
+    if (updated.fresh && !updated.manualSlug) updated.slug = suggestWikiSlug(updated.title, updated.folder);
     draft.set(updated);
     dirty.set(true);
     props.drafts.set(keyFor(updated), updated);
@@ -404,7 +406,7 @@ export function WikiView(props: {
     }
   };
 
-  const mutate = async (mutation: Mutation, expected: string) => {
+  const mutate = async (mutation: Mutation, expected: string, autosave = false) => {
     const payload = JSON.stringify([mutation, expected]);
     const id = lastAttempt?.payload === payload ? lastAttempt.id : nextCommandId("wiki");
     lastAttempt = { payload, id };
@@ -422,7 +424,14 @@ export function WikiView(props: {
     if (value) props.drafts.delete(keyFor(value));
     batch(() => {
       selected.set(`entry:${mutation.slug}`);
-      applyEntry(mutation.slug, result.entry ?? undefined, false);
+      if (autosave && value && result.entry) {
+        // Preserve the mounted editor, selection and undo stack across background saves.
+        draft.set({ ...value, fresh: false, slug: mutation.slug, base: result.entry, original: result.entry.source,
+          raw: result.entry.source, markdown: result.entry.markdown });
+        dirty.set(false);
+      } else {
+        applyEntry(mutation.slug, result.entry ?? undefined, false);
+      }
       notice.set(mutation.kind === "save" ? "Saved" : mutation.kind === "delete" ? "Deleted. History is still available." : "Saved a new history version.");
       conflict.set(undefined);
       compare.set(false);
@@ -445,7 +454,7 @@ export function WikiView(props: {
       if (active) busy.set(false);
     }
   };
-  const save = () => {
+  const save = (autosave = false) => {
     const value = draft();
     if (!value) return;
     const slug = value.slug.trim();
@@ -453,11 +462,23 @@ export function WikiView(props: {
       error.set("Enter a slug such as handbook/getting-started. Use letters, numbers, hyphens, and underscores.");
       return;
     }
+    attemptedDraft = value;
     void perform(async () => {
       const entry = await materialize(value, slug);
-      await mutate({ kind: "save", slug, source: entry.source }, value.base?.contentSha256 ?? "");
+      await mutate({ kind: "save", slug, source: entry.source }, value.base?.contentSha256 ?? "", autosave);
     });
   };
+
+  effect(() => {
+    const value = draft();
+    if (props.visible === false || !value || !dirty() || locked() || loading() || confirming() || versions() || conflict()
+      || attemptedDraft === value || !validWikiSlug(value.slug.trim())) return;
+    if (value.fresh && !(value.mode === "raw" ? value.raw : value.title).trim()) return;
+    const timer = setTimeout(() => {
+      if (active && value === draft()) save(true);
+    }, 900);
+    return () => clearTimeout(timer);
+  });
 
   const openHistory = async (slug: string) => {
     const request = ++historyRequest;
@@ -536,12 +557,13 @@ export function WikiView(props: {
             )}
             onSelectedChange={({ selected: id }) => {
               const slug = entryFromTreeId(id);
-              if (slug && draft()?.slug !== slug) { props.onChoose(); void load(slug); }
+              if (locked()) return;
+              if (slug && (draft()?.fresh || draft()?.slug !== slug)) { props.onChoose(); void load(slug); }
               selected.set(id);
             }}
             onAction={({ id }) => {
               const slug = entryFromTreeId(id);
-              if (slug && draft()?.slug !== slug && !loading()) void load(slug);
+              if (slug && (draft()?.fresh || draft()?.slug !== slug) && !loading()) void load(slug);
             }}
             empty={<Text class="p-1 text-[11px] text-[#9696a5]">No entries yet</Text>}
           />
@@ -588,7 +610,7 @@ export function WikiView(props: {
               {draft()!.base && <WikiButton label="Delete" onPress={() => confirming.set({ kind: "delete", slug: draft()!.slug })} disabled={!editing()} />}
               <WikiButton
                 label={locked() ? "Working…" : "Save"}
-                onPress={save}
+                onPress={() => save()}
                 selected={dirty()}
                 disabled={!editing() || (!dirty() && !!draft()!.base)}
               />
@@ -596,9 +618,14 @@ export function WikiView(props: {
             <View class="shrink-0 gap-1.5">
               {fresh() && (
                 <View class="flex-row items-center gap-2">
+                  <Input accessibilityLabel="Wiki folder" placeholder="Folder (optional)" class={fieldClass}
+                    disabled={!editing() || draft()!.manualSlug} autoCorrect={false} value={draft()!.folder ?? ""}
+                    onChange={({ value }) => update({ folder: value })} />
                   <Text class={`${labelClass} w-9`}>Slug</Text>
                   <Input accessibilityLabel="Wiki slug" placeholder="folder/entry-name" class={fieldClass}
-                    disabled={!editing()} autoCorrect={false} value={draft()!.slug} onChange={({ value }) => update({ slug: value })} />
+                    disabled={!editing()} autoCorrect={false} value={draft()!.slug} onChange={({ value }) => update({ slug: value, manualSlug: true })} />
+                  {draft()!.manualSlug && <WikiButton label="Use title" disabled={!editing()}
+                    onPress={() => update({ manualSlug: false })} />}
                 </View>
               )}
               {mode() === "rich" && (
@@ -631,7 +658,7 @@ export function WikiView(props: {
                 );
                 return (
                   <WikiEditor markdown={snapshot.markdown} slug={draft()?.slug ?? ""} entries={entries()}
-                    editable={editing()} onChange={(markdown) => update({ markdown })} onPastePending={onPastePending} onError={error.set}
+                    editable={editing()} onChange={(markdown) => update({ markdown })} onPastePending={pasting.set} onError={error.set}
                     onFocusReady={(fn) => { focusWikiRichEditor = fn; }} />
                 );
               })()}
@@ -649,7 +676,7 @@ export function WikiView(props: {
         </View>
       </View>
 
-      {versions() && !conflict() && !confirming() && (
+      {props.visible !== false && versions() && !conflict() && !confirming() && (
         <Dialog accessibilityLabel="Wiki history" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open) closeHistory(); }}>
           <View class={`${dialogClass} h-[520px] max-h-[86%]`}>
@@ -693,7 +720,7 @@ export function WikiView(props: {
         </Dialog>
       )}
 
-      {confirming() && !conflict() && (
+      {props.visible !== false && confirming() && !conflict() && (
         <Dialog accessibilityLabel="Confirm Wiki change" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open && !locked()) confirming.set(undefined); }}>
           <View class={`${dialogClass} max-w-[420px]`}>
@@ -712,7 +739,7 @@ export function WikiView(props: {
         </Dialog>
       )}
 
-      {conflict() && (
+      {props.visible !== false && conflict() && (
         <Dialog accessibilityLabel="Wiki save conflict" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-[#00000099]" onOpenChange={({ open }) => {
             if (!open && !locked()) { conflict.set(undefined); compare.set(false); }

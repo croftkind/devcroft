@@ -50,7 +50,7 @@ import type {
 } from "devcroft-next/native";
 import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, parseMessageAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
 import { buildSafeNotificationContent } from "./screens/notificationCenter";
-import { renderWikiLinks, wikiLinkTarget } from "./screens/wikiLinks";
+import { renderWikiLinks, suggestWikiSlug, wikiLinkTarget } from "./screens/wikiLinks";
 import { extractHunkPatch, parseUnifiedPatch } from "./screens/hostUtils";
 import {
   ensureModelsLoadedForConfig,
@@ -1988,8 +1988,11 @@ test("global editor switches between locked, canonical, and writable checkouts",
   await app.drag("pub fn check_limit() -> bool {", { x: 10 });
   await app.keyboard.press("mod+a");
   await app.press("label:Ask about file");
-  await app.waitFor("src/limiter.rs:L1–3");
-  await app.press("Explain selection");
+  await app.waitFor("label:Message");
+  expect(String(app.value("label:Message")).includes("src/limiter.rs:L1–3")).toBe(true);
+  await app.press("label:Sessions");
+  await app.press("Add rate limiting");
+  await app.keyboard.press("mod+shift+e");
   expect(app.shows("label:New file")).toBe(false);
   expect(app.shows("label:Session chat pane")).toBe(false);
   await app.waitFor("label:Back to session");
@@ -1997,15 +2000,11 @@ test("global editor switches between locked, canonical, and writable checkouts",
   await app.press("label:Editor canonical checkout");
   await app.waitFor("label:Repo folder src");
   expect(app.shows("label:Remove code selection")).toBe(false);
-  expect(app.value("label:Repository question")).toBe("");
   expect(app.shows("label:Back to session")).toBe(false);
   expect(app.shows("label:Write lock warning")).toBe(false);
   await app.press("label:Editor checkout");
   await app.press("label:Editor checkout: Add rate limiting");
   await app.waitFor("label:Tab limiter.rs");
-  await app.waitFor("src/limiter.rs:L1–3");
-  expect(app.value("label:Repository question")).toBe("Explain selection");
-  await app.press("label:Remove code selection");
   await app.waitFor("Read-only");
   await app.press("label:Open lock owner thread");
   await app.waitFor("label:Conversation messages");
@@ -2123,8 +2122,10 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
   await app.press("label:Settings");
-  await app.waitFor("label:Profiles & Usage");
-  await app.waitFor("Configured providers");
+  await app.waitFor("label:Profiles & Providers");
+  await app.waitFor("label:Profile Name");
+  await app.press("label:Workspace & Repos");
+  await app.waitFor("label:Workspace name");
   await app.press("label:Data Directory");
   await app.waitFor("label:Data directory path");
   await app.waitFor("label:Global Settings dialog");
@@ -2701,6 +2702,10 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   await app.waitFor("label:Open task #8 Document rollout");
   await app.press(`label:Open task #7 ${parent.title}`);
   await app.press("label:Add subtask");
+  await app.type("label:Subtask title", "Cancel this subtask");
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Subtask title")).toBe(false);
+  await app.press("label:Add subtask");
   await app.type("label:Subtask title", "Cover account limits");
   await app.type("label:New task description", "Add tests");
   await app.press("label:Create subtask");
@@ -2776,7 +2781,7 @@ test("creates a linked task with a description from the session inspector", asyn
   await app.type("label:New task title", "Check limits");
   await app.type("label:New task description", "Verify account limits");
   await app.press("label:Create task");
-  await app.waitUntil(() => !app.shows("label:Create task dialog"));
+  await app.waitUntil(() => !app.shows("label:Create task form"));
   expect(state.calls.find((call) => call.name === "TaskHost.create")?.args.slice(1, 5))
     .toEqual(["ws-1", "Check limits", "Verify account limits", ["session-1"]]);
 });
@@ -2895,7 +2900,7 @@ test("toggles the session terminal and switches between session checkout shells"
   await app.waitFor("label:Workspace terminal tab api-1");
   await app.press("label:Close terminal");
 
-  await app.keyboard.press("mod+`");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
   expect(state.calls.some((c) => c.name === "TerminalHost.open" && c.args[0] === "workspace_root")).toBe(true);
   await app.waitFor("label:Workspace terminal tab api-1");
@@ -3127,7 +3132,7 @@ test("Backspace edits the composer and palette while using Neovim navigation", a
   expect(app.value("label:Search Command Palette")).toBe("Terminal");
 });
 
-test("repository search and assistant use the selected file without sending a message", async () => {
+test("repository search and new session drafting use the selected file without sending a message", async () => {
   const state = createFixtureState();
   state.files["workspace_root::repo-api:README.md"] = { content: "# API", sha: "sha-readme" };
   const app = await open("./App.tsx", {
@@ -3137,8 +3142,7 @@ test("repository search and assistant use the selected file without sending a me
     modules: { "devcroft-next/native": buildNativeMocks(state) },
   });
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace Repositories");
-  await app.press("label:Open repository api");
+  await app.press("label:Editor");
   await app.waitFor("label:Repo folder src");
   await app.waitFor("label:Filter files");
   await app.type("label:Filter files", "missing-file");
@@ -3153,16 +3157,12 @@ test("repository search and assistant use the selected file without sending a me
   expect(app.accessibility("label:Repo tab limiter.rs")?.selected).toBe(true);
   await app.press("label:Close repo tab README.md");
   expect(app.shows("label:Repo tab README.md")).toBe(false);
-  await app.press("Explain limiter.rs");
-  await app.press("label:Toggle repository assistant");
-  expect(app.shows("label:Repository assistant")).toBe(false);
+  await app.waitFor("Read-only mirror");
   await app.press("label:Open repository in external editor");
   expect(state.calls.find(({ name }) => name === "HostBridge.openExternalEditor")?.args).toEqual(["VS Code", "ws-1", "repos/api"]);
   await app.press("label:Ask about file");
-  expect(app.value("label:Repository question")).toBe("Explain limiter.rs");
-  await app.press("label:Prepare repository session");
   await app.waitFor("label:Message");
-  expect(app.value("label:Message")).toBe("Repository: api\nFile: src/limiter.rs\n\nExplain limiter.rs");
+  expect(app.value("label:Message")).toBe("Repository: api\nFile: src/limiter.rs\n\n");
   expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
 });
 
@@ -3176,16 +3176,15 @@ test("docks a resizable terminal below the selected repository editor and reuses
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace Repositories");
-  await app.press("label:Open repository api");
+  await app.press("label:Editor");
   await app.waitFor("label:Repository editor");
   await app.waitFor("label:Repo folder src");
   await app.press("label:Repo folder src");
   await app.press("label:Open repo file limiter.rs");
   const editor = "label:Repository code editor: limiter.rs";
   const toggle = "label:Open repository terminal";
-  const panel = "label:Repository terminal panel";
-  const divider = "label:Resize repository terminal";
+  const panel = "label:Workspace Terminal";
+  const divider = "label:Resize terminal";
   const apiPath = String.raw`${panel} >> text:/repos\/api$/`;
   const webPath = String.raw`${panel} >> text:/repos\/web$/`;
   await app.waitFor(editor);
@@ -3193,7 +3192,7 @@ test("docks a resizable terminal below the selected repository editor and reuses
   await app.waitFor(apiPath);
   const initial = app.layout(panel)!;
   expect(initial.y).toBeGreaterThan(app.layout(editor)!.y);
-  expect(app.shows("label:Workspace Terminal")).toBe(false);
+  expect(app.shows("label:Workspace Terminal")).toBe(true);
   expect(app.accessibility(toggle)?.selected).toBe(true);
 
   await app.drag(divider, { x: 0, y: -100 });
@@ -3201,7 +3200,7 @@ test("docks a resizable terminal below the selected repository editor and reuses
   expect(resized).toBeGreaterThan(initial.height);
   expect(app.shows(editor)).toBe(true);
 
-  await app.press("label:Close repository terminal");
+  await app.press("label:Close terminal");
   expect(app.shows(panel)).toBe(false);
   expect(app.shows(divider)).toBe(false);
   await app.press(toggle);
@@ -3219,7 +3218,7 @@ test("docks a resizable terminal below the selected repository editor and reuses
   expect(app.shows(panel)).toBe(false);
 
   await app.press("label:Open terminal");
-  await app.waitFor("label:Workspace terminal tab api");
+  await app.waitFor("label:Workspace terminal tab api-1");
   await app.waitFor("label:Clear terminal screen");
   expect(app.shows("ls -1")).toBe(false);
   expect(app.shows("Session persists when hidden")).toBe(false);
@@ -3468,7 +3467,7 @@ test("deletes a task from its status menu with opt-in artifact cleanup", async (
   expect(app.shows("label:Add rate limiting")).toBe(false);
 });
 
-test("keepDraft rebases savedContent onto disk version in session and canonical checkouts", async () => {
+test("keepDraft rebases session drafts and mirrors stay read-only", async () => {
   const state = createFixtureState();
   state.sessions["session-1"].repos[0].writeLockAttemptId = "";
   state.files["session_repo:session-1:repo-api:src/limiter.rs"] = {
@@ -3556,26 +3555,15 @@ test("keepDraft rebases savedContent onto disk version in session and canonical 
   await app.press("label:Repo folder src");
   await app.waitUntil(() => !app.shows("label:Open repo file limiter.rs"));
   await app.press("label:Open repo file README.md");
-  await app.waitFor("Writable");
-
-  await app.type("label:Repository code editor: README.md", "C");
-  await app.waitFor("Modified");
-
-  state.files["workspace_root::repo-api:README.md"] = {
-    content: "CA",
-    sha: "sha-ws-CA",
-  };
-  await app.host.send("devcroft:event", {
-    seq: 22,
-    scope: "workspace:ws-1",
-    kind: "file_saved",
-    payloadJson: "{}",
-    resnapshotRequired: false,
-  });
-  await app.waitFor("label:Repository dirty draft conflict banner");
-  await app.press("label:Keep repository draft");
-  await app.waitUntil(() => !app.shows("Modified"));
-  expect(app.shows("Modified")).toBe(false);
+  await app.waitFor("Read-only mirror");
+  const mirror = "label:Repository code editor: README.md";
+  const before = app.value(mirror);
+  let rejected = false;
+  try { await app.type(mirror, "C"); } catch (err) { rejected = String(err).includes("not editable"); }
+  expect(rejected).toBe(true);
+  await app.keyboard.press("mod+s");
+  expect(app.value(mirror)).toBe(before);
+  expect(state.calls.some((c) => c.name === "ContentHost.saveFile" && c.args[0] === "workspace_root")).toBe(false);
 });
 
 test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses after switching", async () => {
@@ -3779,9 +3767,8 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace Repositories");
-  await app.waitFor("label:Repositories homepage");
-  await app.press("label:Open Workspace Root");
+  await app.press("label:Editor");
+  await app.waitFor("label:Select repository >> text:Workspace Root");
   await app.waitFor("label:Open repo file AGENTS.md");
   await app.press("label:Open repo file AGENTS.md");
   await app.waitFor("# Workspace rules");
@@ -4033,6 +4020,8 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   await selectSource(secondBody);
   await app.waitFor("Attach selection");
   await app.press("Attach selection");
+  expect(app.shows("label:Show original conversation")).toBe(false);
+  await app.press("label:Discuss in new session");
   await app.type("label:Artifact question", "Explain the results");
   await app.press("label:Send artifact question");
 
@@ -4185,6 +4174,9 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("label:Show original conversation");
   await app.press("label:Show original conversation");
   await app.waitFor("Implement per-account rate limiting in api.");
+  await app.press("label:Discuss in new session");
+  expect(app.value("label:Artifact question")).toBe("Summarize this spec.");
+  await app.press("label:Show original conversation");
   await app.type("label:Message", "Main draft");
 
   await app.press("label:Canary report");
@@ -5969,78 +5961,6 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
   expect(showCalls).toBe(0);
 });
 
-test("Milestone 4.1 Tools formats losslessly, compares text, and validates Base64", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos", host: {},
-    clipboard: '{"duplicated": 1, "duplicated": 2}',
-    modules: { "devcroft-next/native": buildNativeMocks(state) },
-  });
-
-  await app.press("label:Workspace");
-  await app.press("label:Tools");
-  const json = "label:JSON input";
-  await app.type(json, '{"z":1e999,"2":9007199254740993,"10":null}');
-  await app.waitFor("label:JSON Inspector");
-  await app.press("4 spaces");
-  await app.press("Sort Keys");
-  expect(app.value(json)).toBe('{\n    "10": null,\n    "2": 9007199254740993,\n    "z": 1e999\n}');
-  await app.press("Minify");
-  expect(app.value(json)).toBe('{"10":null,"2":9007199254740993,"z":1e999}');
-  await app.clear(json);
-  await app.type(json, "[1,]");
-  await app.waitFor("Line 1, column 4. Expected a JSON value.");
-  expect(app.enabled("Format")).toBe(false);
-  await app.press("Paste");
-  await app.press("Minify");
-  await app.press("Copy");
-  expect(app.clipboard()).toBe('{"duplicated":1,"duplicated":2}');
-
-  await app.press("Diff Checker");
-  const original = "label:Original text";
-  const modified = "label:Modified text";
-  await app.type(original, "before");
-  await app.type(modified, "after");
-  await app.press("Unified");
-  await app.waitFor("Changes");
-  expect(app.texts().filter((text) => text === "before").length).toBe(2);
-  await app.press("Swap");
-  expect(app.value(original)).toBe("after");
-  expect(app.value(modified)).toBe("before");
-  await app.press("Clear");
-  expect(app.value(original)).toBe("");
-  expect(app.value(modified)).toBe("");
-
-  await app.press("Base64");
-  const input = "label:Base64 tool input";
-  const output = "label:Base64 tool output";
-  await app.type(input, "💡");
-  expect(app.value(output)).toBe("8J+SoQ==");
-  await app.press("URL-safe");
-  expect(app.value(output)).toBe("8J-SoQ");
-  await app.press("Swap");
-  expect(app.value(input)).toBe("8J-SoQ");
-  expect(app.value(output)).toBe("💡");
-  await app.clear(input);
-  await app.type(input, "!");
-  await app.waitFor("Enter valid Base64 for the selected alphabet.");
-  expect(app.enabled("Copy Output")).toBe(false);
-  await app.clear(input);
-  await app.type(input, "_w");
-  await app.waitFor("This Base64 contains binary data. Text decoding requires UTF-8.");
-  await app.press("JWT Inspector");
-  await app.type("label:JWT input", "bad");
-  await app.waitFor("Enter a three-part JWT with a JSON header and payload.");
-  await app.clear("label:JWT input");
-  await app.type("label:JWT input", "e30.eyJleHAiOjB9.");
-  await app.waitFor("Expiry · 1970-01-01T00:00:00.000Z");
-  expect(app.value("label:JWT header")).toBe("{}");
-  expect(app.value("label:JWT payload")).toBe(JSON.stringify({ exp: 0 }, null, 2));
-  await app.waitFor("Decoded locally. Signature and claims are unverified.");
-  await app.press("JSON Formatter");
-  expect(app.value(json)).toBe('{"duplicated":1,"duplicated":2}');
-});
-
 test("Milestone 4.1 shell switches global destinations and workspaces", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
@@ -6364,10 +6284,10 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   await app.waitFor("label:Workspace");
   await app.press("label:Workspace");
   await app.press("label:Settings");
-  await app.waitFor("42% used");
-  await app.press("label:Edit Work profile");
+  await app.press("label:Select profile Work");
   await app.waitFor("label:Profile Name");
-  await app.press("label:Provider Usage");
+  expect(app.shows("label:Provider Usage")).toBe(false);
+  await app.press("label:Profile Usage");
   await app.waitFor("42% used");
   await app.waitFor("25 total tokens");
   await app.waitFor("Subscription quota unavailable.");
@@ -6376,6 +6296,8 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   usedPercent = 43;
   await app.press("label:Refresh provider usage");
   await app.waitFor("43% used");
+  await app.press("label:Close settings");
+  await app.waitFor("label:Usage & Limits >> text:57%");
 });
 
 test("Wiki opens full-text matches, retains raw source, and resolves stale saves against the disk hash", async () => {
@@ -6420,7 +6342,7 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
   expect(app.value(raw)).toBe(original);
   await app.type(raw, "Changed");
   expect(String(app.value(raw)).includes("Changed")).toBe(true);
-  await app.press("Save");
+  await app.wait(1000);
   await app.waitFor("Wiki entry changed on disk");
   await app.press("Compare");
   await app.press("Force Save");
@@ -6512,6 +6434,12 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   expect(state.calls.some((c) => c.name === "ThreadHost.renameConversation")).toBe(true);
 
   await app.press("label:Delete New general chat — Diagnostics");
+  await app.keyboard.press("mod+j");
+  expect(app.shows("label:Search Command Palette")).toBe(false);
+  await app.press("label:Cancel chat deletion");
+  expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(false);
+  await app.press("label:Delete New general chat — Diagnostics");
+  await app.press("label:Permanently delete chat");
   await app.waitFor("No general chats in this profile yet.");
   expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(true);
 });
@@ -7144,7 +7072,9 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
     "ContentHost.listPullRequests": async () => [...trackedPrs],
     "ContentHost.getPullRequest": async (_ws: string, prId: string) =>
       trackedPrs.find((p) => p.pullRequestId === prId) ?? makeTrackedPr(82, "Add Prometheus histograms", "emruz", true),
-    "ContentHost.discoverOpenPullRequests": async () => ({
+    "ContentHost.discoverOpenPullRequests": async () => {
+      prCalls.push({ name: "discover", args: [] });
+      return ({
       pullRequests: discoveredPrs.map((p) => {
         const found = trackedPrs.find((t) => t.prNumber === p.prNumber);
         return {
@@ -7155,7 +7085,7 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
         };
       }),
       viewerLogin: "emruz",
-    }),
+    }); },
     "ContentHost.addPullRequest": async (_cmd: string, _ws: string, repoId: string, pullRequest: string, watched: boolean) => {
       prCalls.push({ name: "addPullRequest", args: [repoId, pullRequest, watched] });
       const num = Number(pullRequest.replace(/\D+/g, "")) || 82;
@@ -7229,11 +7159,16 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
   await app.waitFor("label:Add PR");
   await app.press("label:Add PR");
   await app.waitFor("label:Configure automatic watch rules");
+  const beforeRules = prCalls.filter((call) => call.name === "discover").length;
   await app.press("label:Configure automatic watch rules");
 
   // 4. Verify PR Watch Rules settings page, apply preset, and sync rules
   await app.waitFor("PR Watch Rules");
+  await app.waitFor("label:Discover open pull requests");
+  expect(prCalls.filter((call) => call.name === "discover").length).toBe(beforeRules);
+  await app.press("label:Discover open pull requests");
   await app.waitFor("GitHub identity · @emruz");
+  expect(prCalls.filter((call) => call.name === "discover").length).toBe(beforeRules + 1);
   await app.press("label:Preset: Review requested from me");
   await app.waitFor("PRs requesting my review");
   expect(prCalls.some((c) => c.name === "upsertPrWatchRule" && c.args[1] === "review_requested")).toBe(true);
@@ -7275,8 +7210,8 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.press("label:Autocomplete @api/src/limiter.rs");
 
   await app.press("label:Add context or attachment");
-  await app.waitFor("label:Upload File");
-  await app.press("label:Upload File");
+  await app.waitFor("label:Upload files or images");
+  await app.press("label:Upload files or images");
   await app.waitFor("label:Attached image mock-screenshot.png");
 
   await app.paste("label:Message", { files: ["fixtures/paste.png"] });
@@ -7316,6 +7251,7 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.waitFor("label:Provider network access 1");
 
   await app.press("label:Provider network access 1");
+  await app.press("label:Profile MCP");
   await app.press("label:Add MCP server");
   await app.type("label:MCP server name 1", "docs-mcp");
   await app.type("label:MCP server command 1", "npx");
@@ -7997,9 +7933,9 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   expect(app.layout("label:Shortcut s: Search")!.x).toBeLessThan(help.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("shift+r");
-  await app.waitFor("Rename Session");
+  await app.waitFor("label:Edit session title");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("Rename Session"));
+  await app.waitUntil(() => !app.shows("label:Edit session title"));
 
   await app.keyboard.press("d");
   await app.waitFor("label:Session diff");
@@ -8040,11 +7976,11 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
     state.calls.some((c) => c.name === "ThreadHost.answerRequest" && c.args[4] === "allow"),
   );
 
-  // 6. Vim opens the workspace sheet. The scoped shortcut opens it in the session checkout.
+  // Both shortcuts toggle the same drawer.
   await app.waitFor("label:Shortcut t: Terminal");
   await app.keyboard.press("t");
   await app.waitFor("label:Workspace Terminal");
-  await app.keyboard.press("mod+`");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
@@ -8066,7 +8002,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("ctrl+\\");
   await app.keyboard.press("ctrl+n");
   await app.waitFor("label:Navigation mode: NORMAL");
-
+  await app.keyboard.press("mod+/");
   // Reopen the scoped shell and escape via the customizable fast chord.
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Navigation mode: TERMINAL");
@@ -8074,7 +8010,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.waitFor("label:Navigation mode: NORMAL");
 });
 
-test("Navigation Phase 2 review regressions: focused approval targeting, multi-item attention, terminal escape encoding, modal terminal escape, native focus transfer, and PR cursor/inspector entries", async () => {
+test("Navigation Phase 2 review regressions: focused approval targeting, multi-item attention, terminal escape encoding, drawer terminal escape, native focus transfer, and PR cursor/inspector entries", async () => {
   // --- Part A: Neovim preset regressions (Findings 1, 2, 3, 4, 6) ---
   const state = createFixtureState();
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
@@ -8224,14 +8160,16 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   expect(app.shows("label:Navigation mode: TERMINAL")).toBe(true);
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
 
-  // Finding 4: Escaping modal Workspace Terminal closes the dialog and restores usable NORMAL navigation immediately.
-  await app.keyboard.press("mod+`");
+  // Leaving terminal mode restores navigation while keeping the drawer open.
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Navigation mode: TERMINAL");
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   // Verify NORMAL bindings immediately work without needing an extra Escape.
   await app.keyboard.press("w");
@@ -8634,6 +8572,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.waitFor("⌃\\");
   await app.keyboard.press("ctrl+n");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
 
   // --- Finding 3 (P2): Offscreen Inspector rows scroll into view on G/k, render cursor highlight, and activate ---
@@ -8819,6 +8758,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
   );
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
 
   // 5. Inbox dialog ('m'): navigates running agents and updates in priority order.
@@ -9602,6 +9542,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   expect(validateTerminalEscapeKey("escape").valid).toBe(false);
   expect(validateTerminalEscapeKey("a").valid).toBe(false);
   expect(validateTerminalEscapeKey("ctrl+escape").valid).toBe(true);
+  expect(validateTerminalEscapeKey("mod+/").valid).toBe(false);
   expect(validateTerminalEscapeKey("alt+escape").valid).toBe(true);
 
   // 2. Live integration test starting in Default preset.
@@ -10664,7 +10605,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.press("label:Show sidebar");
   await app.waitFor("label:Hide sidebar");
 
-  await app.press("label:Workspace Repositories");
+  await app.press("label:Editor");
   checkTabBounds();
   await app.press("label:Sessions");
   checkTabBounds();
@@ -10683,7 +10624,7 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
     } },
   });
   await app.waitFor("Add rate limiting");
-  for (const label of ["Workspace Tasks", "Pull Requests", "Workspace Artifacts", "Workspace Repositories"]) {
+  for (const label of ["Workspace Tasks", "Pull Requests", "Workspace Artifacts", "Editor"]) {
     await app.press(`label:${label}`);
     expect(app.accessibility(`label:${label}`)?.selected).toBe(true);
   }
@@ -10697,10 +10638,10 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   await Promise.all([
     app.press("label:Workspace Tasks"),
     app.press("label:Pull Requests"),
-    app.press("label:Workspace Repositories"),
+    app.press("label:Editor"),
   ]);
-  await app.waitFor("label:Open repository api");
-  expect(app.accessibility("label:Workspace Repositories")?.selected).toBe(true);
+  await app.waitFor("Read-only mirror");
+  expect(app.accessibility("label:Editor")?.selected).toBe(true);
 });
 
 test("session inspector restores its width and resizes independently of the sidebar", async () => {
@@ -10801,8 +10742,8 @@ test("workspace and session tools preserve the shared sidebar width across heade
     await app.waitFor("label:Hide sidebar");
     expectSharedSidebar();
 
-    await app.press("label:Workspace Repositories");
-    await app.waitFor("label:Open repository api");
+    await app.press("label:Editor");
+    await app.waitFor("Read-only mirror");
     expectSharedSidebar();
 
     await app.press("label:Sessions");
@@ -10948,11 +10889,11 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 1. P1: Blocking dialog (Create Task) must block global chords (Cmd+J, Cmd+Shift+P, Cmd+Shift+/, Cmd+`, Cmd+[/], Cmd+Alt+Left/Right).
+  // 1. P1: Inline task form must block global chords (Cmd+J, Cmd+Shift+P, Cmd+Shift+/, Cmd+/, Cmd+[/], Cmd+Alt+Left/Right).
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Shortcut n: New task");
   await app.keyboard.press("n");
-  await app.waitFor("label:Create task dialog");
+  await app.waitFor("label:Create task form");
   await app.waitFor("label:Shortcut ⌘↩: Create task");
   await app.waitFor("label:Shortcut esc: Cancel");
 
@@ -10962,18 +10903,18 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   expect(app.shows("label:Search Command Palette")).toBe(false);
   await app.keyboard.press("mod+shift+/");
   expect(app.shows("label:Keyboard shortcuts")).toBe(false);
-  await app.keyboard.press("mod+`");
+  await app.keyboard.press("mod+/");
   expect(app.shows("label:Workspace Terminal")).toBe(false);
   await app.keyboard.press("mod+[");
-  expect(app.shows("label:Create task dialog")).toBe(true);
+  expect(app.shows("label:Create task form")).toBe(true);
   await app.keyboard.press("mod+]");
-  expect(app.shows("label:Create task dialog")).toBe(true);
+  expect(app.shows("label:Create task form")).toBe(true);
   await app.keyboard.press("mod+alt+left");
-  expect(app.shows("label:Create task dialog")).toBe(true);
+  expect(app.shows("label:Create task form")).toBe(true);
 
   // Closing Create Task restores normal Tasks shortcuts.
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Create task dialog"));
+  await app.waitUntil(() => !app.shows("label:Create task form"));
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // Explicit self-toggle exceptions still work for Command Palette, Keybindings Help, and Workspace Terminal.
@@ -10987,9 +10928,9 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.keyboard.press("mod+shift+/");
   await app.waitUntil(() => !app.shows("label:Filter keyboard shortcuts"));
 
-  await app.keyboard.press("mod+`");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
-  await app.keyboard.press("mod+`");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
 
   // 2. P2 + Nested scope restoration: Full WorkspaceModelPicker inside New Child Thread supports search + Up/Down + Enter and restores parent dialog scope.
@@ -11040,10 +10981,9 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
 
   // 3. P2: Repository terminal advertised Cmd+/ Hide shortcut actually opens and hides the repository terminal,
   //    and switching panes updates available shortcuts (sidebar 't' -> Tasks vs editor-code 't' -> Terminal).
-  await app.press("label:Workspace Repositories");
-  await app.press("label:Open repository api");
+  await app.press("label:Editor");
   await app.waitFor("label:Repository editor");
-  const repoPanel = "label:Repository terminal panel";
+  const repoPanel = "label:Workspace Terminal";
 
   // In repositories sidebar, 't' switches to Tasks; moving right to editor-code switches 't' to Terminal.
   await app.waitFor("label:Shortcut t: Tasks");
@@ -11057,7 +10997,7 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("label:Navigation mode: TERMINAL");
   await app.waitFor("label:Shortcut ⌘/: Hide");
 
-  // Pressing Cmd+/ while focused inside RepositoryTerminal hides it and restores NORMAL mode.
+  // Pressing Cmd+/ while focused inside the drawer hides it and restores NORMAL mode.
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows(repoPanel));
   await app.waitFor("label:Navigation mode: NORMAL");
@@ -11096,7 +11036,7 @@ test("workspace shortcuts switch pages and restore both panes after focus mode",
   await app.waitFor("label:Filter sessions");
   await app.waitFor("label:Threads & Reviews");
   for (const [key, label] of [["2", "Workspace Tasks"], ["3", "Pull Requests"], ["4", "Workspace Artifacts"],
-    ["5", "Workspace Repositories"], ["1", "Sessions"]]) {
+    ["5", "Editor"], ["1", "Sessions"]]) {
     await app.keyboard.press("mod+" + key);
     await app.waitUntil(() => app.accessibility("label:" + label)?.selected === true);
   }
@@ -11184,7 +11124,7 @@ test("repository actions show tooltips on hover and open the requested checkout"
   expect(app.shows("label:Workspace Terminal")).toBe(false);
 });
 
-test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Tasks & PR Home 3-pane, Diff filter, Terminal menu & checkout cycling, Command Palette tasks, and :ws", async () => {
+test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Tasks & PR Home 3-pane, Diff filter, Terminal menu & checkout cycling, Command Palette tasks, and :ws", async () => {
   const state = createFixtureState();
   state.tickets = [
     {
@@ -11304,8 +11244,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Task
 
   // 4. Editor sidebar navigates files instead of Sessions, expands folders with 'l', and opens files into editor-code.
   await app.keyboard.press("mod+5");
-  await app.waitFor("label:Repositories homepage");
-  await app.keyboard.press("enter");
+  await app.waitFor("Read-only mirror");
   await app.waitFor("label:Repository editor");
   await app.waitFor("src");
   await app.keyboard.press("ctrl+h");
@@ -11316,13 +11255,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Task
   await app.keyboard.press("enter");
   await app.waitFor("label:Repository code editor: limiter.rs");
   await app.waitFor("Main · Editor");
-  // Ctrl-l from editor-code reaches Repository assistant right pane and 'i' focuses its input.
-  await app.keyboard.press("ctrl+l");
-  await app.waitFor("Right · Editor");
-  await app.keyboard.press("i");
-  await app.waitFor("label:Navigation mode: INSERT");
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.shows("label:Repository assistant")).toBe(false);
 
   // 5. Session Diff '/' focuses the changed-files filter instead of closing Diff.
   await app.keyboard.press("mod+1");
@@ -11339,7 +11272,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Task
   await app.waitUntil(() => !app.shows("label:Session diff"));
 
   // 6. Workspace Terminal: Cmd+Shift+B cycles session checkouts, and Esc on dropdown menu does not close the dialog.
-  await app.keyboard.press("mod+`");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Workspace terminal checkout");
   await app.keyboard.press("mod+shift+b");
@@ -11349,10 +11282,10 @@ test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Task
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("SCOPES"));
   expect(app.shows("label:Workspace Terminal")).toBe(true);
-  await app.keyboard.press("escape");
+  await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
 
-  // 7. Command line ':ws' opens Workspace Settings, and Global spaces use Cmd+1..3 across Chat/Wiki/Tools.
+  // 7. Command line ':ws' opens Workspace Settings, and Global spaces use Cmd+1..2 across Chat and Wiki.
   await app.keyboard.press("shift+;");
   await app.type("label:Vim workspace command", "ws");
   await app.keyboard.press("enter");
@@ -11365,7 +11298,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..3, Editor file tree, Task
   await app.keyboard.press("enter");
   await app.waitUntil(() => app.accessibility("label:Knowledge Wiki")?.selected === true);
   await app.keyboard.press("mod+3");
-  await app.waitUntil(() => app.accessibility("label:Tools")?.selected === true);
+  expect(app.shows("label:Tools")).toBe(false);
   await app.keyboard.press("mod+1");
   await app.waitUntil(() => app.accessibility("label:General Chat")?.selected === true);
 });
@@ -11520,4 +11453,60 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
     state.calls.some((c) => c.name === "ThreadHost.cancelQueuedWork" && c.args[3] === "req-queued-1"),
   );
   await app.waitUntil(() => !app.shows("Queued (1)"));
+});
+
+
+test("Wiki title and optional folder produce valid slugs", () => {
+  expect(suggestWikiSlug(" API: First steps! ", "Team docs / Setup")).toBe("team-docs/setup/api-first-steps");
+  expect(suggestWikiSlug("!!!", "Setup")).toBe("");
+});
+
+test("Wiki retains pending edits and manual slugs across navigation before autosave", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1200, height: 800, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft-next/native": {
+      ...buildNativeMocks(state),
+      "WikiHost.list": async () => [],
+      "WikiHost.save": async () => { throw new Error("unexpected early save"); },
+    } },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:Knowledge Wiki");
+  await app.press("New");
+  await app.type("label:Wiki folder", "Team Notes");
+  await app.type("label:Wiki title", "First draft");
+  expect(app.value("label:Wiki slug")).toBe("team-notes/first-draft");
+  await app.clear("label:Wiki slug");
+  await app.type("label:Wiki slug", "team-notes/first-draft-custom");
+  await app.type("label:Wiki title", " updated");
+  await app.keyboard.press("mod+1");
+  await app.waitFor("label:General Chat");
+  await app.keyboard.press("mod+2");
+  await app.waitFor("label:Wiki title");
+  expect(app.value("label:Wiki title")).toBe("First draft updated");
+  expect(app.value("label:Wiki slug")).toBe("team-notes/first-draft-custom");
+});
+
+test("terminal drawer restores tabs when switching sessions and hiding the drawer", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  await app.keyboard.press("mod+t");
+  await app.waitFor("label:Workspace terminal tab api-2");
+  await app.press("label:Architecture exploration");
+  await app.waitFor("label:Workspace terminal tab ws-1");
+  await app.press("label:Add rate limiting");
+  await app.waitFor("label:Workspace terminal tab api-2");
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
+  await app.keyboard.press("mod+/");
+  await app.waitFor("label:Workspace terminal tab api-2");
+  expect(state.terminals.length).toBe(3);
 });

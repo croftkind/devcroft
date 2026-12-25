@@ -3,7 +3,7 @@ import type { GhosttyTerminalRef } from "devcroft-next/native";
 
 export type KeybindingPreset = "default" | "neovim";
 
-export const sessionTerminalShortcut = "mod+/";
+export const terminalShortcut = "mod+/";
 export const keybindingsHelpShortcut = "mod+shift+/";
 
 export type NavigationMode =
@@ -66,6 +66,8 @@ export type JumplistLocation = {
   conversationId?: string;
   tool?: "diff";
   toolRepoId?: string;
+  editorRepoId?: string | null;
+  editorSessionId?: string;
   diffMode?: string;
   diffAttemptId?: string;
   pullRequestId?: string;
@@ -258,6 +260,9 @@ export function validateKeystroke(raw: string): { valid: true; normalized: strin
 export function validateTerminalEscapeKey(raw: string): { valid: true; normalized: string; label: string } | { valid: false; error: string } {
   const base = validateKeystroke(raw);
   if (!base.valid) return base;
+  if (canonicalChordKey(base.normalized) === terminalShortcut) {
+    return { valid: false, error: "This shortcut toggles the terminal drawer." };
+  }
   const hasModifier = /(?:^|\+)(?:mod|cmd|command|meta|super|win|ctrl|control|alt|opt|option)\+/.test(base.normalized);
   const isFunctionKey = /^f(?:[1-9]|1\d|2[0-4])$/.test(base.normalized);
   if (!hasModifier && !isFunctionKey) {
@@ -372,7 +377,6 @@ let restoringJumpDepth = 0;
 let focusedInputRef: InputRef | null = null;
 let focusedVimEditor: ActiveVimEditor | null = null;
 let focusedTerminalRef: GhosttyTerminalRef | null = null;
-let focusedTerminalOnEscape: (() => void) | null = null;
 let normalFocusSink: ViewRef | null = null;
 let terminalReturnPane: PaneId = "center";
 
@@ -389,19 +393,10 @@ export function focusNormalSink(): void {
   }
 }
 
-export function registerFocusedTerminal(
-  ref: GhosttyTerminalRef,
-  returnPane?: PaneId,
-  onEscape?: () => void,
-): void {
+export function registerFocusedTerminal(ref: GhosttyTerminalRef): void {
   clearActiveDiffVisual();
   focusedTerminalRef = ref;
-  focusedTerminalOnEscape = onEscape ?? null;
-  if (returnPane && returnPane !== "terminal") {
-    terminalReturnPane = returnPane;
-  } else if (_activePane() !== "terminal") {
-    terminalReturnPane = _activePane();
-  }
+  if (_activePane() !== "terminal") terminalReturnPane = _activePane();
   _terminalEscapePending.set(false);
   if (_preset() === "neovim") {
     batch(() => {
@@ -416,7 +411,6 @@ export function registerFocusedTerminal(
 export function unregisterFocusedTerminal(ref: GhosttyTerminalRef): void {
   if (focusedTerminalRef !== ref) return;
   focusedTerminalRef = null;
-  focusedTerminalOnEscape = null;
   _terminalEscapePending.set(false);
   if (_mode() === "terminal") {
     batch(() => {
@@ -446,9 +440,7 @@ export function setTerminalEscapePending(pending: boolean): void {
 
 export function escapeTerminalToNormal(targetPane?: PaneId): boolean {
   const ref = focusedTerminalRef;
-  const onEscape = focusedTerminalOnEscape;
   focusedTerminalRef = null;
-  focusedTerminalOnEscape = null;
   _terminalEscapePending.set(false);
   if (ref) {
     try {
@@ -464,7 +456,6 @@ export function escapeTerminalToNormal(targetPane?: PaneId): boolean {
     _count.set("");
     _activePane.set(dest);
   });
-  onEscape?.();
   if (normalFocusSink) {
     try {
       normalFocusSink.focus();

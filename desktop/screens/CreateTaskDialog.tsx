@@ -7,13 +7,22 @@ import { toolbarButtonClass } from "./workspaceUI";
 const labelClass = "text-[12px] font-medium text-[#d6d6e2]";
 const fieldClass = "min-w-0 rounded-lg border border-[#363641] bg-[#101015] px-2.5 text-[12px] text-[#e9e9f0] placeholder:text-[#757585]";
 
-export function CreateTaskDialog(props: {
+type TaskFormProps = {
   subtask?: boolean;
   busy: boolean;
   error: string;
   onCancel: () => void;
   onCreate: (title: string, description: string) => void;
-}) {
+};
+
+export function CreateTaskDialog(props: TaskFormProps) {
+  return <Dialog accessibilityLabel="Create task dialog" animation="fade" backdropClass="bg-[#000000ba]"
+    class="absolute inset-0 items-center justify-center" onOpenChange={({ open }) => { if (!open && !props.busy) props.onCancel(); }}>
+    <View class="w-[440px]"><TaskForm {...props} /></View>
+  </Dialog>;
+}
+
+export function TaskForm(props: TaskFormProps) {
   const title = signal("");
   const label = props.subtask ? "Subtask title" : "New task title";
   const description = signal("");
@@ -34,9 +43,7 @@ export function CreateTaskDialog(props: {
     }),
   }));
   return (
-    <Dialog accessibilityLabel={heading + " dialog"} animation="fade" backdropClass="bg-[#000000ba]"
-      class="absolute inset-0 items-center justify-center" onOpenChange={({ open }) => { if (!open) cancel(); }}>
-      <View class="w-[440px] gap-3 rounded-xl border border-[#363640] bg-[#17171d] p-4">
+      <View accessibilityLabel={heading + " form"} class="shrink-0 gap-3 rounded-xl border border-[#363640] bg-[#17171d] p-4">
         <Text class="text-[15px] font-semibold text-[#f0f0f6]">{heading}</Text>
         <Input autoFocus accessibilityLabel={label} placeholder={label} class={`${fieldClass} h-8`}
           value={title()} onChange={({ value: next }) => title.set(next)} onSubmit={submit} readonly={props.busy} />
@@ -51,6 +58,5 @@ export function CreateTaskDialog(props: {
           </Button>
         </View>
       </View>
-    </Dialog>
   );
 }

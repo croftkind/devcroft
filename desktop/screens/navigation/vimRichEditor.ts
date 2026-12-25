@@ -1,3 +1,4 @@
+import { charClass, previousWordStart, skipWord } from "./vimWords";
 import { Clipboard } from "nsh";
 import {
   RichEditorPlugin,
@@ -94,12 +95,6 @@ const RICH_CAPTURED_KEYS: string[] = [
   "Ctrl-u",
   "Ctrl-r",
 ];
-
-function charClass(ch: string): 0 | 1 | 2 {
-  if (!ch || /\s/.test(ch)) return 0;
-  if (/[A-Za-z0-9_]/.test(ch)) return 1;
-  return 2;
-}
 
 export type RichVimController = {
   plugin: RichEditorPlugin;
@@ -206,10 +201,7 @@ export function createRichVimController(options: {
           }
           continue;
         }
-        const cls = charClass(text[c]);
-        if (cls !== 0) {
-          while (c < text.length && charClass(text[c]) === cls) c++;
-        }
+        c = skipWord(text, c);
         while (c < text.length && charClass(text[c]) === 0) c++;
         if (c >= text.length && idx + 1 < blocks.length) {
           idx++;
@@ -224,11 +216,7 @@ export function createRichVimController(options: {
             continue;
           }
         }
-        const curText = blocks[idx].text;
-        c = Math.max(0, c - 1);
-        while (c > 0 && charClass(curText[c]) === 0) c--;
-        const cls = charClass(curText[c]);
-        while (c > 0 && charClass(curText[c - 1]) === cls) c--;
+        c = previousWordStart(blocks[idx].text, c);
       }
     }
     const target = blocks[idx];
