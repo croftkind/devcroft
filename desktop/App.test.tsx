@@ -11033,6 +11033,23 @@ test("narrow PR headers separate navigation from the action buttons", async () =
   }
 });
 
+test("repository write lock shows owner details only on icon hover", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1506, height: 860, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("label:Write lock: api");
+  expect(app.shows("label:Write lock: web")).toBe(false);
+  expect(app.shows("text:Write lock · att-1")).toBe(false);
+  const titles = app.count("text:Add rate limiting");
+  await app.hover("label:Write lock: api");
+  await app.waitFor("text:Codex Work · Waiting for approval");
+  expect(app.count("text:Add rate limiting")).toBe(titles + 1);
+  await app.hover("label:Repository card: web");
+  await app.waitUntil(() => !app.shows("text:Codex Work · Waiting for approval"));
+});
+
 test("repository actions show tooltips on hover and open the requested checkout", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {

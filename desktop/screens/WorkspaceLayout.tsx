@@ -4874,6 +4874,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
+  const lockOwner = (attemptId: string, workspaceId: string, sessionId: string) => {
+    const snapshot = activeSnapshot();
+    const attempt = snapshot?.attempts.find((entry) => entry.attemptId === attemptId);
+    if (snapshot && attempt) {
+      const summary = snapshot.summary;
+      return {
+        conversationId: summary.conversationId,
+        title: summary.title || conversationTitle(summary),
+        providerInstanceId: summary.providerInstanceId,
+        status: attempt.status,
+      };
+    }
+    return agentActivity.agents().sessions.find((agent) =>
+      agent.workspaceId === workspaceId && agent.sessionId === sessionId &&
+      agent.attemptId === attemptId && agent.conversationId,
+    );
+  };
+
   const sessionInspectorMainSummary = () => {
     const summary = activeSnapshot()?.summary;
     if (summary?.kind === "session_main") return summary;
@@ -4972,6 +4990,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onCheckoutRepo={async (repoId) => { await checkoutSessionRepo(repoId); }}
         artifactVersion={artifactVersion()}
         mainSummary={sessionInspectorMainSummary()}
+        lockOwner={(attemptId) => lockOwner(attemptId, workspaceId, activeSession()!.summary.sessionId)}
         activeConversationId={activeConversationId()}
         instances={activeProfile()?.providerInstances ?? []}
         overlay={!inspectorDocked()}
@@ -5562,24 +5581,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               return editorSession();
             },
             onOpenThread: backToSession,
-            lockOwner: (attemptId) => {
-              const snapshot = activeSnapshot();
-              if (snapshot?.attempts.some((attempt) => attempt.attemptId === attemptId)) {
-                return {
-                  conversationId: snapshot.summary.conversationId,
-                  title: conversationTitle(snapshot.summary),
-                };
-              }
-              return agentActivity
-                .agents()
-                .sessions.find(
-                  (agent) =>
-                    agent.workspaceId === artifactWorkspaceId() &&
-                    agent.sessionId === editorSessionId() &&
-                    agent.attemptId === attemptId &&
-                    agent.conversationId,
-                );
-            },
+            lockOwner: (attemptId) => lockOwner(attemptId, artifactWorkspaceId(), editorSessionId()),
             actions: EditorActions,
             get onAsk() {
               return selectedWorkspaceRepo() ? askAboutFile : undefined;

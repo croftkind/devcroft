@@ -5,6 +5,7 @@ import { Button, Collapsible, MenuButton, Tooltip } from "nsh/base";
 import {
   ContentHost,
   TaskHost,
+  type AgentSessionDto,
   type TaskSummaryDto,
   type ArtifactSummaryDto,
   type ConversationSummaryDto,
@@ -100,7 +101,11 @@ function repoActionTooltip(label: string) {
   );
 }
 
+type LockOwner = Pick<AgentSessionDto, "title" | "providerInstanceId" | "status">;
+
 function RepoCard(props: {
+  owner?: LockOwner;
+  instances: readonly ProviderInstanceDto[];
   repo: SessionRepoDto;
   editable: boolean;
   cursor?: boolean;
@@ -111,7 +116,15 @@ function RepoCard(props: {
   onOpenEditor: (repo: SessionRepoDto) => void;
   onUpdateBase?: (repo: SessionRepoDto, baseRef: string) => Promise<void>;
 }) {
-  const locked = () => !!props.repo.writeLockAttemptId;
+  const lockTitle = () => props.owner?.title || `Attempt ${props.repo.writeLockAttemptId.slice(0, 10)}`;
+  const lockDetail = () => {
+    const owner = props.owner;
+    if (!owner) return "";
+    const provider = providerBadgeLabel(owner.providerInstanceId, props.instances)?.name;
+    const status = owner.status === "waiting_for_input" ? "Waiting for approval"
+      : owner.status.charAt(0).toUpperCase() + owner.status.slice(1).replaceAll("_", " ");
+    return [provider, status].filter(Boolean).join(" · ");
+  };
   const failed = () => props.repo.checkoutPhase === "failed";
   const rawBaseRef = () => props.repo.baseRef.trim();
   const baseLabel = () => formatBranchRef(props.repo.baseRef) || "main";
@@ -209,11 +222,27 @@ function RepoCard(props: {
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-1.5">
-        <Icon
-          name={failed() ? "alert" : "folder"}
-          color={failed() ? "#f07178" : "#a1a5b2"}
-          size={12}
-        />
+        {props.repo.writeLockAttemptId ? (
+          <View
+            accessibilityLabel={`Write lock: ${props.repo.repoName}`}
+            accessibilityHint={`${lockTitle()} ${lockDetail()}`.trim()}
+            class="h-[18px] w-[18px] items-center justify-center rounded-md bg-[#e5a63a1c] hover:bg-[#e5a63a30]"
+            tooltip={
+              <Tooltip delay={250} class="max-w-[280px] gap-0.5 rounded-lg border border-[#353741] bg-[#1c1e26] px-2 py-1.5">
+                <View class="flex-row items-center gap-1">
+                  <Icon name="lock" size={10} color="#efbf69" />
+                  <Text class="text-[10px] font-medium text-[#efbf69]">Write lock</Text>
+                </View>
+                <Text class="line-clamp-2 text-[11px] font-medium text-[#e6e6ee]">{lockTitle()}</Text>
+                {lockDetail() && <Text class={`${mono} text-dev-subtle`}>{lockDetail()}</Text>}
+              </Tooltip>
+            }
+          >
+            <Icon name="lock" size={11} color="#efbf69" />
+          </View>
+        ) : (
+          <Icon name={failed() ? "alert" : "folder"} color={failed() ? "#f07178" : "#a1a5b2"} size={12} />
+        )}
         <Text class={`${rowText} font-medium`}>{props.repo.repoName}</Text>
         <View class="shrink-0 flex-row items-center gap-1 group-hover:opacity-0 group-focus-within:opacity-0">
           {props.repo.linesAdded > 0 && <Text class={`${mono} text-[#58b78f]`}>+{props.repo.linesAdded}</Text>}
@@ -301,14 +330,6 @@ function RepoCard(props: {
         </View>
       )}
 
-      {locked() && (
-        <View class="self-start flex-row items-center gap-1 rounded-full bg-[#e5a63a1c] px-1.5 py-0.5">
-          <Icon name="lock" size={10} color="#efbf69" />
-          <Text class="line-clamp-1 text-[10px] font-medium text-[#efbf69]">
-            Write lock · {props.repo.writeLockAttemptId.slice(0, 10)}
-          </Text>
-        </View>
-      )}
       {failed() && (
         <Text class={`line-clamp-2 ${mono} text-dev-error`}>
           {props.repo.checkoutError || "Checkout failed"}
@@ -436,6 +457,7 @@ export function SessionInspector(props: {
   mainSummary?: ConversationSummaryDto | null;
   activeConversationId: string;
   instances: readonly ProviderInstanceDto[];
+  lockOwner: (attemptId: string) => LockOwner | undefined;
   overlay: boolean;
   onSelectConversation: (conversationId: string) => void;
   onOpenTask: (taskId: string) => void;
@@ -944,6 +966,8 @@ export function SessionInspector(props: {
                 {checkedOutRepos().map((repo) => (
                   <RepoCard
                     repo={repo}
+                    owner={repo.writeLockAttemptId ? props.lockOwner(repo.writeLockAttemptId) : undefined}
+                    instances={props.instances}
                     editable={editable()}
                     cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
                     rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
