@@ -21,10 +21,6 @@ function modelKey(instanceId: string, slug: string) {
   return JSON.stringify([instanceId, slug]);
 }
 
-function ProviderMark(props: { provider: string }) {
-  return <View class="h-[5px] w-[5px] shrink-0 rounded-[1px]" style={{ backgroundColor: providerMeta(props.provider).color }} />;
-}
-
 export function WorkspaceModelPicker(props: {
   openState?: ReturnType<typeof signal<boolean>>;
   instances: ProviderInstanceDto[];
@@ -233,7 +229,7 @@ export function WorkspaceModelPicker(props: {
           selected={open()}
           class={providerTriggerClass()}
         >
-          <ProviderMark provider={activeInstance()?.provider ?? "codex"} />
+          <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={12} />
           {!isComposer() && !props.compact && (
             <>
               <Text class="shrink-0 text-[12px] text-[#8d8d9b]">
