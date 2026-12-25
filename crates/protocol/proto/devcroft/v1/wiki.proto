@@ -74,7 +74,7 @@ message WikiEntryVersion {
   string author_kind = 4;
   string provider = 5;
   string workspace_id = 6;
-  string task_id = 7;
+  string session_id = 7;
   string conversation_id = 8;
   string attempt_id = 9;
   string reverts_oid = 10;

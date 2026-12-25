@@ -92,7 +92,7 @@ export function PrWatchRulesSettings(props: {
     discovering.set(true);
     error.set("");
     try {
-      const discovery = await ContentHost.discoverOpenPullRequests(wsId, "").catch(() => null);
+      const discovery = await ContentHost.discoverOpenPullRequests({ workspaceId: wsId, workspaceRepoId: "" }).catch(() => null);
       if (disposed || workspaceId() !== wsId || gen !== discoveryGen) return;
       if (!discovery) error.set("Could not load pull requests from GitHub.");
       else {
@@ -199,16 +199,16 @@ export function PrWatchRulesSettings(props: {
     error.set("");
     message.set("");
     try {
-      const created = await ContentHost.upsertPrWatchRule(
-        nextCommandId("upsert-pr-watch-rule"),
-        workspaceId(),
-        "",
-        spec.ruleKind,
-        spec.workspaceRepoId,
-        spec.matchValue,
-        spec.autoWatch,
-        spec.includeDrafts,
-        true,
+      const created = await ContentHost.upsertPrWatchRule({
+        workspaceId: workspaceId(),
+        ruleId: "",
+        ruleKind: spec.ruleKind,
+        workspaceRepoId: spec.workspaceRepoId,
+        matchValue: spec.matchValue,
+        autoWatch: spec.autoWatch,
+        includeDrafts: spec.includeDrafts,
+        enabled: true,
+      }
       );
       if (disposed) return;
       rules.update((list) => [...list, created]);
@@ -226,16 +226,16 @@ export function PrWatchRulesSettings(props: {
     error.set("");
     message.set("");
     try {
-      const updated = await ContentHost.upsertPrWatchRule(
-        nextCommandId("upsert-pr-watch-rule"),
-        workspaceId(),
-        rule.ruleId,
-        rule.ruleKind,
-        rule.workspaceRepoId,
-        rule.matchValue,
-        patch.autoWatch ?? rule.autoWatch,
-        patch.includeDrafts ?? rule.includeDrafts,
-        patch.enabled ?? rule.enabled,
+      const updated = await ContentHost.upsertPrWatchRule({
+        workspaceId: workspaceId(),
+        ruleId: rule.ruleId,
+        ruleKind: rule.ruleKind,
+        workspaceRepoId: rule.workspaceRepoId,
+        matchValue: rule.matchValue,
+        autoWatch: patch.autoWatch ?? rule.autoWatch,
+        includeDrafts: patch.includeDrafts ?? rule.includeDrafts,
+        enabled: patch.enabled ?? rule.enabled,
+      }
       );
       if (disposed) return;
       rules.update((list) => list.map((item) => (item.ruleId === updated.ruleId ? updated : item)));
@@ -252,7 +252,10 @@ export function PrWatchRulesSettings(props: {
     error.set("");
     message.set("");
     try {
-      await ContentHost.deletePrWatchRule(nextCommandId("delete-pr-watch-rule"), workspaceId(), ruleId);
+      await ContentHost.deletePrWatchRule({
+        workspaceId: workspaceId(),
+        ruleId,
+      });
       if (disposed) return;
       rules.update((list) => list.filter((item) => item.ruleId !== ruleId));
     } catch (err) {
@@ -268,7 +271,7 @@ export function PrWatchRulesSettings(props: {
     error.set("");
     message.set("");
     try {
-      const result = await ContentHost.syncPrWatchRules(nextCommandId("sync-pr-watch-rules"), workspaceId());
+      const result = await ContentHost.syncPrWatchRules({ workspaceId: workspaceId() });
       if (disposed) return;
       message.set(
         result.addedCount > 0

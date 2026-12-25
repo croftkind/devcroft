@@ -9,7 +9,7 @@ import { Icon, type CenterHeaderSlot } from "./workspaceUI";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 
-export function SharedEditor(props: {
+export function createSharedEditor(props: {
   workspaceId: string;
   repo: WorkspaceRepoDto | null;
   store: EditorStore;
@@ -17,7 +17,6 @@ export function SharedEditor(props: {
   lockOwner: (attemptId: string) => { title: string; conversationId: string } | undefined;
   onOpenThread: (id: string) => void;
   actions?: () => JSX.Element;
-  onCenterHeader: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
   onAsk?: (excerpt?: FileExcerpt) => void;
   onDirtyChange?: (dirty: boolean, save: () => void) => void;
 }) {
@@ -120,8 +119,6 @@ export function SharedEditor(props: {
     scrolledTitle: () => scrolled() && activePath() ? `${activePath().split("/").pop()} · ${targetDisplayName()}` : undefined,
     scrollToTop: () => activeEditorRef?.setScrollOffset({ x: 0, y: 0 }),
   };
-  props.onCenterHeader(header);
-  cleanup(() => props.onCenterHeader(null, header));
 
   effect(() => registerPane({
     id: "editor-code",
@@ -150,7 +147,7 @@ export function SharedEditor(props: {
 
   const fileName = (path: string) => path.split("/").pop() ?? path;
 
-  return (
+  return { header, render: () => (
     <View
       ref={(node) => { codeContainerRef = node; }}
       focusable
@@ -257,5 +254,5 @@ export function SharedEditor(props: {
           );
         }}
     </View>
-  );
+  ) };
 }

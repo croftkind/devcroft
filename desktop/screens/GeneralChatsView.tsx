@@ -78,8 +78,7 @@ function statusDotColor(chat: ConversationSummaryDto): string | undefined {
   return undefined;
 }
 
-export function GeneralChatsView(props: {
-  onSidebar: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+export function createGeneralChatsView(props: {
   onChoose: () => void;
   profiles: ProfileDto[];
   defaultProfileId: string;
@@ -173,7 +172,13 @@ export function GeneralChatsView(props: {
       return;
     }
     try {
-      const snap = initial ?? await ThreadHost.getConversation("", profileId, conversationId, timelinePageSize, 0);
+      const snap = initial ?? await ThreadHost.getConversation({
+        workspaceId: "",
+        profileId,
+        conversationId,
+        limit: timelinePageSize,
+        beforeItemSeq: 0,
+      });
       if (disposed || snapGen !== gen) return;
       const profile = props.profiles.find((p) => p.profileId === (snap.summary.profileId || profileId));
       const instances = profile?.providerInstances ?? [];
@@ -216,7 +221,12 @@ export function GeneralChatsView(props: {
     }
     loadingList.set(true);
     try {
-      const listed = await ThreadHost.listConversations("", profileId, "", "general");
+      const listed = await ThreadHost.listConversations({
+        workspaceId: "",
+        profileId,
+        sessionId: "",
+        kind: "general",
+      });
       if (disposed || listGen !== gen) return;
       chats.set(listed);
       const currentId = preferredConversationId ?? untracked(activeConversationId);
@@ -305,7 +315,12 @@ export function GeneralChatsView(props: {
         || event.kind === "runtime_request_answered"
         || event.kind === "work_request_enqueued"
       ) {
-        void ThreadHost.listConversations("", profileId, "", "general")
+        void ThreadHost.listConversations({
+          workspaceId: "",
+          profileId,
+          sessionId: "",
+          kind: "general",
+        })
           .then((listed) => {
             if (!disposed && untracked(selectedProfileId) === profileId) {
               chats.set(listed);
@@ -368,16 +383,15 @@ export function GeneralChatsView(props: {
     let reconnectDelay = 500;
     const connectStream = () => {
       if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) return;
-      void ThreadHost.subscribeEvents(
-        "",
+      void ThreadHost.subscribeEvents({
+        workspaceId: "",
         profileId,
-        "",
-        0,
-        (evt) => {
+        scope: "",
+        afterSeq: 0,
+      }, (evt) => {
           reconnectDelay = 500;
           handleHostEvent(evt);
-        },
-        () => {
+        }, () => {
           if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) return;
           if (reconnectTimer !== undefined) return;
           const delay = reconnectDelay;
@@ -387,7 +401,7 @@ export function GeneralChatsView(props: {
             void refreshList(profileId);
             connectStream();
           }, delay);
-        },
+        }
       )
         .then((sub) => {
           if (disposed || effectDisposed || untracked(selectedProfileId) !== profileId) {
@@ -421,16 +435,16 @@ export function GeneralChatsView(props: {
     try {
       const sel = selection();
       const piId = sel.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
-      const snap = await ThreadHost.createConversation(
-        nextCommandId("create-general-chat"),
-        "",
-        profile.profileId,
-        "",
-        "",
-        "",
-        "general",
-        "New general chat",
-        piId,
+      const snap = await ThreadHost.createConversation({
+        workspaceId: "",
+        profileId: profile.profileId,
+        sessionId: "",
+        parentConversationId: "",
+        pullRequestId: "",
+        kind: "general",
+        title: "New general chat",
+        providerInstanceId: piId,
+      }
       );
       if (disposed) return;
       batch(() => {
@@ -467,7 +481,10 @@ export function GeneralChatsView(props: {
     actionBusy.set(true);
     actionError.set("");
     try {
-      await ThreadHost.deleteGeneralChat(nextCommandId("delete-general-chat"), profile.profileId, conversationId);
+      await ThreadHost.deleteGeneralChat({
+        profileId: profile.profileId,
+        conversationId,
+      });
       if (disposed) return;
       if (activeConversationId() === conversationId) isRenaming.set(false);
       const nextPreferred = activeConversationId() === conversationId ? "" : activeConversationId();
@@ -494,12 +511,12 @@ export function GeneralChatsView(props: {
     actionBusy.set(true);
     actionError.set("");
     try {
-      const updated = await ThreadHost.renameConversation(
-        nextCommandId("rename-general-chat"),
-        "",
-        profile.profileId,
-        snap.summary.conversationId,
-        nextTitle,
+      const updated = await ThreadHost.renameConversation({
+        workspaceId: "",
+        profileId: profile.profileId,
+        conversationId: snap.summary.conversationId,
+        title: nextTitle,
+      }
       );
       if (disposed) return;
       batch(() => {
@@ -536,19 +553,20 @@ export function GeneralChatsView(props: {
     try {
       const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
       const opts = executionOptions() ?? defaultExecutionOptionsForInstance(inst);
-      await ThreadHost.enqueueWork(
-        nextCommandId("enqueue-general"),
-        "",
-        profile.profileId,
-        snap.summary.conversationId,
-        piId,
-        sel.model,
-        sel.effort,
-        serializeTurnExecutionOptions({ ...opts, networkAccess: true }),
-        text,
-        [],
+      await ThreadHost.enqueueWork({
+        commandId: nextCommandId("enqueue-general"),
+        workspaceId: "",
+        profileId: profile.profileId,
+        conversationId: snap.summary.conversationId,
+        providerInstanceId: piId,
+        model: sel.model,
+        effort: sel.effort,
+        optionsJson: serializeTurnExecutionOptions({ ...opts, networkAccess: true }),
+        prompt: text,
+        targetRepos: [],
         anchorsJson,
-        snap.summary.revision,
+        expectedRevision: snap.summary.revision,
+      }
       );
       if (!disposed) {
         await loadSnapshot(profile.profileId, snap.summary.conversationId);
@@ -592,12 +610,13 @@ export function GeneralChatsView(props: {
     const snap = activeSnapshot();
     if (!profile || !snap || snap.items.length === 0) return;
     const beforeSeq = snap.items[0]!.itemSeq;
-    const earlier = await ThreadHost.getConversation(
-      "",
-      profile.profileId,
-      snap.summary.conversationId,
-      timelinePageSize,
-      beforeSeq,
+    const earlier = await ThreadHost.getConversation({
+      workspaceId: "",
+      profileId: profile.profileId,
+      conversationId: snap.summary.conversationId,
+      limit: timelinePageSize,
+      beforeItemSeq: beforeSeq,
+    }
     );
     if (disposed || activeConversationId() !== snap.summary.conversationId) return;
     activeSnapshot.set({
@@ -607,7 +626,7 @@ export function GeneralChatsView(props: {
   };
 
   if (props.profiles.length === 0) {
-    return (
+    return { render: () => (
       <View class="flex-1 items-center justify-center gap-3 p-6">
         <Text class="text-[14px] font-medium text-[#ececf4]">No profiles configured</Text>
         <Text class="text-[12.5px] text-[#9696a1]">
@@ -620,7 +639,7 @@ export function GeneralChatsView(props: {
           <Text class="text-[12.5px] font-medium text-[#e7efff]">Open Profiles &amp; Providers</Text>
         </Button>
       </View>
-    );
+    )};
   }
 
   effect(() => {
@@ -783,9 +802,7 @@ export function GeneralChatsView(props: {
       </>
     ),
   };
-  props.onSidebar(sidebar);
-  cleanup(() => props.onSidebar(null, sidebar));
-  return (
+  return { sidebar, render: () => (
       <View class="min-h-0 min-w-0 flex-1">
         {deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
@@ -941,5 +958,5 @@ export function GeneralChatsView(props: {
           </View>
         )}
       </View>
-  );
+  ) };
 }

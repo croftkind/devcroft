@@ -24,7 +24,7 @@ import {
   ensureModelsLoadedForConfig,
   getCachedModelsForConfig,
   modelsForConfig,
-  modelsForProviderKind,
+  defaultProviderConfig,
   providers,
   type ProviderKindId,
 } from "./workspaceModels";
@@ -58,20 +58,6 @@ const secondaryBtnClass =
   "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
 const primaryBtnClass =
   "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-white disabled:opacity-45";
-
-function defaultProviderConfig(kind: ProviderKindId): SelectedProviderConfig {
-  const firstModel = modelsForProviderKind(kind)[0];
-  const defaultEffort = firstModel.defaultEffort
-    || firstModel.efforts.find((eff) => eff.value === "high")?.value
-    || firstModel.efforts[0]?.value
-    || "";
-  return {
-    kind,
-    displayName: providers[kind].name,
-    defaultModel: firstModel.slug,
-    defaultEffort,
-  };
-}
 
 function isRepositoryLocation(value: string) {
   return (
@@ -342,22 +328,22 @@ export function OnboardingView(props: {
         defaultEffort: inst.defaultEffort.trim(),
         configJson: "{}",
       }));
-      const saved = await HostBridge.upsertProfile(
-        nextCommandId("onboard-profile"),
-        activeProfile()?.profileId ?? "",
-        profileName().trim(),
-        ghConfigDir().trim(),
-        gitAuthorName().trim(),
-        gitAuthorEmail().trim(),
-        sshCommand().trim(),
-        instructionsMd(),
-        "",
-        payloadInstances,
-        false,
-        "",
-        "",
-        "",
-        "[]",
+      const saved = await HostBridge.upsertProfile({
+        profileId: activeProfile()?.profileId ?? "",
+        name: profileName().trim(),
+        ghConfigDir: ghConfigDir().trim(),
+        gitAuthorName: gitAuthorName().trim(),
+        gitAuthorEmail: gitAuthorEmail().trim(),
+        sshCommand: sshCommand().trim(),
+        instructionsMd: instructionsMd(),
+        skillsDir: "",
+        providerInstances: payloadInstances,
+        useManagedGithubConfig: false,
+        githubHost: "",
+        gitSigningFormat: "",
+        gitSigningKey: "",
+        mcpServersJson: "[]",
+      }
       );
       activeProfile.set(saved);
       await props.onProfileCreated(saved);
@@ -441,12 +427,13 @@ export function OnboardingView(props: {
       cloneStatusByUrl.update((prev) => ({ ...prev, [evt.clone_url!]: evt.phase! }));
     });
     try {
-      const created = await WorkspaceHost.create(
-        pendingCreateWs.id,
-        prof.profileId,
-        trimmedName,
-        urls,
-        wsAccent(),
+      const created = await WorkspaceHost.create({
+        commandId: pendingCreateWs.id,
+        profileId: prof.profileId,
+        name: trimmedName,
+        cloneUrls: urls,
+        accentColor: wsAccent(),
+      }
       );
       const doneStatus: Record<string, RepoClonePhase> = {};
       for (const url of urls) doneStatus[url] = "completed";

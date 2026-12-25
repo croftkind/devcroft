@@ -2,7 +2,6 @@ import { Scroll, View, cleanup, keymap, signal, windowSize } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Checkbox, Dialog } from "nsh/base";
 import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft-next/native";
-import { nextCommandId } from "./hostUtils";
 import { Icon, IconButton } from "./workspaceUI";
 import { registerShortcutScope } from "./navigation/navigationStore";
 
@@ -30,21 +29,12 @@ export function ConversationCleanupDialog(props: {
   const preview = signal<CleanupPreview | null>(null);
   const loading = signal(true);
   const confirming = signal(false);
-  const cancelling = signal(false);
-  const attempted = signal(false);
   const deleteArtifacts = signal(false);
   const error = signal("");
-  const commandId = nextCommandId("cleanup-confirm");
-  const busy = () => confirming() || cancelling();
+  const busy = confirming;
   const canConfirm = () => !loading() && !busy() && !!preview();
 
-  const request = async (command: string, confirm: boolean, removeArtifacts: boolean): Promise<CleanupPreview> => {
-    return target.mode === "archive"
-      ? WorkspaceHost.archiveSession(command, workspaceId, target.id, confirm, removeArtifacts)
-      : WorkspaceHost.deleteSession(command, workspaceId, target.id, confirm, removeArtifacts);
-  };
-
-  const previewRequest = request(nextCommandId("cleanup-preview"), false, false).then(
+  void WorkspaceHost.inspectSessionCleanup({ workspaceId, sessionId: target.id }).then(
     (result) => preview.set(result),
     (err) => {
       const message = (err instanceof Error ? err.message : String(err)).trim();
@@ -52,30 +42,15 @@ export function ConversationCleanupDialog(props: {
     },
   ).finally(() => loading.set(false));
 
-  const cancelAndClose = async () => {
-    if (busy()) return;
-    cancelling.set(true);
-    // The cleanup preview can change the session phase.
-    await previewRequest;
-    try {
-      await WorkspaceHost.cancelSessionCleanup(workspaceId, target.id);
-    } catch (err) {
-      if (attempted()) {
-        error.set(err instanceof Error ? err.message : String(err));
-        cancelling.set(false);
-        return;
-      }
-    }
-    props.onClose();
-  };
+  const cancelAndClose = () => { if (!busy()) props.onClose(); };
 
   const confirmCleanup = async () => {
     if (!canConfirm()) return;
-    attempted.set(true);
     confirming.set(true);
     error.set("");
     try {
-      await request(commandId, true, !!preview() && deleteArtifacts());
+      if (archive) await WorkspaceHost.archiveSession({ workspaceId, sessionId: target.id, deleteArtifacts: deleteArtifacts() });
+      else await WorkspaceHost.deleteSession({ workspaceId, sessionId: target.id, deleteArtifacts: deleteArtifacts() });
       props.onCompleted();
     } catch (err) {
       const message = (err instanceof Error ? err.message : String(err)).trim();
@@ -154,7 +129,7 @@ export function ConversationCleanupDialog(props: {
                 <Checkbox
                   accessibilityLabel="Delete generated artifacts"
                   checked={deleteArtifacts()}
-                  disabled={attempted() || busy()}
+                  disabled={busy()}
                   onChange={({ checked }) => deleteArtifacts.set(checked)}
                   class="flex-row items-start gap-2.5 rounded-xl border border-[#242429] bg-[#0e0e12] p-2.5 hover:bg-[#19191e]"
                   indicatorClass="mt-0.5 h-[14px] w-[14px] items-center justify-center rounded border border-[#494951] bg-[#16161a] checked:border-[#d95b70] checked:bg-[#ad3349]"
@@ -185,7 +160,7 @@ export function ConversationCleanupDialog(props: {
             onPress={() => void cancelAndClose()}
             class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover"
           >
-            <Text class="text-[12px] font-medium text-[#a9a9b9]">{cancelling() ? "Cancelling…" : "Cancel"}</Text>
+            <Text class="text-[12px] font-medium text-[#a9a9b9]">Cancel</Text>
           </Button>
           <Button
             accessibilityLabel={confirmLabel}

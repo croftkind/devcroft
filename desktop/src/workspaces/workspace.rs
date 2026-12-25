@@ -1,0 +1,597 @@
+use super::*;
+
+#[derive(JsObject)]
+pub struct WorkspaceCreateInput {
+    pub command_id: String,
+    pub profile_id: String,
+    pub name: String,
+    pub clone_urls: Vec<String>,
+    pub accent_color: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceUpdateInput {
+    pub workspace_id: String,
+    pub name: String,
+    pub profile_id: String,
+    pub accent_color: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceDeleteInput {
+    pub workspace_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceAddRepoInput {
+    pub workspace_id: String,
+    pub clone_url: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceRemoveRepoInput {
+    pub workspace_id: String,
+    pub workspace_repo_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceRefreshRepoIndexInput {
+    pub workspace_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceCreateSessionInput {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub task_ids: Vec<String>,
+    pub provider_instance_id: String,
+    pub initial_prompt: String,
+    pub model: String,
+    pub effort: String,
+    pub options_json: String,
+    pub anchors_json: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceCheckoutSessionReposInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub repos: Vec<CheckoutRepoInputDto>,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceUpdateSessionRepoBaseInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub workspace_repo_id: String,
+    pub base_ref: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceGetSessionInput {
+    pub workspace_id: String,
+    pub session_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceRetrySessionCheckoutsInput {
+    pub workspace_id: String,
+    pub session_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceRenameSessionInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub title: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceArchiveSessionInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub delete_artifacts: bool,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceDeleteSessionInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub delete_artifacts: bool,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceInspectSessionCleanupInput {
+    pub workspace_id: String,
+    pub session_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceGetSessionDiffInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub mode: String,
+    pub attempt_id: String,
+    pub workspace_repo_id: String,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceDiscardSessionChangesInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub workspace_repo_id: String,
+    pub file_path: String,
+    pub old_path: String,
+    pub hunk_patch: String,
+}
+
+/// Manages workspaces, sessions, and their repository checkouts.
+#[module]
+pub struct WorkspaceHost;
+
+#[module]
+impl WorkspaceHost {
+    /// Lists workspace summaries (optionally filtered by profile ID).
+    pub async fn list(profile_id: String) -> Result<Vec<WorkspaceSummaryDto>, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .list_workspaces(ListWorkspacesRequest { profile_id })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.workspaces.into_iter().map(workspace_summary).collect())
+    }
+
+    /// Fetches full workspace details including repositories and sessions.
+    pub async fn get(workspace_id: String) -> Result<WorkspaceDto, String> {
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .get_workspace(GetWorkspaceRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Lists sessions with staged, unstaged, or untracked changes in their checkouts.
+    pub async fn list_dirty_sessions(workspace_id: String) -> Result<Vec<String>, String> {
+        call_host(move |client| async move {
+            client
+                .workspace_service()
+                .list_dirty_sessions(GetWorkspaceRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner().session_ids)
+                .map_err(|e| e.message().to_owned())
+        })
+        .await
+    }
+
+    /// Creates a workspace under a profile and clones its initial repositories.
+    pub async fn create(input: WorkspaceCreateInput) -> Result<WorkspaceDto, String> {
+        let WorkspaceCreateInput {
+            command_id,
+            profile_id,
+            name,
+            clone_urls,
+            accent_color,
+        } = input;
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .create_workspace(CreateWorkspaceRequest {
+                    command_id,
+                    profile_id,
+                    name,
+                    clone_urls,
+                    accent_color,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Updates a workspace's name, bound profile, and accent color.
+    pub async fn update(input: WorkspaceUpdateInput) -> Result<WorkspaceDto, String> {
+        let WorkspaceUpdateInput {
+            workspace_id,
+            name,
+            profile_id,
+            accent_color,
+        } = input;
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .update_workspace(UpdateWorkspaceRequest {
+                    workspace_id,
+                    name,
+                    profile_id,
+                    accent_color,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Deletes a workspace and its local repositories, tasks, and database.
+    pub async fn delete(input: WorkspaceDeleteInput) -> Result<bool, String> {
+        let WorkspaceDeleteInput { workspace_id } = input;
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .delete_workspace(DeleteWorkspaceRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.deleted)
+    }
+
+    /// Clones and attaches an additional repository to an existing workspace.
+    pub async fn add_repo(input: WorkspaceAddRepoInput) -> Result<WorkspaceDto, String> {
+        let WorkspaceAddRepoInput {
+            workspace_id,
+            clone_url,
+        } = input;
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .add_workspace_repo(AddWorkspaceRepoRequest {
+                    workspace_id,
+                    clone_url,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Detaches a repository from a workspace.
+    pub async fn remove_repo(input: WorkspaceRemoveRepoInput) -> Result<WorkspaceDto, String> {
+        let WorkspaceRemoveRepoInput {
+            workspace_id,
+            workspace_repo_id,
+        } = input;
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .remove_workspace_repo(RemoveWorkspaceRepoRequest {
+                    workspace_id,
+                    workspace_repo_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Rebuilds the workspace repository index (`repo_index.md`).
+    pub async fn refresh_repo_index(
+        input: WorkspaceRefreshRepoIndexInput,
+    ) -> Result<WorkspaceDto, String> {
+        let WorkspaceRefreshRepoIndexInput { workspace_id } = input;
+        let ws = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .refresh_repo_index(RefreshRepoIndexRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        workspace_dto(ws)
+    }
+
+    /// Creates a session and admits the draft's first prompt in a single host operation.
+    pub async fn create_session(input: WorkspaceCreateSessionInput) -> Result<SessionDto, String> {
+        let WorkspaceCreateSessionInput {
+            command_id,
+            workspace_id,
+            task_ids,
+            provider_instance_id,
+            initial_prompt,
+            model,
+            effort,
+            options_json,
+            anchors_json,
+        } = input;
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .create_session(CreateSessionRequest {
+                    command_id,
+                    workspace_id,
+                    title: String::new(),
+                    task_ids,
+                    provider_instance_id,
+                    initial_prompt,
+                    model,
+                    effort,
+                    options_json,
+                    anchors_json,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Materializes selected repository checkouts for an existing session.
+    pub async fn checkout_session_repos(
+        input: WorkspaceCheckoutSessionReposInput,
+    ) -> Result<SessionDto, String> {
+        let WorkspaceCheckoutSessionReposInput {
+            workspace_id,
+            session_id,
+            repos,
+        } = input;
+        let repos = repos
+            .into_iter()
+            .map(|repo| CheckoutRepoSpec {
+                workspace_repo_id: repo.workspace_repo_id,
+                base_ref: repo.base_ref,
+                branch_name: repo.branch_name,
+            })
+            .collect();
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .checkout_session_repos(CheckoutSessionReposRequest {
+                    workspace_id,
+                    session_id,
+                    repos,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Updates the tracked base branch/ref for a checked-out session repository.
+    pub async fn update_session_repo_base(
+        input: WorkspaceUpdateSessionRepoBaseInput,
+    ) -> Result<SessionDto, String> {
+        let WorkspaceUpdateSessionRepoBaseInput {
+            workspace_id,
+            session_id,
+            workspace_repo_id,
+            base_ref,
+        } = input;
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .update_session_repo_base(UpdateSessionRepoBaseRequest {
+                    workspace_id,
+                    session_id,
+                    workspace_repo_id,
+                    base_ref,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|error| error.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Fetches full session state including repository checkouts, lock holders, and conversations.
+    pub async fn get_session(input: WorkspaceGetSessionInput) -> Result<SessionDto, String> {
+        let WorkspaceGetSessionInput {
+            workspace_id,
+            session_id,
+        } = input;
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .get_session(GetSessionRequest {
+                    workspace_id,
+                    session_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Retries materializing any failed repository checkouts on a session.
+    pub async fn retry_session_checkouts(
+        input: WorkspaceRetrySessionCheckoutsInput,
+    ) -> Result<SessionDto, String> {
+        let WorkspaceRetrySessionCheckoutsInput {
+            workspace_id,
+            session_id,
+        } = input;
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .retry_session_checkouts(GetSessionRequest {
+                    workspace_id,
+                    session_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Renames an active session.
+    pub async fn rename_session(input: WorkspaceRenameSessionInput) -> Result<SessionDto, String> {
+        let WorkspaceRenameSessionInput {
+            workspace_id,
+            session_id,
+            title,
+        } = input;
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .rename_session(RenameSessionRequest {
+                    workspace_id,
+                    session_id,
+                    title,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        session_dto(session)
+    }
+
+    /// Archives a session.
+    pub async fn archive_session(
+        input: WorkspaceArchiveSessionInput,
+    ) -> Result<CleanupSessionResultDto, String> {
+        let WorkspaceArchiveSessionInput {
+            workspace_id,
+            session_id,
+            delete_artifacts,
+        } = input;
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .archive_session(CleanupSessionRequest {
+                    workspace_id,
+                    session_id,
+                    delete_artifacts,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(cleanup_dto(resp))
+    }
+
+    /// Permanently deletes a session.
+    pub async fn delete_session(
+        input: WorkspaceDeleteSessionInput,
+    ) -> Result<CleanupSessionResultDto, String> {
+        let WorkspaceDeleteSessionInput {
+            workspace_id,
+            session_id,
+            delete_artifacts,
+        } = input;
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .delete_session(CleanupSessionRequest {
+                    workspace_id,
+                    session_id,
+                    delete_artifacts,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(cleanup_dto(resp))
+    }
+
+    /// Inspects local changes and generated artifacts without changing the session.
+    pub async fn inspect_session_cleanup(
+        input: WorkspaceInspectSessionCleanupInput,
+    ) -> Result<CleanupSessionResultDto, String> {
+        let WorkspaceInspectSessionCleanupInput {
+            workspace_id,
+            session_id,
+        } = input;
+        let session = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .inspect_session_cleanup(GetSessionRequest {
+                    workspace_id,
+                    session_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(cleanup_dto(session))
+    }
+
+    /// Computes grouped unified diffs for a session (`against_base`, `uncommitted`, or `attempt_checkpoint`).
+    pub async fn get_session_diff(
+        input: WorkspaceGetSessionDiffInput,
+    ) -> Result<SessionDiffResultDto, String> {
+        let WorkspaceGetSessionDiffInput {
+            workspace_id,
+            session_id,
+            mode,
+            attempt_id,
+            workspace_repo_id,
+        } = input;
+        let diff_mode = parse_diff_mode(&mode);
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .get_session_diff(GetSessionDiffRequest {
+                    workspace_id,
+                    session_id,
+                    mode: diff_mode,
+                    attempt_id,
+                    workspace_repo_id,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(session_diff_dto(resp))
+    }
+
+    /// Reverts uncommitted changes for a single file or unified diff hunk in a session repo.
+    pub async fn discard_session_changes(
+        input: WorkspaceDiscardSessionChangesInput,
+    ) -> Result<bool, String> {
+        let WorkspaceDiscardSessionChangesInput {
+            workspace_id,
+            session_id,
+            workspace_repo_id,
+            file_path,
+            old_path,
+            hunk_patch,
+        } = input;
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .discard_session_changes(DiscardSessionChangesRequest {
+                    workspace_id,
+                    session_id,
+                    workspace_repo_id,
+                    file_path,
+                    old_path,
+                    hunk_patch,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(resp.reverted)
+    }
+}

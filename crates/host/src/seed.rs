@@ -92,7 +92,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             );
         } else {
             if let Some(platform) = workspaces.iter().find(|ws| ws.name == "cluster-platform") {
-                seed_rollout_task(&client, &platform.workspace_id).await?;
                 pull_request::seed_dashboard(paths, &platform.workspace_id)?;
             }
             println!(
@@ -110,7 +109,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     let work_profile = client
         .profile_service()
         .upsert_profile(UpsertProfileRequest {
-            command_id: cmd_id("seed-profile-work"),
             name: "Work".to_owned(),
             git_author_name: "Ada Lovelace".to_owned(),
             git_author_email: "ada@acme.dev".to_owned(),
@@ -202,7 +200,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     let personal_profile = client
         .profile_service()
         .upsert_profile(UpsertProfileRequest {
-            command_id: cmd_id("seed-profile-personal"),
             name: "Personal".to_owned(),
             git_author_name: "Ada Personal".to_owned(),
             git_author_email: "ada@personal.dev".to_owned(),
@@ -287,9 +284,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
 
     // Artifacts: Markdown rollout plan (2 revisions) + HTML explainer.
     let plan_v1 = client
-        .content_service()
+        .artifact_service()
         .upsert_artifact(UpsertArtifactRequest {
-            command_id: cmd_id("seed-art-plan-v1"),
             workspace_id: work_ws_id.clone(),
             title: "Rate Limiter Rollout Plan".to_owned(),
             mime_type: "text/markdown".to_owned(),
@@ -317,9 +313,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .artifact_id
         .clone();
     client
-        .content_service()
+        .artifact_service()
         .upsert_artifact(UpsertArtifactRequest {
-            command_id: cmd_id("seed-art-plan-v2"),
             workspace_id: work_ws_id.clone(),
             artifact_id: plan_artifact_id.clone(),
             title: "Rate Limiter Rollout Plan".to_owned(),
@@ -345,9 +340,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .context("create plan artifact rev 2")?;
 
     let html_art = client
-        .content_service()
+        .artifact_service()
         .upsert_artifact(UpsertArtifactRequest {
-            command_id: cmd_id("seed-art-html"),
             workspace_id: work_ws_id.clone(),
             title: "Token Bucket Visual Explainer".to_owned(),
             mime_type: "text/html".to_owned(),
@@ -369,7 +363,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
 
     // Session 1: Add per-account rate limiting (with main turn, child thread, review thread, and diffs).
     let rate_task = client.task_service().create_task(CreateTaskRequest {
-        command_id: cmd_id("seed-task-rate-limit"),
+
         workspace_id: work_ws_id.clone(),
         title: "Add per-account rate limiting".to_owned(),
         description: "Implement per-account token bucket rate limiting in `api`, add `Retry-After` backoff in `web`, and keep `/healthz` exempt.".to_owned(),
@@ -406,7 +400,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     client
         .workspace_service()
         .checkout_session_repos(CheckoutSessionReposRequest {
-            command_id: cmd_id("seed-checkout-rate-limit"),
             workspace_id: work_ws_id.clone(),
             session_id: rate_session_id.clone(),
             repos: work_ws
@@ -515,7 +508,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         rel_path: "src/routes.rs".to_owned(),
     };
     let routes_file = client
-        .content_service()
+        .file_service()
         .read_file(ReadFileRequest {
             file_ref: Some(routes_ref.clone()),
         })
@@ -523,9 +516,8 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .context("read api/src/routes.rs")?
         .into_inner();
     client
-        .content_service()
+        .file_service()
         .save_file(SaveFileRequest {
-            command_id: cmd_id("seed-save-routes"),
             file_ref: Some(routes_ref),
             content: UPDATED_ROUTES_RS.as_bytes().to_vec(),
             expected_content_sha256: routes_file.content_sha256,
@@ -536,7 +528,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     client
         .task_service()
         .create_task(CreateTaskRequest {
-            command_id: cmd_id("seed-task-rate-tests"),
             workspace_id: work_ws_id.clone(),
             title: "Cover token bucket refill and exhaustion".to_owned(),
             description: "Verify that a new bucket starts full and replenishes over time."
@@ -550,7 +541,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     client
         .task_service()
         .add_task_comment(AddTaskCommentRequest {
-            command_id: cmd_id("seed-task-rate-comment"),
             workspace_id: work_ws_id.clone(),
             task_id: rate_task.task_id.clone(),
             author_kind: "user".to_owned(),
@@ -576,7 +566,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     client
         .task_service()
         .create_task(CreateTaskRequest {
-            command_id: cmd_id("seed-session-health"),
+
             workspace_id: work_ws_id.clone(),
             title: "Migrate health checks to structured JSON".to_owned(),
             description: "Return build version, uptime, and dependency readiness from `/healthz` in `api` and update Kubernetes probe expectations in `infra`.".to_owned(),
@@ -653,7 +643,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     client
         .workspace_service()
         .checkout_session_repos(CheckoutSessionReposRequest {
-            command_id: cmd_id("seed-checkout-personal"),
             workspace_id: personal_ws_id.clone(),
             session_id: personal_session
                 .summary
@@ -766,7 +755,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     let work_general = client
         .thread_service()
         .create_conversation(CreateConversationRequest {
-            command_id: cmd_id("seed-general-work"),
             profile_id: work_profile.profile_id.clone(),
             kind: ConversationKind::General as i32,
             title: "Daily scratchpad & release checklist".to_owned(),
@@ -810,7 +798,6 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     let personal_general = client
         .thread_service()
         .create_conversation(CreateConversationRequest {
-            command_id: cmd_id("seed-general-personal"),
             profile_id: personal_profile.profile_id.clone(),
             kind: ConversationKind::General as i32,
             title: "Weekend reading & dotfiles notes".to_owned(),
@@ -856,10 +843,9 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
 }
 
 async fn seed_rollout_task(client: &HostClient, workspace_id: &str) -> Result<()> {
-    // Stable command receipts let existing dev workspaces pick up the example once.
     let mut tasks = client.task_service();
     let parent = tasks.create_task(CreateTaskRequest {
-        command_id: "seed-rollout".into(),
+
         workspace_id: workspace_id.into(),
         title: "Roll out zero-downtime API deployments".into(),
         status: "in_progress".into(),
@@ -873,7 +859,7 @@ async fn seed_rollout_task(client: &HostClient, workspace_id: &str) -> Result<()
         ..Default::default()
     }).await?.into_inner().summary.context("missing rollout task")?;
 
-    for (key, title, status, description) in [
+    for (_key, title, status, description) in [
         (
             "readiness",
             "Separate readiness from liveness probes",
@@ -944,7 +930,6 @@ Restore the previous revision, wait for all replicas to become ready, then repla
     ] {
         tasks
             .create_task(CreateTaskRequest {
-                command_id: format!("seed-rollout-{key}"),
                 workspace_id: workspace_id.into(),
                 parent_task_id: parent.task_id.clone(),
                 title: title.into(),
@@ -982,7 +967,6 @@ async fn seed_sidebar_examples(
             client
                 .inbox_service()
                 .mark_inbox_read(MarkInboxReadRequest {
-                    command_id: cmd_id("seed-sidebar-read"),
                     inbox_item_id: item.inbox_item_id,
                     read: true,
                 })
@@ -1251,7 +1235,6 @@ async fn wait_conversation_idle(
             let _ = client
                 .thread_service()
                 .answer_request(AnswerRequestRequest {
-                    command_id: format!("seed-answer-{}", pending.runtime_request_id),
                     workspace_id: workspace_id.to_owned(),
                     profile_id: profile_id.to_owned(),
                     runtime_request_id: pending.runtime_request_id.clone(),

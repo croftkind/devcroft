@@ -162,6 +162,8 @@ name = "devcroft-next-agent-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
+ "devcroft-next-agent-runtime",
  "libc",
  "prost-types",
  "serde",
@@ -173,6 +175,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "devcroft-next-checklist"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+]
+
+[[package]]
 name = "devcroft-next-client"
 version = "0.1.0"
 dependencies = [
@@ -180,7 +189,6 @@ dependencies = [
  "devcroft-next-protocol",
  "hyper-util",
  "libc",
- "pulldown-cmark",
  "serde",
  "serde_json",
  "sha2",
@@ -198,7 +206,9 @@ dependencies = [
  "base64",
  "bytes",
  "devcroft-next-agent-runtime",
+ "devcroft-next-checklist",
  "devcroft-next-client",
+ "devcroft-next-host",
  "devcroft-next-protocol",
  "futures-core",
  "futures-util",

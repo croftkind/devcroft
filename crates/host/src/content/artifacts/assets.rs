@@ -5,7 +5,6 @@ use devcroft_next_protocol::v1::{
     UpsertArtifactRequest, artifact_upload_part::Part,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Value, json};
 use tonic::{Status, Streaming};
 
 use super::{require_session_artifact, revision_path_components};
@@ -165,14 +164,6 @@ impl UploadedAsset {
         }
     }
 
-    pub(super) fn receipt_payload(&self) -> Value {
-        json!({
-            "logical_path": self.metadata.logical_path,
-            "mime_type": self.metadata.mime_type,
-            "sha256": self.sha256,
-        })
-    }
-
     pub(super) fn insert_manifest_entry(
         &self,
         conn: &Connection,
@@ -181,7 +172,7 @@ impl UploadedAsset {
         slot: u32,
     ) -> Result<(), HostError> {
         conn.execute(
-            "INSERT INTO artifact_revision_assets
+            "INSERT INTO main.artifact_revision_assets
                 (artifact_id, rev, logical_path, mime_type, size_bytes, content_sha256, storage_slot)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![artifact_id, rev, self.metadata.logical_path, self.metadata.mime_type,

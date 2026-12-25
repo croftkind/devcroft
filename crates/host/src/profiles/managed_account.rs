@@ -465,55 +465,6 @@ pub(super) fn reserve_profile_directory(
     }
 }
 
-pub(crate) fn migrate_profile_directories(
-    conn: &mut Connection,
-    data_root: &Path,
-) -> Result<(), HostError> {
-    let tx = conn.transaction()?;
-    let mut profiles = {
-        let mut stmt = tx.prepare(
-            "SELECT p.profile_id, p.name, d.directory_name
-             FROM profiles p LEFT JOIN profile_directories d USING (profile_id)
-             ORDER BY p.created_at_ms, p.profile_id",
-        )?;
-        stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?
-    };
-    for (id, name, directory) in &mut profiles {
-        if directory.is_none() {
-            *directory = Some(reserve_profile_directory(&tx, data_root, id, name)?);
-        }
-    }
-    // Commit the destination names first so an interrupted move can resume.
-    tx.commit()?;
-
-    let root = data_root.join("profiles");
-    if entry_exists(&root)? {
-        check_private_directory(&root)?;
-    }
-    for (id, _, directory) in profiles {
-        let previous = root.join(directory_key(&id));
-        let destination = root.join(directory.expect("directory name was reserved"));
-        if entry_exists(&previous)? {
-            check_private_directory(&previous)?;
-            if entry_exists(&destination)? {
-                return Err(HostError::FailedPrecondition(format!(
-                    "Cannot move managed profile directory to '{}': destination already exists",
-                    destination.display(),
-                )));
-            }
-            fs::rename(previous, destination)?;
-        }
-    }
-    Ok(())
-}
-
 /// Only default GitHub accounts may use the login user's hostname-wide Keychain entry.
 /// Keep HOME managed for the provider and every command except gh.
 #[cfg(target_os = "macos")]

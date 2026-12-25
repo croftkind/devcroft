@@ -2,6 +2,9 @@ use crate::{
     ProviderSession, ProviderSessionHandle, SessionCommand as CodexControl, StartSessionRequest,
     rpc_session::{self, Jobs},
 };
+use crate::{
+    encode_native_ref, parse_resumable_session_id, transport::*, turn_handle::ProcessHandle,
+};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,16 +17,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::BufReader;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc;
 
 #[cfg(test)]
 use crate::process::is_reap_confirmed;
-use crate::process::{
-    is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
-    terminate_process_group, terminate_remaining_process_group,
-};
+use crate::process::{process_start_time_ms, shutdown_child};
 use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
@@ -32,8 +32,7 @@ use crate::{
 
 const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(25);
 const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(5);
-const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
-const MAX_STDERR_BYTES: usize = 8 * 1024;
+
 const MAX_MODEL_LIST_PAGES: usize = 10;
 
 #[derive(Debug, Clone)]
@@ -167,7 +166,7 @@ impl CodexAdapter {
     ) -> crate::ProviderAvailabilityReport {
         use crate::{ProviderAvailabilityReport, ProviderAvailabilityState};
         let binary = self.binary();
-        if !is_executable_file(&binary) {
+        if !crate::binary::is_executable_file(&binary) {
             return ProviderAvailabilityReport {
                 state: ProviderAvailabilityState::MissingBinary,
                 detail: format!("Codex CLI was not found at '{}'.", binary.display()),
@@ -208,70 +207,8 @@ impl CodexAdapter {
 }
 
 fn resolve_codex_binary() -> PathBuf {
-    resolve_codex_binary_in(
-        std::env::var_os("DEVCROFT_NEXT_CODEX_BIN"),
-        std::env::var_os("PATH"),
-        std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from),
-    )
+    crate::find_binary("codex", Some("DEVCROFT_NEXT_CODEX_BIN")).unwrap_or_else(|| "codex".into())
 }
-
-fn resolve_codex_binary_in(
-    explicit: Option<std::ffi::OsString>,
-    path_env: Option<std::ffi::OsString>,
-    home: Option<PathBuf>,
-) -> PathBuf {
-    if let Some(explicit) = explicit.filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    let mut dirs: Vec<PathBuf> = path_env
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    if let Some(home) = home {
-        dirs.push(home.join(".local/share/mise/shims"));
-        dirs.push(home.join(".local/bin"));
-        dirs.push(home.join(".cargo/bin"));
-        dirs.push(home.join(".bun/bin"));
-        dirs.push(home.join(".npm-global/bin"));
-    }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
-    for dir in dirs {
-        let candidate = dir.join("codex");
-        if is_executable_file(&candidate) {
-            return candidate;
-        }
-    }
-    PathBuf::from("codex")
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 == 0 {
-            return false;
-        }
-        match CString::new(path.as_os_str().as_bytes()) {
-            Ok(cpath) => unsafe { libc::access(cpath.as_ptr(), libc::X_OK) == 0 },
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 async fn initialize_account_query(rpc: &mut CodexRpcIo, timeout: Duration) -> Result<()> {
     rpc.account_request(
         timeout,
@@ -421,59 +358,6 @@ pub(crate) fn parse_codex_model_list_page(
     (out, next_cursor)
 }
 
-struct CodexTurnHandle {
-    pid: u32,
-    process_start_ms: Option<i64>,
-    leader_reaped: Arc<AtomicBool>,
-    group_alive: Arc<AtomicBool>,
-    control_tx: mpsc::UnboundedSender<CodexControl>,
-    force_killed: Arc<AtomicBool>,
-}
-
-impl ProviderTurnHandle for CodexTurnHandle {
-    fn cancel(&self) -> Result<()> {
-        let _ = self.control_tx.send(CodexControl::Cancel);
-        Ok(())
-    }
-
-    fn force_kill(&self) -> Result<()> {
-        self.force_killed.store(true, Ordering::Release);
-        let _ = self.control_tx.send(CodexControl::Shutdown(true));
-        if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
-            if !self.leader_reaped.load(Ordering::Acquire) {
-                if is_process_alive(self.pid, self.process_start_ms)
-                    || is_process_group_alive(self.pid)
-                {
-                    let _ = terminate_process_group(self.pid, Duration::from_millis(500));
-                }
-            } else if is_process_group_alive(self.pid) {
-                let _ = terminate_remaining_process_group(self.pid, Duration::from_millis(500));
-            }
-        }
-        Ok(())
-    }
-
-    fn answer_request(
-        &self,
-        native_request_id: &str,
-        decision: &str,
-        answer_json: &str,
-    ) -> Result<()> {
-        self.control_tx
-            .send(CodexControl::Answer(
-                native_request_id.into(),
-                decision.into(),
-                answer_json.into(),
-            ))
-            .map_err(|_| anyhow!("codex turn loop is no longer running"))?;
-        Ok(())
-    }
-
-    fn process_pid(&self) -> Option<u32> {
-        (self.pid != 0 && self.group_alive.load(Ordering::Acquire)).then_some(self.pid)
-    }
-}
-
 impl ProviderAdapter for CodexAdapter {
     fn driver(&self) -> ProviderDriver {
         ProviderDriver::Codex
@@ -508,7 +392,7 @@ impl CodexAdapter {
         req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
         persistent: bool,
-    ) -> Result<CodexTurnHandle> {
+    ) -> Result<ProcessHandle> {
         let effective_cwd = canonical_or_normalized(&req.cwd);
         let scrubbed_env = ScrubbedEnv::build(&req.account, &req.launch_context.env_vars);
 
@@ -592,7 +476,7 @@ impl CodexAdapter {
             .await;
         });
 
-        Ok(CodexTurnHandle {
+        Ok(ProcessHandle {
             pid,
             process_start_ms: os_start_ms,
             leader_reaped,
@@ -611,7 +495,8 @@ struct PendingCodexRequest {
 
 struct CodexRpcIo {
     stdin: Option<ChildStdin>,
-    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: BufReader<tokio::process::ChildStdout>,
+    partial: Vec<u8>,
     next_id: i64,
     buffered_messages: VecDeque<Value>,
 }
@@ -634,7 +519,8 @@ impl CodexRpcIo {
     fn new(stdin: ChildStdin, stdout: tokio::process::ChildStdout) -> Self {
         Self {
             stdin: Some(stdin),
-            lines: BufReader::new(stdout).lines(),
+            stdout: BufReader::new(stdout),
+            partial: Vec::new(),
             next_id: 1,
             buffered_messages: VecDeque::new(),
         }
@@ -644,13 +530,8 @@ impl CodexRpcIo {
         let Some(stdin) = self.stdin.as_mut() else {
             bail!("codex stdin is already closed");
         };
-        let mut line = serde_json::to_string(value)?;
-        line.push('\n');
-        stdin.write_all(line.as_bytes()).await?;
-        stdin.flush().await?;
-        Ok(())
+        write_frame(stdin, value).await
     }
-
     async fn send_request(&mut self, method: &str, params: Value) -> Result<i64> {
         let id = self.next_id;
         self.next_id += 1;
@@ -675,21 +556,19 @@ impl CodexRpcIo {
 
     async fn next_raw_message(&mut self) -> Result<Option<Value>> {
         loop {
-            match self.lines.next_line().await? {
-                Some(line) => {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let parsed: Value = serde_json::from_str(trimmed)
-                        .with_context(|| format!("parse Codex JSON-RPC line: {trimmed}"))?;
-                    return Ok(Some(parsed));
-                }
-                None => return Ok(None),
+            if read_bounded_line(&mut self.stdout, &mut self.partial, MAX_FRAME).await? == 0 {
+                return Ok(None);
             }
+            if self.partial.iter().all(u8::is_ascii_whitespace) {
+                self.partial.clear();
+                continue;
+            }
+            let message =
+                serde_json::from_slice(&self.partial).context("invalid Codex JSON-RPC frame");
+            self.partial.clear();
+            return message.map(Some);
         }
     }
-
     /// Reads until the JSON-RPC response matching `target_id` arrives, buffering any unrelated
     /// notifications/requests so the main turn loop processes them in order.
     async fn wait_response(
@@ -838,7 +717,7 @@ async fn run_codex_turn(
     };
 
     let _ = events.send(ProviderEvent::Acknowledged {
-        native_conversation_id: json!({ "id": thread_id, "reuse_key": reuse_key }).to_string(),
+        native_conversation_id: encode_native_ref(&thread_id, &reuse_key),
         native_turn_id: turn_id.clone(),
         cwd: effective_cwd.clone(),
     });
@@ -884,7 +763,7 @@ async fn run_codex_turn(
                         };
                         idle=false;
                         let _=events.send(ProviderEvent::Acknowledged {
-                            native_conversation_id:json!({"id":thread_id,"reuse_key":reuse_key}).to_string(),
+                            native_conversation_id:encode_native_ref(&thread_id,&reuse_key),
                             native_turn_id:turn_id.clone(),cwd:effective_cwd.clone(),
                         });
                     }
@@ -1327,14 +1206,9 @@ async fn setup_codex_turn(
                 && session.provider_instance_id == req.provider_instance_id
                 && canonical_or_normalized(&session.cwd) == effective_cwd
         })
-        .and_then(|session| serde_json::from_str::<Value>(&session.native_ref).ok())
-        .filter(|session| session["reuse_key"].as_str() == Some(reuse_key));
-
+        .and_then(|session| parse_resumable_session_id(&session.native_ref, reuse_key));
     let mut thread_id: Option<String> = None;
-    if let Some(id) = resume_candidate
-        .as_ref()
-        .and_then(|session| non_empty(session["id"].as_str()))
-    {
+    if let Some(id) = resume_candidate.as_deref() {
         let mut params = Map::new();
         params.insert("threadId".into(), Value::String(id.to_owned()));
         params.insert(
@@ -2014,55 +1888,8 @@ fn json_id_to_string(id: &Value) -> String {
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let single_line = text.replace(['\r', '\n'], " ");
-    let mut out: String = single_line.chars().take(max_chars).collect();
-    if single_line.chars().count() > max_chars {
-        out.push('…');
-    }
-    out
-}
-
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
-}
-
-fn append_stderr_context(message: String, stderr_tail: &str) -> String {
-    let trimmed = stderr_tail.trim();
-    if trimmed.is_empty() {
-        message
-    } else {
-        format!("{message} (stderr: {})", truncate_chars(trimmed, 400))
-    }
-}
-
-async fn collect_stderr(mut stderr: tokio::process::ChildStderr, buf: Arc<Mutex<Vec<u8>>>) {
-    let mut chunk = [0u8; 1024];
-    while let Ok(n) = stderr.read(&mut chunk).await {
-        if n == 0 {
-            break;
-        }
-        let mut guard = buf.lock().expect("codex stderr buffer lock");
-        guard.extend_from_slice(&chunk[..n]);
-        if guard.len() > MAX_STDERR_BYTES {
-            let drain = guard.len() - MAX_STDERR_BYTES;
-            guard.drain(..drain);
-        }
-    }
-}
-
-async fn drain_stderr_bounded(
-    mut handle: tokio::task::JoinHandle<()>,
-    buf: &Arc<Mutex<Vec<u8>>>,
-) -> String {
-    if tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut handle)
-        .await
-        .is_err()
-    {
-        handle.abort();
-    }
-    let guard = buf.lock().expect("codex stderr buffer lock");
-    String::from_utf8_lossy(&guard).into_owned()
 }
 
 fn now_ms() -> i64 {
@@ -2294,7 +2121,7 @@ for line in sys.stdin:
         std::fs::set_permissions(&real_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let joined_path = std::env::join_paths([&dir0, &dir1, &dir2]).expect("join PATH");
-        let resolved = resolve_codex_binary_in(None, Some(joined_path), None);
+        let resolved = crate::binary::find_in("codex", None, Some(joined_path), None).unwrap();
         assert_eq!(resolved, real_exec);
     }
 

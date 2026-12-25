@@ -120,7 +120,7 @@ pub(super) fn execute(
     ctx: &McpAttemptContext,
     tool_name: &str,
     args: &Value,
-    command_id: String,
+    _command_id: String,
 ) -> Result<Value, HostError> {
     let session_id = if matches!(ctx.conversation_kind.as_str(), "pr_review") {
         None
@@ -214,7 +214,6 @@ pub(super) fn execute(
                 .collect::<Result<_, HostError>>()?;
             let response = content.upsert_agent_artifact(
                 UpsertArtifactRequest {
-                    command_id,
                     workspace_id: ctx.workspace_id.clone(),
                     artifact_id: input.artifact_id,
                     title: input.title,

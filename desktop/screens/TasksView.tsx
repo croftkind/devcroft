@@ -113,16 +113,13 @@ export function createTaskTabState() {
   };
 }
 
-export function TasksView(props: {
+export function createTasksView(props: {
   tab: ReturnType<typeof createTaskTabState>;
   workspace: WorkspaceDto;
   taskId: string;
   revision: number;
   width: number;
   sidebarOpen: boolean;
-  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
-  onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
-  onRightPane?: (slot: RightPaneSlot | null, owner?: RightPaneSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onSelect: (taskId: string) => void;
   onNewSession: (task: TaskSummaryDto) => void;
@@ -160,7 +157,7 @@ export function TasksView(props: {
     const read = ++latestDetailRead;
     const canApply = () => !disposed && workspaceId() === ws && props.taskId === taskId && read > appliedDetailRead;
     try {
-      const task = await TaskHost.get(ws, taskId);
+      const task = await TaskHost.get({ workspaceId: ws, taskId });
       if (!canApply()) return;
       appliedDetailRead = read;
       batch(() => {
@@ -189,7 +186,7 @@ export function TasksView(props: {
     const load = () => {
       if (!active) return;
       listError.set("");
-      void TaskHost.list(ws, true).then((list) => {
+      void TaskHost.list({ workspaceId: ws, includeArchived: true }).then((list) => {
         if (!active) return;
         batch(() => {
           tasks.set(list);
@@ -237,7 +234,15 @@ export function TasksView(props: {
       if (!active) return;
       linkOptionsError.set("");
       void Promise.allSettled([
-        ContentHost.listArtifacts(ws), ContentHost.listPullRequests(ws, "", false, "", "", false, ""),
+        ContentHost.listArtifacts({ workspaceId: ws }), ContentHost.listPullRequests({
+          workspaceId: ws,
+          state: "",
+          watchedOnly: false,
+          sessionId: "",
+          author: "",
+          participatingOnly: false,
+          workspaceRepoId: "",
+        }),
       ]).then(([artifactResult, prResult]) => {
         if (!active) return;
         if (artifactResult.status === "fulfilled") artifacts.set(artifactResult.value.filter((artifact) => !artifact.archived));
@@ -368,7 +373,11 @@ export function TasksView(props: {
     });
     return run(async (ws) => {
       try {
-        await TaskHost.update(nextCommandId("update-task"), ws, taskId, changes);
+        await TaskHost.update({
+          workspaceId: ws,
+          taskId,
+          changes,
+        });
       } catch (err) {
         batch(() => {
           tasks.set(prevTasks);
@@ -382,7 +391,13 @@ export function TasksView(props: {
   const createTask = (title: string, description: string) => {
     const asSubtask = creating() === "subtask";
     void run(async (ws, taskId) => {
-      const created = await TaskHost.create(nextCommandId("create-task"), ws, title, description, [], asSubtask ? taskId : undefined);
+      const created = await TaskHost.create({
+        workspaceId: ws,
+        title,
+        description,
+        sessionIds: [],
+        parentTaskId: asSubtask ? taskId : undefined,
+      });
       if (disposed || workspaceId() !== ws) return;
       if (asSubtask) {
         if (props.taskId === taskId) {
@@ -401,12 +416,16 @@ export function TasksView(props: {
   const archiveTask = () => {
     const task = current()?.summary;
     if (!task) return;
-    void run((ws) => TaskHost.archive(nextCommandId("archive-task"), ws, task.taskId, !task.archivedAtMs), () => {
+    void run((ws) => TaskHost.archive({
+      workspaceId: ws,
+      taskId: task.taskId,
+      archived: !task.archivedAtMs,
+    }), () => {
       if (!task.parentTaskId) status.set(task.archivedAtMs ? "all" : "archived");
     });
   };
   const deleteTask = () => void run(async (ws, taskId) => {
-    if (!await TaskHost.delete(nextCommandId("delete-task"), ws, taskId)) throw new Error("Task no longer exists.");
+    if (!await TaskHost.delete({ workspaceId: ws, taskId })) throw new Error("Task no longer exists.");
   }, () => {
     confirmDelete.set(false);
     detail.set(null);
@@ -591,13 +610,15 @@ export function TasksView(props: {
     pane: () => "sidebar",
     render: () => <TaskListBody />,
   };
-  props.onSidebar?.(sidebarSlot);
-  cleanup(() => props.onSidebar?.(null, sidebarSlot));
 
   const submitComment = () => {
     const body = comment().trim();
     if (!body || !editable()) return;
-    void run((ws, taskId) => TaskHost.addComment(nextCommandId("comment-task"), ws, taskId, body), () => comment.set(""));
+    void run((ws, taskId) => TaskHost.addComment({
+      workspaceId: ws,
+      taskId,
+      body,
+    }), () => comment.set(""));
   };
   const commentFocused = signal(false);
   effect(() => {
@@ -640,7 +661,7 @@ export function TasksView(props: {
     <TextView selectable class="text-[#dadae7]" classes={taskMarkdown}
       markdown={item.body} options={{ html: false, math: false }}
       onTaskPress={editable() ? ({ index, checked }) => {
-        const description = TaskHost.setChecklistItem(item.body, index, checked);
+        const description = TaskHost.setChecklistItem({ description: item.body, index, checked });
         if (description !== item.body) void update(item.taskId, { description });
       } : undefined} />
   );
@@ -702,7 +723,11 @@ export function TasksView(props: {
               <Icon name="bubble" size={11} /><Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#ccccd8]">{session.title}</Text>
             </Button>
             {editable() && <IconButton label={`Unlink session ${session.title} from ${rowLabel(item.subtask)}`} icon="close" size={10} class="h-5 w-5"
-              onPress={() => void run((ws) => TaskHost.unlinkSession(nextCommandId("unlink-session"), ws, session.sessionId, id))} />}
+              onPress={() => void run((ws) => TaskHost.unlinkSession({
+                workspaceId: ws,
+                sessionId: session.sessionId,
+                taskId: id,
+              }))} />}
           </View>
         ))}
         {linkedPrs(id).map((pr) => (
@@ -711,7 +736,11 @@ export function TasksView(props: {
               <Icon name="branch" size={11} /><Text class="min-w-0 shrink line-clamp-1 text-[11px] text-[#ccccd8]">#{pr.prNumber} {pr.title}</Text>
             </Button>
             {editable() && <IconButton label={`Unlink PR #${pr.prNumber} from ${rowLabel(item.subtask)}`} icon="close" size={10} class="h-5 w-5"
-              onPress={() => void run((ws) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, id, pr.pullRequestId))} />}
+              onPress={() => void run((ws) => TaskHost.unlinkPullRequest({
+                workspaceId: ws,
+                taskId: id,
+                pullRequestId: pr.pullRequestId,
+              }))} />}
           </View>
         ))}
         {!editing() && (
@@ -725,8 +754,16 @@ export function TasksView(props: {
                   class="flex-row items-center gap-1 disabled:opacity-45"
                   items={available()}
                   onSelect={({ id: target }) => void run((ws) => target.startsWith("session:")
-                    ? TaskHost.linkSession(nextCommandId("link-session"), ws, target.slice(8), id)
-                    : TaskHost.linkPullRequest(nextCommandId("link-pr"), ws, id, target.slice(3)))}>
+                    ? TaskHost.linkSession({
+                      workspaceId: ws,
+                      sessionId: target.slice(8),
+                      taskId: id,
+                    })
+                    : TaskHost.linkPullRequest({
+                      workspaceId: ws,
+                      taskId: id,
+                      pullRequestId: target.slice(3),
+                    }))}>
                   <Icon name="link" size={10} /><Text class={mutedClass}>Link</Text>
                 </MenuButton>
               </>
@@ -736,7 +773,11 @@ export function TasksView(props: {
             </Button>
             <View class="flex-1" />
             {editable() && <Button accessibilityLabel={`Archive subtask ${rowLabel(item.subtask)}`}
-              onPress={() => void run((ws) => TaskHost.archive(nextCommandId("archive-task"), ws, id, true))}>
+              onPress={() => void run((ws) => TaskHost.archive({
+                workspaceId: ws,
+                taskId: id,
+                archived: true,
+              }))}>
               <Text class={mutedClass}>Archive</Text>
             </Button>}
           </View>
@@ -794,8 +835,6 @@ export function TasksView(props: {
     scrolledTitle: () => showToolbarTitle() && current() ? rowLabel(current()!.summary) : undefined,
     scrollToTop: () => detailScroll?.scrollTo({ y: 0, animated: true }),
   };
-  props.onCenterHeader?.(centerHeaderSlot);
-  cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
 
   const unlinkedArtifacts = () => artifacts().filter((artifact) => !current()!.artifacts.some((link) => link.artifactId === artifact.artifactId));
   const unlinkedPrs = () => pullRequests().filter((pr) => !current()!.pullRequests.some((link) => link.pullRequestId === pr.pullRequestId));
@@ -806,7 +845,11 @@ export function TasksView(props: {
     <View class="flex-row items-center gap-1">
       <MenuButton accessibilityLabel="Link session to task" class={toolbarButtonClass} disabled={!unlinkedSessions().length}
         items={unlinkedSessions().map(({ sessionId, title }) => ({ id: sessionId, label: title }))}
-        onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkSession(nextCommandId("link-session"), ws, id, taskId))}>
+        onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkSession({
+          workspaceId: ws,
+          sessionId: id,
+          taskId,
+        }))}>
         <Text class={mutedClass}>{propsLink.full ? "Session" : "Link"}</Text>
       </MenuButton>
       {!propsLink.full && <Button accessibilityLabel="New linked session" class={toolbarButtonClass} onPress={() => props.onNewSession(current()!.summary)}>
@@ -817,14 +860,22 @@ export function TasksView(props: {
   const LinkPullRequests = (propsLink: { full?: boolean }) => (
     <MenuButton accessibilityLabel="Link pull request" class={toolbarButtonClass} disabled={!unlinkedPrs().length}
       items={unlinkedPrs().map((pr) => ({ id: pr.pullRequestId, label: `${pr.repoName} #${pr.prNumber} ${pr.title}` }))}
-      onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkPullRequest(nextCommandId("link-pr"), ws, taskId, id))}>
+      onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkPullRequest({
+        workspaceId: ws,
+        taskId,
+        pullRequestId: id,
+      }))}>
       <Text class={mutedClass}>{propsLink.full ? "Pull request" : "+ Link"}</Text>
     </MenuButton>
   );
   const LinkArtifacts = (propsLink: { full?: boolean }) => (
     <MenuButton accessibilityLabel="Link artifact" class={toolbarButtonClass} disabled={!unlinkedArtifacts().length}
       items={unlinkedArtifacts().map((artifact) => ({ id: artifact.artifactId, label: artifact.title }))}
-      onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkArtifact(nextCommandId("link-artifact"), ws, taskId, id))}>
+      onSelect={({ id }) => void run((ws, taskId) => TaskHost.linkArtifact({
+        workspaceId: ws,
+        taskId,
+        artifactId: id,
+      }))}>
       <Text class={mutedClass}>{propsLink.full ? "Artifact" : "+ Link"}</Text>
     </MenuButton>
   );
@@ -951,7 +1002,11 @@ export function TasksView(props: {
                       </View>
                     </Button>
                     {editable() && <IconButton label={`Unlink session ${session.title}`} icon="close" size={12} class={unlinkClass}
-                      onPress={() => void run((ws, taskId) => TaskHost.unlinkSession(nextCommandId("unlink-session"), ws, session.sessionId, taskId))} />}
+                      onPress={() => void run((ws, taskId) => TaskHost.unlinkSession({
+                        workspaceId: ws,
+                        sessionId: session.sessionId,
+                        taskId,
+                      }))} />}
                   </View>
                 );
               })}
@@ -978,7 +1033,11 @@ export function TasksView(props: {
                       </View>
                     </Button>
                     {editable() && <IconButton label={`Unlink PR #${pr.prNumber}`} icon="close" size={12} class={unlinkClass}
-                      onPress={() => void run((ws, taskId) => TaskHost.unlinkPullRequest(nextCommandId("unlink-pr"), ws, taskId, pr.pullRequestId))} />}
+                      onPress={() => void run((ws, taskId) => TaskHost.unlinkPullRequest({
+                        workspaceId: ws,
+                        taskId,
+                        pullRequestId: pr.pullRequestId,
+                      }))} />}
                   </View>
                 );
               })}
@@ -998,7 +1057,12 @@ export function TasksView(props: {
                     <Text class={rowMeta}>v{artifact.latestRev}</Text>
                   </Button>
                   {editable() && <IconButton label={`Unlink artifact ${artifact.title}`} icon="close" size={12} class={unlinkClass}
-                    onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact(nextCommandId("unlink-artifact"), ws, taskId, artifact.artifactId, artifact.relation))} />}
+                    onPress={() => void run((ws, taskId) => TaskHost.unlinkArtifact({
+                      workspaceId: ws,
+                      taskId,
+                      artifactId: artifact.artifactId,
+                      relation: artifact.relation,
+                    }))} />}
                 </View>
                 );
               })}
@@ -1008,8 +1072,6 @@ export function TasksView(props: {
       );
     },
   };
-  props.onRightPane?.(rightPaneSlot);
-  cleanup(() => props.onRightPane?.(null, rightPaneSlot));
 
   const TaskDetail = (pane: { task: TaskDetailDto }) => {
     const task = () => pane.task;
@@ -1203,7 +1265,7 @@ export function TasksView(props: {
     );
   };
 
-  return (
+  return { sidebar: sidebarSlot, header: centerHeaderSlot, inspector: rightPaneSlot, render: () => (
     <View accessibilityLabel="Tasks view" class="relative min-h-0 min-w-0 flex-1"
       ref={(node) => { taskPane = node; }} focusable onFocusIn={() => setActivePane("center")}>
       <PaneFocusRing pane="center" />
@@ -1234,5 +1296,5 @@ export function TasksView(props: {
         </Dialog>
       )}
     </View>
-  );
+  ) };
 }

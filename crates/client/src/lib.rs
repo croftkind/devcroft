@@ -1,4 +1,3 @@
-mod checklist;
 mod paths;
 
 use std::{
@@ -19,11 +18,12 @@ use anyhow::{Context, Result, ensure};
 use devcroft_next_protocol::{
     CHANNEL, HostInfo, ProtocolVersion,
     v1::{
+        artifact_service_client::ArtifactServiceClient, file_service_client::FileServiceClient,
         host_service_client::HostServiceClient, inbox_service_client::InboxServiceClient,
-        profile_service_client::ProfileServiceClient, task_service_client::TaskServiceClient,
-        terminal_service_client::TerminalServiceClient, thread_service_client::ThreadServiceClient,
-        wiki_service_client::WikiServiceClient,
-        workspace_content_service_client::WorkspaceContentServiceClient,
+        profile_service_client::ProfileServiceClient,
+        pull_request_service_client::PullRequestServiceClient,
+        task_service_client::TaskServiceClient, terminal_service_client::TerminalServiceClient,
+        thread_service_client::ThreadServiceClient, wiki_service_client::WikiServiceClient,
         workspace_service_client::WorkspaceServiceClient,
     },
 };
@@ -33,7 +33,6 @@ use tokio::net::UnixStream;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use checklist::checklist_items;
 pub use paths::{DataDirResolution, Paths, save_data_dir_selection, save_data_dir_selection_at};
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -96,8 +95,14 @@ impl HostClient {
         WikiServiceClient::new(self.channel.clone())
     }
 
-    pub fn content_service(&self) -> WorkspaceContentServiceClient<Channel> {
-        WorkspaceContentServiceClient::new(self.channel.clone())
+    pub fn file_service(&self) -> FileServiceClient<Channel> {
+        FileServiceClient::new(self.channel.clone())
+    }
+    pub fn artifact_service(&self) -> ArtifactServiceClient<Channel> {
+        ArtifactServiceClient::new(self.channel.clone())
+    }
+    pub fn pull_request_service(&self) -> PullRequestServiceClient<Channel> {
+        PullRequestServiceClient::new(self.channel.clone())
     }
 
     /// Connects to an already-running preview host over the private UDS.

@@ -138,7 +138,7 @@ function FolderBranch(props: {
   );
 }
 
-export function SessionDiff(props: {
+export function createSessionDiff(props: {
   onClose: () => void;
   onChatStart: () => void;
   onEditor: () => void;
@@ -156,7 +156,6 @@ export function SessionDiff(props: {
   refreshToken: number;
   onReferenceInChat: (token: string) => void;
   sidebarOpen: boolean;
-  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
 }) {
   const mode = signal<DiffModeOption["id"]>(props.initialMode ?? "against_base");
   const selectedAttemptId = signal<string>(props.initialAttemptId ?? "");
@@ -226,12 +225,13 @@ export function SessionDiff(props: {
     loading.set(true);
     error.set("");
     try {
-      const res = await WorkspaceHost.getSessionDiff(
-        props.workspaceId,
-        props.session.summary.sessionId,
-        currentMode,
+      const res = await WorkspaceHost.getSessionDiff({
+        workspaceId: props.workspaceId,
+        sessionId: props.session.summary.sessionId,
+        mode: currentMode,
         attemptId,
-        "",
+        workspaceRepoId: "",
+      }
       );
       if (disposed || gen !== diffRequestGen) return;
       const initialRepo = props.initialRepoId;
@@ -335,13 +335,14 @@ export function SessionDiff(props: {
     reverting.set(true);
     error.set("");
     try {
-      await WorkspaceHost.discardSessionChanges(
-        props.workspaceId,
-        props.session.summary.sessionId,
-        file.workspaceRepoId,
-        file.path,
-        file.oldPath ?? "",
-        "",
+      await WorkspaceHost.discardSessionChanges({
+        workspaceId: props.workspaceId,
+        sessionId: props.session.summary.sessionId,
+        workspaceRepoId: file.workspaceRepoId,
+        filePath: file.path,
+        oldPath: file.oldPath ?? "",
+        hunkPatch: "",
+      }
       );
       confirmRevertFile.set(false);
       await loadDiff();
@@ -362,13 +363,14 @@ export function SessionDiff(props: {
     reverting.set(true);
     error.set("");
     try {
-      await WorkspaceHost.discardSessionChanges(
-        props.workspaceId,
-        props.session.summary.sessionId,
-        file.workspaceRepoId,
-        file.path,
-        file.oldPath ?? "",
+      await WorkspaceHost.discardSessionChanges({
+        workspaceId: props.workspaceId,
+        sessionId: props.session.summary.sessionId,
+        workspaceRepoId: file.workspaceRepoId,
+        filePath: file.path,
+        oldPath: file.oldPath ?? "",
         hunkPatch,
+      }
       );
       await loadDiff();
     } catch (err) {
@@ -883,10 +885,8 @@ export function SessionDiff(props: {
     render: renderDiffSidebar,
     surfaceToolbar: Toolbar,
   };
-  props.onSidebar?.(sidebarSlot);
-  cleanup(() => props.onSidebar?.(null, sidebarSlot));
 
-  return (
+  return { sidebar: sidebarSlot, render: () => (
     <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-[#121214]">
         {props.provisional && (
           <Text class="shrink-0 bg-[#241b0d] px-3 py-2 text-[12px] text-[#f3ca78]">
@@ -957,5 +957,5 @@ export function SessionDiff(props: {
           </View>
       </View>
     </View>
-  );
+  ) };
 }

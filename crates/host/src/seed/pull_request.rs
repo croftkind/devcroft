@@ -14,7 +14,7 @@ use crate::{
     inbox::InboxManager,
 };
 
-use super::{UPDATED_ROUTES_RS, cmd_id, run_git};
+use super::{UPDATED_ROUTES_RS, run_git};
 
 const ID: &str = "pr-demo-health-check";
 const URL: &str = "https://github.invalid/devcroft-fixtures/api/pull/42";
@@ -68,7 +68,7 @@ pub(super) fn seed_dashboard(paths: &Paths, workspace_id: &str) -> Result<()> {
     let db = WorkspaceRegistry::new(paths.root.clone(), host_db).open(workspace_id)?;
     db.with_tx(|tx| {
         tx.execute(
-            "UPDATE pull_requests SET unresolved_threads=1, additions=1, deletions=1,
+            "UPDATE main.pull_requests SET unresolved_threads=1, additions=1, deletions=1,
                  labels_json='[\"health\",\"api\"]', review_requested=1
              WHERE pull_request_id=?1 AND url=?2 AND unresolved_threads IS NULL",
             params![ID, URL],
@@ -94,7 +94,7 @@ pub(super) async fn seed(
     let (base_oid, head_oid) = seed_refs(&paths.root.join(REMOTE))?;
     db.with_tx(|tx| {
         tx.execute(
-            "INSERT INTO pull_requests (
+            "INSERT INTO main.pull_requests (
                  pull_request_id, workspace_repo_id, pr_number, title, author, state,
                  base_ref, head_ref, base_oid, head_oid, watched, checks_json, synced_at_ms,
                  url, body, review_decision, participating, repo_name, updated_at_ms, session_id
@@ -115,7 +115,6 @@ pub(super) async fn seed(
     client
         .task_service()
         .link_task_pull_request(LinkTaskPullRequestRequest {
-            command_id: cmd_id("seed-task-link-pr"),
             workspace_id: workspace_id.to_owned(),
             task_id: task_id.to_owned(),
             pull_request_id: ID.to_owned(),
@@ -124,9 +123,8 @@ pub(super) async fn seed(
         .await
         .context("link sample pull request to task")?;
     client
-        .content_service()
+        .pull_request_service()
         .upsert_pr_draft_comment(UpsertPrDraftCommentRequest {
-            command_id: cmd_id("seed-pr-draft"),
             workspace_id: workspace_id.to_owned(),
             pull_request_id: ID.to_owned(),
             head_oid,
@@ -138,9 +136,8 @@ pub(super) async fn seed(
         .await
         .context("seed pull request review draft")?;
     client
-        .content_service()
+        .pull_request_service()
         .upsert_pr_watch_rule(UpsertPrWatchRuleRequest {
-            command_id: cmd_id("seed-pr-watch-rule"),
             workspace_id: workspace_id.to_owned(),
             workspace_repo_id: repo_id.to_owned(),
             rule_kind: "all_in_repo".to_owned(),

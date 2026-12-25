@@ -55,14 +55,10 @@ enum ProviderKind {
 }
 
 message ProviderInstance {
-  reserved 13;
   string provider_instance_id = 1;
   string profile_id = 2;
   ProviderKind provider = 3;
   string display_name = 4;
-  reserved 5;
-  reserved 6;
-  reserved 7;
   string default_model = 8;
   string default_effort = 9;
   string config_json = 10;
@@ -72,20 +68,15 @@ message ProviderInstance {
 }
 
 message ProviderInstanceInput {
-  reserved 10;
   string provider_instance_id = 1;
   ProviderKind provider = 2;
   string display_name = 3;
-  reserved 4;
-  reserved 5;
-  reserved 6;
   string default_model = 7;
   string default_effort = 8;
   string config_json = 9;
 }
 
 message Profile {
-  reserved 14, 15;
   string profile_id = 1;
   string name = 2;
   string gh_config_dir = 3;
@@ -116,8 +107,6 @@ message GetProfileRequest {
 }
 
 message UpsertProfileRequest {
-  reserved 12, 13;
-  string command_id = 1;
   string profile_id = 2;
   string name = 3;
   string gh_config_dir = 4;
@@ -143,7 +132,6 @@ message GetGitHubAccountResponse {
 }
 
 message DeleteProfileRequest {
-  string command_id = 1;
   string profile_id = 2;
 }
 
@@ -188,9 +176,6 @@ message ListProviderModelsRequest {
   string provider_instance_id = 1;
   // Used when provider_instance_id is empty (e.g. onboarding or unsaved profile edits).
   ProviderKind provider = 2;
-  reserved 3;
-  reserved 4;
-  reserved 5;
   bool force_refresh = 6;
 }
 
@@ -251,7 +236,6 @@ message ListInboxResponse {
 }
 
 message MarkInboxReadRequest {
-  string command_id = 1;
   string inbox_item_id = 2;
   bool read = 3;
 }
@@ -301,7 +285,6 @@ service ProfileService {
 }
 
 service InboxService {
-  // Use scoped RPC names so a client never reads an older host’s unfiltered Inbox.
   rpc ListInboxFeed(ListInboxRequest) returns (ListInboxResponse);
   rpc MarkInboxRead(MarkInboxReadRequest) returns (InboxItem);
   rpc SubscribeInboxFeed(SubscribeInboxRequest) returns (stream EventEnvelope);

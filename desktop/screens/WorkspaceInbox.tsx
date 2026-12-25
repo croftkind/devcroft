@@ -107,7 +107,13 @@ export function WorkspaceInbox(props: {
 
   const requestKinds = signal(new Map<string, string>());
   const requestSnapshot = (item: InboxItemDto) =>
-    ThreadHost.getConversation(item.workspaceId, "", item.conversationId, 1, 0);
+    ThreadHost.getConversation({
+      workspaceId: item.workspaceId,
+      profileId: "",
+      conversationId: item.conversationId,
+      limit: 1,
+      beforeItemSeq: 0,
+    });
   effect(() => {
     if (!props.open) return;
     let cancelled = false;
@@ -341,8 +347,13 @@ export function WorkspaceInbox(props: {
       const snapshot = await requestSnapshot(target);
       const request = snapshot.pendingRequests.find(r => r.runtimeRequestId === target.sourceId);
       if (request?.kind !== "permission" || request.status !== "pending") throw new Error("This permission is no longer pending.");
-      await ThreadHost.answerRequest(nextCommandId("inbox-answer"), target.workspaceId,
-        target.workspaceId ? "" : snapshot.summary.profileId, target.sourceId, decision, "{}");
+      await ThreadHost.answerRequest({
+        workspaceId: target.workspaceId,
+        profileId: target.workspaceId ? "" : snapshot.summary.profileId,
+        runtimeRequestId: target.sourceId,
+        decision,
+        answerJson: "{}",
+      });
     } finally {
       void props.agentStore.refresh();
     }

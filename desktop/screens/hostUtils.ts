@@ -433,7 +433,12 @@ export async function subscribeWorkspaceCloneProgress(
 
   let sub: EventSubscription | null = null;
   try {
-    sub = await ThreadHost.subscribeEvents("", "", "host:workspace_clone", 0, handleEnvelope, () => {});
+    sub = await ThreadHost.subscribeEvents({
+      workspaceId: "",
+      profileId: "",
+      scope: "host:workspace_clone",
+      afterSeq: 0,
+    }, handleEnvelope, () => {});
   } catch {
     // Best-effort subscription.
   }

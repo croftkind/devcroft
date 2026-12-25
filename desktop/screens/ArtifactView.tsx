@@ -20,7 +20,7 @@ export function artifactFormat(mimeType: string) {
 
 export type ArtifactLocation = { artifactId: string; rev: number; anchor?: ArtifactAnchor };
 
-export function ArtifactView(props: {
+export function createArtifactView(props: {
   tab: {
     body: Signal<ArtifactBodyDto | null>;
     history: Signal<ArtifactRevisionDto[]>;
@@ -31,7 +31,6 @@ export function ArtifactView(props: {
   selection: () => ArtifactLocation | null;
   metadata: () => ArtifactSummaryDto | undefined;
   historyVersion: () => number;
-  onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
   originControls?: () => JSX.Element;
   onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
@@ -119,7 +118,7 @@ export function ArtifactView(props: {
     const cached = untracked(body);
     if (cached?.artifact.artifactId === id && cached.rev === revision) return;
     let current = true;
-    void ContentHost.getArtifact(workspaceId, id, revision).then(
+    void ContentHost.getArtifact({ workspaceId, artifactId: id, rev: revision }).then(
       (value) => {
         if (!current) return;
         batch(() => {
@@ -140,7 +139,7 @@ export function ArtifactView(props: {
     historyRetry();
     let current = true;
     historyError.set("");
-    void ContentHost.listArtifactRevisions(workspaceId, id).then(
+    void ContentHost.listArtifactRevisions({ workspaceId, artifactId: id }).then(
       (value) => { if (current) history.set(value); },
       (error) => { if (current) historyError.set(String(error)); },
     );
@@ -262,10 +261,8 @@ export function ArtifactView(props: {
       </>
     ),
   };
-  props.onCenterHeader?.(centerHeaderSlot);
-  cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
 
-  return (
+  return { header: centerHeaderSlot, render: () => (
     <View
       ref={(node) => { artifactContainerRef = node; }}
       focusable
@@ -362,5 +359,5 @@ export function ArtifactView(props: {
         );
       }}
     </View>
-  );
+  ) };
 }

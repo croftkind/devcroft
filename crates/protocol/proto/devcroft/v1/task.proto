@@ -22,10 +22,6 @@ message TaskSummary {
   string status = 6;
   int32 sort_order = 7;
   TaskProgress progress = 8;
-  string external_source = 9;
-  string external_id = 10;
-  string external_url = 11;
-  int64 external_synced_at_ms = 12;
   int64 archived_at_ms = 13;
   int64 created_at_ms = 14;
   int64 updated_at_ms = 15;
@@ -39,7 +35,6 @@ message TaskComment {
   string session_id = 5;
   string conversation_id = 6;
   string body = 7;
-  string external_comment_id = 8;
   int64 created_at_ms = 9;
   int64 updated_at_ms = 10;
 }
@@ -120,7 +115,6 @@ message GetTaskRequest {
 }
 
 message CreateTaskRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string title = 3;
   string description = 4;
@@ -132,7 +126,6 @@ message CreateTaskRequest {
 }
 
 message UpdateTaskRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   optional string title = 4;
@@ -143,14 +136,12 @@ message UpdateTaskRequest {
 }
 
 message ArchiveTaskRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   bool archived = 4;
 }
 
 message DeleteTaskRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
 }
@@ -160,7 +151,6 @@ message DeleteTaskResponse {
 }
 
 message AddTaskCommentRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string author_kind = 4;
@@ -171,7 +161,6 @@ message AddTaskCommentRequest {
 }
 
 message UpdateTaskCommentRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string comment_id = 4;
@@ -179,7 +168,6 @@ message UpdateTaskCommentRequest {
 }
 
 message DeleteTaskCommentRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string comment_id = 4;
@@ -190,7 +178,6 @@ message DeleteTaskCommentResponse {
 }
 
 message LinkSessionTaskRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string session_id = 3;
   string task_id = 4;
@@ -201,7 +188,6 @@ message LinkSessionTaskResponse {
 }
 
 message UnlinkSessionTaskRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string session_id = 3;
   string task_id = 4;
@@ -212,7 +198,6 @@ message UnlinkSessionTaskResponse {
 }
 
 message LinkTaskArtifactRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string artifact_id = 4;
@@ -224,7 +209,6 @@ message LinkTaskArtifactResponse {
 }
 
 message UnlinkTaskArtifactRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string artifact_id = 4;
@@ -236,7 +220,6 @@ message UnlinkTaskArtifactResponse {
 }
 
 message LinkTaskPullRequestRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string pull_request_id = 4;
@@ -249,7 +232,6 @@ message LinkTaskPullRequestResponse {
 }
 
 message UnlinkTaskPullRequestRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string task_id = 3;
   string pull_request_id = 4;

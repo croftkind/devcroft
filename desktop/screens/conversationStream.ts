@@ -526,40 +526,56 @@ export function createConversationActions(opts: ConversationActionsOptions): Con
   return {
     stopBackgroundWork: (ownerAttemptId) =>
       run("cancel", ownerAttemptId, ({ workspaceId, profileId }) =>
-        ThreadHost.stopBackgroundWork(nextCommandId(`${opts.prefix}-stop`), workspaceId, profileId, ownerAttemptId),
+        ThreadHost.stopBackgroundWork({
+          workspaceId,
+          profileId,
+          ownerAttemptId,
+        }),
       ),
     cancelAttempt: (attemptId: string) =>
       run("cancel", attemptId, ({ workspaceId, profileId }) =>
-        ThreadHost.cancelAttempt(nextCommandId(`${opts.prefix}-cancel`), workspaceId, profileId, attemptId),
+        ThreadHost.cancelAttempt({
+          workspaceId,
+          profileId,
+          attemptId,
+        }),
       ),
     cancelQueuedWork: (requestId: string) =>
       run("cancel_queued", requestId, ({ workspaceId, profileId }) =>
-        ThreadHost.cancelQueuedWork(nextCommandId(`${opts.prefix}-cancel-queued`), workspaceId, profileId, requestId),
+        ThreadHost.cancelQueuedWork({
+          workspaceId,
+          profileId,
+          requestId,
+        }),
       ),
     retryRequest: (requestId: string) =>
       run("retry", requestId, ({ workspaceId, profileId }) =>
-        ThreadHost.retryAttempt(nextCommandId(`${opts.prefix}-retry`), workspaceId, profileId, requestId),
+        ThreadHost.retryAttempt({
+          workspaceId,
+          profileId,
+          requestId,
+        }),
       ),
     resolveUncertain: (attemptId: string, resolution: string) =>
       run("resolve", attemptId, ({ workspaceId, profileId }) =>
-        ThreadHost.resolveUncertainAttempt(
-          nextCommandId(`${opts.prefix}-resolve`),
+        ThreadHost.resolveUncertainAttempt({
           workspaceId,
           profileId,
           attemptId,
           resolution,
-          opts.resolveNote ?? "",
+          note: opts.resolveNote ?? "",
+        }
         ),
       ),
     answerRequest: (runtimeRequestId: string, decision: string, answerJson: string) =>
       run("answer", runtimeRequestId, ({ workspaceId, profileId }) =>
-        ThreadHost.answerRequest(
-          nextCommandId(`${opts.prefix}-answer`),
+        ThreadHost.answerRequest({
           workspaceId,
           profileId,
           runtimeRequestId,
           decision,
           answerJson,
+        }
         ),
       ),
   };

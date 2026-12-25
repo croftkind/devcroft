@@ -80,7 +80,14 @@ export function createEditorStore() {
       },
     }));
     try {
-      const res = await ContentHost.listFiles(workspaceId, scope, sessionId, workspaceRepoId, "", 1000);
+      const res = await ContentHost.listFiles({
+        workspaceId,
+        scope,
+        sessionId,
+        workspaceRepoId,
+        relPrefix: "",
+        maxEntries: 1000,
+      });
       fileListsByRepo.update((prev) => ({
         ...prev,
         [key]: {
@@ -141,7 +148,13 @@ export function createEditorStore() {
     }
 
     try {
-      const res = await ContentHost.readFile(workspaceId, scope, sessionId, workspaceRepoId, relPath);
+      const res = await ContentHost.readFile({
+        workspaceId,
+        scope,
+        sessionId,
+        workspaceRepoId,
+        relPath,
+      });
       const readOnly = res.readOnly || (scope === "workspace_root" && !!workspaceRepoId);
       buffers.update((prev) => {
         const latest = prev[key];
@@ -343,16 +356,15 @@ export function createEditorStore() {
       [key]: { ...current, saving: true, error: "" },
     }));
     try {
-      const res = await ContentHost.saveFile(
-        nextCommandId("save-file"),
-        current.workspaceId,
-        current.scope,
-        current.sessionId,
-        current.workspaceRepoId,
-        current.relPath,
-        current.content,
-        current.contentSha256,
-      );
+      const res = await ContentHost.saveFile({
+        workspaceId: current.workspaceId,
+        scope: current.scope,
+        sessionId: current.sessionId,
+        workspaceRepoId: current.workspaceRepoId,
+        relPath: current.relPath,
+        content: current.content,
+        expectedContentSha256: current.contentSha256,
+      });
       buffers.update((prev) => {
         const latest = prev[key];
         if (!latest) return prev;
@@ -434,8 +446,7 @@ export function createEditorStore() {
     isDir: boolean,
     initialContent = "",
   ) => {
-    const res = await ContentHost.createEntry(
-      nextCommandId("create-entry"),
+    const res = await ContentHost.createEntry({
       workspaceId,
       scope,
       sessionId,
@@ -443,6 +454,7 @@ export function createEditorStore() {
       relPath,
       isDir,
       initialContent,
+    }
     );
     await loadFiles(scope, workspaceId, sessionId, workspaceRepoId);
     if (!isDir && res.relPath) {
@@ -460,14 +472,14 @@ export function createEditorStore() {
     fromRelPath: string,
     newRelPath: string,
   ) => {
-    const res = await ContentHost.renameEntry(
-      nextCommandId("rename-entry"),
+    const res = await ContentHost.renameEntry({
       workspaceId,
       scope,
       sessionId,
       workspaceRepoId,
       fromRelPath,
       newRelPath,
+    }
     );
     const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     const newPath = res.relPath || newRelPath;
@@ -529,14 +541,14 @@ export function createEditorStore() {
     relPath: string,
     recursive = false,
   ) => {
-    const res = await ContentHost.deleteEntry(
-      nextCommandId("delete-entry"),
+    const res = await ContentHost.deleteEntry({
       workspaceId,
       scope,
       sessionId,
       workspaceRepoId,
       relPath,
       recursive,
+    }
     );
     const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     const prefix = `${relPath}/`;

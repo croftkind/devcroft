@@ -15,7 +15,7 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
     const targetRel = props.targetRel;
     editorStatus.set("Opening…");
     try {
-      await HostBridge.openExternalEditor(externalEditor(), props.workspaceId, targetRel);
+      await HostBridge.openExternalEditor({ editor: externalEditor(), workspaceId: props.workspaceId, relPath: targetRel });
       editorStatus.set("Opened");
     } catch (err) {
       editorStatus.set(String(err));

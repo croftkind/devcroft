@@ -11,7 +11,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Uri,
     client::conn::http1,
-    header::{CONNECTION, CONTENT_TYPE, HOST},
+    header::{CONTENT_TYPE, HOST},
 };
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
@@ -69,6 +69,7 @@ pub fn run_stdio_bridge() -> Result<()> {
         .build()?;
     let mut input = std::io::stdin().lock();
     let mut out = std::io::stdout().lock();
+    let mut sender = None;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -87,7 +88,7 @@ pub fn run_stdio_bridge() -> Result<()> {
         let response = rt.block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(60),
-                forward(address, &uri, Bytes::copy_from_slice(&line)),
+                forward(&mut sender, address, &uri, Bytes::copy_from_slice(&line)),
             )
             .await
         });
@@ -111,14 +112,22 @@ pub fn run_stdio_bridge() -> Result<()> {
     }
 }
 
-async fn forward(address: SocketAddrV4, uri: &Uri, body: Bytes) -> Result<Value> {
-    let socket = TcpStream::connect(address).await?;
-    let (mut sender, conn) = http1::handshake(TokioIo::new(socket)).await?;
-    let connection = tokio::spawn(conn);
+async fn forward(
+    connection: &mut Option<http1::SendRequest<Full<Bytes>>>,
+    address: SocketAddrV4,
+    uri: &Uri,
+    body: Bytes,
+) -> Result<Value> {
+    if connection.as_ref().is_none_or(|sender| sender.is_closed()) {
+        let socket = TcpStream::connect(address).await?;
+        let (sender, conn) = http1::handshake(TokioIo::new(socket)).await?;
+        tokio::spawn(conn);
+        *connection = Some(sender);
+    }
+    let sender = connection.as_mut().expect("connected");
     let request = Request::post(uri.path())
         .header(HOST, address.to_string())
         .header(CONTENT_TYPE, "application/json")
-        .header(CONNECTION, "close")
         .body(Full::new(body))?;
     let response = sender.send_request(request).await?;
     let body = Limited::new(response.into_body(), MAX_HTTP_BODY_BYTES)
@@ -126,7 +135,7 @@ async fn forward(address: SocketAddrV4, uri: &Uri, body: Bytes) -> Result<Value>
         .await
         .map_err(|_| anyhow::anyhow!("invalid MCP bridge response"))?
         .to_bytes();
-    connection.abort();
+
     if body.is_empty() {
         return Ok(Value::Null);
     }

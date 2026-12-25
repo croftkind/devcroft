@@ -144,7 +144,6 @@ impl StackedHostHarness {
 
         let profile = profiles
             .upsert(UpsertProfileRequest {
-                command_id: "cmd-stacked-prof".to_owned(),
                 name: "Stacked".to_owned(),
                 provider_instances: vec![ProviderInstanceInput {
                     provider_instance_id: String::new(),
@@ -203,7 +202,6 @@ impl StackedHostHarness {
         let checked = self
             .workspaces
             .checkout_session_repos(CheckoutSessionReposRequest {
-                command_id: format!("cmd-co-{cmd_suffix}"),
                 workspace_id: self.ws_id.clone(),
                 session_id: session_id.clone(),
                 repos: vec![CheckoutRepoSpec {
@@ -340,7 +338,7 @@ async fn get_session_syncs_branch_identity_independently_of_diff_stats_and_handl
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE session_repos SET base_ref = 'missing-ref', base_oid = '0000000000000000000000000000000000000000'
+                "UPDATE main.session_repos SET base_ref = 'missing-ref', base_oid = '0000000000000000000000000000000000000000'
                  WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![&session_id, &h.repo_id],
             )?;
@@ -394,7 +392,7 @@ async fn create_pull_request_rejects_detached_head_without_pushing_to_stored_bra
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE workspace_repos SET clone_url = 'https://github.com/example/api.git' WHERE workspace_repo_id = ?1",
+                "UPDATE main.workspace_repos SET clone_url = 'https://github.com/example/api.git' WHERE workspace_repo_id = ?1",
                 [&h.repo_id],
             )?;
             Ok(())

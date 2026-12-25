@@ -25,7 +25,7 @@ export function checkoutOptions(workspace: () => WorkspaceDto | null, enabled: (
         return previous;
       }
       try {
-        return await WorkspaceHost.getSession(ws.summary.workspaceId, s.sessionId);
+        return await WorkspaceHost.getSession({ workspaceId: ws.summary.workspaceId, sessionId: s.sessionId });
       } catch {
         if (current) failed.set(true);
       }

@@ -1,19 +1,19 @@
+use crate::{
+    encode_native_ref, parse_resumable_session_id, transport::*, turn_handle::ProcessHandle,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::BufReader,
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::mpsc,
 };
@@ -23,15 +23,11 @@ use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
     RuntimeRequestKind, ScrubbedEnv, ToolCallKind, ToolCallStatus, canonical_or_normalized,
-    process::{
-        is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
-        terminate_process_group, terminate_remaining_process_group,
-    },
+    process::{process_start_time_ms, shutdown_child},
 };
 
-const MAX_FRAME: usize = 4 * 1024 * 1024;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Default, Clone)]
@@ -158,12 +154,13 @@ impl ProviderAdapter for ClaudeAdapter {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let leader_reaped = Arc::new(AtomicBool::new(pid == 0));
         let group_alive = Arc::new(AtomicBool::new(pid != 0));
-        let handle = ClaudeHandle {
+        let handle = ProcessHandle {
             pid,
             process_start_ms: os_start_ms,
             leader_reaped: Arc::clone(&leader_reaped),
             group_alive: Arc::clone(&group_alive),
-            control: control_tx,
+            control_tx,
+            force_killed: Arc::new(AtomicBool::new(false)),
         };
 
         tokio::spawn(run_turn(
@@ -184,67 +181,7 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 }
 
-enum Control {
-    Cancel {
-        force: bool,
-    },
-    Answer {
-        id: String,
-        decision: String,
-        answer_json: String,
-    },
-}
-
-struct ClaudeHandle {
-    pid: u32,
-    process_start_ms: Option<i64>,
-    leader_reaped: Arc<AtomicBool>,
-    group_alive: Arc<AtomicBool>,
-    control: mpsc::UnboundedSender<Control>,
-}
-
-impl ProviderTurnHandle for ClaudeHandle {
-    fn cancel(&self) -> Result<()> {
-        let _ = self.control.send(Control::Cancel { force: false });
-        Ok(())
-    }
-
-    fn force_kill(&self) -> Result<()> {
-        let _ = self.control.send(Control::Cancel { force: true });
-        if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
-            if !self.leader_reaped.load(Ordering::Acquire) {
-                if is_process_alive(self.pid, self.process_start_ms)
-                    || is_process_group_alive(self.pid)
-                {
-                    let _ = terminate_process_group(self.pid, Duration::from_millis(500));
-                }
-            } else if is_process_group_alive(self.pid) {
-                let _ = terminate_remaining_process_group(self.pid, Duration::from_millis(500));
-            }
-        }
-        Ok(())
-    }
-
-    fn answer_request(
-        &self,
-        native_request_id: &str,
-        decision: &str,
-        answer_json: &str,
-    ) -> Result<()> {
-        self.control
-            .send(Control::Answer {
-                id: native_request_id.to_owned(),
-                decision: decision.to_owned(),
-                answer_json: answer_json.to_owned(),
-            })
-            .map_err(|_| anyhow!("Claude turn is no longer active"))
-    }
-
-    fn process_pid(&self) -> Option<u32> {
-        (self.pid != 0 && self.group_alive.load(Ordering::Acquire)).then_some(self.pid)
-    }
-}
-
+use crate::SessionCommand as Control;
 struct ClaudeStream {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -261,17 +198,8 @@ impl ClaudeStream {
     }
 
     async fn send(&mut self, value: &Value) -> Result<()> {
-        let mut line = serde_json::to_vec(value)?;
-        line.push(b'\n');
-        tokio::time::timeout(IO_TIMEOUT, self.stdin.write_all(&line))
-            .await
-            .context("timed out writing to Claude stdin")??;
-        tokio::time::timeout(IO_TIMEOUT, self.stdin.flush())
-            .await
-            .context("timed out flushing Claude stdin")??;
-        Ok(())
+        write_frame(&mut self.stdin, value).await
     }
-
     async fn next(&mut self) -> Result<Option<Value>> {
         loop {
             let n = read_bounded_line(&mut self.stdout, &mut self.buf, MAX_FRAME).await?;
@@ -286,33 +214,6 @@ impl ClaudeStream {
             if let Ok(value) = parsed {
                 return Ok(Some(value));
             }
-        }
-    }
-}
-
-async fn read_bounded_line(
-    reader: &mut BufReader<ChildStdout>,
-    out: &mut Vec<u8>,
-    limit: usize,
-) -> Result<usize> {
-    let mut total = out.len();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(total);
-        }
-        let newline = available.iter().position(|&b| b == b'\n');
-        let take = newline.map_or(available.len(), |idx| idx + 1);
-        ensure!(
-            total + take <= limit,
-            "Claude stream-json line exceeded {} bytes",
-            limit
-        );
-        out.extend_from_slice(&available[..take]);
-        reader.consume(take);
-        total += take;
-        if newline.is_some() {
-            return Ok(total);
         }
     }
 }
@@ -411,7 +312,7 @@ fn build_turn_command(
     cmd.current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .process_group(0);
 
@@ -458,67 +359,11 @@ fn build_mcp_config(servers: &[McpServerSpec], launch_env: &BTreeMap<String, Str
     json!({ "mcpServers": map })
 }
 
-fn encode_native_ref(session_id: &str, reuse_key: &str) -> String {
-    json!({
-        "session_id": session_id,
-        "reuse_key": reuse_key,
-    })
-    .to_string()
-}
-
-fn parse_resumable_session_id(native_ref: &str, expected_reuse_key: &str) -> Option<String> {
-    let trimmed = native_ref.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
-        && let Some(obj) = val.as_object()
-    {
-        let key = obj.get("reuse_key").and_then(Value::as_str)?;
-        if key != expected_reuse_key {
-            return None;
-        }
-        return obj
-            .get("session_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-    }
-    None
-}
-
 fn resolve_binary() -> Result<PathBuf> {
-    if let Some(explicit) =
-        std::env::var_os("DEVCROFT_NEXT_CLAUDE_BIN").filter(|path| !path.is_empty())
-    {
-        return PathBuf::from(explicit)
-            .canonicalize()
-            .context("resolve DEVCROFT_NEXT_CLAUDE_BIN");
-    }
-    let mut dirs: Vec<_> = std::env::var_os("PATH")
-        .as_deref()
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .collect();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        dirs.extend([
-            home.join(".local/share/mise/shims"),
-            home.join(".local/bin"),
-        ]);
-    }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.into_iter()
-        .map(|dir| dir.join("claude"))
-        .find(|path| {
-            use std::os::unix::fs::PermissionsExt;
-            path.metadata()
-                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
-        })
-        .context(
-            "Claude CLI (claude) was not found; set DEVCROFT_NEXT_CLAUDE_BIN to its executable",
-        )
+    crate::find_binary("claude", Some("DEVCROFT_NEXT_CLAUDE_BIN"))
+        .context("claude CLI was not found")?
+        .canonicalize()
+        .context("resolve claude CLI")
 }
 
 async fn wait_for_control_response(stream: &mut ClaudeStream, request_id: &str) -> Result<Value> {
@@ -1010,6 +855,11 @@ async fn run_turn(
     let mut output = ClaudeOutput::default();
     let mut acknowledged = false;
 
+    let stderr = Arc::default();
+    let reader = tokio::spawn(collect_stderr(
+        child.stderr.take().expect("piped stderr"),
+        Arc::clone(&stderr),
+    ));
     let outcome: Result<ProviderEvent> = async {
         // 1. Initialize control channel.
         let init_id = format!("init-{}", Uuid::new_v4());
@@ -1024,7 +874,7 @@ async fn run_turn(
         let init_res = tokio::select! {
             biased;
             ctrl = control.recv() => {
-                if let Some(Control::Cancel { force: f }) = ctrl {
+                if let Some(Control::Shutdown(f)) = ctrl {
                     force = f;
                     return Ok(ProviderEvent::Cancelled);
                 }
@@ -1075,16 +925,12 @@ async fn run_turn(
                     }
                     ctrl = control.recv() => {
                         match ctrl {
-                            Some(Control::Cancel { force: true }) => {
+                            Some(Control::Cancel) => continue,
+                            None | Some(Control::Shutdown(_) | Control::Send(_) | Control::Stop(_) | Control::AdmitProactiveTurn | Control::DenyProactiveTurn) => {
                                 force = true;
                                 return Ok(ProviderEvent::Cancelled);
                             }
-                            Some(Control::Cancel { force: false }) => continue,
-                            None => {
-                                force = true;
-                                return Ok(ProviderEvent::Cancelled);
-                            }
-                            Some(Control::Answer { id, .. }) => {
+                            Some(Control::Answer(id, ..)) => {
                                 if let Some(req_item) = pending_requests.remove(&id) {
                                     let _ = stream.send(&build_deny_response(&req_item.request_id, "Turn cancelled")).await;
                                 }
@@ -1099,12 +945,9 @@ async fn run_turn(
                     biased;
                     ctrl = control.recv() => {
                         match ctrl {
-                            Some(Control::Cancel { force: f }) => {
+                            Some(Control::Cancel) => {
                                 cancel_requested = true;
-                                force = f;
-                                if f {
-                                    return Ok(ProviderEvent::Cancelled);
-                                }
+
                                 // Deny any pending requests so Claude can unwind immediately.
                                 for (_, pending) in pending_requests.drain() {
                                     let _ = stream
@@ -1122,7 +965,7 @@ async fn run_turn(
                                 cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
                                 continue;
                             }
-                            Some(Control::Answer { id, decision, answer_json }) => {
+                            Some(Control::Answer(id,decision,answer_json)) => {
                                 // Ignore duplicate or late answers safely.
                                 if let Some(pending) = pending_requests.remove(&id) {
                                     let resp = pending.build_response(&decision, &answer_json);
@@ -1130,7 +973,7 @@ async fn run_turn(
                                 }
                                 continue;
                             }
-                            None => {
+                            None | Some(Control::Shutdown(_) | Control::Send(_) | Control::Stop(_) | Control::AdmitProactiveTurn | Control::DenyProactiveTurn) => {
                                 force = true;
                                 return Ok(ProviderEvent::Cancelled);
                             }
@@ -1239,6 +1082,7 @@ async fn run_turn(
         force,
     )
     .await;
+    let stderr = drain_stderr_bounded(reader, &stderr).await;
 
     let final_event = if !stopped {
         ProviderEvent::StopUnconfirmed {
@@ -1249,7 +1093,7 @@ async fn run_turn(
         match outcome {
             Ok(ev) => ev,
             Err(err) => ProviderEvent::Failed {
-                message: format!("{err:#}"),
+                message: append_stderr_context(format!("{err:#}"), &stderr),
             },
         }
     };

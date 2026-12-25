@@ -474,7 +474,7 @@ export function SessionInspector(props: {
     if (sessionId !== artifactsSession) artifacts.set([]);
     artifactsSession = sessionId;
     artifactError.set("");
-    void ContentHost.listArtifacts(workspaceId, sessionId).then(
+    void ContentHost.listArtifacts({ workspaceId, sessionId }).then(
       (list) => { if (current) artifacts.set(list.filter((entry) => !entry.archived)); },
       (error) => { if (current) artifactError.set(String(error)); },
     );
@@ -510,17 +510,26 @@ export function SessionInspector(props: {
   };
 
   const loadTaskChoices = () => updateTasks(async (workspaceId, sessionId) => {
-    const choices = await TaskHost.list(workspaceId);
+    const choices = await TaskHost.list({ workspaceId });
     if (sessionId === props.session.summary.sessionId) linkChoices.set(choices.filter((task) => !task.parentTaskId));
   }, false);
 
   const linkTask = (taskId: string) => updateTasks(async (workspaceId, sessionId) => {
-    await TaskHost.linkSession(nextCommandId("link-task"), workspaceId, sessionId, taskId);
+    await TaskHost.linkSession({
+      workspaceId,
+      sessionId,
+      taskId,
+    });
     linkChoices.set(null);
   });
 
   const createTask = (title: string, description: string) => updateTasks(async (workspaceId, sessionId) => {
-    await TaskHost.create(nextCommandId("create-task"), workspaceId, title, description, [sessionId]);
+    await TaskHost.create({
+      workspaceId,
+      title,
+      description,
+      sessionIds: [sessionId],
+    });
     createOpen.set(false);
   });
 
@@ -1073,7 +1082,11 @@ export function SessionInspector(props: {
                         size={10}
                         disabled={taskBusy()}
                         onPress={() => void updateTasks((workspaceId, sessionId) =>
-                          TaskHost.unlinkSession(nextCommandId("unlink-task"), workspaceId, sessionId, task.taskId))}
+                          TaskHost.unlinkSession({
+                            workspaceId,
+                            sessionId,
+                            taskId: task.taskId,
+                          }))}
                       />}
                     </View>
                   );

@@ -1,3 +1,0 @@
-ALTER TABLE profiles ADD COLUMN github_host TEXT NOT NULL DEFAULT '';
-ALTER TABLE profiles ADD COLUMN git_signing_format TEXT NOT NULL DEFAULT '';
-ALTER TABLE profiles ADD COLUMN git_signing_key TEXT NOT NULL DEFAULT '';

@@ -8,7 +8,7 @@ This document covers the host, persistence, and execution invariants. The [Sessi
 
 Devcroft Next uses a **self-contained Host (Environment) architecture**: one local Rust daemon (`devcroft-next-host`) per execution machine, exposing typed **gRPC (`tonic` + `prost` + `protox`)** services over a private Unix domain socket locally—and over SSH/Tailscale/TLS when connecting to future remote hosts—paired with a native **NSH** desktop client (`desktop/`).
 
-- **Local default (one clean daemon, zero distributed ceremony):** `devcroft-next-host serve` runs as a single local daemon behind one private Unix domain socket, organizing domains behind clean internal Rust modules and strictly separated SQLite stores (`host.db`, per-workspace `<ws>/workspace.db`, and a Git-backed plain-Markdown Wiki with derived FTS5 index `.devcroft-wiki.db`).
+- **Local default (one clean daemon, zero distributed ceremony):** `devcroft-next-host serve` runs as a single local daemon behind one private Unix domain socket, organizing domains behind clean internal Rust modules and one SQLite database (`host.db`) alongside a Git-backed Markdown Wiki with a derived FTS5 index.
 - **Remote-ready without premature microservices:** Because the desktop client speaks strictly over typed gRPC (never touching workspace files directly via `std::fs`) and every workspace is self-contained on disk, adding remote workspaces later simply means running `devcroft-next-host serve` on a remote Linux machine or container and pointing the desktop's existing `crates/client` at an additional host endpoint—no separate `main-service` control plane, cross-host attention-cursor replication, or distributed workspace cache required today.
 
 ```mermaid
@@ -20,22 +20,20 @@ flowchart TB
     end
 
     subgraph LocalHost["Local Host Daemon: devcroft-next-host serve (1 process · 1 private UDS)"]
-        GRPC["gRPC Server (Host, Profile, Inbox, Workspace, Task, Thread, Terminal, Content, Wiki)"]
+        GRPC["gRPC Server (Host, Profile, Inbox, Workspace, Task, Thread, Terminal, File, Artifact, PullRequest, Wiki)"]
         Core["Internal Modules: profiles · workspaces · tasks · checkouts · orchestrator · mcp · terminals · artifacts · prs · wiki · inbox"]
-        Runtime["crates/agent-runtime (Codex · Claude · Antigravity · Scripted)"]
-        HostDB["host.db\n(Profiles, General Chats, Inbox, Settings)"]
-        WsDB["<ws>/workspace.db per workspace\n(Sessions, Tasks, Threads, Locks, Checkpoints, Artifacts, PRs)"]
+        Runtime["crates/agent-runtime (Codex · Claude · Antigravity)"]
+        HostDB["host.db\n(Profiles, Workspaces, Conversations, Tasks, Inbox, PRs)"]
         WikiStore["wiki/ (.git + entries/*.md)\n+ derived .devcroft-wiki.db (FTS5)"]
 
         GRPC --> Core
         Core --> Runtime
         Core --> HostDB
-        Core --> WsDB
         Core --> WikiStore
         Runtime -. "Embedded local MCP" .-> Core
     end
 
-    RemoteHost["(Future) Remote Host: devcroft-next-host serve\n(Same binary, same gRPC contracts, machine-local credentials)\n<ws>/workspace.db per workspace"]
+    RemoteHost["(Future) Remote Host: devcroft-next-host serve\n(Same binary, same gRPC contracts, machine-local credentials)\nhost.db"]
 
     Bridge -->|"Typed gRPC + PTY streams (UDS)"| GRPC
     Bridge -. "(Future) Direct gRPC + PTY streams\n(SSH / Tailscale / mTLS)" .-> RemoteHost
@@ -51,11 +49,11 @@ Remote workspaces and remote Wiki are future capabilities, not Milestone 2 requi
 - **The desktop client is the natural multi-host UI aggregator.** Locally it connects to 1 UDS channel; in the future it connects to `1 local + N remote` hosts using the exact same `crates/client` gRPC client and merges workspaces, agent activity, and global notifications in its client projection.
 - **No circular cross-service dependencies.** Provider launch config, profiles, workspace orchestration, embedded MCP, and Wiki all live behind clean Rust module traits in-process locally, while every client boundary remains pure protobuf/gRPC.
 
-### 2.2 Per-Workspace SQLite (`<ws>/workspace.db`)
-Keeping one isolated `workspace.db` per workspace directory delivers real local benefits today *and* clean portability tomorrow:
-- Zero cross-workspace SQLite write-lock contention when running sessions across workspaces.
-- Clean deletion (`DeleteWorkspace` closes active handles and its DB connection, then removes `<data-root>/workspaces/<workspace-id>/` via a resumable cleanup marker with no shared-table scrubbing).
-- A workspace directory is completely self-contained and relocatable (repos, sessions, artifacts, instructions, skills, and a database storing workspace-relative paths).
+### 2.2 One database per host
+
+The [host schema](../crates/host/migrations/host_0001.sql) stores workspace metadata, sessions, tasks, artifacts, pull requests and all conversations. General conversations have a profile and a null workspace ID. The host uses one writer and two read-only connections in WAL mode. Connection-local views scope reads to the selected workspace. Writes target the underlying tables, with workspace IDs supplied by the connection scope. Host-wide queries explicitly use the main schema.
+
+Workspace deletion cascades through owned rows. The host records pending filesystem cleanup in the same transaction so it can retry after a restart. The data directory must start with the new schema. Existing split databases are not migrated.
 
 ### 2.3 Git-Backed Plain Markdown Wiki + Derived FTS5 Index
 - Wiki entries live as plain Markdown files and assets under `<data-root>/wiki/entries/` inside a local Git repository (`<data-root>/wiki/.git`).
@@ -88,7 +86,7 @@ devcroft-next/
                           #   serve | status --json | stop (future: --listen for remote)
                           #   Internal modules:
                           #     profiles, workspaces, tasks, checkouts, orchestrator, mcp,
-                          #     terminals, artifacts, pull_requests, wiki, inbox, general_chats
+                          #     terminals, artifacts, pull_requests, wiki, inbox
   desktop/                # NSH desktop client (excluded from root Cargo workspace)
     screens/              # TSX screens (Workspaces, Tasks, Threads, Diff, Editor, Artifacts, PRs, Wiki, Tools, Inbox)
     src/                  # Rust bridge embedding crates/client + local libghostty-vt GPU surface
@@ -110,8 +108,8 @@ Keep wire types in `crates/protocol` free of NSH, GPUI, SQLite, and provider SDK
 ## 5. Storage and recovery
 
 - `host.db` owns profiles, provider accounts, general chats, settings, and Inbox entries. It stores references to credential directories. The provider stores own the credentials.
-- Each workspace directory owns its `workspace.db`, repositories, session checkouts, artifacts, agent instructions, and skills. The host discovers workspaces by scanning directories for that database. The [workspace SQL schema](../crates/host/migrations/workspace_0001.sql) defines the database and the [session storage layout](session-and-task-redesign.md#on-disk-layout) defines the checkout paths. The redesign starts with fresh workspace databases. The host rejects databases from the previous workspace schema.
-- Inbox sources live in workspace databases. On startup the host reconciles pending agent questions and approvals, blocked delegations, and uncertain attempts into `host.db`, keyed by workspace and source so retrying reconciliation cannot create duplicate Inbox items.
+- Workspace directories hold repositories, session checkouts, artifact files, instructions and skills. Workspace enumeration reads the database.
+- On startup, the host reconciles pending approvals, blocked delegations and uncertain attempts into the Inbox using the same conversation tables for all scopes.
 - The Wiki owns its Git repository, Markdown entries, and a rebuildable FTS5 index under `<data-root>/wiki/`.
 
 ## 6. Client contracts and durable events

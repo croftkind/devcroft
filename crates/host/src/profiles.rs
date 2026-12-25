@@ -23,19 +23,15 @@ mod managed_account;
 pub(crate) use managed_account::configure_agent_gh;
 pub(crate) use managed_account::{
     ProfileGitIdentity, inherit_git_defaults, lock_account_for_turn, managed_account,
-    managed_github_dir, migrate_profile_directories, profile_terminal_env,
+    managed_github_dir, profile_terminal_env,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    db::{
-        EventBus, HostDb, WorkspaceRegistry, append_stream_event,
-        host_db::{query_committed_creation_workspace_ids, query_pending_workspace_deletion_ids},
-        insert_receipt, lookup_receipt,
-    },
-    error::{HostError, hash_payload, now_ms, require_text},
+    db::{EventBus, HostDb, WorkspaceRegistry, append_stream_event},
+    error::{HostError, now_ms, require_text},
     github::GitHubCli,
 };
 
@@ -144,10 +140,23 @@ impl ProfileManager {
 
     pub fn get(&self, profile_id: &str) -> Result<Profile, HostError> {
         let profile_id = require_text(profile_id, "profile_id is required")?;
-        self.host_db.with_conn(|conn| {
+        let profile = self.host_db.with_conn(|conn| {
             load_profile(conn, profile_id)?
                 .ok_or_else(|| HostError::NotFound(format!("profile '{profile_id}' was not found")))
-        })
+        })?;
+        let retry = self
+            .pending_git_config_sync
+            .lock()
+            .expect("pending git config sync lock")
+            .remove(profile_id);
+        if retry && let Err(error) = self.sync_profile_git_configs(&profile) {
+            self.pending_git_config_sync
+                .lock()
+                .expect("pending git config sync lock")
+                .insert(profile_id.to_owned());
+            eprintln!("Failed to sync Git configs for profile {profile_id}: {error}");
+        }
+        Ok(profile)
     }
 
     pub fn exists(&self, profile_id: &str) -> Result<bool, HostError> {
@@ -228,41 +237,11 @@ impl ProfileManager {
             .chain(args.iter().map(|arg| (*arg).to_owned()))
             .collect();
         let login_lock = managed_account::begin_login(&home, || {
-            let (deleting, committed_creations, blocking_general) =
-                self.host_db.with_conn(|conn| {
-                    let blocking_general = conn
-                        .query_row(
-                            "SELECT a.attempt_id
-                         FROM general_attempts a JOIN general_work_requests wr USING (request_id)
-                         WHERE wr.provider_instance_id = ?1
-                           AND (a.status = 'uncertain'
-                                OR (a.launch_started_at_ms IS NOT NULL AND a.status IN (
-                                    'dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling'
-                                )))
-                         LIMIT 1",
-                            [provider_instance_id],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .optional()?;
-                    Ok((
-                        query_pending_workspace_deletion_ids(conn)?,
-                        query_committed_creation_workspace_ids(conn)?,
-                        blocking_general,
-                    ))
-                })?;
-            if let Some(attempt_id) = blocking_general {
-                return Err(HostError::FailedPrecondition(format!(
-                    "Wait for attempt '{attempt_id}' to finish or resolve it before signing in to this provider."
-                )));
-            }
-            for workspace in self
-                .workspaces
-                .open_session_workspaces(&deleting, &committed_creations)?
             {
-                let blocking_attempt = workspace.with_conn(|conn| {
+                let blocking_attempt = self.host_db.with_conn(|conn| {
                     conn.query_row(
                         "SELECT a.attempt_id
-                         FROM attempts a JOIN work_requests wr USING (request_id)
+                         FROM main.attempts a JOIN main.work_requests wr USING (request_id)
                          WHERE wr.provider_instance_id = ?1
                            AND (a.status = 'uncertain'
                                 OR (a.launch_started_at_ms IS NOT NULL AND a.status IN (
@@ -283,7 +262,7 @@ impl ProfileManager {
             }
             Ok(())
         })?;
-        self.host_db.with_conn(|conn| {
+        self.host_db.with_tx(|conn| {
             conn.execute(
                 "DELETE FROM provider_usage_snapshots WHERE provider_instance_id = ?1",
                 [provider_instance_id],
@@ -294,7 +273,6 @@ impl ProfileManager {
     }
 
     pub fn upsert(&self, req: UpsertProfileRequest) -> Result<Profile, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let name = require_text(&req.name, "profile name is required")?;
         let gh_config_dir = req.gh_config_dir.trim();
         if !gh_config_dir.is_empty()
@@ -310,40 +288,9 @@ impl ProfileManager {
         let mcp_servers_json = validate_mcp_servers_json(&req.mcp_servers_json)?;
         let validated_instances = validate_provider_instances(&req.provider_instances)?;
 
-        let payload_hash = hash_payload(&json!({
-            "profile_id": req.profile_id.trim(),
-            "name": name,
-            "gh_config_dir": gh_config_dir,
-            "use_managed_github_config": req.use_managed_github_config,
-            "github_host": github_host,
-            "git_author_name": req.git_author_name.trim(),
-            "git_author_email": req.git_author_email.trim(),
-            "ssh_command": req.ssh_command.trim(),
-            "git_signing_format": git_signing_format,
-            "git_signing_key": git_signing_key,
-            "mcp_servers_json": mcp_servers_json,
-            "instructions_md": req.instructions_md,
-            "skills_dir": req.skills_dir.trim(),
-            "provider_instances": validated_instances.iter().map(|inst| json!({
-                "provider_instance_id": inst.provider_instance_id,
-                "provider": inst.provider_db,
-                "display_name": inst.display_name,
-                "default_model": inst.default_model,
-                "default_effort": inst.default_effort,
-                "config_json": inst.config_json,
-            })).collect::<Vec<_>>(),
-        }));
-
         let (profile_id, _) = self.host_db.with_tx_post_commit(
             |tx| {
-                if let Some(receipt_json) =
-                    lookup_receipt(tx, command_id, "upsert_profile", &payload_hash)?
-                {
-                    let receipt: serde_json::Value = serde_json::from_str(&receipt_json)?;
-                    if let Some(id) = receipt.get("profile_id").and_then(|v| v.as_str()) {
-                        return Ok((id.to_owned(), None));
-                    }
-                }
+
 
                 let now = now_ms();
                 let requested_id = req.profile_id.trim();
@@ -543,13 +490,7 @@ impl ProfileManager {
                     "profile_upserted",
                     &json!({ "profile_id": profile_id, "name": name }),
                 )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "upsert_profile",
-                    &payload_hash,
-                    &json!({ "profile_id": profile_id }).to_string(),
-                )?;
+
 
                 Ok((profile_id, Some(evt)))
             },
@@ -594,18 +535,8 @@ impl ProfileManager {
 
     pub(crate) fn sync_profile_git_configs(&self, profile: &Profile) -> Result<(), HostError> {
         let identity = ProfileGitIdentity::from_profile(profile);
-        let (deleting, committed_creations) = self.host_db.with_conn(|conn| {
-            Ok((
-                query_pending_workspace_deletion_ids(conn)?,
-                query_committed_creation_workspace_ids(conn)?,
-            ))
-        })?;
-
         let mut failures: Vec<String> = Vec::new();
-        for ws_db in self
-            .workspaces
-            .open_session_workspaces(&deleting, &committed_creations)?
-        {
+        for ws_db in self.workspaces.list()? {
             let ws_profile = match ws_db.profile_id() {
                 Ok(id) => id,
                 Err(err) => {
@@ -681,46 +612,17 @@ impl ProfileManager {
     }
 
     pub fn delete(&self, req: DeleteProfileRequest) -> Result<DeleteProfileResponse, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let profile_id = require_text(&req.profile_id, "profile_id is required")?;
-        let payload_hash = hash_payload(&json!({ "profile_id": profile_id }));
 
         // Coordinate with `CreateWorkspace` publication inside the `host.db` transaction lock
-        // (lock order: host.db -> WorkspaceRegistry -> workspace.db).
+        // (lock order: host.db writer).
         let (response, _) = self.host_db.with_tx_post_commit(
             |tx| {
-                if let Some(receipt_json) =
-                    lookup_receipt(tx, command_id, "delete_profile", &payload_hash)?
-                {
-                    let receipt: serde_json::Value = serde_json::from_str(&receipt_json)?;
-                    return Ok((
-                        DeleteProfileResponse {
-                            deleted: receipt
-                                .get("deleted")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(true),
-                        },
-                        None,
-                    ));
-                }
 
-                // Strict cross-workspace scan: refuse deletion if any workspace (including any
-                // committed receipt-backed workspace whose crash-left creation marker remains)
-                // references this profile OR if any existing workspace DB cannot be inspected.
-                let deleting_ids = query_pending_workspace_deletion_ids(tx)?;
-                let committed_creation_ids = query_committed_creation_workspace_ids(tx)?;
-                for ws_db in self
-                    .workspaces
-                    .open_all_strict_with_state(&deleting_ids, &committed_creation_ids)?
-                {
-                    if ws_db.profile_id()?.as_deref() == Some(profile_id) {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "cannot delete profile '{profile_id}': workspace '{}' still references it",
-                            ws_db.workspace_id()
-                        )));
-                    }
-                }
 
+                if let Some(id) = tx.query_row("SELECT workspace_id FROM workspaces WHERE profile_id=?1 LIMIT 1",[profile_id],|r|r.get::<_,String>(0)).optional()? {
+                    return Err(HostError::FailedPrecondition(format!("cannot delete profile '{profile_id}': workspace '{id}' still references it")));
+                }
                 let exists: Option<i64> = tx
                     .query_row(
                         "SELECT 1 FROM profiles WHERE profile_id = ?1",
@@ -736,7 +638,7 @@ impl ProfileManager {
 
                 let has_general_chat: Option<String> = tx
                     .query_row(
-                        "SELECT conversation_id FROM general_conversations WHERE profile_id = ?1 LIMIT 1",
+                        "SELECT conversation_id FROM conversations WHERE profile_id = ?1 LIMIT 1",
                         params![profile_id],
                         |row| row.get(0),
                     )
@@ -757,13 +659,7 @@ impl ProfileManager {
                     "profile_deleted",
                     &json!({ "profile_id": profile_id }),
                 )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "delete_profile",
-                    &payload_hash,
-                    &json!({ "deleted": true }).to_string(),
-                )?;
+
 
                 Ok((DeleteProfileResponse { deleted: true }, Some(evt)))
             },
@@ -1021,6 +917,11 @@ impl ProfileManager {
                     .unwrap()
                     .map_err(HostError::FailedPrecondition)
             }
+            #[cfg(not(any(test, feature = "dev-seed")))]
+            ProviderKind::Scripted => {
+                Err(HostError::InvalidArgument("Unsupported provider".into()))
+            }
+            #[cfg(any(test, feature = "dev-seed"))]
             ProviderKind::Scripted => Ok(ListProviderModelsResponse {
                 provider: provider_kind as i32,
                 models: vec![
@@ -1113,7 +1014,7 @@ impl ProfileManager {
     ) {
         let result = self.discover_models(profile, &instance, kind).await;
         let id = &instance.provider_instance_id;
-        let saved = self.host_db.with_conn(|conn| {
+        let saved = self.host_db.with_tx(|conn| {
             // A forced refresh can supersede an older discovery. Only its owner
             // may publish the result or remove the current flight.
             let mut flights = self.model_flights.lock().expect("model flights");
@@ -1575,31 +1476,10 @@ fn validate_mcp_servers_json(raw: &str) -> Result<String, HostError> {
 }
 
 fn resolve_mcp_command_path(command: &str) -> Option<PathBuf> {
-    let path = Path::new(command);
-    if path.is_absolute() {
-        return Some(path.to_path_buf());
+    if Path::new(command).is_absolute() {
+        return Some(command.into());
     }
-    let env_path = std::env::var_os("PATH").unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    std::env::split_paths(&env_path)
-        .chain(home.into_iter().flat_map(|home| {
-            [
-                home.join(".local/bin"),
-                home.join(".local/share/mise/shims"),
-            ]
-        }))
-        .chain([
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ])
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(command))
-        .find(|candidate| {
-            use std::os::unix::fs::PermissionsExt;
-            candidate
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+    devcroft_next_agent_runtime::find_binary(command, None)
 }
 
 pub(crate) fn parse_profile_mcp_servers(raw: &str) -> Vec<McpServerSpec> {
@@ -1749,56 +1629,6 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
 mod tests {
     use super::*;
 
-    #[test]
-    fn profile_save_and_login_skip_only_task_only_workspaces() {
-        let dir = tempfile::tempdir().unwrap();
-        let host_db = Arc::new(HostDb::open(dir.path()).unwrap());
-        let workspaces = Arc::new(WorkspaceRegistry::new(
-            dir.path().to_path_buf(),
-            host_db.clone(),
-        ));
-        let old_dir = workspaces.workspace_dir("old").unwrap();
-        let db = crate::db::open_sqlite(&old_dir.join(crate::db::WORKSPACE_DB_FILE)).unwrap();
-        crate::db::apply_migration(&db, 1, "CREATE TABLE task_repos(task_id TEXT)").unwrap();
-        crate::db::apply_migration(&db, 2, "").unwrap();
-
-        let manager = ProfileManager::new(host_db, workspaces, EventBus::new());
-        let profile = manager
-            .upsert(UpsertProfileRequest {
-                command_id: "save".into(),
-                name: "Personal".into(),
-                provider_instances: vec![ProviderInstanceInput {
-                    provider: ProviderKind::Codex as i32,
-                    display_name: "Codex".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            })
-            .unwrap();
-        let login = || {
-            manager.provider_login(
-                &profile.profile_id,
-                &profile.provider_instances[0].provider_instance_id,
-            )
-        };
-        drop(login().unwrap());
-        assert!(matches!(
-            manager.delete(DeleteProfileRequest {
-                command_id: "delete".into(),
-                profile_id: profile.profile_id.clone(),
-            }),
-            Err(HostError::FailedPrecondition(_))
-        ));
-
-        // A damaged database without the old schema must still block both checks.
-        db.execute_batch("DROP TABLE task_repos").unwrap();
-        assert!(matches!(login(), Err(HostError::FailedPrecondition(_))));
-        assert!(matches!(
-            manager.sync_profile_git_configs(&profile),
-            Err(HostError::FailedPrecondition(_))
-        ));
-    }
-
     #[tokio::test]
     async fn persisted_catalog_is_returned_before_refresh_and_invalidated_per_instance() {
         let dir = tempfile::tempdir().unwrap();
@@ -1810,7 +1640,6 @@ mod tests {
         let manager = open();
         let profile = manager
             .upsert(UpsertProfileRequest {
-                command_id: "create".into(),
                 name: "Personal".into(),
                 provider_instances: ["First", "Second"]
                     .map(|name| ProviderInstanceInput {
@@ -1857,7 +1686,7 @@ mod tests {
         assert!(manager.model_flights.lock().unwrap().is_empty());
         manager
             .host_db
-            .with_conn(|conn| {
+            .with_tx(|conn| {
                 conn.execute("UPDATE provider_model_catalogs SET fetched_at_ms = 0", [])?;
                 Ok(())
             })
@@ -1894,7 +1723,6 @@ mod tests {
 
         let instance = manager
             .upsert(UpsertProfileRequest {
-                command_id: "save".into(),
                 name: "Personal".into(),
                 provider_instances: vec![ProviderInstanceInput {
                     provider: ProviderKind::Antigravity as i32,
@@ -1916,7 +1744,7 @@ mod tests {
         // Populate cached catalog with one configurable model and one fixed-effort model.
         manager
             .host_db
-            .with_conn(|conn| {
+            .with_tx(|conn| {
                 write_catalog(
                     conn,
                     &instance.provider_instance_id,

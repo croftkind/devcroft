@@ -124,8 +124,16 @@ export function TerminalDrawer(props: {
   });
 
   const openTerminal = (target: ReturnType<typeof terminalTarget>, index: number) =>
-    TerminalHost.open(target.scope, target.workspaceId, target.sessionId, target.repoName, target.cwd, 110, 32,
-      `${target.repoName || (target.workspaceId ? "ws" : "global")}-${index}`);
+    TerminalHost.open({
+      scope: target.scope,
+      workspaceId: target.workspaceId,
+      sessionId: target.sessionId,
+      repoName: target.repoName,
+      cwd: target.cwd,
+      cols: 110,
+      rows: 32,
+      label: `${target.repoName || (target.workspaceId ? "ws" : "global")}-${index}`,
+    });
 
   const openNewTab = async () => {
     const target = terminalTarget();
@@ -172,7 +180,7 @@ export function TerminalDrawer(props: {
     terminals.set([]);
     loading.set(true);
     error.set("");
-    void TerminalHost.list(target.workspaceId, target.sessionId).then(async (list) => {
+    void TerminalHost.list({ workspaceId: target.workspaceId, sessionId: target.sessionId }).then(async (list) => {
       if (!current) return;
       const tabs = list.filter((t) => t.scope === target.scope && t.workspaceId === target.workspaceId
         && t.sessionId === target.sessionId && t.repoName === target.repoName && t.alive

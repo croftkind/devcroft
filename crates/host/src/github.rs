@@ -1,6 +1,5 @@
 use std::{
     env,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Output, Stdio},
     time::Duration,
@@ -289,25 +288,7 @@ fn github_login_name(output: &[u8]) -> Option<&str> {
 }
 
 pub(crate) fn find_gh() -> Option<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    let home = env::var_os("HOME").map(PathBuf::from);
-    env::split_paths(&path)
-        .chain(home.into_iter().flat_map(|home| {
-            [
-                home.join(".local/bin"),
-                home.join(".local/share/mise/shims"),
-            ]
-        }))
-        .chain([
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ])
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("gh"))
-        .find(|path| {
-            path.metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        })
+    devcroft_next_agent_runtime::find_binary("gh", None)
 }
 
 #[cfg(test)]

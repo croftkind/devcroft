@@ -1,8 +1,23 @@
 import { batch, cleanup, host, signal } from "nsh";
 import { InboxHost, type AgentSessionsDto, type EventEnvelopeDto, type EventSubscription, type InboxCursorDto, type InboxItemDto } from "devcroft-next/native";
-import { nextCommandId } from "./hostUtils";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+interface InboxEventItem {
+  inbox_item_id: string;
+  workspace_id: string;
+  session_id: string;
+  conversation_id: string;
+  source_kind: string;
+  source_id: string;
+  severity: string;
+  title: string;
+  body: string;
+  read_at_ms: number;
+  resolved_at_ms: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
 
 export interface InboxStoreOptions {
   onSnapshot?: (highWaterSeq: number, items: InboxItemDto[]) => void;
@@ -108,13 +123,29 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
       return;
     }
 
-    const payload = JSON.parse(event.payloadJson) as { item?: InboxItemDto; unreadCount?: number };
-    if (!payload.item?.inboxItemId || typeof payload.unreadCount !== "number") {
+    const payload = JSON.parse(event.payloadJson) as { item?: InboxEventItem; unread_count?: number };
+    if (!payload.item?.inbox_item_id || typeof payload.unread_count !== "number") {
       void refresh();
       return;
     }
     lastSeq = event.seq;
-    const { item, unreadCount: count } = payload;
+    const count = payload.unread_count;
+    // Event JSON uses the protocol's snake_case fields. NSH exposes native DTOs in camelCase.
+    const item: InboxItemDto = {
+      inboxItemId: payload.item.inbox_item_id,
+      workspaceId: payload.item.workspace_id,
+      sessionId: payload.item.session_id,
+      conversationId: payload.item.conversation_id,
+      sourceKind: payload.item.source_kind,
+      sourceId: payload.item.source_id,
+      severity: payload.item.severity,
+      title: payload.item.title,
+      body: payload.item.body,
+      readAtMs: payload.item.read_at_ms,
+      resolvedAtMs: payload.item.resolved_at_ms,
+      createdAtMs: payload.item.created_at_ms,
+      updatedAtMs: payload.item.updated_at_ms,
+    };
     if (item.sourceKind !== "attempt_completion") refreshAgents();
     batch(() => {
       unreadCount.set(count);
@@ -130,7 +161,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     const current = generation;
     loading.set(true);
     try {
-      const page = await InboxHost.list(globalNotifications);
+      const page = await InboxHost.list({ globalNotifications });
       if (current !== generation) return;
       lastSeq = page.highWaterSeq;
       batch(() => {
@@ -143,20 +174,19 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
         error.set("");
       });
       options.onSnapshot?.(page.highWaterSeq, page.items);
-      const stream = await InboxHost.subscribe(
+      const stream = await InboxHost.subscribe({
         globalNotifications,
-        lastSeq,
-        (event) => {
+        afterSeq: lastSeq,
+      }, (event) => {
           if (current !== generation) return;
           try {
             apply(event);
           } catch {
             void refresh();
           }
-        },
-        (message) => {
+        }, (message) => {
           if (current === generation) reconnect(message);
-        },
+        }
       );
       if (current === generation) {
         subscription = stream;
@@ -173,7 +203,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
     const current = generation;
     loadingOlder.set(true);
     try {
-      const page = await InboxHost.list(globalNotifications, cursor);
+      const page = await InboxHost.list({ globalNotifications, before: cursor });
       if (current !== generation) return;
       batch(() => {
         merge(page.items, false);
@@ -188,7 +218,7 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
   };
 
   const markRead = async (item: InboxItemDto, read: boolean) => {
-    const result = await InboxHost.markRead(nextCommandId("inbox-read"), item.inboxItemId, read);
+    const result = await InboxHost.markRead({ inboxItemId: item.inboxItemId, read });
     batch(() => {
       recordCompletion(result);
       merge([result], true);

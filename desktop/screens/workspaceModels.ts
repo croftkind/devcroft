@@ -348,10 +348,11 @@ export function ensureModelsLoadedForInstance(
     key,
     provider,
     () =>
-      HostBridge.listProviderModels(
-        inst.providerInstanceId,
+      HostBridge.listProviderModels({
+        providerInstanceId: inst.providerInstanceId,
         provider,
         forceRefresh,
+      }
       ),
     forceRefresh,
   );
@@ -367,7 +368,8 @@ export function ensureModelsLoadedForConfig(
   ) => Promise<ProviderModelsResultDto>,
 ): Promise<ProviderModelsCacheEntry> {
   const key = inlineModelCacheKey(cfg);
-  const runFetch = fetcher ?? HostBridge.listProviderModels;
+  const runFetch = fetcher ?? ((providerInstanceId: string, provider: string, forceRefresh: boolean) =>
+    HostBridge.listProviderModels({ providerInstanceId, provider, forceRefresh }));
   return fetchModelsIntoCache(
     key,
     cfg.provider,
@@ -386,7 +388,7 @@ export function reloadModelCatalog(inst: ProviderInstanceDto) {
   const key = instanceModelCacheKey(inst);
   const provider = inst.provider as ProviderKindId;
   return fetchModelsIntoCache(key, provider,
-    () => HostBridge.listProviderModels(inst.providerInstanceId, provider, false), true);
+    () => HostBridge.listProviderModels({ providerInstanceId: inst.providerInstanceId, provider, forceRefresh: false }), true);
 }
 
 export function prefetchModelsForProfiles(profiles: ProfileDto[], reconnect = false) {
@@ -718,4 +720,18 @@ export function serializeTurnExecutionOptions(opts: TurnExecutionOptions): strin
     approval_policy: opts.approvalPolicy,
     network_access: opts.networkAccess,
   });
+}
+
+export function defaultProviderConfig(kind: ProviderKindId) {
+  const firstModel = modelsForProviderKind(kind)[0];
+  const defaultEffort = firstModel.defaultEffort
+    || firstModel.efforts.find((eff) => eff.value === "high")?.value
+    || firstModel.efforts[0]?.value
+    || "";
+  return {
+    kind,
+    displayName: providers[kind].name,
+    defaultModel: firstModel.slug,
+    defaultEffort,
+  };
 }

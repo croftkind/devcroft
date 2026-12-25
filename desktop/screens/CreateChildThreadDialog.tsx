@@ -101,17 +101,18 @@ export function CreateChildThreadDialog(props: {
     submitting.set(true);
     error.set("");
     try {
-      const res = await ThreadHost.delegateChild(
-        pendingDelegateCmd.id,
-        props.workspaceId,
-        props.session.summary.sessionId,
-        derivedTitle,
-        trimmedPrompt,
-        sel.providerInstanceId,
-        sel.model,
-        effortToWire(sel.effort),
-        "{}",
-        repos,
+      const res = await ThreadHost.delegateChild({
+        commandId: pendingDelegateCmd.id,
+        workspaceId: props.workspaceId,
+        sessionId: props.session.summary.sessionId,
+        title: derivedTitle,
+        prompt: trimmedPrompt,
+        providerInstanceId: sel.providerInstanceId,
+        model: sel.model,
+        effort: effortToWire(sel.effort),
+        optionsJson: "{}",
+        targetRepos: repos,
+      }
       );
       pendingDelegateCmd = undefined;
       if (!res.conversation) {

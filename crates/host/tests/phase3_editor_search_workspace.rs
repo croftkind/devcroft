@@ -103,7 +103,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     let data_dir = temp.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
 
-    let host_db = Arc::new(HostDb::open(&data_dir.join("host.db")).unwrap());
+    let host_db = Arc::new(HostDb::open(&data_dir).unwrap());
     let registry = Arc::new(WorkspaceRegistry::new(
         data_dir.clone(),
         Arc::clone(&host_db),
@@ -133,7 +133,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
 
     let personal = profiles
         .upsert(UpsertProfileRequest {
-            command_id: "p1".into(),
             profile_id: String::new(),
             name: "Personal".into(),
             git_author_name: "Personal Dev".into(),
@@ -160,7 +159,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
 
     let work = profiles
         .upsert(UpsertProfileRequest {
-            command_id: "p2".into(),
             profile_id: String::new(),
             name: "Work".into(),
             git_author_name: "Work Dev".into(),
@@ -206,7 +204,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     );
     workspaces
         .checkout_session_repos(CheckoutSessionReposRequest {
-            command_id: "checkout-editor-session".into(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
             repos,
@@ -246,7 +243,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     // 2. File tree mutations: create folder + file, rename file, read renamed, delete folder.
     content
         .create_entry(CreateEntryRequest {
-            command_id: "ce-dir".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -281,7 +277,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     // Workspace-root rename cannot cross into managed `repos/` scope.
     content
         .create_entry(CreateEntryRequest {
-            command_id: "ce-root-note".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::WorkspaceRoot as i32,
@@ -294,7 +289,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
         })
         .unwrap();
     let cross_scope_err = content.rename_entry(RenameEntryRequest {
-        command_id: "re-cross-scope".into(),
         from_ref: Some(WorkspaceFileRef {
             workspace_id: ws_id.clone(),
             scope: FileScope::WorkspaceRoot as i32,
@@ -308,7 +302,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
 
     content
         .create_entry(CreateEntryRequest {
-            command_id: "ce-file".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -323,7 +316,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
 
     content
         .rename_entry(RenameEntryRequest {
-            command_id: "re-file".into(),
             from_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -350,7 +342,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
 
     content
         .delete_entry(DeleteEntryRequest {
-            command_id: "de-dir".into(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -370,12 +361,12 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE conversations SET provider_instance_id = ?1 WHERE conversation_id = ?2",
+                "UPDATE main.conversations SET provider_instance_id = ?1 WHERE conversation_id = ?2",
                 rusqlite::params![personal_pi, format!("conv-{session_id}")],
             )?;
             for (req_id, status) in [("wr-queued", "queued"), ("wr-failed", "failed")] {
                 tx.execute(
-                    "INSERT INTO work_requests (
+                    "INSERT INTO main.work_requests (
                          request_id, command_id, conversation_id, source_kind,
                          provider_instance_id, model, effort, options_json,
                          target_repos_json, anchors_json, prompt, wake_depth,
@@ -392,7 +383,6 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
     //    config and remaps existing conversation provider bindings to the new profile.
     let updated = workspaces
         .update(UpdateWorkspaceRequest {
-            command_id: "upd-ws-1".into(),
             workspace_id: ws_id.clone(),
             name: "Beta Workspace".into(),
             profile_id: work.profile_id.clone(),

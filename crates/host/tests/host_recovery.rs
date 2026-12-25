@@ -18,8 +18,8 @@ use devcroft_next_host::{
         finalize_checkpoint_on_disk,
     },
     content::{ContentManager, ContentTestHooks, sha256_hex},
-    db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceDb, WorkspaceRegistry},
-    error::{HostError, hash_payload},
+    db::{EventBus, HostDb, WORKSPACE_CREATION_MARKER, WorkspaceRegistry},
+    error::HostError,
     inbox::InboxManager,
     mcp::{McpAttemptContext, McpServer, McpTestHooks},
     orchestrator::{Orchestrator, OrchestratorTestHooks},
@@ -69,9 +69,9 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     let session_id = "task-review-session";
     support::seed_idle_session(db.workspace_dir(), &workspace_id, session_id, "Task review");
     let review = "task-review-thread";
-    db.with_conn(|conn| {
+    db.with_tx(|conn| {
         conn.execute(
-            "INSERT INTO conversations
+            "INSERT INTO main.conversations
                 (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
              VALUES (?1, 'session_review', ?2, 'Review', 1, 1)",
             (review, session_id),
@@ -81,7 +81,6 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     .unwrap();
     let tasks = TaskManager::new(harness.registry.clone(), harness.events.clone());
     let parent_request = CreateTaskRequest {
-        command_id: "parent".into(),
         workspace_id: workspace_id.clone(),
         title: "Implement checkout".into(),
         description: "- [x] Design\n- [ ] Ship\n\n`- [x] Example`".into(),
@@ -92,18 +91,8 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
         .unwrap()
         .summary
         .unwrap();
-    assert_eq!(
-        tasks
-            .create_task(parent_request)
-            .unwrap()
-            .summary
-            .unwrap()
-            .task_id,
-        parent.task_id
-    );
     let child = tasks
         .create_task(CreateTaskRequest {
-            command_id: "child".into(),
             workspace_id: workspace_id.clone(),
             parent_task_id: parent.task_id.clone(),
             title: "Write tests".into(),
@@ -117,7 +106,6 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     assert_eq!(child.task_number, parent.task_number + 1);
     assert!(matches!(
         tasks.update_task(UpdateTaskRequest {
-            command_id: "cycle".into(),
             workspace_id: workspace_id.clone(),
             task_id: parent.task_id.clone(),
             parent_task_id: Some(child.task_id.clone()),
@@ -161,7 +149,6 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     assert!(
         tasks
             .link_session_task(LinkSessionTaskRequest {
-                command_id: "link-review-session".into(),
                 workspace_id: workspace_id.clone(),
                 session_id: session_id.into(),
                 task_id: parent.task_id.clone(),
@@ -185,7 +172,6 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     assert!(
         tasks
             .unlink_session_task(UnlinkSessionTaskRequest {
-                command_id: "unlink-review-session".into(),
                 workspace_id: workspace_id.clone(),
                 session_id: session_id.into(),
                 task_id: parent.task_id.clone(),
@@ -198,7 +184,6 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
 
     tasks
         .archive_task(ArchiveTaskRequest {
-            command_id: "archive-child".into(),
             workspace_id: workspace_id.clone(),
             task_id: child.task_id.clone(),
             archived: true,
@@ -229,7 +214,6 @@ async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     assert!(
         tasks
             .delete_task(DeleteTaskRequest {
-                command_id: "delete-parent".into(),
                 workspace_id: workspace_id.clone(),
                 task_id: parent.task_id,
             })
@@ -278,7 +262,6 @@ impl HostHarness {
         );
         self.workspaces
             .checkout_session_repos(devcroft_next_protocol::v1::CheckoutSessionReposRequest {
-                command_id: format!("checkout-{session_id}"),
                 workspace_id,
                 session_id,
                 repos,
@@ -451,7 +434,6 @@ impl HostHarness {
     fn create_profile(&self, name: &str) -> String {
         self.profiles
             .upsert(UpsertProfileRequest {
-                command_id: format!("cmd-prof-{name}"),
                 profile_id: String::new(),
                 name: name.to_owned(),
                 gh_config_dir: String::new(),
@@ -472,7 +454,6 @@ impl HostHarness {
         let profile = self
             .profiles
             .upsert(UpsertProfileRequest {
-                command_id: format!("cmd-scripted-prof-{name}"),
                 profile_id: String::new(),
                 name: name.to_owned(),
                 gh_config_dir: String::new(),
@@ -514,7 +495,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
-fn p1_workspace_deletion_intent_survives_partial_removal_and_preserves_retry_receipt() {
+fn p1_workspace_deletion_intent_survives_partial_removal() {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
     let profile_id = harness.create_profile("Work");
@@ -533,14 +514,13 @@ fn p1_workspace_deletion_intent_survives_partial_removal_and_preserves_retry_rec
 
     // Simulate interruption after host.db recorded deletion intent (before ws_dir finished
     // removing, leaving workspace.db and repos intact with no marker file inside ws_dir).
-    let payload_hash = hash_payload(&json!({ "workspace_id": ws_id }));
     harness
         .host_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO workspace_deletions (workspace_id, command_id, payload_hash, created_at_ms)
-                 VALUES (?1, 'cmd-del-interrupted', ?2, 1)",
-                rusqlite::params![ws_id, payload_hash],
+                "INSERT INTO workspace_deletions (workspace_id, created_at_ms)
+                 VALUES (?1, 1)",
+                rusqlite::params![ws_id],
             )?;
             Ok(())
         })
@@ -553,30 +533,19 @@ fn p1_workspace_deletion_intent_survives_partial_removal_and_preserves_retry_rec
         Err(HostError::NotFound(_))
     ));
 
-    // Restart: recovery removes ws_dir AND ensures the delete command receipt is persisted.
+    // Restart: recovery removes ws_dir.
     let harness = harness.restart();
     assert!(!ws_dir.exists());
     assert!(harness.workspaces.list("").unwrap().is_empty());
-
-    // Retrying the original DeleteWorkspace command succeeds idempotently instead of NotFound.
-    let retried = harness
-        .workspaces
-        .delete(DeleteWorkspaceRequest {
-            command_id: "cmd-del-interrupted".to_owned(),
-            workspace_id: ws_id,
-        })
-        .unwrap();
-    assert!(retried.deleted);
 }
 
 #[test]
-fn p2_unpublished_workspace_creation_without_host_receipt_is_cleaned_up_not_duplicated() {
+fn p2_unpublished_workspace_directory_is_cleaned_up() {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
     let profile_id = harness.create_profile("Work");
 
-    // Simulate a crash after committing workspace_meta in workspace.db but before committing
-    // the create_workspace receipt in host.db.
+    // Crash before the transaction publishing this workspace commits.
     let orphan_id = "ws-crashed-before-receipt";
     let orphan_dir = harness.data_root.join("workspaces").join(orphan_id);
     fs::create_dir_all(orphan_dir.join("repos")).unwrap();
@@ -589,23 +558,10 @@ fn p2_unpublished_workspace_creation_without_host_receipt_is_cleaned_up_not_dupl
         .to_string(),
     )
     .unwrap();
-    let orphan_db = WorkspaceDb::open(orphan_id, orphan_dir.clone()).unwrap();
-    orphan_db
-        .with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, 'Unpublished', 1, 1)",
-                rusqlite::params![orphan_id, profile_id],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    drop(orphan_db);
-
     // Unpublished directory must not be exposed before recovery.
     assert!(harness.workspaces.list("").unwrap().is_empty());
 
-    // After restart, recovery cleans up the unpublished workspace because host.db has no receipt.
+    // After restart, recovery cleans up the unpublished workspace because the workspace was never published.
     let harness = harness.restart();
     assert!(!orphan_dir.exists());
     assert!(harness.workspaces.list("").unwrap().is_empty());
@@ -618,10 +574,7 @@ fn p2_unpublished_workspace_creation_without_host_receipt_is_cleaned_up_not_dupl
         clone_urls: urls,
         accent_color: String::new(),
     };
-    let created = harness.workspaces.create(req.clone()).unwrap();
-    let created_id = created.summary.unwrap().workspace_id;
-    let replayed = harness.workspaces.create(req).unwrap();
-    assert_eq!(replayed.summary.unwrap().workspace_id, created_id);
+    harness.workspaces.create(req).unwrap();
     assert_eq!(harness.workspaces.list("").unwrap().len(), 1);
 }
 
@@ -659,7 +612,6 @@ fn p2_profile_deletion_coordinated_with_concurrent_workspace_creation() {
     }
 
     let delete_res = profiles.delete(DeleteProfileRequest {
-        command_id: "cmd-race-delete".to_owned(),
         profile_id: profile_id.clone(),
     });
     let create_res = create_handle.join().unwrap();
@@ -746,8 +698,8 @@ async fn agent_activity_and_global_notifications_are_isolated() {
             .unwrap()
             .unwrap();
         let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
-        assert_eq!(payload["item"]["sourceKind"], expected);
-        assert_eq!(payload["unreadCount"], 1);
+        assert_eq!(payload["item"]["source_kind"], expected);
+        assert_eq!(payload["unread_count"], 1);
         assert!(
             tokio::time::timeout(Duration::from_millis(40), stream.next())
                 .await
@@ -758,123 +710,6 @@ async fn agent_activity_and_global_notifications_are_isolated() {
     let sessions = harness.inbox.list_agent_sessions().unwrap();
     assert_eq!(sessions.attention.len(), 1);
     assert_eq!(sessions.attention[0].source_kind, "runtime_request");
-}
-
-#[test]
-fn p2_unreadable_workspace_db_blocks_profile_delete_and_preserves_inbox_items() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let profile_id = harness.create_profile("Work");
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ws-corrupt".to_owned(),
-            profile_id: profile_id.clone(),
-            name: "Fragile WS".to_owned(),
-            clone_urls: urls,
-            accent_color: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let task = harness.session_with_checkouts(
-        ws_id.clone(),
-        "cmd-task-corrupt".to_owned(),
-        "Pending approval task".to_owned(),
-    );
-    let main_conv_id = task.main_conversation_id;
-
-    // Seed a pending runtime_request and reconcile it into host.db.inbox_items.
-    let ws_db_path = harness
-        .data_root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("workspace.db");
-    {
-        let ws_db = harness.registry.open(&ws_id).unwrap();
-        ws_db
-            .with_tx(|tx| {
-                tx.execute(
-                    "INSERT INTO work_requests (
-                         request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                         model, prompt, status, created_at_ms, updated_at_ms
-                     ) VALUES ('req-1', 'cmd-r1', ?1, 'user', 'pi-1', 'gpt-5.4', 'p', 'running', 1, 1)",
-                    rusqlite::params![main_conv_id],
-                )?;
-                tx.execute(
-                    "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, created_at_ms)
-                     VALUES ('att-1', 'req-1', 1, 'waiting_for_input', '/tmp', 1)",
-                    [],
-                )?;
-                tx.execute(
-                    "INSERT INTO runtime_requests (
-                         runtime_request_id, attempt_id, conversation_id, native_request_id,
-                         kind, status, title, detail, created_at_ms
-                     ) VALUES ('rr-keep', 'att-1', ?1, 'n1', 'permission', 'pending', 'Approve deploy', 'Deploy api', 1)",
-                    rusqlite::params![main_conv_id],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-    }
-    harness.inbox.reconcile_on_startup().unwrap();
-    let initial_inbox = harness
-        .inbox
-        .list(&ListInboxRequest {
-            unread_only: false,
-            include_resolved: false,
-            workspace_id: ws_id.clone(),
-            limit: 20,
-            before: None,
-            global_notifications: false,
-        })
-        .unwrap();
-    assert_eq!(initial_inbox.items.len(), 1);
-
-    // Evict cached DB, back up valid DB bytes, and overwrite workspace.db with corrupt bytes.
-    let backup = fs::read(&ws_db_path).unwrap();
-    harness.registry.evict(&ws_id);
-    let _ = fs::remove_file(ws_db_path.with_extension("db-wal"));
-    let _ = fs::remove_file(ws_db_path.with_extension("db-shm"));
-    fs::write(&ws_db_path, b"not a valid sqlite database").unwrap();
-
-    // 1. DeleteProfile MUST reject with FailedPrecondition because the workspace scan is incomplete.
-    let del_err = harness
-        .profiles
-        .delete(DeleteProfileRequest {
-            command_id: "cmd-del-prof-unreadable".to_owned(),
-            profile_id: profile_id.clone(),
-        })
-        .unwrap_err();
-    assert!(matches!(del_err, HostError::FailedPrecondition(_)));
-
-    // 2. Startup Inbox reconciliation MUST preserve the unreadable workspace's open inbox item!
-    let summary = harness.inbox.reconcile_on_startup().unwrap();
-    assert_eq!(summary.failed_workspaces, 1);
-    assert_eq!(summary.resolved, 0);
-    let preserved = harness
-        .inbox
-        .list(&ListInboxRequest {
-            unread_only: false,
-            include_resolved: false,
-            workspace_id: ws_id.clone(),
-            limit: 20,
-            before: None,
-            global_notifications: false,
-        })
-        .unwrap();
-    assert_eq!(preserved.items.len(), 1);
-    assert_eq!(preserved.items[0].source_id, "rr-keep");
-
-    // Restore valid DB -> profile guard still sees workspace reference accurately.
-    fs::write(&ws_db_path, backup).unwrap();
-    let still_referenced = harness
-        .profiles
-        .delete(DeleteProfileRequest {
-            command_id: "cmd-del-prof-restored".to_owned(),
-            profile_id,
-        })
-        .unwrap_err();
-    assert!(matches!(still_referenced, HostError::FailedPrecondition(_)));
 }
 
 #[tokio::test]
@@ -943,9 +778,9 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         ]
     );
     assert_eq!(evt_ws.kind, "workspace_created");
-    assert_eq!(evt_ws.seq, 2);
+    assert_eq!(evt_ws.seq, 3);
 
-    // Subscribe to workspace stream after seq 1 (workspace_created), then perform task CRUD
+    // Subscribe after workspace creation on the shared sequence, then perform task CRUD
     // followed by conversation creation and verify every event arrives live in strict seq order.
     let mut ws_stream = harness
         .threads
@@ -953,7 +788,7 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             scope: "*".to_owned(),
-            after_seq: 1,
+            after_seq: evt_ws.seq,
         })
         .unwrap();
 
@@ -963,7 +798,6 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
     );
     let task_id = tasks
         .create_task(devcroft_next_protocol::v1::CreateTaskRequest {
-            command_id: "create-stream-task".into(),
             workspace_id: ws_id.clone(),
             title: "Track events".into(),
             ..Default::default()
@@ -974,7 +808,6 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         .task_id;
     tasks
         .update_task(devcroft_next_protocol::v1::UpdateTaskRequest {
-            command_id: "update-stream-task".into(),
             workspace_id: ws_id.clone(),
             task_id,
             status: Some("in_progress".into()),
@@ -1002,69 +835,13 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
     assert_eq!(e1.kind, "task_created");
     assert_eq!(e2.kind, "task_updated");
     assert_eq!(e3.kind, "session_checkout_changed");
-    assert_eq!(e1.seq, 2);
-    assert_eq!(e2.seq, 3);
-    assert_eq!(e3.seq, 4);
+    assert_eq!(e1.seq, evt_ws.seq + 1);
+    assert_eq!(e2.seq, e1.seq + 1);
+    assert_eq!(e3.seq, e2.seq + 1);
 }
 
 #[test]
-fn p1_committed_workspace_with_unreadable_db_is_preserved_during_recovery() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let profile_id = harness.create_profile("Work");
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ws-committed-corrupt".to_owned(),
-            profile_id: profile_id.clone(),
-            name: "Committed WS".to_owned(),
-            clone_urls: urls,
-            accent_color: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let ws_dir = harness.data_root.join("workspaces").join(&ws_id);
-    let local_file = ws_dir.join("local-work.txt");
-    fs::write(&local_file, "important uncommitted work").unwrap();
-
-    // Simulate crash after host.db receipt committed (leaving creation marker) combined with
-    // an unreadable/corrupt workspace.db during startup recovery.
-    harness.registry.evict(&ws_id);
-    fs::write(
-        ws_dir.join(WORKSPACE_CREATION_MARKER),
-        json!({
-            "workspace_id": ws_id,
-            "command_id": "cmd-ws-committed-corrupt",
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let ws_db_path = ws_dir.join("workspace.db");
-    let _ = fs::remove_file(ws_db_path.with_extension("db-wal"));
-    let _ = fs::remove_file(ws_db_path.with_extension("db-shm"));
-    fs::write(&ws_db_path, b"corrupt database bytes").unwrap();
-
-    // Recovery MUST report an error and MUST preserve the directory and local files!
-    assert!(harness.workspaces.recover_interrupted_operations().is_err());
-    assert!(ws_dir.is_dir());
-    assert_eq!(
-        fs::read_to_string(&local_file).unwrap(),
-        "important uncommitted work"
-    );
-
-    // Profile deletion MUST also remain blocked while the committed workspace DB is unreadable.
-    let del_err = harness
-        .profiles
-        .delete(DeleteProfileRequest {
-            command_id: "cmd-del-prof-committed-unreadable".to_owned(),
-            profile_id,
-        })
-        .unwrap_err();
-    assert!(matches!(del_err, HostError::FailedPrecondition(_)));
-}
-
-#[test]
-fn p2_delete_workspace_retry_resumes_pending_cleanup_before_returning_cached_receipt() {
+fn p2_delete_workspace_retry_resumes_pending_cleanup() {
     use std::os::unix::fs::PermissionsExt;
 
     let harness = HostHarness::new();
@@ -1089,7 +866,6 @@ fn p2_delete_workspace_retry_resumes_pending_cleanup_before_returning_cached_rec
     fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o500)).unwrap();
 
     let del_req = DeleteWorkspaceRequest {
-        command_id: "cmd-del-retry-1".to_owned(),
         workspace_id: ws_id.clone(),
     };
 
@@ -1152,14 +928,13 @@ fn p2_failed_deletion_recovery_does_not_skip_other_workspaces_or_bypass_profile_
     fs::create_dir_all(&locked_dir).unwrap();
     fs::write(locked_dir.join("stuck.txt"), "stuck").unwrap();
     fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o500)).unwrap();
-    let del_hash = hash_payload(&json!({ "workspace_id": ws_a }));
     harness
         .host_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO workspace_deletions (workspace_id, command_id, payload_hash, created_at_ms)
-                 VALUES (?1, 'cmd-del-ws-a', ?2, 1)",
-                rusqlite::params![ws_a, del_hash],
+                "INSERT INTO workspace_deletions (workspace_id, created_at_ms)
+                 VALUES (?1, 1)",
+                rusqlite::params![ws_a],
             )?;
             Ok(())
         })
@@ -1174,13 +949,11 @@ fn p2_failed_deletion_recovery_does_not_skip_other_workspaces_or_bypass_profile_
     })
     .to_string();
     fs::write(&ws_b_marker, &marker_json).unwrap();
-    harness.registry.evict(&ws_b);
 
     // Even BEFORE recovery runs, DeleteProfile(prof_b) MUST see committed ws-b and reject!
     let pre_recovery_del = harness
         .profiles
         .delete(DeleteProfileRequest {
-            command_id: "cmd-del-prof-b-pre".to_owned(),
             profile_id: prof_b.clone(),
         })
         .unwrap_err();
@@ -1194,10 +967,7 @@ fn p2_failed_deletion_recovery_does_not_skip_other_workspaces_or_bypass_profile_
     // DeleteProfile(prof_b) STILL rejects because ws-b references prof_b.
     let post_recovery_del = harness
         .profiles
-        .delete(DeleteProfileRequest {
-            command_id: "cmd-del-prof-b-post".to_owned(),
-            profile_id: prof_b,
-        })
+        .delete(DeleteProfileRequest { profile_id: prof_b })
         .unwrap_err();
     assert!(matches!(
         post_recovery_del,
@@ -1251,24 +1021,24 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         ws_db
             .with_tx(|tx| {
                 tx.execute(
-                    "INSERT INTO artifacts (artifact_id, title, mime_type, created_at_ms, updated_at_ms)
+                    "INSERT INTO main.artifacts (artifact_id, title, mime_type, created_at_ms, updated_at_ms)
                      VALUES ('art-1', 'Design Doc', 'text/markdown', 1, 1)",
                     [],
                 )?;
                 tx.execute(
-                    "INSERT INTO session_artifacts (session_id, artifact_id, relation, created_at_ms)
+                    "INSERT INTO main.session_artifacts (session_id, artifact_id, relation, created_at_ms)
                      VALUES (?1, 'art-1', 'produced', 1)",
                     rusqlite::params![arch_id],
                 )?;
                 tx.execute(
-                    "INSERT INTO pull_requests (
+                    "INSERT INTO main.pull_requests (
                          pull_request_id, workspace_repo_id, pr_number, title, author, state,
                          base_ref, head_ref, base_oid, head_oid, watched, session_id, synced_at_ms
                      ) VALUES ('pr-1', ?1, 42, 'Auth PR', 'alice', 'open', 'main', 'feat', 'aaa', 'bbb', 1, ?2, 1)",
                     rusqlite::params![api_repo_id, arch_id],
                 )?;
                 tx.execute(
-                    "INSERT INTO timeline_items (item_id, conversation_id, item_seq, role, kind, content, created_at_ms)
+                    "INSERT INTO main.timeline_items (item_id, conversation_id, item_seq, role, kind, content, created_at_ms)
                      VALUES ('item-1', ?1, 1, 'user', 'message', 'Please ship auth', 1)",
                     rusqlite::params![arch_main_conv],
                 )?;
@@ -1281,7 +1051,6 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let done = harness
         .workspaces
         .rename_session(RenameSessionRequest {
-            command_id: "cmd-mark-done".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: arch_id.clone(),
             title: "done".to_owned(),
@@ -1338,30 +1107,26 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         })
         .unwrap();
     assert!(matches!(
-        harness.workspaces.archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-blocked-term".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: arch_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
-        }),
+        harness
+            .workspaces
+            .inspect_session_cleanup(GetSessionRequest {
+                workspace_id: ws_id.clone(),
+                session_id: arch_id.clone(),
+            }),
         Err(HostError::FailedPrecondition(_))
     ));
     harness.terminals.close(&term.terminal_id);
 
-    // Phase 1: confirm=false transitions to confirming and reports dirty + local commit warnings.
+    // Inspection reports warnings without changing the session.
     let confirming = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-confirm-1".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: arch_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
-    assert_eq!(confirming.cleanup_op, "archive");
-    assert_eq!(confirming.cleanup_phase, "confirming");
+    assert!(confirming.cleanup_op.is_empty());
+    assert_eq!(confirming.cleanup_phase, "active");
     assert!(!confirming.deleted);
     assert_eq!(confirming.warnings.len(), 2);
     let api_warn = confirming
@@ -1379,7 +1144,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     assert_eq!(client_warn.uncommitted_file_count, 0);
     assert_eq!(client_warn.local_only_commit_count, 2);
 
-    // Restart while in `confirming` -> rolls back cleanly to `active` with cleanup_op = ""!
+    // The session stays active across restart.
     let harness = harness.restart();
     let rolled_back = harness
         .workspaces
@@ -1394,44 +1159,14 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     );
     assert_eq!(rolled_back.summary.as_ref().unwrap().cleanup_op, "");
 
-    // Re-enter confirming, then simulate crash mid-`deleting_files` for Archive!
     harness
         .workspaces
         .archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-confirm-2".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: arch_id.clone(),
-            confirm: false,
             delete_artifacts: false,
         })
         .unwrap();
-    let arch_confirm_hash = hash_payload(&json!({
-        "workspace_id": ws_id,
-        "session_id": arch_id,
-        "op": "archive",
-        "confirm": true,
-        "delete_artifacts": false,
-    }));
-    {
-        let ws_db = harness.registry.open(&ws_id).unwrap();
-        ws_db
-            .with_tx(|tx| {
-                tx.execute(
-                    "UPDATE sessions
-                     SET cleanup_phase = 'deleting_files', cleanup_command_id = 'cmd-arch-exec',
-                         cleanup_payload_hash = ?1
-                     WHERE session_id = ?2",
-                    rusqlite::params![arch_confirm_hash, arch_id],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-    }
-    // Simulate first checkout already removed before crash.
-    fs::remove_dir_all(arch_dir.join("repos/api")).unwrap();
-
-    // Restart: resumes `deleting_files` -> finishes as `archived`, deletes remaining files,
-    // preserves conversations, artifacts, and PR links, AND persists retry receipt!
     let harness = harness.restart();
     assert!(!arch_dir.exists());
     let archived = harness
@@ -1462,10 +1197,8 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let arch_retry = harness
         .workspaces
         .archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-exec".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: arch_id,
-            confirm: true,
             delete_artifacts: false,
         })
         .unwrap();
@@ -1482,7 +1215,6 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let generated = harness
         .content
         .upsert_artifact(UpsertArtifactRequest {
-            command_id: "cmd-del-generated-artifact".to_owned(),
             workspace_id: ws_id.clone(),
             title: "Generated task notes".to_owned(),
             mime_type: "text/markdown".to_owned(),
@@ -1496,7 +1228,6 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     let retained = harness
         .content
         .upsert_artifact(UpsertArtifactRequest {
-            command_id: "cmd-del-retained-artifact".to_owned(),
             workspace_id: ws_id.clone(),
             title: "Task plan".to_owned(),
             mime_type: "text/markdown".to_owned(),
@@ -1513,7 +1244,6 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
     );
     let linked_task = task_manager
         .create_task(CreateTaskRequest {
-            command_id: "cmd-del-linked-task".to_owned(),
             workspace_id: ws_id.clone(),
             title: "Keep the plan".to_owned(),
             session_ids: vec![del_id.clone()],
@@ -1538,26 +1268,11 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         .join("sessions")
         .join(&del_id);
 
-    // Confirming without confirm=false first must be rejected.
-    assert!(matches!(
-        harness.workspaces.delete_session(CleanupSessionRequest {
-            command_id: "cmd-del-premature".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: del_id.clone(),
-            confirm: true,
-            delete_artifacts: false,
-        }),
-        Err(HostError::FailedPrecondition(_))
-    ));
-
     let delete_preview = harness
         .workspaces
-        .delete_session(CleanupSessionRequest {
-            command_id: "cmd-del-confirm".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: del_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(delete_preview.artifacts.len(), 1);
@@ -1566,8 +1281,7 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         generated.artifact_id
     );
 
-    // Make a child dir unwritable -> confirm=true enters deleting_files and fails;
-    // fix permissions -> restart resumes deleting_files and deletes task record cleanly!
+    // A failed removal can be retried directly.
     let locked = del_dir.join("locked");
     fs::create_dir_all(&locked).unwrap();
     fs::write(locked.join("stuck.txt"), "x").unwrap();
@@ -1577,10 +1291,8 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         harness
             .workspaces
             .delete_session(CleanupSessionRequest {
-                command_id: "cmd-del-exec".to_owned(),
                 workspace_id: ws_id.clone(),
                 session_id: del_id.clone(),
-                confirm: true,
                 delete_artifacts: true,
             })
             .is_err()
@@ -1592,16 +1304,21 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             session_id: del_id.clone(),
         })
         .unwrap();
-    assert_eq!(
-        stuck_task.summary.as_ref().unwrap().cleanup_phase,
-        "deleting_files"
-    );
-    assert_eq!(stuck_task.summary.as_ref().unwrap().cleanup_op, "delete");
+    assert_eq!(stuck_task.summary.as_ref().unwrap().cleanup_phase, "active");
+    assert_eq!(stuck_task.summary.as_ref().unwrap().cleanup_op, "");
     assert!(generated_dir.is_dir());
 
-    // Repair permissions and simulate crash/restart -> recovery finishes deleting the task!
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     let harness = harness.restart();
+    assert!(generated_dir.is_dir());
+    harness
+        .workspaces
+        .delete_session(CleanupSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: del_id.clone(),
+            delete_artifacts: true,
+        })
+        .unwrap();
     assert!(!del_dir.exists());
     assert!(!generated_dir.exists());
     let artifacts = harness
@@ -1636,23 +1353,10 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         }),
         Err(HostError::NotFound(_))
     ));
-    // Retrying the original DeleteTask command succeeds idempotently via persisted receipt!
-    let del_retry = harness
-        .workspaces
-        .delete_session(CleanupSessionRequest {
-            command_id: "cmd-del-exec".to_owned(),
-            workspace_id: ws_id,
-            session_id: del_id,
-            confirm: true,
-            delete_artifacts: true,
-        })
-        .unwrap();
-    assert!(del_retry.deleted);
-    assert_eq!(del_retry.cleanup_phase, "deleted");
 }
 
 #[test]
-fn concurrent_task_delete_retries_share_the_completed_receipt() {
+fn only_one_concurrent_delete_removes_the_session() {
     let h = HostHarness::new();
     let workspace_id = h
         .workspaces
@@ -1677,31 +1381,25 @@ fn concurrent_task_delete_retries_share_the_completed_receipt() {
         .unwrap()
         .session_id;
     let confirmation = CleanupSessionRequest {
-        command_id: "delete-concurrent-task".into(),
         workspace_id,
         session_id,
-        confirm: true,
         delete_artifacts: true,
     };
-    h.workspaces
-        .delete_session(CleanupSessionRequest {
-            command_id: "preview-concurrent-delete".into(),
-            confirm: false,
-            delete_artifacts: false,
-            ..confirmation.clone()
-        })
-        .unwrap();
     let start = std::sync::Barrier::new(2);
     thread::scope(|scope| {
         let delete = || {
             start.wait();
-            h.workspaces.delete_session(confirmation.clone()).unwrap()
+            h.workspaces.delete_session(confirmation.clone())
         };
         let first = scope.spawn(delete);
         let second = scope.spawn(delete);
         let response = first.join().unwrap();
-        assert!(response.deleted);
-        assert_eq!(second.join().unwrap(), response);
+        let other = second.join().unwrap();
+        assert_ne!(response.is_ok(), other.is_ok());
+        assert!(matches!(
+            response.err().or_else(|| other.err()),
+            Some(HostError::NotFound(_))
+        ));
     });
 }
 
@@ -1790,15 +1488,12 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
 
     let preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-branch-warn-1".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
-    assert_eq!(preview.cleanup_phase, "confirming");
+    assert_eq!(preview.cleanup_phase, "active");
     assert_eq!(preview.warnings.len(), 1);
     assert_eq!(preview.warnings[0].repo_name, "api");
     assert_eq!(preview.warnings[0].uncommitted_file_count, 0);
@@ -1812,15 +1507,12 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     git(&api_dir, &["push", "-q", "-u", "origin", "local-work"]);
     let clean_preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-branch-warn-1".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
-    assert_eq!(clean_preview.cleanup_phase, "confirming");
+    assert_eq!(clean_preview.cleanup_phase, "active");
     assert!(
         clean_preview.warnings.is_empty(),
         "pushed local branch commits and internal refs/devcroft/* should produce zero warnings"
@@ -1849,12 +1541,9 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     );
     let stash_preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-stash-warn".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(stash_preview.warnings.len(), 1);
@@ -1870,12 +1559,9 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     git(&api_dir, &["stash", "drop", "-q"]);
     let after_drop = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-after-stash-drop".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     assert!(after_drop.warnings.is_empty());
@@ -1913,12 +1599,9 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
 
     let tag_preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-tag-warn".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id,
             session_id,
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     assert_eq!(tag_preview.warnings.len(), 1);
@@ -1926,7 +1609,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
 }
 
 #[test]
-fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals() {
+fn inspection_allows_terminals_and_archive_rechecks_them() {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
     let profile_id = harness.create_profile("Work");
@@ -1949,19 +1632,14 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
     );
     let session_id = task.summary.unwrap().session_id;
 
-    // 1. Preview enters `confirming` -> opening a new task-scoped terminal MUST be rejected!
-    let preview1 = harness
+    let preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-preview-retryable".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
-    assert_eq!(preview1.cleanup_phase, "confirming");
-
+    assert_eq!(preview.cleanup_phase, "active");
     let blocked_term = harness.terminals.open(&OpenTerminalRequest {
         scope: TerminalScope::SessionScoped as i32,
         workspace_id: ws_id.clone(),
@@ -1973,60 +1651,21 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
         command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
         label: "blocked".to_owned(),
     });
-    assert!(
-        matches!(blocked_term, Err(HostError::FailedPrecondition(_))),
-        "opening a task terminal during cleanup confirmation must fail with FailedPrecondition"
-    );
-
-    // 2. Restart rolls `confirming` back to `active` and reconciles the abandoned preview receipt.
-    let harness = harness.restart();
-    let after_rollback = harness
-        .workspaces
-        .get_session(&GetSessionRequest {
+    let term = blocked_term.unwrap();
+    assert!(matches!(
+        harness.workspaces.archive_session(CleanupSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-        })
-        .unwrap();
-    assert_eq!(
-        after_rollback.summary.as_ref().unwrap().cleanup_phase,
-        "active"
-    );
-
-    // Retrying the EXACT SAME preview command_id re-enters `confirming` in DB so confirmation succeeds!
-    let preview_retry = harness
-        .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-preview-retryable".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
-        })
-        .unwrap();
-    assert_eq!(preview_retry.cleanup_phase, "confirming");
-    assert_eq!(
-        harness
-            .workspaces
-            .get_session(&GetSessionRequest {
-                workspace_id: ws_id.clone(),
-                session_id: session_id.clone(),
-            })
-            .unwrap()
-            .summary
-            .as_ref()
-            .unwrap()
-            .cleanup_phase,
-        "confirming",
-        "replaying the rolled-back preview command_id must actually transition DB back to confirming"
-    );
-
+            delete_artifacts: false
+        }),
+        Err(HostError::FailedPrecondition(_))
+    ));
+    harness.terminals.close(&term.terminal_id);
     let confirmed = harness
         .workspaces
         .archive_session(CleanupSessionRequest {
-            command_id: "cmd-confirm-after-retry".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: true,
             delete_artifacts: false,
         })
         .unwrap();
@@ -2065,10 +1704,8 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
         let t_cleanup = std::thread::spawn(move || {
             b1.wait();
             ws1.archive_session(CleanupSessionRequest {
-                command_id: format!("cmd-race-arch-{round}"),
                 workspace_id: ws_id1,
                 session_id: tid1,
-                confirm: false,
                 delete_artifacts: false,
             })
         });
@@ -2097,7 +1734,7 @@ fn m2_2_rollback_reconciles_preview_receipt_for_retry_and_fences_task_terminals(
 
         match (cleanup_res, term_res) {
             (Ok(resp), Err(HostError::FailedPrecondition(_))) => {
-                assert_eq!(resp.cleanup_phase, "confirming");
+                assert_eq!(resp.cleanup_phase, "archived");
                 assert!(
                     !harness
                         .terminals
@@ -2185,13 +1822,12 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
             .has_active_for_session(&ws_id, &session_id)
     );
     assert!(matches!(
-        harness.workspaces.archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-blocked-explicit-cwd".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
-        }),
+        harness
+            .workspaces
+            .inspect_session_cleanup(GetSessionRequest {
+                workspace_id: ws_id.clone(),
+                session_id: session_id.clone(),
+            }),
         Err(HostError::FailedPrecondition(_))
     ));
 
@@ -2206,15 +1842,12 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
 
     let preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-after-close".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
-    assert_eq!(preview.cleanup_phase, "confirming");
+    assert_eq!(preview.cleanup_phase, "active");
     assert!(preview.warnings.is_empty());
 
     // Wait past the killed writer's 0.3s delay and confirm no late file was created.
@@ -2224,30 +1857,12 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
         "closed terminal child must be terminated before close() returns"
     );
 
-    // 3. Opening a terminal via ONLY explicit `cwd` while task is `confirming` MUST be rejected!
-    assert!(matches!(
-        harness.terminals.open(&OpenTerminalRequest {
-            scope: TerminalScope::Unspecified as i32,
-            workspace_id: String::new(),
-            session_id: String::new(),
-            repo_name: String::new(),
-            cwd: api_dir.to_string_lossy().into_owned(),
-            cols: 80,
-            rows: 24,
-            command: vec!["/bin/sh".to_owned(), "-c".to_owned(), "sleep 30".to_owned()],
-            label: "blocked-explicit-cwd".to_owned(),
-        }),
-        Err(HostError::FailedPrecondition(_))
-    ));
-
     // Confirm archive -> explicit `cwd` into the archived task also fails with FailedPrecondition.
     let archived = harness
         .workspaces
         .archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-confirm-explicit".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: true,
             delete_artifacts: false,
         })
         .unwrap();
@@ -2310,7 +1925,6 @@ fn m2_2_concurrent_refresh_repo_index_and_remove_repo_stays_consistent() {
         let t_refresh = std::thread::spawn(move || {
             b1.wait();
             ws1.refresh_repo_index(RefreshRepoIndexRequest {
-                command_id: format!("cmd-conc-refresh-{round}"),
                 workspace_id: ws_id1,
             })
         });
@@ -2321,7 +1935,6 @@ fn m2_2_concurrent_refresh_repo_index_and_remove_repo_stays_consistent() {
         let t_remove = std::thread::spawn(move || {
             b2.wait();
             ws2.remove_repo(RemoveWorkspaceRepoRequest {
-                command_id: format!("cmd-conc-remove-{round}"),
                 workspace_id: ws_id2,
                 workspace_repo_id: shared_id,
             })
@@ -2357,7 +1970,6 @@ fn create_scripted_and_codex_profile(
     let profile = harness
         .profiles
         .upsert(UpsertProfileRequest {
-            command_id: format!("cmd-prof-orch-{name}"),
             profile_id: String::new(),
             name: name.to_owned(),
             gh_config_dir: String::new(),
@@ -2580,15 +2192,10 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     };
     let resp1 = harness.threads.enqueue_work(req1.clone()).await.unwrap();
     assert!(!resp1.deduplicated);
-    let wr1 = resp1.work_request.unwrap();
+    let _wr1 = resp1.work_request.unwrap();
     let att1 = resp1.attempt.expect("turn 1 admitted immediately");
     assert_eq!(att1.attempt_no, 1);
     assert_eq!(att1.locked_repos, vec!["api", "client", "shared"]);
-
-    // Idempotent command replay returns deduplicated=true.
-    let replay1 = harness.threads.enqueue_work(req1).await.unwrap();
-    assert!(replay1.deduplicated);
-    assert_eq!(replay1.work_request.unwrap().request_id, wr1.request_id);
 
     // Wait for permission prompt (verifying duplicate_once deduplicated to 1 pending request).
     let waiting = wait_for_attempt_status_in_harness(
@@ -2684,13 +2291,12 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
 
     // ArchiveTask is blocked while Turn 1 holds locks.
     assert!(matches!(
-        harness.workspaces.archive_session(CleanupSessionRequest {
-            command_id: "cmd-arch-busy".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
-        }),
+        harness
+            .workspaces
+            .inspect_session_cleanup(GetSessionRequest {
+                workspace_id: ws_id.clone(),
+                session_id: session_id.clone(),
+            }),
         Err(HostError::FailedPrecondition(_))
     ));
 
@@ -2725,9 +2331,8 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     assert_eq!(wr2.status, WorkRequestStatus::Queued as i32);
     assert!(resp2.attempt.is_none());
 
-    // Answer Turn 1's permission request (+ verify idempotent replay).
+    // Answer Turn 1's permission request.
     let ans_req = AnswerRequestRequest {
-        command_id: "cmd-ans-1".to_owned(),
         workspace_id: ws_id.clone(),
         profile_id: String::new(),
         runtime_request_id: rr.runtime_request_id.clone(),
@@ -2740,8 +2345,6 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         .await
         .unwrap();
     assert!(!ans_resp.deduplicated);
-    let ans_replay = harness.threads.answer_request(ans_req).await.unwrap();
-    assert!(ans_replay.deduplicated);
 
     // Turn 1 completes AND Turn 2 automatically drains from queue to completion!
     wait_for_attempt_status_in_harness(
@@ -2852,7 +2455,6 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
     let child_a = harness
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-child-a".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             session_id: session_id.clone(),
@@ -2869,7 +2471,6 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
     let child_b = harness
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-child-b".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             session_id: session_id.clone(),
@@ -3041,7 +2642,6 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-ans-child-a".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: child_a_rr,
@@ -3168,7 +2768,6 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     let cancel_resp = harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-cancel-1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att1.attempt_id.clone(),
@@ -3213,7 +2812,6 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     // 2. RetryAttempt on the cancelled request allocates attempt_no = 2 with a fresh attempt_id.
     //    (Note: wr1 still has `requests` in options_json, so we answer attempt 2's request cleanly!)
     let retry_req = RetryAttemptRequest {
-        command_id: "cmd-retry-1".to_owned(),
         workspace_id: ws_id.clone(),
         profile_id: String::new(),
         request_id: wr1.request_id.clone(),
@@ -3227,9 +2825,6 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     let att2 = retry_resp.attempt.expect("retry attempt admitted");
     assert_eq!(att2.attempt_no, 2);
     assert_ne!(att2.attempt_id, att1.attempt_id);
-    let retry_replay = harness.threads.retry_attempt(retry_req).await.unwrap();
-    assert!(retry_replay.deduplicated);
-    assert_eq!(retry_replay.attempt.unwrap().attempt_id, att2.attempt_id);
 
     let wait2 = wait_for_attempt_status_in_harness(
         &harness,
@@ -3242,7 +2837,6 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-ans-retry-2".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: wait2.pending_requests[0].runtime_request_id.clone(),
@@ -3320,7 +2914,6 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
         harness
             .threads
             .retry_attempt(RetryAttemptRequest {
-                command_id: "cmd-retry-while-unc".to_owned(),
                 workspace_id: ws_id.clone(),
                 profile_id: String::new(),
                 request_id: unc_wr.request_id.clone(),
@@ -3333,7 +2926,6 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     let resolved = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-resolve-unc".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: unc_att.attempt_id.clone(),
@@ -3430,21 +3022,21 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                "INSERT INTO main.work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
                  VALUES ('wr-unspawned', 'cmd-wr-unsp', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
                 rusqlite::params![t1_conv, scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, created_at_ms)
                  VALUES ('att-unspawned', 'wr-unspawned', 1, 'dispatching', ?1, '[\"api\"]', 1)",
                 rusqlite::params![t1_api.parent().unwrap().to_string_lossy()],
             )?;
             tx.execute(
-                "UPDATE session_repos SET write_lock_attempt_id = 'att-unspawned' WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE main.session_repos SET write_lock_attempt_id = 'att-unspawned' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t1_id, api_id],
             )?;
             tx.execute(
-                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                "INSERT INTO main.attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-unspawned', ?1, ?2, ?3, ?4, ?5, 1)",
                 rusqlite::params![api_id, format!("sessions/{t1_id}/repos/api"), cp_t1.before_ref, cp_t1.before_oid, cp_t1.before_head_oid],
             )?;
@@ -3468,21 +3060,21 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                "INSERT INTO main.work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
                  VALUES ('wr-dead-dirty', 'cmd-wr-dd', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
                 rusqlite::params![t2_conv, scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
                  VALUES ('att-dead-dirty', 'wr-dead-dirty', 1, 'running', ?1, '[\"api\",\"client\"]', ?2, 1, 2, 1)",
                 rusqlite::params![t2_repos.to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE session_repos SET write_lock_attempt_id = 'att-dead-dirty' WHERE session_id = ?1 AND workspace_repo_id IN (?2, ?3)",
+                "UPDATE main.session_repos SET write_lock_attempt_id = 'att-dead-dirty' WHERE session_id = ?1 AND workspace_repo_id IN (?2, ?3)",
                 rusqlite::params![t2_id, api_id, client_id],
             )?;
             tx.execute(
-                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                "INSERT INTO main.attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-dead-dirty', ?1, ?2, ?3, ?4, ?5, 1),
                         ('att-dead-dirty', ?6, ?7, ?8, ?9, ?10, 1)",
                 rusqlite::params![
@@ -3492,22 +3084,22 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
             )?;
             // Second conversation in Session 2 in `cancelling` with dead PID on `shared`.
             tx.execute(
-                "INSERT INTO conversations (conversation_id, kind, session_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
+                "INSERT INTO main.conversations (conversation_id, kind, session_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
                  VALUES ('conv-t2-cancelling', 'session_child', ?1, ?2, 'Cancelling child', ?3, 1, 1)",
                 rusqlite::params![t2_id, t2_conv, scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                "INSERT INTO main.work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
                  VALUES ('wr-dead-cancel', 'cmd-wr-dc', 'conv-t2-cancelling', 'user', ?1, 'm', 'p', 'running', 1, 1)",
                 rusqlite::params![scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
                  VALUES ('att-dead-cancel', 'wr-dead-cancel', 1, 'cancelling', ?1, '[\"shared\"]', ?2, 1, 2, 1)",
                 rusqlite::params![t2_repos.join("shared").to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE session_repos SET write_lock_attempt_id = 'att-dead-cancel' WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE main.session_repos SET write_lock_attempt_id = 'att-dead-cancel' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t2_id, shared_id],
             )?;
             Ok(())
@@ -3531,21 +3123,21 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                "INSERT INTO main.work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
                  VALUES ('wr-alive', 'cmd-wr-alive', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
                 rusqlite::params![t3_conv, scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
                  VALUES ('att-alive', 'wr-alive', 1, 'running', ?1, '[\"api\"]', ?2, ?3, 2, 1)",
                 rusqlite::params![t3_api.to_string_lossy(), sleeper_pid as i64, sleeper_start_ms],
             )?;
             tx.execute(
-                "UPDATE session_repos SET write_lock_attempt_id = 'att-alive' WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE main.session_repos SET write_lock_attempt_id = 'att-alive' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t3_id, api_id],
             )?;
             tx.execute(
-                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                "INSERT INTO main.attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-alive', ?1, ?2, ?3, ?4, ?5, 1)",
                 rusqlite::params![api_id, format!("sessions/{t3_id}/repos/api"), cp_t3.before_ref, cp_t3.before_oid, cp_t3.before_head_oid],
             )?;
@@ -3561,42 +3153,42 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                "INSERT INTO main.work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
                  VALUES ('wr-ckpt-fail', 'cmd-wr-cf', ?1, 'user', ?2, 'm', 'p', 'running', 1, 1)",
                 rusqlite::params![t4_conv, scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, created_at_ms)
                  VALUES ('att-ckpt-fail', 'wr-ckpt-fail', 1, 'running', ?1, '[\"api\"]', ?2, 1, 2, 1)",
                 rusqlite::params![t4_api.to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE session_repos SET write_lock_attempt_id = 'att-ckpt-fail' WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE main.session_repos SET write_lock_attempt_id = 'att-ckpt-fail' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t4_id, api_id],
             )?;
             tx.execute(
-                "INSERT INTO attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
+                "INSERT INTO main.attempt_checkpoints (attempt_id, workspace_repo_id, canonical_rel_path, before_ref, before_oid, before_head_oid, created_at_ms)
                  VALUES ('att-ckpt-fail', ?1, ?2, ?3, ?4, ?5, 1)",
                 rusqlite::params![api_id, format!("sessions/{t4_id}/repos/api"), cp_t4.before_ref, cp_t4.before_oid, cp_t4.before_head_oid],
             )?;
             // The ACP leader exited, but the interrupted session never confirmed its PTY stopped.
             tx.execute(
-                "INSERT INTO conversations (conversation_id, kind, session_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
+                "INSERT INTO main.conversations (conversation_id, kind, session_id, parent_conversation_id, title, provider_instance_id, created_at_ms, updated_at_ms)
                  VALUES ('conv-t4-acp', 'session_child', ?1, ?2, 'ACP child', ?3, 1, 1)",
                 rusqlite::params![t4_id, t4_conv, scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
+                "INSERT INTO main.work_requests (request_id, command_id, conversation_id, source_kind, provider_instance_id, model, prompt, status, created_at_ms, updated_at_ms)
                  VALUES ('wr-acp-stop', 'cmd-wr-acp-stop', 'conv-t4-acp', 'user', ?1, 'm', 'p', 'running', 1, 1)",
                 rusqlite::params![scripted_pi],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, launch_started_at_ms, requires_session_close, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, locked_repos_json, process_pid, process_start_ms, acknowledged_at_ms, launch_started_at_ms, requires_session_close, created_at_ms)
                  VALUES ('att-acp-stop', 'wr-acp-stop', 1, 'running', ?1, '[\"client\"]', ?2, 1, 2, 1, 1, 1)",
                 rusqlite::params![t4_api.with_file_name("client").to_string_lossy(), dead_pid],
             )?;
             tx.execute(
-                "UPDATE session_repos SET write_lock_attempt_id = 'att-acp-stop' WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                "UPDATE main.session_repos SET write_lock_attempt_id = 'att-acp-stop' WHERE session_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![t4_id, client_id],
             )?;
             Ok(())
@@ -3794,7 +3386,6 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
     let res_alive = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-res-alive".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: "att-alive".to_owned(),
@@ -3962,7 +3553,6 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
     let resolved = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-rev-p1-res".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att_id,
@@ -4299,7 +3889,6 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
     let cancel_resp = harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-rev-cancel-a".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att_a_id.clone(),
@@ -4421,7 +4010,6 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-rev-cancel-b".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att_b_id.clone(),
@@ -4594,7 +4182,6 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-rev2-p1-cancel1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att1_id.clone(),
@@ -4616,7 +4203,6 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     let blocked = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-rev2-p1-res1-early".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att1_id.clone(),
@@ -4656,7 +4242,6 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     let resolved1 = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-rev2-p1-res1-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att1_id,
@@ -4750,7 +4335,6 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-rev2-p1-cancel2".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att2_id.clone(),
@@ -4770,7 +4354,6 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     let blocked2 = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-rev2-p1-res2-early".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att2_id.clone(),
@@ -4793,7 +4376,6 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     let resolved2 = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-rev2-p1-res2-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att2_id,
@@ -5127,9 +4709,9 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         })
     };
     let ws = harness.registry.open(&workspace_id).unwrap();
-    ws.with_conn(|conn| {
+    ws.with_tx(|conn| {
         conn.execute_batch(
-            "CREATE TRIGGER fail_produced_link BEFORE INSERT ON session_artifacts
+            "CREATE TRIGGER fail_produced_link BEFORE INSERT ON main.session_artifacts
             BEGIN SELECT RAISE(ABORT, 'test link failure'); END;",
         )?;
         Ok(())
@@ -5153,7 +4735,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
             .artifacts
             .is_empty()
     );
-    ws.with_conn(|conn| {
+    ws.with_tx(|conn| {
         conn.execute_batch("DROP TRIGGER fail_produced_link")?;
         Ok(())
     })
@@ -5281,7 +4863,6 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let unlinked_id = harness
         .content
         .upsert_artifact(UpsertArtifactRequest {
-            command_id: "unrelated-artifact".to_owned(),
             workspace_id: workspace_id.clone(),
             title: "Other report".to_owned(),
             mime_type: "text/html".to_owned(),
@@ -5386,7 +4967,6 @@ fn create_scripted_profile(harness: &HostHarness) -> (String, String) {
     let profile = harness
         .profiles
         .upsert(UpsertProfileRequest {
-            command_id: format!("cmd-prof-scripted-{}", uuid::Uuid::new_v4()),
             profile_id: String::new(),
             name: "Scripted MCP Profile".to_owned(),
             gh_config_dir: String::new(),
@@ -5594,7 +5174,6 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-fence-approve-a".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr_a_id,
@@ -5764,7 +5343,6 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-fence-cancel-b".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att_b_id.clone(),
@@ -5860,7 +5438,6 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-fence-approve-c".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: snap_c.pending_requests[0].runtime_request_id.clone(),
@@ -5996,7 +5573,6 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-cancel-reg-cancel".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: att_id.clone(),
@@ -6047,7 +5623,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
 }
 
 #[test]
-fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
+fn m2_6_read_save_file_locks_optimistic_hash_and_symlink_guards() {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
     let profile_id = harness.create_profile("Work");
@@ -6102,47 +5678,20 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     let save1 = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-save-1".to_owned(),
             file_ref: Some(task_api_ref.clone()),
             content: b"# api\nedited-v1\n".to_vec(),
             expected_content_sha256: read1.content_sha256.clone(),
         })
         .unwrap();
-    assert!(!save1.deduplicated);
+
     assert_eq!(save1.content_sha256, sha256_hex(b"# api\nedited-v1\n"));
     let evt = evt_rx.try_recv().expect("expected file_saved event");
     assert_eq!(evt.kind, "file_saved");
-
-    // 3. Replaying the exact same command_id + payload deduplicates cleanly despite new disk hash.
-    let save1_replay = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-m26-save-1".to_owned(),
-            file_ref: Some(task_api_ref.clone()),
-            content: b"# api\nedited-v1\n".to_vec(),
-            expected_content_sha256: read1.content_sha256.clone(),
-        })
-        .unwrap();
-    assert!(save1_replay.deduplicated);
-    assert_eq!(save1_replay.content_sha256, save1.content_sha256);
-
-    // 4. Reusing command_id with different content -> CommandConflict.
-    let conflict = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-m26-save-1".to_owned(),
-            file_ref: Some(task_api_ref.clone()),
-            content: b"# api\nother\n".to_vec(),
-            expected_content_sha256: save1.content_sha256.clone(),
-        })
-        .unwrap_err();
-    assert!(matches!(conflict, HostError::CommandConflict(_)));
 
     // 5. Stale expected_content_sha256 -> FailedPrecondition, leaving disk untouched.
     let stale_err = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-save-stale".to_owned(),
             file_ref: Some(task_api_ref.clone()),
             content: b"# api\nstale-write\n".to_vec(),
             expected_content_sha256: read1.content_sha256.clone(),
@@ -6172,7 +5721,6 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     let missing_expected_err = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-missing-exp".to_owned(),
             file_ref: Some(new_file_ref.clone()),
             content: b"pub fn hi() {}\n".to_vec(),
             expected_content_sha256: read1.content_sha256.clone(),
@@ -6186,7 +5734,6 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     let created = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-create-nested".to_owned(),
             file_ref: Some(new_file_ref.clone()),
             content: b"pub fn hi() {}\n".to_vec(),
             expected_content_sha256: String::new(),
@@ -6212,7 +5759,6 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-agents".to_owned(),
             file_ref: Some(agents_ref.clone()),
             content: b"# Workspace Rules\n".to_vec(),
             expected_content_sha256: String::new(),
@@ -6312,7 +5858,6 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
         harness
             .content
             .save_file(SaveFileRequest {
-                command_id: "cmd-m26-sym-write".to_owned(),
                 file_ref: Some(sym_ref),
                 content: b"OVERWRITTEN".to_vec(),
                 expected_content_sha256: String::new(),
@@ -6322,35 +5867,30 @@ fn m2_6_read_save_file_locks_optimistic_hash_idempotency_and_symlink_guards() {
     ));
     assert_eq!(fs::read(&outside_secret).unwrap(), b"TOP_SECRET");
 
-    // 9. Entering cleanup_phase = 'confirming' makes task files read-only and blocks SaveFile.
+    // Inspection leaves editor buffers writable.
     let preview = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-m26-arch-preview".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
-    assert_eq!(preview.cleanup_phase, "confirming");
+    assert_eq!(preview.cleanup_phase, "active");
     let confirming_read = harness
         .content
         .read_file(&ReadFileRequest {
             file_ref: Some(task_api_ref.clone()),
         })
         .unwrap();
-    assert!(confirming_read.read_only);
-    let confirming_save = harness
+    assert!(!confirming_read.read_only);
+    harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-save-confirming".to_owned(),
             file_ref: Some(task_api_ref),
             content: b"blocked".to_vec(),
             expected_content_sha256: confirming_read.content_sha256,
         })
-        .unwrap_err();
-    assert!(matches!(confirming_save, HostError::FailedPrecondition(_)));
+        .unwrap();
 }
 
 #[tokio::test]
@@ -6423,7 +5963,6 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     let initial_sha = initial.content_sha256.clone();
     let save_handle = thread::spawn(move || {
         content_for_save.save_file(SaveFileRequest {
-            command_id: "cmd-m26-race-save".to_owned(),
             file_ref: Some(save_ref_clone),
             content: b"editor-saved-before-agent\n".to_vec(),
             expected_content_sha256: initial_sha,
@@ -6562,7 +6101,6 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     let locked_save = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-locked-save".to_owned(),
             file_ref: Some(api_readme_ref.clone()),
             content: b"blocked-during-agent\n".to_vec(),
             expected_content_sha256: locked_read.content_sha256.clone(),
@@ -6576,7 +6114,6 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-ws-agents-while-locked".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::WorkspaceRoot as i32,
@@ -6593,7 +6130,6 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m26-answer".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr_id,
@@ -6645,7 +6181,6 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     let stale_after_agent = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-stale-draft".to_owned(),
             file_ref: Some(api_readme_ref.clone()),
             content: b"unsaved-draft\n".to_vec(),
             expected_content_sha256: save_res.content_sha256,
@@ -6782,7 +6317,6 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-diff-client-1".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -6797,7 +6331,6 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-diff-client-2".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -6968,7 +6501,6 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-diff-later".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -7042,21 +6574,16 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
     // Archiving removes checkouts -> GetTaskDiff rejects with FailedPrecondition.
     harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-m26-diff-arch-1".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     harness
         .workspaces
         .archive_session(CleanupSessionRequest {
-            command_id: "cmd-m26-diff-arch-2".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: true,
             delete_artifacts: false,
         })
         .unwrap();
@@ -7186,7 +6713,6 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         harness
             .content
             .save_file(SaveFileRequest {
-                command_id: "cmd-m26-rev-symdir".to_owned(),
                 file_ref: Some(linked_dir_ref),
                 content: b"NOPE".to_vec(),
                 expected_content_sha256: String::new(),
@@ -7208,7 +6734,6 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     let initial_agents = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-rev-agents-init".to_owned(),
             file_ref: Some(agents_ref.clone()),
             content: b"v0\n".to_vec(),
             expected_content_sha256: String::new(),
@@ -7226,7 +6751,6 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     let h1 = thread::spawn(move || {
         b1.wait();
         c1.save_file(SaveFileRequest {
-            command_id: "cmd-m26-rev-agents-c1".to_owned(),
             file_ref: Some(r1),
             content: b"v1-a\n".to_vec(),
             expected_content_sha256: sha_a,
@@ -7235,7 +6759,6 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     let h2 = thread::spawn(move || {
         b2.wait();
         c2.save_file(SaveFileRequest {
-            command_id: "cmd-m26-rev-agents-c2".to_owned(),
             file_ref: Some(r2),
             content: b"v1-b\n".to_vec(),
             expected_content_sha256: sha_b,
@@ -7254,8 +6777,6 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         HostError::FailedPrecondition(ref m) if m.contains("content_sha256_conflict")
     ));
 
-    // 4. [P1 #2 + P2 #9] Workspace-repo SaveFile idempotency survives RemoveWorkspaceRepo,
-    //    and a new SaveFile to a removed repo path NEVER recreates `<ws>/repos/<repo>`!
     let ws_client_file = WorkspaceFileRef {
         workspace_id: ws_id.clone(),
         scope: FileScope::WorkspaceRoot as i32,
@@ -7263,10 +6784,9 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         workspace_repo_id: String::new(),
         rel_path: "repos/client/note.txt".to_owned(),
     };
-    let saved_ws_client = harness
+    harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-rev-ws-client".to_owned(),
             file_ref: Some(ws_client_file.clone()),
             content: b"before-remove\n".to_vec(),
             expected_content_sha256: String::new(),
@@ -7275,31 +6795,16 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     harness
         .workspaces
         .remove_repo(RemoveWorkspaceRepoRequest {
-            command_id: "cmd-m26-rev-rm-client".to_owned(),
             workspace_id: ws_id.clone(),
             workspace_repo_id: client_id,
         })
         .unwrap();
     assert!(!ws_dir.join("repos").join("client").exists());
 
-    // Idempotent replay of already-committed SaveFile STILL returns deduplicated = true!
-    let replayed = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-m26-rev-ws-client".to_owned(),
-            file_ref: Some(ws_client_file.clone()),
-            content: b"before-remove\n".to_vec(),
-            expected_content_sha256: String::new(),
-        })
-        .unwrap();
-    assert!(replayed.deduplicated);
-    assert_eq!(replayed.content_sha256, saved_ws_client.content_sha256);
-
     // Fresh SaveFile targeting the removed repo fails NotFound and does NOT recreate the dir.
     let fresh_removed = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m26-rev-ws-client-2".to_owned(),
             file_ref: Some(ws_client_file),
             content: b"should-not-recreate\n".to_vec(),
             expected_content_sha256: String::new(),
@@ -7520,7 +7025,6 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m26-rev-dirty-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr_id,
@@ -7558,21 +7062,16 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     // 7. [P2 #12] ReadFile on archived task returns FailedPrecondition (not NotFound with host path).
     harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-m26-rev-arch-1".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     harness
         .workspaces
         .archive_session(CleanupSessionRequest {
-            command_id: "cmd-m26-rev-arch-2".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
-            confirm: true,
             delete_artifacts: false,
         })
         .unwrap();
@@ -7645,199 +7144,6 @@ fn m2_6_art_ynjdsenw_terminal_close_interrupts_post_eof_child_waiter() {
 }
 
 #[test]
-fn m2_6_art_ynjdsenw_save_file_cross_rpc_command_collision_and_post_write_recovery() {
-    let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
-    let profile_id = harness.create_profile("Save Recovery");
-    let ws = harness
-        .workspaces
-        .create(CreateWorkspaceRequest {
-            command_id: "cmd-ynj-save-ws".to_owned(),
-            profile_id,
-            name: "Save Recovery WS".to_owned(),
-            clone_urls: urls,
-            accent_color: String::new(),
-        })
-        .unwrap();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    let api_id = ws
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-    let task = harness.session_with_checkouts(
-        ws_id.clone(),
-        "cmd-ynj-save-task".to_owned(),
-        "Save Recovery Session".to_owned(),
-    );
-    let session_id = task.summary.unwrap().session_id;
-
-    let agents_ref = WorkspaceFileRef {
-        workspace_id: ws_id.clone(),
-        scope: FileScope::WorkspaceRoot as i32,
-        session_id: String::new(),
-        workspace_repo_id: String::new(),
-        rel_path: "AGENTS.md".to_owned(),
-    };
-
-    // Subtest A: Cross-RPC collision AFTER SaveFile reserves `command_id` (inside `before_save_write`):
-    // `UpdateTaskState` with the same `command_id` MUST fail with `CommandConflict` while `SaveFile` succeeds.
-    let ws_mgr = Arc::clone(&harness.workspaces);
-    let ws_id_hook = ws_id.clone();
-    let task_id_hook = session_id.clone();
-    let competing_result = Arc::new(std::sync::Mutex::new(None));
-    let competing_result_hook = Arc::clone(&competing_result);
-    harness
-        .content
-        .set_test_hooks(Some(Arc::new(ContentTestHooks {
-            before_save_write: Some(Arc::new(move |_t, _r, _p| {
-                let res = ws_mgr.rename_session(RenameSessionRequest {
-                    command_id: "cmd-ynj-collision-a".to_owned(),
-                    workspace_id: ws_id_hook.clone(),
-                    session_id: task_id_hook.clone(),
-                    title: "in_progress".to_owned(),
-                });
-                *competing_result_hook.lock().unwrap() = Some(res);
-            })),
-            before_save_commit: None,
-        })));
-    let save_a = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-ynj-collision-a".to_owned(),
-            file_ref: Some(agents_ref.clone()),
-            content: b"# owned by save_file\n".to_vec(),
-            expected_content_sha256: String::new(),
-        })
-        .unwrap();
-    harness.content.set_test_hooks(None);
-    assert_eq!(save_a.content_sha256, sha256_hex(b"# owned by save_file\n"));
-    let comp_err = competing_result
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .unwrap_err();
-    assert!(
-        matches!(comp_err, HostError::CommandConflict(_)),
-        "competing RPC sharing command_id after SaveFile reservation must get CommandConflict, got {comp_err:?}"
-    );
-
-    // Subtest B: Cross-RPC collision BEFORE SaveFile runs: `UpdateTaskState` claims `cmd-ynj-collision-b`,
-    // then `SaveFile` with `cmd-ynj-collision-b` MUST fail with `CommandConflict` WITHOUT mutating disk!
-    harness
-        .workspaces
-        .rename_session(RenameSessionRequest {
-            command_id: "cmd-ynj-collision-b".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            title: "in_progress".to_owned(),
-        })
-        .unwrap();
-    let save_b_err = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-ynj-collision-b".to_owned(),
-            file_ref: Some(agents_ref.clone()),
-            content: b"# must not be written\n".to_vec(),
-            expected_content_sha256: save_a.content_sha256.clone(),
-        })
-        .unwrap_err();
-    assert!(matches!(save_b_err, HostError::CommandConflict(_)));
-    let disk_after_b = harness
-        .content
-        .read_file(&ReadFileRequest {
-            file_ref: Some(agents_ref),
-        })
-        .unwrap();
-    assert_eq!(disk_after_b.content, b"# owned by save_file\n");
-
-    // Subtest C: Failure AFTER atomic disk rename, BEFORE receipt commit & `file_saved` event:
-    // Retry with the same `command_id` and ORIGINAL `expected_content_sha256` MUST recover cleanly!
-    let readme_ref = WorkspaceFileRef {
-        workspace_id: ws_id.clone(),
-        scope: FileScope::SessionRepo as i32,
-        session_id,
-        workspace_repo_id: api_id,
-        rel_path: "README.md".to_owned(),
-    };
-    let initial = harness
-        .content
-        .read_file(&ReadFileRequest {
-            file_ref: Some(readme_ref.clone()),
-        })
-        .unwrap();
-
-    let mut evt_rx = harness.events.subscribe_workspace(&ws_id);
-    harness
-        .content
-        .set_test_hooks(Some(Arc::new(ContentTestHooks {
-            before_save_write: None,
-            before_save_commit: Some(Arc::new(|_t, _r, _p| {
-                Err(HostError::Internal(anyhow::anyhow!(
-                    "simulated crash after disk rename"
-                )))
-            })),
-        })));
-    let first_err = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-ynj-post-write-fail".to_owned(),
-            file_ref: Some(readme_ref.clone()),
-            content: b"# api\nrecovered-bytes\n".to_vec(),
-            expected_content_sha256: initial.content_sha256.clone(),
-        })
-        .unwrap_err();
-    assert!(matches!(first_err, HostError::Internal(_)));
-    // Disk already has the new bytes, and no `file_saved` event has been emitted yet!
-    assert_eq!(
-        harness
-            .content
-            .read_file(&ReadFileRequest {
-                file_ref: Some(readme_ref.clone()),
-            })
-            .unwrap()
-            .content,
-        b"# api\nrecovered-bytes\n"
-    );
-    assert!(evt_rx.try_recv().is_err());
-
-    // Clear simulated failure and retry with the ORIGINAL `expected_content_sha256`!
-    harness.content.set_test_hooks(None);
-    let recovered = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-ynj-post-write-fail".to_owned(),
-            file_ref: Some(readme_ref.clone()),
-            content: b"# api\nrecovered-bytes\n".to_vec(),
-            expected_content_sha256: initial.content_sha256.clone(),
-        })
-        .unwrap();
-    assert!(!recovered.deduplicated);
-    assert_eq!(
-        recovered.content_sha256,
-        sha256_hex(b"# api\nrecovered-bytes\n")
-    );
-    let saved_evt = evt_rx.try_recv().expect("expected file_saved on recovery");
-    assert_eq!(saved_evt.kind, "file_saved");
-
-    // Subsequent retry deduplicates cleanly and emits no second `file_saved` event.
-    let replay = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-ynj-post-write-fail".to_owned(),
-            file_ref: Some(readme_ref),
-            content: b"# api\nrecovered-bytes\n".to_vec(),
-            expected_content_sha256: initial.content_sha256,
-        })
-        .unwrap();
-    assert!(replay.deduplicated);
-    assert!(evt_rx.try_recv().is_err());
-}
-
-#[test]
 fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
@@ -7899,7 +7205,6 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
     harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-ynj-save-leading".to_owned(),
             file_ref: Some(leading_ref),
             content: b"leading-updated\n".to_vec(),
             expected_content_sha256: read_leading.content_sha256,
@@ -8081,14 +7386,14 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO work_requests (
+                "INSERT INTO main.work_requests (
                      request_id, command_id, conversation_id, source_kind, provider_instance_id,
                      model, prompt, status, created_at_ms, updated_at_ms
                  ) VALUES (?1, ?2, ?3, 'user', ?4, 'scripted-1', 'Edit api', 'running', ?5, ?5)",
                 rusqlite::params![req_id, "cmd-req-ynj-1", main_conv_id, pi_id, now],
             )?;
             tx.execute(
-                "INSERT INTO attempts (
+                "INSERT INTO main.attempts (
                      attempt_id, request_id, attempt_no, status, cwd, created_at_ms
                  ) VALUES (?1, ?2, 1, 'running', ?3, ?4)",
                 rusqlite::params![att_id, req_id, task_repos_dir.to_string_lossy(), now],
@@ -8168,7 +7473,7 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "DELETE FROM attempt_checkpoints WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
+                "DELETE FROM main.attempt_checkpoints WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
                 rusqlite::params![att_id, client_id],
             )?;
             Ok(())
@@ -8196,7 +7501,7 @@ fn m2_6_art_ynjdsenw_checkpoint_diff_rechecks_finalization_and_pruning_inside_lo
 }
 
 #[test]
-fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_replace() {
+fn m2_6_art_89z7j84e_explicit_repo_save_stays_bound_to_original_repo_id_across_replace() {
     let harness = HostHarness::new();
     let urls = harness.seed_repos(&["api", "client", "shared"]);
     let profile_id = harness.create_profile("Repo Binding");
@@ -8231,44 +7536,19 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
     let seeded = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-89z-seed-client".to_owned(),
             file_ref: Some(client_notes_ref.clone()),
             content: b"original-bytes\n".to_vec(),
             expected_content_sha256: String::new(),
         })
         .unwrap();
 
-    // Inject failure right after atomic rename on a path-addressed save to `repos/client/notes.txt`.
-    harness
-        .content
-        .set_test_hooks(Some(Arc::new(ContentTestHooks {
-            before_save_write: None,
-            before_save_commit: Some(Arc::new(|_t, _r, _p| {
-                Err(HostError::Internal(anyhow::anyhow!(
-                    "simulated post-rename failure"
-                )))
-            })),
-        })));
-    let failed = harness
-        .content
-        .save_file(SaveFileRequest {
-            command_id: "cmd-89z-pending-client".to_owned(),
-            file_ref: Some(client_notes_ref.clone()),
-            content: b"stale-save-bytes\n".to_vec(),
-            expected_content_sha256: seeded.content_sha256.clone(),
-        })
-        .unwrap_err();
-    assert!(matches!(failed, HostError::Internal(_)));
-    harness.content.set_test_hooks(None);
-
     // Remove original `client` repo and add a DIFFERENT repo also named `client` whose `notes.txt`
     // happens to have the original pre-save bytes!
     harness
         .workspaces
         .remove_repo(RemoveWorkspaceRepoRequest {
-            command_id: "cmd-89z-rm-client".to_owned(),
             workspace_id: ws_id.clone(),
-            workspace_repo_id: orig_client_id,
+            workspace_repo_id: orig_client_id.clone(),
         })
         .unwrap();
 
@@ -8298,17 +7578,20 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
     harness
         .workspaces
         .add_repo(AddWorkspaceRepoRequest {
-            command_id: "cmd-89z-add-replacement".to_owned(),
             workspace_id: ws_id.clone(),
             clone_url: replacement_seed.to_string_lossy().into_owned(),
         })
         .unwrap();
 
-    // Retrying the pending command MUST NOT write into the replacement repo!
+    // A stable repo ID prevents stale editor buffers writing to a replacement checkout.
+    let client_notes_ref = WorkspaceFileRef {
+        workspace_repo_id: orig_client_id,
+        rel_path: "notes.txt".into(),
+        ..client_notes_ref
+    };
     let retry_err = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-89z-pending-client".to_owned(),
             file_ref: Some(client_notes_ref),
             content: b"stale-save-bytes\n".to_vec(),
             expected_content_sha256: seeded.content_sha256,
@@ -8316,7 +7599,7 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
         .unwrap_err();
     assert!(
         matches!(retry_err, HostError::NotFound(_)),
-        "pending path-addressed save must fail NotFound after original repo removal, got {retry_err:?}"
+        "save by removed repo ID must fail NotFound after original repo removal, got {retry_err:?}"
     );
     assert_eq!(
         fs::read(ws_dir.join("repos").join("client").join("notes.txt")).unwrap(),
@@ -8324,8 +7607,6 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
         "replacement repository must remain completely untouched"
     );
 
-    // Meanwhile, normal post-rename recovery on an intact path-addressed repo succeeds and
-    // preserves the caller's public WorkspaceFileRef representation (`workspace_repo_id == ""`).
     let api_notes_ref = WorkspaceFileRef {
         workspace_id: ws_id,
         scope: FileScope::WorkspaceRoot as i32,
@@ -8333,30 +7614,9 @@ fn m2_6_art_89z7j84e_pending_path_save_stays_bound_to_original_repo_id_across_re
         workspace_repo_id: String::new(),
         rel_path: "repos/api/notes.txt".to_owned(),
     };
-    harness
-        .content
-        .set_test_hooks(Some(Arc::new(ContentTestHooks {
-            before_save_write: None,
-            before_save_commit: Some(Arc::new(|_t, _r, _p| {
-                Err(HostError::Internal(anyhow::anyhow!("post-rename fail")))
-            })),
-        })));
-    assert!(
-        harness
-            .content
-            .save_file(SaveFileRequest {
-                command_id: "cmd-89z-pending-api".to_owned(),
-                file_ref: Some(api_notes_ref.clone()),
-                content: b"api-recovered\n".to_vec(),
-                expected_content_sha256: String::new(),
-            })
-            .is_err()
-    );
-    harness.content.set_test_hooks(None);
     let recovered = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-89z-pending-api".to_owned(),
             file_ref: Some(api_notes_ref),
             content: b"api-recovered\n".to_vec(),
             expected_content_sha256: String::new(),
@@ -8945,7 +8205,6 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-main-approve".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: main_rr_id,
@@ -9116,7 +8375,6 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-a-approve".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr_a_id,
@@ -9154,7 +8412,6 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-b-approve".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr_b_id,
@@ -9333,7 +8590,6 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-child-a-followup-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: followup_rr_id,
@@ -9577,7 +8833,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-2-main-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: main_rr,
@@ -9803,7 +9058,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let save_err = harness
         .content
         .save_file(SaveFileRequest {
-            command_id: "cmd-m28-save-blocked".to_owned(),
             file_ref: Some(WorkspaceFileRef {
                 workspace_id: ws_id.clone(),
                 scope: FileScope::SessionRepo as i32,
@@ -9860,7 +9114,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-c1-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: c1_rr,
@@ -9872,7 +9125,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-c2-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: c2_rr,
@@ -10042,7 +9294,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-2-main-2-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: main_rr2,
@@ -10067,7 +9318,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-retry-deny".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: r_rr1,
@@ -10110,7 +9360,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let retried = harness
         .threads
         .retry_attempt(RetryAttemptRequest {
-            command_id: "cmd-m28-retry-req".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             request_id: retry_req_id,
@@ -10130,7 +9379,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-retry-approve".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: r_rr2,
@@ -10229,7 +9477,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let non_blocked_err = restarted
         .threads
         .retry_attempt(RetryAttemptRequest {
-            command_id: "cmd-m28-retry-non-blocked-completed".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             request_id: c2_req_id,
@@ -10242,7 +9489,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let c1_retried = restarted
         .threads
         .retry_attempt(RetryAttemptRequest {
-            command_id: "cmd-m28-retry-blocked-c1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             request_id: c1_req_id,
@@ -10286,7 +9532,6 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     restarted
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-c1-retry-approve".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: c1_rr2,
@@ -10496,7 +9741,6 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
         harness
             .threads
             .answer_request(AnswerRequestRequest {
-                command_id: format!("cmd-m28-depth-approve-{depth}"),
                 workspace_id: ws_id.clone(),
                 profile_id: String::new(),
                 runtime_request_id: rr_id,
@@ -10677,7 +9921,6 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-t2-main-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: t2_rr,
@@ -10724,7 +9967,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE sessions SET cleanup_op = 'archive', cleanup_phase = 'confirming' WHERE session_id = ?1",
+                "UPDATE main.sessions SET cleanup_op = 'archive', cleanup_phase = 'archived' WHERE session_id = ?1",
                 rusqlite::params![t2_id],
             )?;
             Ok(())
@@ -10734,7 +9977,6 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-t2-child-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: t2_c_rr,
@@ -10825,7 +10067,6 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     let c1_conv = harness
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-m28-nb-c1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             session_id: session_id.clone(),
@@ -10842,7 +10083,6 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     let c2_conv = harness
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-m28-nb-c2".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             session_id: session_id.clone(),
@@ -10967,7 +10207,6 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-nb-ok1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr1_id,
@@ -11032,7 +10271,6 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-nb-ok2".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rr2_id,
@@ -11168,7 +10406,6 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m28-rec-main-ok".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: main_rr,
@@ -11221,7 +10458,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
                 |r| r.get(0),
             )?;
             tx.execute(
-                "INSERT INTO timeline_items (
+                "INSERT INTO main.timeline_items (
                      item_id, conversation_id, item_seq, role, kind, content,
                      anchors_json, attempt_id, metadata_json, created_at_ms
                  ) VALUES ('item-wake-lim-crash', ?1, ?2, 'system', 'wake_limit_reached',
@@ -11291,7 +10528,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
     ws_db1
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE work_requests SET options_json = ?1 WHERE request_id = ?2",
+                "UPDATE main.work_requests SET options_json = ?1 WHERE request_id = ?2",
                 rusqlite::params![
                     serde_json::to_string(&ScriptSpec {
                         ack_delay_ms: 5,
@@ -11311,7 +10548,6 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
     let retried = restarted1
         .threads
         .retry_attempt(RetryAttemptRequest {
-            command_id: "cmd-m28-rec-retry".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             request_id: fail_req_id,
@@ -11543,7 +10779,6 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     let lock_child = harness
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-m29-pin-child".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             session_id: session_id.clone(),
@@ -11618,7 +10853,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     )
     .unwrap();
 
-    // 5. Call StartReview RPC (plus verify idempotency & conflict!).
+    // 5. Call StartReview RPC.
     let started = harness
         .threads
         .start_review(StartReviewRequest {
@@ -11638,49 +10873,6 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     let rev_summary = rev_snap.summary.expect("review summary");
     let rev_conv_id = rev_summary.conversation_id.clone();
     assert_eq!(rev_summary.kind, ConversationKind::SessionReview as i32);
-
-    // Idempotent replay with same command_id returns deduplicated = true.
-    let replayed = harness
-        .threads
-        .start_review(StartReviewRequest {
-            command_id: "cmd-m29-start-review-1".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            prompt: "Verify pinned matrix".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted".to_owned(),
-            effort: "high".to_owned(),
-            target_repos: Vec::new(),
-        })
-        .await
-        .unwrap();
-    assert!(replayed.deduplicated);
-    assert_eq!(
-        replayed
-            .conversation
-            .unwrap()
-            .summary
-            .unwrap()
-            .conversation_id,
-        rev_conv_id
-    );
-
-    // Same command_id with different prompt returns CommandConflict.
-    let conflict = harness
-        .threads
-        .start_review(StartReviewRequest {
-            command_id: "cmd-m29-start-review-1".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            prompt: "Different prompt".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted".to_owned(),
-            effort: "high".to_owned(),
-            target_repos: Vec::new(),
-        })
-        .await
-        .unwrap_err();
-    assert!(matches!(conflict, HostError::CommandConflict(_)));
 
     // Inspect `pinned_refs_json` manifest across all 3 repos.
     let manifest: serde_json::Value = serde_json::from_str(&rev_summary.pinned_refs_json).unwrap();
@@ -11877,7 +11069,6 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-rev-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rev_rr,
@@ -11928,7 +11119,6 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-lock-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: lock_rr,
@@ -12047,7 +11237,6 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-m29-rev2-cancel".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: rev2_snap.attempts[0].attempt_id.clone(),
@@ -12065,7 +11254,6 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-t2-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: t2_rr,
@@ -12087,12 +11275,9 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     // local-commit warnings when archiving task2!
     let warn_check = harness
         .workspaces
-        .archive_session(CleanupSessionRequest {
-            command_id: "cmd-m29-t2-arch-1".to_owned(),
+        .inspect_session_cleanup(GetSessionRequest {
             workspace_id: ws_id,
             session_id: task2_id,
-            confirm: false,
-            delete_artifacts: false,
         })
         .unwrap();
     assert!(
@@ -12179,7 +11364,6 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-fup-ans1".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: paused1.pending_requests[0].runtime_request_id.clone(),
@@ -12318,7 +11502,6 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-fup-ans2".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: paused2.pending_requests[0].runtime_request_id.clone(),
@@ -12422,7 +11605,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE attempts SET status = 'running', process_pid = NULL WHERE attempt_id = ?1",
+                "UPDATE main.attempts SET status = 'running', process_pid = NULL WHERE attempt_id = ?1",
                 rusqlite::params![rev_att_id],
             )?;
             Ok(())
@@ -12462,7 +11645,6 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
     restarted
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-m29-rec-resolve".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             attempt_id: rev_att_id,
@@ -12711,7 +11893,6 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-mcp-main-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: main_rr,
@@ -12847,7 +12028,6 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-drop-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: drop_paused.pending_requests[0].runtime_request_id.clone(),
@@ -12929,7 +12109,6 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-prep-rpc-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: rec_paused.pending_requests[0].runtime_request_id.clone(),
@@ -13069,7 +12248,6 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-m29-prep-mcp-main-ans".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             runtime_request_id: main_paused.pending_requests[0].runtime_request_id.clone(),
@@ -13221,7 +12399,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     let created = harness
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-gc-create".to_owned(),
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
             session_id: String::new(),
@@ -13390,7 +12567,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         harness
             .threads
             .delete_general_chat(DeleteGeneralChatRequest {
-                command_id: "cmd-gc-del-blocked".to_owned(),
                 profile_id: profile_id.clone(),
                 conversation_id: conv_id.clone(),
             })
@@ -13401,7 +12577,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "cmd-gc-ans-1".to_owned(),
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
             runtime_request_id: rr_id,
@@ -13468,7 +12643,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
-            command_id: "cmd-gc-cancel-3".to_owned(),
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
             attempt_id: att3_id.clone(),
@@ -13504,7 +12678,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         .host_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE general_work_requests SET options_json = ?1 WHERE request_id = ?2",
+                "UPDATE main.work_requests SET options_json = ?1 WHERE request_id = ?2",
                 rusqlite::params![
                     json!({ "script_spec": { "chunks": [{ "text": "Retried cleanly.", "delay_ms": 5 }] } }).to_string(),
                     req3_id
@@ -13516,7 +12690,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     let retried = harness
         .threads
         .retry_attempt(RetryAttemptRequest {
-            command_id: "cmd-gc-retry-3".to_owned(),
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
             request_id: req3_id.clone(),
@@ -13556,14 +12729,14 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         .host_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO general_work_requests (
+                "INSERT INTO main.work_requests (
                      request_id, command_id, conversation_id, provider_instance_id,
                      model, prompt, status, created_at_ms, updated_at_ms
                  ) VALUES ('gwr-crash', 'cmd-gwr-crash', ?1, ?2, 'scripted-1', 'crashed', 'running', 9999, 9999)",
                 rusqlite::params![conv_id, pi_id],
             )?;
             tx.execute(
-                "INSERT INTO general_attempts (
+                "INSERT INTO main.attempts (
                      attempt_id, request_id, attempt_no, status, cwd,
                      created_at_ms, launch_started_at_ms
                  ) VALUES ('att-gc-crash', 'gwr-crash', 1, 'dispatching', '/tmp', 9999, 9999)",
@@ -13580,7 +12753,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         harness
             .threads
             .delete_general_chat(DeleteGeneralChatRequest {
-                command_id: "cmd-gc-del-uncertain".to_owned(),
                 profile_id: profile_id.clone(),
                 conversation_id: conv_id.clone(),
             })
@@ -13590,7 +12762,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     let resolved = harness
         .threads
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            command_id: "cmd-gc-resolve".to_owned(),
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
             attempt_id: "att-gc-crash".to_owned(),
@@ -13646,7 +12817,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         harness
             .profiles
             .delete(DeleteProfileRequest {
-                command_id: "cmd-del-prof-blocked".to_owned(),
                 profile_id: profile_id.clone(),
             })
             .is_err()
@@ -13654,7 +12824,6 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     let del = harness
         .threads
         .delete_general_chat(DeleteGeneralChatRequest {
-            command_id: "cmd-gc-del-ok".to_owned(),
             profile_id: profile_id.clone(),
             conversation_id: conv_id.clone(),
         })
@@ -13663,10 +12832,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
 
     let prof_del = harness
         .profiles
-        .delete(DeleteProfileRequest {
-            command_id: "cmd-del-prof-ok".to_owned(),
-            profile_id,
-        })
+        .delete(DeleteProfileRequest { profile_id })
         .unwrap();
     assert!(prof_del.deleted);
 }
@@ -13695,7 +12861,6 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     );
     let task = tasks
         .create_task(CreateTaskRequest {
-            command_id: "create-task".into(),
             workspace_id: workspace_id.clone(),
             title: "Ship the API".into(),
             description: "- [x] Design\n- [ ] Implement".into(),
@@ -13754,8 +12919,6 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     assert!(session.repos.is_empty());
     assert_eq!(session.linked_tasks.len(), 1);
     assert_eq!(session.linked_tasks[0].task_id, task_id);
-    let replay = harness.orchestrator.create_session(request).await.unwrap();
-    assert_eq!(replay.summary.unwrap().session_id, session_id);
     let snapshot = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -13816,7 +12979,6 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     harness
         .threads
         .answer_request(AnswerRequestRequest {
-            command_id: "finish-first-turn".into(),
             workspace_id: workspace_id.clone(),
             runtime_request_id: snapshot.pending_requests[0].runtime_request_id.clone(),
             decision: "approve".into(),
@@ -13929,7 +13091,6 @@ async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write
     assert!(
         h.content
             .save_file(SaveFileRequest {
-                command_id: "bg-editor".into(),
                 file_ref: Some(WorkspaceFileRef {
                     scope: FileScope::SessionRepo as i32,
                     workspace_id: ws.clone(),
@@ -13945,7 +13106,6 @@ async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write
     let sibling = h
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "bg-child".into(),
             workspace_id: ws.clone(),
             session_id: "bg-session".into(),
             parent_conversation_id: c.clone(),
@@ -14124,7 +13284,6 @@ async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
         h.workspaces
             .delete(DeleteWorkspaceRequest {
                 workspace_id: ws.clone(),
-                command_id: "delete-bg".into()
             })
             .is_err()
     );
@@ -14133,7 +13292,6 @@ async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
             .archive_session(CleanupSessionRequest {
                 workspace_id: ws.clone(),
                 session_id: "bg-session".into(),
-                command_id: "archive-bg".into(),
                 ..Default::default()
             })
             .is_err()
@@ -14141,7 +13299,7 @@ async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
     h.threads
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws.clone(),
-            command_id: "stop-bg".into(),
+
             attempt_id: owner.clone(),
             ..Default::default()
         })
@@ -14173,7 +13331,6 @@ async fn background_general_chat_has_visible_update_and_delete_fence() {
     let c = h
         .threads
         .create_conversation(CreateConversationRequest {
-            command_id: "bg-general".into(),
             profile_id: profile_id.clone(),
             kind: ConversationKind::General as i32,
             provider_instance_id: provider_instance_id.clone(),
@@ -14203,7 +13360,6 @@ async fn background_general_chat_has_visible_update_and_delete_fence() {
     assert!(
         h.threads
             .delete_general_chat(DeleteGeneralChatRequest {
-                command_id: "delete".into(),
                 profile_id,
                 conversation_id: c.clone()
             })
@@ -14237,18 +13393,21 @@ async fn background_recovery_keeps_unknown_owners_and_releases_confirmed_dead() 
         let db = h.registry.open(&req.workspace_id).unwrap();
         db.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO work_requests(request_id,command_id,conversation_id,source_kind,
+                "INSERT INTO main.work_requests(request_id,command_id,conversation_id,source_kind,
                  provider_instance_id,model,prompt,status,created_at_ms,updated_at_ms)
                  VALUES('r','cmd',?1,'user',?2,'scripted','go','completed',1,2)",
                 [&req.conversation_id, &req.provider_instance_id],
             )?;
             tx.execute(
-                "INSERT INTO attempts(attempt_id,request_id,attempt_no,status,cwd,
+                "INSERT INTO main.attempts(attempt_id,request_id,attempt_no,status,cwd,
                  created_at_ms,launch_started_at_ms,process_pid)
                  VALUES('owner','r',1,'background_running','/tmp',1,2,?1)",
                 [pid],
             )?;
-            tx.execute("UPDATE session_repos SET write_lock_attempt_id='owner'", [])?;
+            tx.execute(
+                "UPDATE main.session_repos SET write_lock_attempt_id='owner'",
+                [],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -14347,7 +13506,6 @@ async fn background_pending_wake_cannot_publish_or_use_mcp_before_admission() {
         if deny {
             h.threads
                 .cancel_attempt(CancelAttemptRequest {
-                    command_id: "cancel".into(),
                     workspace_id: ws.clone(),
                     attempt_id: owner.clone(),
                     ..Default::default()
@@ -14463,4 +13621,87 @@ async fn background_incompatible_policy_waits_for_a_new_execution_owner() {
         .unwrap();
     assert_ne!(second.attempt_id, owner);
     assert_eq!(snap.items.last().unwrap().content, "separate");
+}
+
+#[test]
+fn unified_database_scopes_reads_writes_and_cascades_workspace_deletion() {
+    use devcroft_next_host::tasks::TaskManager;
+    let harness = HostHarness::new();
+    let profile = harness.create_profile("Isolation");
+    let urls = harness.seed_repos(&["api"]);
+    let tasks = TaskManager::new(harness.registry.clone(), harness.events.clone());
+    let create = |name: &str| {
+        let ws = harness
+            .workspaces
+            .create(CreateWorkspaceRequest {
+                name: name.into(),
+                command_id: name.into(),
+                profile_id: profile.clone(),
+                clone_urls: urls.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+            .summary
+            .unwrap()
+            .workspace_id;
+        let task = tasks
+            .create_task(CreateTaskRequest {
+                workspace_id: ws.clone(),
+                title: name.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .summary
+            .unwrap();
+        assert_eq!(task.task_number, 1);
+        let db = harness.registry.open(&ws).unwrap();
+        assert!(!db.workspace_dir().join("workspace.db").exists());
+        (ws, db, task.task_id)
+    };
+    let (a, db_a, task_a) = create("Alpha");
+    let (_, db_b, task_b) = create("Beta");
+    db_a.with_tx(|tx| {
+        assert_eq!(
+            tx.execute("DELETE FROM main.tasks WHERE task_id=?1", [&task_b])?,
+            0
+        );
+        assert_eq!(
+            tx.query_row("SELECT task_id FROM tasks", [], |r| r.get::<_, String>(0))?,
+            task_a
+        );
+        Ok(())
+    })
+    .unwrap();
+    harness
+        .workspaces
+        .delete(DeleteWorkspaceRequest {
+            workspace_id: a.clone(),
+        })
+        .unwrap();
+    assert!(!db_a.workspace_dir().exists());
+    harness
+        .host_db
+        .with_conn(|conn| {
+            for table in ["tasks", "workspace_repos", "stream_events"] {
+                assert_eq!(
+                    conn.query_row(
+                        &format!("SELECT COUNT(*) FROM main.{table} WHERE workspace_id=?1"),
+                        [&a],
+                        |r| r.get::<_, i64>(0)
+                    )?,
+                    0
+                );
+            }
+            assert!(!conn.prepare("PRAGMA foreign_key_check")?.exists([])?);
+            Ok(())
+        })
+        .unwrap();
+    db_b.with_conn(|conn| {
+        assert_eq!(
+            conn.query_row("SELECT task_id FROM tasks", [], |r| r.get::<_, String>(0))?,
+            task_b
+        );
+        Ok(())
+    })
+    .unwrap();
 }

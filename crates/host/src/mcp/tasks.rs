@@ -112,7 +112,7 @@ pub(super) fn execute(
     ctx: &McpAttemptContext,
     name: &str,
     args: &Value,
-    command_id: String,
+    _command_id: String,
 ) -> Result<Value, HostError> {
     let workspace_id = ctx.workspace_id.clone();
     let req = |name| require_string_arg(args, name).map(str::to_owned);
@@ -155,7 +155,7 @@ pub(super) fn execute(
         })?),
         "create_task" => json!(tasks.create_task(CreateTaskRequest {
             workspace_id,
-            command_id,
+
             title: req("title")?,
             description: value("description")?,
             status: value("status")?,
@@ -166,7 +166,7 @@ pub(super) fn execute(
         })?),
         "update_task" => json!(tasks.update_task(UpdateTaskRequest {
             workspace_id,
-            command_id,
+
             task_id: req("task_id")?,
             title: opt("title")?,
             description: opt("description")?,
@@ -176,7 +176,7 @@ pub(super) fn execute(
         })?),
         "add_task_comment" => json!(tasks.add_task_comment(AddTaskCommentRequest {
             workspace_id,
-            command_id,
+
             task_id: req("task_id")?,
             body: req("body")?,
             author_kind: "agent".to_owned(),
@@ -187,7 +187,7 @@ pub(super) fn execute(
         "update_task_comment" => json!(tasks.update_comment(
             UpdateTaskCommentRequest {
                 workspace_id,
-                command_id,
+
                 task_id: req("task_id")?,
                 comment_id: req("comment_id")?,
                 body: req("body")?,
@@ -196,26 +196,26 @@ pub(super) fn execute(
         )?),
         "link_session_task" => json!(tasks.link_session_task(LinkSessionTaskRequest {
             workspace_id,
-            command_id,
+
             task_id: req("task_id")?,
             session_id: linked_session_id()?,
         })?),
         "unlink_session_task" => json!(tasks.unlink_session_task(UnlinkSessionTaskRequest {
             workspace_id,
-            command_id,
+
             task_id: req("task_id")?,
             session_id: linked_session_id()?,
         })?),
         "link_task_artifact" => json!(tasks.link_task_artifact(LinkTaskArtifactRequest {
             workspace_id,
-            command_id,
+
             task_id: req("task_id")?,
             artifact_id: req("artifact_id")?,
             relation: value("relation")?,
         })?),
         "unlink_task_artifact" => json!(tasks.unlink_task_artifact(UnlinkTaskArtifactRequest {
             workspace_id,
-            command_id,
+
             task_id: req("task_id")?,
             artifact_id: req("artifact_id")?,
             relation: value("relation")?,
@@ -223,7 +223,7 @@ pub(super) fn execute(
         "link_task_pull_request" => {
             json!(tasks.link_task_pull_request(LinkTaskPullRequestRequest {
                 workspace_id,
-                command_id,
+
                 task_id: req("task_id")?,
                 pull_request_id: req("pull_request_id")?,
                 ..Default::default()
@@ -232,7 +232,7 @@ pub(super) fn execute(
         "unlink_task_pull_request" => json!(tasks.unlink_task_pull_request(
             UnlinkTaskPullRequestRequest {
                 workspace_id,
-                command_id,
+
                 task_id: req("task_id")?,
                 pull_request_id: req("pull_request_id")?,
             }

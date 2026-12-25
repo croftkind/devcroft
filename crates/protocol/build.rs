@@ -23,33 +23,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let encoded = file_descriptors.encode_to_vec();
     let decoded = prost_types::FileDescriptorSet::decode(&encoded[..])?;
 
-    let mut config = tonic_prost_build::configure();
+    let mut config = tonic_prost_build::configure()
+        .type_attribute(".devcroft.v1", "#[derive(serde::Serialize)]");
     for message in ["ProviderModelInfo", "ProviderEffortOption"] {
         config = config.type_attribute(
             format!(".devcroft.v1.{message}"),
-            "#[derive(serde::Serialize, serde::Deserialize)]",
-        );
-    }
-    for message in [
-        "TaskProgress",
-        "TaskSummary",
-        "Subtask",
-        "TaskComment",
-        "TaskArtifactLink",
-        "TaskPullRequestLink",
-        "TaskSessionLink",
-        "TaskDetail",
-        "ListTasksResponse",
-        "LinkSessionTaskResponse",
-        "UnlinkSessionTaskResponse",
-        "LinkTaskArtifactResponse",
-        "UnlinkTaskArtifactResponse",
-        "LinkTaskPullRequestResponse",
-        "UnlinkTaskPullRequestResponse",
-    ] {
-        config = config.type_attribute(
-            format!(".devcroft.v1.{message}"),
-            "#[derive(serde::Serialize)]",
+            "#[derive(serde::Deserialize)]",
         );
     }
     config

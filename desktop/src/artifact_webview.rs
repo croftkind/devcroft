@@ -193,7 +193,8 @@ impl Preview {
         };
         let script = format!("window.__devcroftReveal?.({});", json!(locator));
         unsafe {
-            let world = WKContentWorld::worldWithName(&NSString::from_str("DevcroftArtifact"), self.mtm);
+            let world =
+                WKContentWorld::worldWithName(&NSString::from_str("DevcroftArtifact"), self.mtm);
             active.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
                 &NSString::from_str(&script),
                 None,

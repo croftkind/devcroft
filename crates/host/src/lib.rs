@@ -2,13 +2,14 @@ pub mod checkouts;
 pub mod content;
 pub mod db;
 pub mod error;
-pub mod general_chats;
+
 mod github;
 pub mod inbox;
 pub mod mcp;
 pub mod orchestrator;
 pub mod profiles;
 pub mod pull_requests;
+#[cfg(any(test, feature = "dev-seed"))]
 pub mod seed;
 pub mod server;
 pub mod tasks;

@@ -7,8 +7,7 @@ use std::{
 
 use devcroft_next_host::{
     checkouts::{
-        CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, HardlinkCloneStrategy,
-        LinkedWorktreeStrategy, RepoBranchState, RepoSelection, ReviewSnapshotRepoSpec,
+        CheckoutManager, RepoBranchState, RepoSelection, ReviewSnapshotRepoSpec,
         compute_repo_diff_against_base, compute_repo_stat_against_base,
         fetch_branch_ref_from_local_repo, inspect_repo_current_branch, inspect_repo_head,
         list_local_branches, materialize_review_snapshot, repo_current_branch,
@@ -38,7 +37,10 @@ impl MultiRepoFixture {
     fn create(strategy_tag: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let remotes_root = temp.path().join("remotes");
-        let workspace_root = temp.path().join(format!("ws-{strategy_tag}"));
+        let workspace_root = temp
+            .path()
+            .join("workspaces")
+            .join(format!("ws-{strategy_tag}"));
         fs::create_dir_all(&remotes_root).unwrap();
         fs::create_dir_all(workspace_root.join("repos")).unwrap();
 
@@ -140,19 +142,28 @@ where
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
-    let fixture = MultiRepoFixture::create(strategy.id());
-    let ws_db = WorkspaceDb::open("ws-1", fixture.workspace_root.clone()).unwrap();
+fn verify_checkout_fixture_with_strategy(strategy: bool) {
+    let fixture = MultiRepoFixture::create(if strategy { "cow" } else { "hardlink" });
+    let host = devcroft_next_host::db::HostDb::open(
+        fixture.workspace_root.parent().unwrap().parent().unwrap(),
+    )
+    .unwrap();
+    let ws_db = WorkspaceDb::new(
+        std::sync::Arc::new(host),
+        "ws-1".into(),
+        fixture.workspace_root.clone(),
+    );
     ws_db
         .with_tx(|tx| {
+            tx.execute("INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('prof-1','P',1,1)",[])?;
             tx.execute(
-                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+                "INSERT INTO main.workspaces (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
                  VALUES ('ws-1', 'prof-1', 'Workspace 1', 1, 1)",
                 [],
             )?;
             for seed in &fixture.repos {
                 tx.execute(
-                    "INSERT INTO workspace_repos (
+                    "INSERT INTO main.workspace_repos (
                          workspace_repo_id, repo_name, clone_url, discovery_rel_path,
                          default_branch, created_at_ms
                      ) VALUES (?1, ?2, ?3, ?4, 'main', 1)",
@@ -165,7 +176,7 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
                 )?;
             }
             tx.execute(
-                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO main.sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES ('task-a', 'Session A', 'tasks/task-a', 1, 1),
                         ('task-b', 'Session B', 'tasks/task-b', 1, 1)",
                 [],
@@ -259,19 +270,19 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "INSERT INTO conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
+                "INSERT INTO main.conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
                  VALUES ('conv-main-a', 'session_main', 'task-a', 'Main', 1, 1)",
                 [],
             )?;
             tx.execute(
-                "INSERT INTO work_requests (
+                "INSERT INTO main.work_requests (
                      request_id, command_id, conversation_id, source_kind, provider_instance_id,
                      model, prompt, status, created_at_ms, updated_at_ms
                  ) VALUES ('req-a-1', 'cmd-a-1', 'conv-main-a', 'user', 'pi-1', 'codex', 'edit api', 'running', 1, 1)",
                 [],
             )?;
             tx.execute(
-                "INSERT INTO attempts (attempt_id, request_id, attempt_no, status, cwd, created_at_ms)
+                "INSERT INTO main.attempts (attempt_id, request_id, attempt_no, status, cwd, created_at_ms)
                  VALUES (?1, 'req-a-1', 1, 'running', ?2, 1)",
                 rusqlite::params![attempt_id, task_a_root.join("repos").to_string_lossy()],
             )?;
@@ -364,10 +375,9 @@ fn verify_checkout_fixture_with_strategy(strategy: &dyn CheckoutStrategy) {
 }
 
 #[test]
-fn checkout_lifecycle_passes_for_linked_worktrees_cow_and_hardlink_clones() {
-    verify_checkout_fixture_with_strategy(&LinkedWorktreeStrategy);
-    verify_checkout_fixture_with_strategy(&CopyOnWriteCloneStrategy);
-    verify_checkout_fixture_with_strategy(&HardlinkCloneStrategy);
+fn checkout_lifecycle_passes_for_cow_and_hardlink_clones() {
+    verify_checkout_fixture_with_strategy(true);
+    verify_checkout_fixture_with_strategy(false);
 }
 
 #[test]
@@ -391,22 +401,31 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
     fs::write(api_discovery.join("README.md"), "# staged dirty change\n").unwrap();
     run_git(api_discovery, ["add", "README.md"]);
 
-    let ws_db = WorkspaceDb::open("ws-ignored", fixture.workspace_root.clone()).unwrap();
+    let host = devcroft_next_host::db::HostDb::open(
+        fixture.workspace_root.parent().unwrap().parent().unwrap(),
+    )
+    .unwrap();
+    let ws_db = WorkspaceDb::new(
+        std::sync::Arc::new(host),
+        "ws-ignored".into(),
+        fixture.workspace_root.clone(),
+    );
     ws_db
         .with_tx(|tx| {
+            tx.execute("INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('prof-1','P',1,1)",[])?;
             tx.execute(
-                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+                "INSERT INTO main.workspaces (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
                  VALUES ('ws-ignored', 'prof-1', 'Ignored WS', 1, 1)",
                 [],
             )?;
             tx.execute(
-                "INSERT INTO workspace_repos (
+                "INSERT INTO main.workspace_repos (
                      workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
                  ) VALUES ('repo-api', 'api', ?1, 'repos/api', 'main', 1)",
                 rusqlite::params![api_discovery.to_string_lossy()],
             )?;
             tx.execute(
-                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO main.sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES ('task-cow', 'CoW', 'tasks/task-cow', 1, 1),
                         ('task-hl', 'Hardlink', 'tasks/task-hl', 1, 1)",
                 [],
@@ -420,13 +439,13 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
 
     let cow_root = fixture.workspace_root.join("sessions/task-cow");
     let cow_out = manager
-        .prepare_session_checkouts("task-cow", &cow_root, &sel, &CopyOnWriteCloneStrategy, None)
+        .prepare_session_checkouts("task-cow", &cow_root, &sel, true, None)
         .unwrap();
     assert!(cow_out.ready);
 
     let hl_root = fixture.workspace_root.join("sessions/task-hl");
     let hl_out = manager
-        .prepare_session_checkouts("task-hl", &hl_root, &sel, &HardlinkCloneStrategy, None)
+        .prepare_session_checkouts("task-hl", &hl_root, &sel, false, None)
         .unwrap();
     assert!(hl_out.ready);
 
@@ -455,7 +474,7 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
             .contains("M  README.md")
     );
 
-    // Verify HardlinkCloneStrategy hardlinked immutable objects while isolating mutable HEAD/config.
+    // Verify The fallback hardlinked immutable objects while isolating mutable HEAD/config.
     let src_head = fs::metadata(api_discovery.join(".git/HEAD")).unwrap().ino();
     let hl_head = fs::metadata(hl_root.join("repos/api/.git/HEAD"))
         .unwrap()
@@ -489,7 +508,7 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
     }
     assert!(
         found_hardlinked_object,
-        "HardlinkCloneStrategy must hardlink immutable git objects"
+        "The fallback must hardlink immutable git objects"
     );
 }
 
@@ -580,22 +599,31 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
     .unwrap();
     fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ws_db = WorkspaceDb::open("ws-hooks", fixture.workspace_root.clone()).unwrap();
+    let host = devcroft_next_host::db::HostDb::open(
+        fixture.workspace_root.parent().unwrap().parent().unwrap(),
+    )
+    .unwrap();
+    let ws_db = WorkspaceDb::new(
+        std::sync::Arc::new(host),
+        "ws-hooks".into(),
+        fixture.workspace_root.clone(),
+    );
     ws_db
         .with_tx(|tx| {
+            tx.execute("INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('prof-1','P',1,1)",[])?;
             tx.execute(
-                "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+                "INSERT INTO main.workspaces (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
                  VALUES ('ws-hooks', 'prof-1', 'Hooks WS', 1, 1)",
                 [],
             )?;
             tx.execute(
-                "INSERT INTO workspace_repos (
+                "INSERT INTO main.workspace_repos (
                      workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
                  ) VALUES ('repo-api', 'api', ?1, 'repos/api', 'main', 1)",
                 rusqlite::params![api_discovery.to_string_lossy()],
             )?;
             tx.execute(
-                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO main.sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES ('task-cow', 'CoW', 'tasks/task-cow', 1, 1),
                         ('task-hl', 'Hardlink', 'tasks/task-hl', 1, 1),
                         ('task-wt', 'Worktree', 'tasks/task-wt', 1, 1)",
@@ -607,25 +635,25 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
 
     let manager = CheckoutManager::new(&ws_db);
     let sel = [fixture.selection("api")];
-    let cases: [(&str, &dyn CheckoutStrategy); 3] = [
-        ("task-cow", &CopyOnWriteCloneStrategy),
-        ("task-hl", &HardlinkCloneStrategy),
-        ("task-wt", &LinkedWorktreeStrategy),
-    ];
+    let cases: [(&str, bool); 2] = [("task-cow", true), ("task-hl", false)];
 
     for (session_id, strategy) in cases {
         let root = fixture.workspace_root.join("sessions").join(session_id);
         let outcome = manager
             .prepare_session_checkouts(session_id, &root, &sel, strategy, None)
             .unwrap();
-        assert!(outcome.ready, "strategy {} failed", strategy.id());
+        assert!(
+            outcome.ready,
+            "strategy {} failed",
+            if strategy { "cow" } else { "hardlink" }
+        );
 
         let checkout = root.join("repos/api");
         assert_eq!(
             repo_status_porcelain(&checkout).unwrap(),
             "",
             "strategy {} must publish a clean checkout despite post-checkout hook",
-            strategy.id()
+            if strategy { "cow" } else { "hardlink" }
         );
         assert_eq!(
             fs::read_to_string(checkout.join("README.md")).unwrap(),

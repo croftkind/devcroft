@@ -91,8 +91,7 @@ export type WikiPageDraft = {
 
 export type WikiTarget = { slug: string };
 
-export function WikiView(props: {
-  onSidebar: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
+export function createWikiView(props: {
   onChoose: () => void;
   target?: WikiTarget;
   drafts: Map<string, WikiPageDraft>;
@@ -572,13 +571,8 @@ export function WikiView(props: {
       </View>
     ),
   };
-  // Wiki stays mounted with unsaved edits while another page owns the sidebar.
-  effect(() => {
-    if (props.visible === false) return;
-    props.onSidebar(sidebar);
-    return () => props.onSidebar(null, sidebar);
-  });
-  return (
+
+  return { sidebar, render: () => (
     <View class="min-h-0 min-w-0 flex-1 bg-dev-canvas">
       <View
         class="min-h-0 min-w-0 flex-1 border border-transparent"
@@ -774,5 +768,5 @@ export function WikiView(props: {
         </Dialog>
       )}
     </View>
-  );
+  ) };
 }

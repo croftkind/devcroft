@@ -36,7 +36,7 @@ export function createUsageStore(getProfiles: () => ProfileDto[]) {
         const results = await Promise.all(
           profiles.map(async ({ profileId }) => {
             try {
-              return [profileId, { entries: await HostBridge.getUsageSummary(profileId, true) }] as const;
+              return [profileId, { entries: await HostBridge.getUsageSummary({ profileId, refreshCodex: true }) }] as const;
             } catch (error) {
               return [profileId, { entries: [], error: String(error) }] as const;
             }

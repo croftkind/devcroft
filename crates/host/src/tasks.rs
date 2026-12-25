@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use devcroft_next_client::checklist_items;
+use devcroft_next_checklist::checklist_items;
 use devcroft_next_protocol::v1::{
     AddTaskCommentRequest, ArchiveTaskRequest, CreateTaskRequest, DeleteTaskCommentRequest,
     DeleteTaskCommentResponse, DeleteTaskRequest, DeleteTaskResponse, GetTaskRequest,
@@ -13,22 +13,19 @@ use devcroft_next_protocol::v1::{
     UnlinkTaskArtifactResponse, UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse,
     UpdateTaskCommentRequest, UpdateTaskRequest,
 };
-use prost::Message;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    db::{EventBus, WorkspaceRegistry, append_stream_event, insert_receipt, lookup_receipt},
+    db::{EventBus, WorkspaceRegistry, append_stream_event},
     error::{HostError, now_ms, require_text},
 };
 
 const SUMMARY_COLUMNS: &str = "
     task_id, task_number, COALESCE(parent_task_id, ''), title, status, sort_order,
-    COALESCE(external_source, ''), COALESCE(external_id, ''), COALESCE(external_url, ''),
-    COALESCE(external_synced_at_ms, 0), COALESCE(archived_at_ms, 0), created_at_ms,
+    COALESCE(archived_at_ms, 0), created_at_ms,
     updated_at_ms, description";
 
 const PR_COLUMNS: &str = "
@@ -92,14 +89,14 @@ impl TaskManager {
             req.status.trim()
         };
         validate_status(status)?;
-        let task_id = self.change(&req.workspace_id, &req.command_id, "task_created", &req, "", |tx| {
+        let task_id = self.change(&req.workspace_id, "task_created", "", |tx| {
             let parent = validate_parent(tx, "", &req.parent_task_id)?;
             let number: i64 = tx.query_row("SELECT next_task_number FROM workspace_meta", [], |r| r.get(0))?;
-            tx.execute("UPDATE workspace_meta SET next_task_number = next_task_number + 1", [])?;
+            tx.execute("UPDATE main.workspaces SET next_task_number = next_task_number + 1 WHERE workspace_id=current_workspace()", [])?;
             let task_id = format!("tsk-{}", Uuid::new_v4());
             let now = now_ms();
             tx.execute(
-                "INSERT INTO tasks (task_id, task_number, parent_task_id, title, description, status,
+                "INSERT INTO main.tasks (task_id, task_number, parent_task_id, title, description, status,
                                     sort_order, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                 params![task_id, number, parent, title, req.description, status, req.sort_order, now],
@@ -128,11 +125,11 @@ impl TaskManager {
         if let Some(status) = status {
             validate_status(status)?;
         }
-        self.change(&req.workspace_id, &req.command_id, "task_updated", &req, &req.task_id, |tx| {
+        self.change(&req.workspace_id, "task_updated", &req.task_id, |tx| {
             require_entity(tx, "tasks", "task_id", &req.task_id)?;
             let parent = req.parent_task_id.as_deref().map(|parent| validate_parent(tx, &req.task_id, parent)).transpose()?;
             tx.execute(
-                "UPDATE tasks SET title = COALESCE(?2, title), description = COALESCE(?3, description),
+                "UPDATE main.tasks SET title = COALESCE(?2, title), description = COALESCE(?3, description),
                                   status = COALESCE(?4, status), sort_order = COALESCE(?5, sort_order),
                                   parent_task_id = CASE WHEN ?6 THEN ?7 ELSE parent_task_id END,
                                   updated_at_ms = ?8 WHERE task_id = ?1",
@@ -147,11 +144,11 @@ impl TaskManager {
     }
 
     pub fn archive_task(&self, req: ArchiveTaskRequest) -> Result<TaskDetail, HostError> {
-        self.change(&req.workspace_id, &req.command_id, "task_archived", &req, &req.task_id, |tx| {
+        self.change(&req.workspace_id, "task_archived", &req.task_id, |tx| {
             require_entity(tx, "tasks", "task_id", &req.task_id)?;
             let now = now_ms();
             tx.execute(
-                "UPDATE tasks SET archived_at_ms = CASE WHEN ?2 THEN COALESCE(archived_at_ms, ?3) END,
+                "UPDATE main.tasks SET archived_at_ms = CASE WHEN ?2 THEN COALESCE(archived_at_ms, ?3) END,
                                   updated_at_ms = ?3 WHERE task_id = ?1",
                 params![req.task_id, req.archived, now],
             )?;
@@ -164,14 +161,9 @@ impl TaskManager {
     }
 
     pub fn delete_task(&self, req: DeleteTaskRequest) -> Result<DeleteTaskResponse, HostError> {
-        let deleted = self.change(
-            &req.workspace_id,
-            &req.command_id,
-            "task_deleted",
-            &req,
-            &req.task_id,
-            |tx| Ok(tx.execute("DELETE FROM tasks WHERE task_id = ?1", [&req.task_id])? > 0),
-        )?;
+        let deleted = self.change(&req.workspace_id, "task_deleted", &req.task_id, |tx| {
+            Ok(tx.execute("DELETE FROM main.tasks WHERE task_id = ?1", [&req.task_id])? > 0)
+        })?;
         Ok(DeleteTaskResponse { deleted })
     }
 
@@ -187,7 +179,7 @@ impl TaskManager {
                 ));
             }
         };
-        let comment_id = self.change(&req.workspace_id, &req.command_id, "task_comment_added", &req, &req.task_id, |tx| {
+        let comment_id = self.change(&req.workspace_id, "task_comment_added", &req.task_id, |tx| {
             require_entity(tx, "tasks", "task_id", &req.task_id)?;
             let session_id = non_empty(&req.session_id);
             let conversation_id = non_empty(&req.conversation_id);
@@ -219,7 +211,7 @@ impl TaskManager {
             let comment_id = format!("comment-{}", Uuid::new_v4());
             let now = now_ms();
             tx.execute(
-                "INSERT INTO task_comments (comment_id, task_id, author_kind, author_label, session_id,
+                "INSERT INTO main.task_comments (comment_id, task_id, author_kind, author_label, session_id,
                                             conversation_id, body, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
                 params![comment_id, req.task_id, author, req.author_label, session_id, conversation_id, req.body, now],
@@ -242,7 +234,7 @@ impl TaskManager {
         agent_conversation: Option<&str>,
     ) -> Result<TaskComment, HostError> {
         require_text(&req.body, "body is required")?;
-        self.change(&req.workspace_id, &req.command_id, "task_comment_updated", &req, &req.task_id, |tx| {
+        self.change(&req.workspace_id, "task_comment_updated", &req.task_id, |tx| {
             let old = load_comment(tx, &req.task_id, &req.comment_id)?;
             if let Some(conversation_id) = agent_conversation
                 && (old.author_kind != "agent" || old.conversation_id != conversation_id)
@@ -250,7 +242,7 @@ impl TaskManager {
                 return Err(HostError::FailedPrecondition("agents can edit comments from their own conversation".to_owned()));
             }
             tx.execute(
-                "UPDATE task_comments SET body = ?3, updated_at_ms = ?4 WHERE task_id = ?1 AND comment_id = ?2",
+                "UPDATE main.task_comments SET body = ?3, updated_at_ms = ?4 WHERE task_id = ?1 AND comment_id = ?2",
                 params![req.task_id, req.comment_id, req.body, now_ms()],
             )?;
             Ok(())
@@ -275,13 +267,11 @@ impl TaskManager {
     ) -> Result<DeleteTaskCommentResponse, HostError> {
         let deleted = self.change(
             &req.workspace_id,
-            &req.command_id,
             "task_comment_deleted",
-            &req,
             &req.task_id,
             |tx| {
                 Ok(tx.execute(
-                    "DELETE FROM task_comments WHERE task_id = ?1 AND comment_id = ?2",
+                    "DELETE FROM main.task_comments WHERE task_id = ?1 AND comment_id = ?2",
                     params![req.task_id, req.comment_id],
                 )? > 0)
             },
@@ -295,9 +285,7 @@ impl TaskManager {
     ) -> Result<LinkSessionTaskResponse, HostError> {
         self.change(
             &req.workspace_id,
-            &req.command_id,
             "session_task_linked",
-            &req,
             &req.task_id,
             |tx| link_session_task_in_tx(tx, &req.session_id, &req.task_id, now_ms()),
         )?;
@@ -310,13 +298,11 @@ impl TaskManager {
     ) -> Result<UnlinkSessionTaskResponse, HostError> {
         let unlinked = self.change(
             &req.workspace_id,
-            &req.command_id,
             "session_task_unlinked",
-            &req,
             &req.task_id,
             |tx| {
                 Ok(tx.execute(
-                    "DELETE FROM session_tasks WHERE task_id = ?1 AND session_id = ?2",
+                    "DELETE FROM main.session_tasks WHERE task_id = ?1 AND session_id = ?2",
                     params![req.task_id, req.session_id],
                 )? > 0)
             },
@@ -331,9 +317,7 @@ impl TaskManager {
         let relation = non_empty(&req.relation).unwrap_or("reference");
         self.change(
             &req.workspace_id,
-            &req.command_id,
             "task_artifact_linked",
-            &req,
             &req.task_id,
             |tx| {
                 require_entity(tx, "tasks", "task_id", &req.task_id)?;
@@ -347,9 +331,9 @@ impl TaskManager {
         &self,
         req: UnlinkTaskArtifactRequest,
     ) -> Result<UnlinkTaskArtifactResponse, HostError> {
-        let unlinked = self.change(&req.workspace_id, &req.command_id, "task_artifact_unlinked", &req, &req.task_id, |tx| {
+        let unlinked = self.change(&req.workspace_id, "task_artifact_unlinked", &req.task_id, |tx| {
             Ok(tx.execute(
-                "DELETE FROM task_artifacts WHERE task_id = ?1 AND artifact_id = ?2 AND (?3 = '' OR relation = ?3)",
+                "DELETE FROM main.task_artifacts WHERE task_id = ?1 AND artifact_id = ?2 AND (?3 = '' OR relation = ?3)",
                 params![req.task_id, req.artifact_id, req.relation.trim()],
             )? > 0)
         })?;
@@ -360,7 +344,7 @@ impl TaskManager {
         &self,
         req: LinkTaskPullRequestRequest,
     ) -> Result<LinkTaskPullRequestResponse, HostError> {
-        let pull_request_id = self.change(&req.workspace_id, &req.command_id, "task_pull_request_linked", &req, &req.task_id, |tx| {
+        let pull_request_id = self.change(&req.workspace_id, "task_pull_request_linked", &req.task_id, |tx| {
             require_entity(tx, "tasks", "task_id", &req.task_id)?;
             let id = if let Some(id) = non_empty(&req.pull_request_id) {
                 require_entity(tx, "pull_requests", "pull_request_id", id)?;
@@ -376,7 +360,7 @@ impl TaskManager {
                 ).optional()?.ok_or_else(|| HostError::NotFound(format!("pull request #{number} is not in the workspace")))?
             };
             tx.execute(
-                "INSERT INTO task_pull_requests (task_id, pull_request_id, created_at_ms)
+                "INSERT INTO main.task_pull_requests (task_id, pull_request_id, created_at_ms)
                  VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
                 params![req.task_id, id, now_ms()],
             )?;
@@ -391,13 +375,11 @@ impl TaskManager {
     ) -> Result<UnlinkTaskPullRequestResponse, HostError> {
         let unlinked = self.change(
             &req.workspace_id,
-            &req.command_id,
             "task_pull_request_unlinked",
-            &req,
             &req.task_id,
             |tx| {
                 Ok(tx.execute(
-                    "DELETE FROM task_pull_requests WHERE task_id = ?1 AND pull_request_id = ?2",
+                    "DELETE FROM main.task_pull_requests WHERE task_id = ?1 AND pull_request_id = ?2",
                     params![req.task_id, req.pull_request_id],
                 )? > 0)
             },
@@ -405,23 +387,16 @@ impl TaskManager {
         Ok(UnlinkTaskPullRequestResponse { unlinked })
     }
 
-    fn change<T: Serialize + DeserializeOwned>(
+    fn change<T: Serialize>(
         &self,
         workspace_id: &str,
-        command_id: &str,
         event_kind: &str,
-        payload: &impl Message,
         task_id: &str,
         action: impl FnOnce(&Connection) -> Result<T, HostError>,
     ) -> Result<T, HostError> {
-        let command_id = require_text(command_id, "command_id is required")?;
-        let payload_hash = format!("{:x}", Sha256::digest(payload.encode_to_vec()));
         let db = self.registry.open(workspace_id)?;
         let (result, _) = db.with_tx_post_commit(
             |tx| {
-                if let Some(receipt) = lookup_receipt(tx, command_id, event_kind, &payload_hash)? {
-                    return Ok((serde_json::from_str(&receipt)?, None));
-                }
                 let result = action(tx)?;
                 let receipt = serde_json::to_value(&result)?;
                 let event_task_id = if task_id.is_empty() {
@@ -435,13 +410,7 @@ impl TaskManager {
                     event_kind,
                     &json!({ "task_id": event_task_id }),
                 )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    event_kind,
-                    &payload_hash,
-                    &receipt.to_string(),
-                )?;
+
                 Ok((result, Some(event)))
             },
             |(_, event)| {
@@ -464,7 +433,7 @@ pub(crate) fn link_session_task_in_tx(
     require_entity(conn, "sessions", "session_id", session_id)?;
     require_entity(conn, "tasks", "task_id", task_id)?;
     conn.execute(
-        "INSERT INTO session_tasks (session_id, task_id, created_at_ms) VALUES (?1, ?2, ?3)
+        "INSERT INTO main.session_tasks (session_id, task_id, created_at_ms) VALUES (?1, ?2, ?3)
          ON CONFLICT DO NOTHING",
         params![session_id, task_id, now],
     )?;
@@ -480,7 +449,7 @@ fn link_artifact(
 ) -> Result<(), HostError> {
     require_entity(conn, "artifacts", "artifact_id", artifact_id)?;
     conn.execute(
-        "INSERT INTO task_artifacts (task_id, artifact_id, relation, created_at_ms) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO main.task_artifacts (task_id, artifact_id, relation, created_at_ms) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT DO NOTHING",
         params![task_id, artifact_id, relation, now],
     )?;
@@ -553,16 +522,12 @@ fn summary_row(row: &Row<'_>, workspace_id: &str) -> rusqlite::Result<(TaskSumma
             title: row.get(3)?,
             status: row.get(4)?,
             sort_order: row.get(5)?,
-            external_source: row.get(6)?,
-            external_id: row.get(7)?,
-            external_url: row.get(8)?,
-            external_synced_at_ms: row.get(9)?,
-            archived_at_ms: row.get(10)?,
-            created_at_ms: row.get(11)?,
-            updated_at_ms: row.get(12)?,
+            archived_at_ms: row.get(6)?,
+            created_at_ms: row.get(7)?,
+            updated_at_ms: row.get(8)?,
             progress: None,
         },
-        row.get(13)?,
+        row.get(9)?,
     ))
 }
 
@@ -602,8 +567,9 @@ fn apply_progress(
     Ok(task)
 }
 
-const COMMENT_COLUMNS: &str = "comment_id, task_id, author_kind, author_label, COALESCE(session_id, ''),
-    COALESCE(conversation_id, ''), body, COALESCE(external_comment_id, ''), created_at_ms, updated_at_ms";
+const COMMENT_COLUMNS: &str =
+    "comment_id, task_id, author_kind, author_label, COALESCE(session_id, ''),
+    COALESCE(conversation_id, ''), body, created_at_ms, updated_at_ms";
 
 fn comment_row(row: &Row<'_>) -> rusqlite::Result<TaskComment> {
     Ok(TaskComment {
@@ -614,9 +580,8 @@ fn comment_row(row: &Row<'_>) -> rusqlite::Result<TaskComment> {
         session_id: row.get(4)?,
         conversation_id: row.get(5)?,
         body: row.get(6)?,
-        external_comment_id: row.get(7)?,
-        created_at_ms: row.get(8)?,
-        updated_at_ms: row.get(9)?,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
     })
 }
 

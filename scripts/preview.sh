@@ -111,7 +111,7 @@ case "$cmd" in
     esac
     export DEVCROFT_NEXT_DEV="1"
     helper="$target_dir/debug/devcroft-next-host"
-    build_host
+    build_host --features dev-seed
     printf 'Dev data dir: %s\nHost log: %s/logs/host.log\n' "$DEVCROFT_NEXT_DATA_DIR" "$DEVCROFT_NEXT_DATA_DIR"
     cd desktop
     export DEVCROFT_NEXT_HOST="$helper"
@@ -124,7 +124,7 @@ case "$cmd" in
   seed-dev)
     export DEVCROFT_NEXT_DATA_DIR="${DEVCROFT_NEXT_DATA_DIR:-$dev_data_dir}"
     helper="$target_dir/debug/devcroft-next-host"
-    build_host
+    build_host --features dev-seed
     export DEVCROFT_NEXT_HOST="$helper"
     "$DEVCROFT_NEXT_HOST" seed "$@"
     ;;

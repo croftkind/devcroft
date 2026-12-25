@@ -2,10 +2,7 @@ use std::{fs, path::Path, process::Command, time::Instant};
 
 use anyhow::{Result, ensure};
 use devcroft_next_host::{
-    checkouts::{
-        CheckoutManager, CheckoutStrategy, CopyOnWriteCloneStrategy, HardlinkCloneStrategy,
-        RepoSelection,
-    },
+    checkouts::{CheckoutManager, RepoSelection},
     db::WorkspaceDb,
 };
 
@@ -27,7 +24,7 @@ fn measure_strategy(
     root: &Path,
     tag: &str,
     selections: &[RepoSelection],
-    strategy: &dyn CheckoutStrategy,
+    strategy: bool,
     iterations: usize,
 ) -> Result<(Vec<u128>, u128)> {
     let mut times = Vec::with_capacity(iterations);
@@ -37,7 +34,7 @@ fn measure_strategy(
         let rel = format!("sessions/{session_id}");
         ws_db.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+                "INSERT INTO main.sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
                  VALUES (?1, ?1, ?2, 1, 1)",
                 rusqlite::params![session_id, rel],
             )?;
@@ -111,10 +108,15 @@ fn main() -> Result<()> {
     fs::create_dir_all(&remotes)?;
     fs::create_dir_all(ws_root.join("repos"))?;
 
-    let ws_db = WorkspaceDb::open("ws-bench", ws_root.clone())?;
+    let ws_db = WorkspaceDb::new(
+        std::sync::Arc::new(devcroft_next_host::db::HostDb::open(temp.path())?),
+        "ws-bench".into(),
+        ws_root.clone(),
+    );
     ws_db.with_tx(|tx| {
+        tx.execute("INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('prof-1','Bench',1,1)",[])?;
         tx.execute(
-            "INSERT INTO workspace_meta (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
+            "INSERT INTO workspaces (workspace_id, profile_id, name, created_at_ms, updated_at_ms)
              VALUES ('ws-bench', 'prof-1', 'Bench WS', 1, 1)",
             [],
         )?;
@@ -173,7 +175,7 @@ fn main() -> Result<()> {
         let repo_id = format!("repo-{name}");
         ws_db.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO workspace_repos (
+                "INSERT INTO main.workspace_repos (
                      workspace_repo_id, repo_name, clone_url, discovery_rel_path, default_branch, created_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, 'main', 1)",
                 rusqlite::params![repo_id, name, bare.to_string_lossy(), format!("repos/{name}")],
@@ -199,7 +201,7 @@ fn main() -> Result<()> {
         temp.path(),
         "cow-clean-git",
         &selections,
-        &CopyOnWriteCloneStrategy,
+        true,
         iterations,
     )?;
     let (hl_times, hl_median) = measure_strategy(
@@ -208,7 +210,7 @@ fn main() -> Result<()> {
         temp.path(),
         "hardlink-clean-git",
         &selections,
-        &HardlinkCloneStrategy,
+        false,
         iterations,
     )?;
 

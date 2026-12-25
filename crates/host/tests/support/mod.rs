@@ -11,17 +11,24 @@ pub fn seed_idle_session(
     session_id: &str,
     title: &str,
 ) -> Vec<CheckoutRepoSpec> {
-    let db = WorkspaceDb::open(workspace_id, workspace_dir.to_owned()).unwrap();
+    let host =
+        devcroft_next_host::db::HostDb::open(workspace_dir.parent().unwrap().parent().unwrap())
+            .unwrap();
+    let db = WorkspaceDb::new(
+        std::sync::Arc::new(host),
+        workspace_id.into(),
+        workspace_dir.to_owned(),
+    );
     let rel_path = format!("sessions/{session_id}");
     fs::create_dir_all(workspace_dir.join(&rel_path).join("repos")).unwrap();
-    db.with_conn(|conn| {
+    db.with_tx(|conn| {
         conn.execute(
-            "INSERT INTO sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
+            "INSERT INTO main.sessions (session_id, title, session_rel_path, created_at_ms, updated_at_ms)
              VALUES (?1, ?2, ?3, 1, 1)",
             (session_id, title, &rel_path),
         )?;
         conn.execute(
-            "INSERT INTO conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
+            "INSERT INTO main.conversations (conversation_id, kind, session_id, title, created_at_ms, updated_at_ms)
              VALUES (?1, 'session_main', ?2, ?3, 1, 1)",
             (format!("conv-{session_id}"), session_id, title),
         )?;

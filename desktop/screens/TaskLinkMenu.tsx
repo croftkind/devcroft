@@ -31,7 +31,7 @@ export function TaskLinkMenu(props: {
     message.set("");
     error.set("");
     if (ws && id) {
-      void TaskHost.list(ws).then(
+      void TaskHost.list({ workspaceId: ws }).then(
         (tasks) => { if (generation === current) choices.set(tasks); },
         (failure) => { if (generation === current) error.set(String(failure)); },
       );
@@ -50,9 +50,17 @@ export function TaskLinkMenu(props: {
     message.set("");
     try {
       if (kind === "artifact") {
-        await TaskHost.linkArtifact(nextCommandId("link-artifact"), workspaceId, taskId, entityId);
+        await TaskHost.linkArtifact({
+          workspaceId,
+          taskId,
+          artifactId: entityId,
+        });
       } else {
-        await TaskHost.linkPullRequest(nextCommandId("link-pr"), workspaceId, taskId, entityId);
+        await TaskHost.linkPullRequest({
+          workspaceId,
+          taskId,
+          pullRequestId: entityId,
+        });
       }
       if (generation !== current) return;
       linkedHere.update((ids) => [...ids, taskId]);

@@ -473,7 +473,7 @@ impl WikiManager {
                     },
                     provider: commit.trailer("Devcroft-Provider").into(),
                     workspace_id: commit.trailer("Devcroft-Workspace-Id").into(),
-                    task_id: commit.trailer("Devcroft-Session-Id").into(),
+                    session_id: commit.trailer("Devcroft-Session-Id").into(),
                     conversation_id: commit.trailer("Devcroft-Conversation-Id").into(),
                     attempt_id: commit.trailer("Devcroft-Attempt-Id").into(),
                     reverts_oid: commit.trailer("Devcroft-Reverts").into(),

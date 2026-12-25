@@ -82,15 +82,16 @@ export function StartReviewDialog(props: {
     submitting.set(true);
     error.set("");
     try {
-      const result = await ThreadHost.startReview(
-        pendingCmd.id,
-        props.workspaceId,
-        props.session.summary.sessionId,
-        reviewPrompt,
-        sel.providerInstanceId,
-        sel.model,
-        effortToWire(sel.effort),
+      const result = await ThreadHost.startReview({
+        commandId: pendingCmd.id,
+        workspaceId: props.workspaceId,
+        sessionId: props.session.summary.sessionId,
+        prompt: reviewPrompt,
+        providerInstanceId: sel.providerInstanceId,
+        model: sel.model,
+        effort: effortToWire(sel.effort),
         targetRepos,
+      }
       );
       pendingCmd = undefined;
       props.onStarted(result);

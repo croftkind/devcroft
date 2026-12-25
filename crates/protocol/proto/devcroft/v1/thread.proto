@@ -128,7 +128,6 @@ message AttemptRecord {
   int32 attempt_no = 3;
   AttemptStatus status = 4;
   string cwd = 5;
-  reserved 6;
   repeated string locked_repos = 7;
   int64 process_pid = 8;
   int64 process_start_ms = 9;
@@ -211,7 +210,6 @@ message BackgroundTaskRecord {
 }
 
 message StopBackgroundWorkRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string owner_attempt_id = 4;
@@ -242,7 +240,6 @@ message CleanupArtifact {
 }
 
 message DeleteGeneralChatRequest {
-  string command_id = 1;
   string profile_id = 2;
   string conversation_id = 3;
 }
@@ -252,7 +249,6 @@ message DeleteGeneralChatResponse {
 }
 
 message RenameConversationRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string conversation_id = 4;
@@ -260,7 +256,6 @@ message RenameConversationRequest {
 }
 
 message CreateConversationRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string session_id = 4;
@@ -295,7 +290,6 @@ message EnqueueWorkResponse {
 }
 
 message CancelAttemptRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string attempt_id = 4;
@@ -307,7 +301,6 @@ message CancelAttemptResponse {
 }
 
 message CancelQueuedWorkRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string request_id = 4;
@@ -319,7 +312,6 @@ message CancelQueuedWorkResponse {
 }
 
 message RetryAttemptRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string request_id = 4;
@@ -332,7 +324,6 @@ message RetryAttemptResponse {
 }
 
 message ResolveUncertainAttemptRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string attempt_id = 4;
@@ -384,7 +375,6 @@ message StartReviewResponse {
 }
 
 message AnswerRequestRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string profile_id = 3;
   string runtime_request_id = 4;

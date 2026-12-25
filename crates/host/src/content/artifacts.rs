@@ -11,17 +11,16 @@ use devcroft_next_protocol::v1::{
     ListArtifactsResponse, UpsertArtifactRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{
     ContentManager, ensure_root_dir_safe, open_regular_file_nofollow, parse_safe_rel_path,
-    resolve_existing_file_path, sha256_hex,
+    resolve_existing_file_path,
 };
 use crate::{
-    db::{WorkspaceDb, append_stream_event, insert_receipt, lookup_receipt},
-    error::{HostError, hash_payload, now_ms, require_text},
+    db::{WorkspaceDb, append_stream_event},
+    error::{HostError, now_ms, require_text},
 };
 
 mod anchors;
@@ -38,12 +37,6 @@ const MAX_METADATA_BYTES: usize = 4096;
 const STAGING_PREFIX: &str = ".stage-";
 const ARTIFACT_COLUMNS: &str = "artifact_id, title, mime_type, latest_rev,
     created_by_conversation_id, created_at_ms, updated_at_ms, archived_at_ms";
-
-#[derive(Deserialize, Serialize)]
-struct PublicationReceipt {
-    artifact_id: String,
-    rev: i32,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum SessionArtifactRelation {
@@ -198,7 +191,6 @@ impl ContentManager {
         author: ArtifactRevisionAuthor,
         session_id: Option<&str>,
     ) -> Result<GetArtifactResponse, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let title = require_text(&req.title, "title is required")?;
         let mime_type = req.mime_type.trim();
@@ -226,39 +218,10 @@ impl ContentManager {
                     .to_owned(),
             ));
         }
-        let mut payload = json!({
-            "artifact_id": artifact_id,
-            "expected_rev": req.expected_rev,
-            "title": title,
-            "mime_type": mime_type,
-            "summary": req.summary,
-            "content_sha256": sha256_hex(&req.content),
-            "created_by_conversation_id": producer_id,
-        });
-        if !assets.is_empty() {
-            payload["assets"] = json!(
-                assets
-                    .iter()
-                    .map(UploadedAsset::receipt_payload)
-                    .collect::<Vec<_>>()
-            );
-        }
-        if author.kind == "agent" {
-            payload["author"] = json!({
-                "conversation_id": author.conversation_id,
-                "attempt_id": author.attempt_id,
-                "session_id": session_id,
-            });
-        }
-        let payload_hash = hash_payload(&payload);
         let ws = self.registry.open(workspace_id)?;
-        let (response, _) = self.workspaces.with_command_lock(workspace_id, command_id, || ws.with_tx_post_commit(
+        let (response, _) = ws.with_tx_post_commit(
             |tx| {
-                if let Some(receipt) = lookup_receipt(tx, command_id, "upsert_artifact", &payload_hash)? {
-                    let receipt: PublicationReceipt = serde_json::from_str(&receipt)?;
-                    let response = read_artifact(&ws, tx, &receipt.artifact_id, receipt.rev)?;
-                    return Ok((response, None));
-                }
+
 
                 let now = now_ms();
                 let mut artifact = if creating {
@@ -318,7 +281,7 @@ impl ContentManager {
                 artifact.updated_at_ms = now;
                 if creating {
                     tx.execute(
-                        "INSERT INTO artifacts
+                        "INSERT INTO main.artifacts
                             (artifact_id, title, mime_type, latest_rev, created_by_conversation_id,
                              created_at_ms, updated_at_ms)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
@@ -333,13 +296,13 @@ impl ContentManager {
                     )?;
                 } else {
                     tx.execute(
-                        "UPDATE artifacts SET title = ?2, latest_rev = ?3, updated_at_ms = ?4
+                        "UPDATE main.artifacts SET title = ?2, latest_rev = ?3, updated_at_ms = ?4
                          WHERE artifact_id = ?1",
                         params![artifact.artifact_id, artifact.title, rev, now],
                     )?;
                 }
                 tx.execute(
-                    "INSERT INTO artifact_revisions (artifact_id, rev, storage_rel_path, summary,
+                    "INSERT INTO main.artifact_revisions (artifact_id, rev, storage_rel_path, summary,
                          created_at_ms, author_kind, author_conversation_id, author_attempt_id)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![artifact.artifact_id, rev, storage_rel_path, req.summary, now,
@@ -351,17 +314,8 @@ impl ContentManager {
                 if let Some(session_id) = session_id {
                     link_session_artifact_in_tx(tx, session_id, &artifact.artifact_id, SessionArtifactRelation::Produced, now)?;
                 }
-                let receipt = PublicationReceipt {
-                    artifact_id: artifact.artifact_id.clone(),
-                    rev,
-                };
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "upsert_artifact",
-                    &payload_hash,
-                    &serde_json::to_string(&receipt)?,
-                )?;
+
+
                 let event = append_stream_event(
                     tx,
                     &format!("workspace:{workspace_id}"),
@@ -392,7 +346,7 @@ impl ContentManager {
                 }
                 Ok(())
             },
-        ))?;
+        )?;
         Ok(response)
     }
 
@@ -400,24 +354,17 @@ impl ContentManager {
         &self,
         req: ArchiveArtifactRequest,
     ) -> Result<ArtifactRecord, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let artifact_id = require_text(&req.artifact_id, "artifact_id is required")?;
-        let payload_hash = hash_payload(&json!({"artifact_id": artifact_id}));
+
         let ws = self.registry.open(workspace_id)?;
         let (artifact, _) = ws.with_tx_post_commit(
             |tx| {
-                let replayed =
-                    lookup_receipt(tx, command_id, "archive_artifact", &payload_hash)?.is_some();
                 let mut artifact = load_artifact(tx, workspace_id, artifact_id)?;
-                if replayed {
-                    return Ok((artifact, None));
-                }
-
                 let event = if artifact.archived_at_ms.is_none() {
                     let archived_at_ms = now_ms();
                     tx.execute(
-                        "UPDATE artifacts SET archived_at_ms = ?2, updated_at_ms = ?2
+                        "UPDATE main.artifacts SET archived_at_ms = ?2, updated_at_ms = ?2
                          WHERE artifact_id = ?1",
                         params![artifact_id, archived_at_ms],
                     )?;
@@ -436,7 +383,7 @@ impl ContentManager {
                 } else {
                     None
                 };
-                insert_receipt(tx, command_id, "archive_artifact", &payload_hash, "{}")?;
+
                 Ok((artifact, event))
             },
             |(_, event)| {
@@ -450,7 +397,7 @@ impl ContentManager {
     }
 
     pub(crate) fn recover_artifact_storage(&self) -> Result<(), HostError> {
-        for ws in self.registry.scan_workspaces()?.opened {
+        for ws in self.registry.list()? {
             if let Err(error) = remove_unpublished_revisions(&ws) {
                 eprintln!(
                     "Recover artifacts for workspace '{}': {error}",
@@ -495,7 +442,7 @@ pub(crate) fn delete_artifacts_in_tx(
 ) -> Result<(), HostError> {
     for artifact in artifacts {
         conn.execute(
-            "DELETE FROM artifacts WHERE artifact_id = ?1",
+            "DELETE FROM main.artifacts WHERE artifact_id = ?1",
             params![artifact.artifact_id],
         )?;
     }
@@ -548,7 +495,7 @@ pub(crate) fn link_session_artifact_in_tx(
         )));
     }
     Ok(tx.execute(
-        "INSERT INTO session_artifacts (session_id, artifact_id, relation, created_at_ms)
+        "INSERT INTO main.session_artifacts (session_id, artifact_id, relation, created_at_ms)
          VALUES (?1, ?2, ?3, ?4) ON CONFLICT (session_id, artifact_id, relation) DO NOTHING",
         params![session_id, artifact_id, relation.as_str(), created_at_ms],
     )? > 0)

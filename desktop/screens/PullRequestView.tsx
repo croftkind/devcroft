@@ -1,3 +1,4 @@
+import { groupByFile, diffTotals, DiffTotals, CountBadge } from "./PullRequestSummary";
 import {
   Scroll,
   View,
@@ -126,80 +127,12 @@ type FileRefs = {
   selectLines?: (range: DiffLineRange | null) => void;
 };
 
-function groupByFile<T extends { filePath: string }>(items: readonly T[]) {
-  const byFile = new Map<string, T[]>();
-  for (const item of items) {
-    const group = byFile.get(item.filePath);
-    if (group) group.push(item);
-    else byFile.set(item.filePath, [item]);
-  }
-  return byFile;
-}
-
-function diffTotals(files: readonly PrDiffFileDto[]) {
-  return files.reduce((totals, file) => ({
-    additions: totals.additions + file.additions,
-    deletions: totals.deletions + file.deletions,
-  }), { additions: 0, deletions: 0 });
-}
-
-function DiffTotals(props: { additions: number; deletions: number }) {
-  return (
-    <View class="shrink-0 flex-row items-center gap-1">
-      {props.additions > 0 && <Text class="font-mono text-[10px] text-[#66c29a]">+{props.additions}</Text>}
-      {props.deletions > 0 && <Text class="font-mono text-[10px] text-[#ed7a7a]">-{props.deletions}</Text>}
-    </View>
-  );
-}
-
-function CountBadge(props: { count: number; label?: string }) {
-  return (
-    <Text class="shrink-0 font-mono text-[10.5px] text-[#edbc66]">
-      {props.count}{props.label ? ` ${props.label}` : ""}
-    </Text>
-  );
-}
-
 export type PullRequestTarget = {
   pullRequestId: string;
   nonce: number;
 };
 
-type CheckStatus = "pending" | "passed" | "failed";
-type CheckEntry = { name: string; status: CheckStatus; durationSeconds?: number };
-
-const checkColors: Record<CheckStatus, string> = {
-  pending: "#d9a441",
-  passed: "#58b78f",
-  failed: "#e16764",
-};
-
-const checkLabels: Record<CheckStatus, string> = {
-  pending: "Running",
-  passed: "Passing",
-  failed: "Failing",
-};
-
-function parseChecks(json: string): CheckEntry[] {
-  try {
-    const entries: unknown = JSON.parse(json);
-    if (!Array.isArray(entries)) return [];
-    return entries.filter(
-      (entry): entry is CheckEntry =>
-        typeof entry?.name === "string"
-        && (entry.status === "pending" || entry.status === "passed" || entry.status === "failed"),
-    );
-  } catch {
-    return [];
-  }
-}
-
-function checksRollup(checks: readonly CheckEntry[]): CheckStatus | undefined {
-  if (checks.some((c) => c.status === "failed")) return "failed";
-  if (checks.some((c) => c.status === "pending")) return "pending";
-  return checks.length > 0 ? "passed" : undefined;
-}
-
+import { ReviewChecks, parseChecks, checksRollup, checkColors, checkLabels, type CheckEntry, type CheckStatus } from "./ReviewChecks";
 function reviewDecisionMeta(decision: string): { label: string; color: string; bg: string; border: string } | null {
   switch (decision.toUpperCase()) {
     case "APPROVED":
@@ -282,16 +215,13 @@ export function createPrTabState() {
   };
 }
 
-export function PullRequestView(props: {
+export function createPullRequestView(props: {
   tab: ReturnType<typeof createPrTabState>;
   workspace: WorkspaceDto;
   instances: readonly ProviderInstanceDto[];
   target?: PullRequestTarget;
   width: number;
   sidebarOpen: boolean;
-  onSidebar?: (slot: SidebarSlot | null, owner?: SidebarSlot) => void;
-  onCenterHeader?: (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => void;
-  onRightPane?: (slot: RightPaneSlot | null, owner?: RightPaneSlot) => void;
   onSidebarOpen: (open: boolean) => void;
   onOpenWiki?: (slug: string) => void;
   unreadAttempt: (conversationId: string) => string | undefined;
@@ -572,7 +502,15 @@ export function PullRequestView(props: {
     listError.set("");
     try {
       const [loaded, rules] = await Promise.all([
-        ContentHost.listPullRequests(wsId, "", false, "", "", false, ""),
+        ContentHost.listPullRequests({
+          workspaceId: wsId,
+          state: "",
+          watchedOnly: false,
+          sessionId: "",
+          author: "",
+          participatingOnly: false,
+          workspaceRepoId: "",
+        }),
         ContentHost.listPrWatchRules(wsId).catch(() => []),
       ]);
       if (disposed || gen !== listGen) return;
@@ -594,7 +532,7 @@ export function PullRequestView(props: {
     syncing.set(true);
     listError.set("");
     try {
-      await ContentHost.syncPullRequests(nextCommandId("sync-prs"), wsId, "");
+      await ContentHost.syncPullRequests({ workspaceId: wsId, sessionId: "" });
       if (disposed || workspaceId() !== wsId) return;
       await loadList();
       if (!disposed && workspaceId() === wsId && selectedPrId()) {
@@ -610,7 +548,7 @@ export function PullRequestView(props: {
   const refreshDrafts = async (wsId: string, prId: string) => {
     const scope = reviewScope;
     try {
-      const drafts = await ContentHost.listPrDraftComments(wsId, prId);
+      const drafts = await ContentHost.listPrDraftComments({ workspaceId: wsId, pullRequestId: prId });
       if (!selectionIsCurrent(scope) || selectedPrId() !== prId) return;
       draftComments.set(drafts);
       // Auto-queue newly discovered user/agent drafts unless explicitly unqueued
@@ -635,7 +573,13 @@ export function PullRequestView(props: {
     convRefreshTimer = setTimeout(() => {
       convRefreshTimer = undefined;
       if (disposed || gen !== convGen || selectedPrId() !== prId) return;
-      void ThreadHost.getConversation(wsId, "", convId, timelinePageSize, 0)
+      void ThreadHost.getConversation({
+        workspaceId: wsId,
+        profileId: "",
+        conversationId: convId,
+        limit: timelinePageSize,
+        beforeItemSeq: 0,
+      })
         .then((snap) => {
           if (!disposed && gen === convGen && selectedPrId() === prId) {
             convSnapshot.set(snap);
@@ -707,13 +651,12 @@ export function PullRequestView(props: {
     };
     stopHostEvents = listenHostEvents(handleConvEvent);
     try {
-      const sub = await ThreadHost.subscribeEvents(
-        wsId,
-        "",
-        convId,
+      const sub = await ThreadHost.subscribeEvents({
+        workspaceId: wsId,
+        profileId: "",
+        scope: convId,
         afterSeq,
-        handleConvEvent,
-        () => {},
+      }, handleConvEvent, () => {}
       );
       if (disposed || gen !== convGen) {
         sub.close();
@@ -729,25 +672,36 @@ export function PullRequestView(props: {
     const gen = ++convGen;
     unsubscribe();
     try {
-      const existingList = await ThreadHost.listConversations(wsId, "", "", "pr_review");
+      const existingList = await ThreadHost.listConversations({
+        workspaceId: wsId,
+        profileId: "",
+        sessionId: "",
+        kind: "pr_review",
+      });
       if (disposed || gen !== convGen) return null;
       const existing = existingList.find((c) => c.pullRequestId === pr.pullRequestId);
       let snap: ConversationSnapshotDto | null = null;
       if (existing) {
-        snap = await ThreadHost.getConversation(wsId, "", existing.conversationId, timelinePageSize, 0);
+        snap = await ThreadHost.getConversation({
+          workspaceId: wsId,
+          profileId: "",
+          conversationId: existing.conversationId,
+          limit: timelinePageSize,
+          beforeItemSeq: 0,
+        });
       } else {
         const sel = convSelection();
         const piId = sel.providerInstanceId || props.instances[0]?.providerInstanceId || "";
-        snap = await ThreadHost.createConversation(
-          nextCommandId("create-pr-review"),
-          wsId,
-          "",
-          "",
-          "",
-          pr.pullRequestId,
-          "pr_review",
-          `PR #${pr.prNumber}: ${pr.title}`,
-          piId,
+        snap = await ThreadHost.createConversation({
+          workspaceId: wsId,
+          profileId: "",
+          sessionId: "",
+          parentConversationId: "",
+          pullRequestId: pr.pullRequestId,
+          kind: "pr_review",
+          title: `PR #${pr.prNumber}: ${pr.title}`,
+          providerInstanceId: piId,
+        }
         );
       }
       if (disposed || gen !== convGen) return null;
@@ -781,12 +735,12 @@ export function PullRequestView(props: {
 
     try {
       const [prRecord, diffResult, comments, drafts] = await Promise.all([
-        ContentHost.getPullRequest(wsId, prId),
-        ContentHost.getPullRequestDiff(wsId, prId)
+        ContentHost.getPullRequest({ workspaceId: wsId, pullRequestId: prId }),
+        ContentHost.getPullRequestDiff({ workspaceId: wsId, pullRequestId: prId })
           .then((value) => ({ value, error: "" }))
           .catch((err) => ({ value: null, error: err instanceof Error ? err.message : String(err) })),
-        ContentHost.listPullRequestComments(wsId, prId).catch(() => [] as PrGitHubCommentDto[]),
-        ContentHost.listPrDraftComments(wsId, prId).catch(() => [] as PrDraftCommentDto[]),
+        ContentHost.listPullRequestComments({ workspaceId: wsId, pullRequestId: prId }).catch(() => [] as PrGitHubCommentDto[]),
+        ContentHost.listPrDraftComments({ workspaceId: wsId, pullRequestId: prId }).catch(() => [] as PrDraftCommentDto[]),
       ]);
       if (disposed || gen !== detailGen) return;
       const prDiff = diffResult.value;
@@ -1219,11 +1173,11 @@ export function PullRequestView(props: {
     if (!wsId || watchBusy()[pr.pullRequestId]) return;
     watchBusy.update((prev) => ({ ...prev, [pr.pullRequestId]: true }));
     try {
-      const updated = await ContentHost.setPullRequestWatched(
-        nextCommandId("watch-pr"),
-        wsId,
-        pr.pullRequestId,
-        !pr.watched,
+      const updated = await ContentHost.setPullRequestWatched({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        watched: !pr.watched,
+      }
       );
       if (disposed || workspaceId() !== wsId) return;
       prs.update((list) => list.map((item) => item.pullRequestId === updated.pullRequestId ? updated : item));
@@ -1251,10 +1205,10 @@ export function PullRequestView(props: {
     materializingCheckout.set(true);
     detailError.set("");
     try {
-      const res = await ContentHost.materializePrCheckout(
-        nextCommandId("materialize-pr"),
-        wsId,
-        pr.pullRequestId,
+      const res = await ContentHost.materializePrCheckout({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+      }
       );
       if (selectionIsCurrent(scope) && selectedPr()?.headOid === res.headOid) checkoutPath.set(res.checkoutPath);
     } catch (err) {
@@ -1375,18 +1329,18 @@ export function PullRequestView(props: {
     draftBusy.set(true);
     detailError.set("");
     try {
-      const saved = await ContentHost.upsertPrDraftComment(
-        nextCommandId("upsert-pr-draft"),
-        wsId,
-        pr.pullRequestId,
-        "",
-        "user",
-        revision.headOid,
-        path,
-        range.startLine,
-        range.endLine,
-        toGitHubSide(range.side),
+      const saved = await ContentHost.upsertPrDraftComment({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        draftId: "",
+        authorKind: "user",
+        headOid: revision.headOid,
+        filePath: path,
+        lineStart: range.startLine,
+        lineEnd: range.endLine,
+        side: toGitHubSide(range.side),
         body,
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
@@ -1414,18 +1368,18 @@ export function PullRequestView(props: {
     draftBusy.set(true);
     detailError.set("");
     try {
-      const saved = await ContentHost.upsertPrDraftComment(
-        nextCommandId("edit-pr-draft"),
-        wsId,
-        pr.pullRequestId,
-        draft.draftId,
-        draft.authorKind || "user",
-        draft.headOid,
-        draft.filePath,
-        draft.lineStart,
-        draft.lineEnd,
-        draft.side || "RIGHT",
+      const saved = await ContentHost.upsertPrDraftComment({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        draftId: draft.draftId,
+        authorKind: draft.authorKind || "user",
+        headOid: draft.headOid,
+        filePath: draft.filePath,
+        lineStart: draft.lineStart,
+        lineEnd: draft.lineEnd,
+        side: draft.side || "RIGHT",
         body,
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
@@ -1448,11 +1402,11 @@ export function PullRequestView(props: {
     draftBusy.set(true);
     detailError.set("");
     try {
-      const updated = await ContentHost.discardPrDraftComment(
-        nextCommandId("discard-pr-draft"),
-        wsId,
-        pr.pullRequestId,
-        draft.draftId,
+      const updated = await ContentHost.discardPrDraftComment({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        draftId: draft.draftId,
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
@@ -1483,19 +1437,20 @@ export function PullRequestView(props: {
     detailError.set("");
     reviewBanner.set("");
     try {
-      const res = await ContentHost.submitPrReview(
-        nextCommandId("submit-single-comment"),
-        wsId,
-        pr.pullRequestId,
-        [draft.draftId],
-        "COMMENT",
-        "",
-        "single_comment",
+      const res = await ContentHost.submitPrReview({
+        commandId: nextCommandId("submit-single-comment"),
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        draftIds: [draft.draftId],
+        event: "COMMENT",
+        body: "",
+        mode: "single_comment",
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       draftComments.set(res.drafts);
       reviewBanner.set("Posted comment to GitHub.");
-      const comments = await ContentHost.listPullRequestComments(wsId, pr.pullRequestId).catch(() => null);
+      const comments = await ContentHost.listPullRequestComments({ workspaceId: wsId, pullRequestId: pr.pullRequestId }).catch(() => null);
       if (selectionIsCurrent(scope) && comments) githubComments.set(comments);
     } catch (err) {
       if (selectionIsCurrent(scope)) detailError.set(err instanceof Error ? err.message : String(err));
@@ -1513,14 +1468,20 @@ export function PullRequestView(props: {
     threadActionBusy.set(threadKey);
     detailError.set("");
     try {
-      await ContentHost.replyToPrComment(wsId, pr.pullRequestId, threadId, commentId, body);
+      await ContentHost.replyToPrComment({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        threadId,
+        commentId,
+        body,
+      });
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
         replyingThreadKey.set("");
         replyDraft.set("");
         reviewBanner.set("Posted reply to review thread.");
       });
-      const comments = await ContentHost.listPullRequestComments(wsId, pr.pullRequestId).catch(() => null);
+      const comments = await ContentHost.listPullRequestComments({ workspaceId: wsId, pullRequestId: pr.pullRequestId }).catch(() => null);
       if (selectionIsCurrent(scope) && comments) githubComments.set(comments);
     } catch (err) {
       if (selectionIsCurrent(scope)) detailError.set(err instanceof Error ? err.message : String(err));
@@ -1537,7 +1498,12 @@ export function PullRequestView(props: {
     threadActionBusy.set(threadKey);
     detailError.set("");
     try {
-      const nextResolved = await ContentHost.setPrThreadResolved(wsId, pr.pullRequestId, threadId, resolved);
+      const nextResolved = await ContentHost.setPrThreadResolved({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        threadId,
+        resolved,
+      });
       if (!selectionIsCurrent(scope)) return;
       githubComments.update((list) =>
         list.map((c) => (c.threadId === threadId ? { ...c, resolved: nextResolved } : c)),
@@ -1561,11 +1527,12 @@ export function PullRequestView(props: {
     detailError.set("");
     reviewBanner.set("");
     try {
-      const updated = await ContentHost.mergePullRequest(
-        wsId,
-        pr.pullRequestId,
-        mergeMethod(),
-        mergeDeleteBranch(),
+      const updated = await ContentHost.mergePullRequest({
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        method: mergeMethod(),
+        deleteBranch: mergeDeleteBranch(),
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
@@ -1589,7 +1556,7 @@ export function PullRequestView(props: {
     detailError.set("");
     reviewBanner.set("");
     try {
-      const res = await ContentHost.rerunPrChecks(wsId, pr.pullRequestId, failedOnly);
+      const res = await ContentHost.rerunPrChecks({ workspaceId: wsId, pullRequestId: pr.pullRequestId, failedOnly });
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
         if (res.pullRequest) {
@@ -1627,14 +1594,15 @@ export function PullRequestView(props: {
     reviewBanner.set("");
     try {
       const mode = queued.length > 0 ? "pending_review" : "direct_review";
-      const res = await ContentHost.submitPrReview(
-        nextCommandId("submit-pr-review"),
-        wsId,
-        pr.pullRequestId,
-        queued.map((d) => d.draftId),
+      const res = await ContentHost.submitPrReview({
+        commandId: nextCommandId("submit-pr-review"),
+        workspaceId: wsId,
+        pullRequestId: pr.pullRequestId,
+        draftIds: queued.map((d) => d.draftId),
         event,
         body,
         mode,
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       batch(() => {
@@ -1652,8 +1620,8 @@ export function PullRequestView(props: {
         );
       });
       const [updatedPr, comments] = await Promise.all([
-        ContentHost.getPullRequest(wsId, pr.pullRequestId).catch(() => null),
-        ContentHost.listPullRequestComments(wsId, pr.pullRequestId).catch(() => null),
+        ContentHost.getPullRequest({ workspaceId: wsId, pullRequestId: pr.pullRequestId }).catch(() => null),
+        ContentHost.listPullRequestComments({ workspaceId: wsId, pullRequestId: pr.pullRequestId }).catch(() => null),
       ]);
       if (selectionIsCurrent(scope)) {
         if (updatedPr) {
@@ -1690,19 +1658,20 @@ export function PullRequestView(props: {
       const piId = sel.providerInstanceId || snap.summary.providerInstanceId || props.instances[0]?.providerInstanceId || "";
       const anchors = sendAnchors ? convDraftAnchors() : [];
       const anchorsJson = anchors.length > 0 ? JSON.stringify(anchors) : "[]";
-      await ThreadHost.enqueueWork(
-        nextCommandId("pr-enqueue"),
-        wsId,
-        "",
-        snap.summary.conversationId,
-        piId,
-        sel.model,
-        sel.effort,
-        "{}",
-        trimmed,
-        [],
+      await ThreadHost.enqueueWork({
+        commandId: nextCommandId("pr-enqueue"),
+        workspaceId: wsId,
+        profileId: "",
+        conversationId: snap.summary.conversationId,
+        providerInstanceId: piId,
+        model: sel.model,
+        effort: sel.effort,
+        optionsJson: "{}",
+        prompt: trimmed,
+        targetRepos: [],
         anchorsJson,
-        0,
+        expectedRevision: 0,
+      }
       );
       if (!selectionIsCurrent(scope)) return;
       if (sendAnchors) {
@@ -1711,7 +1680,13 @@ export function PullRequestView(props: {
           convDraftAnchors.update((items) => items.filter((anchor) => !anchors.includes(anchor)));
         });
       }
-      const updated = await ThreadHost.getConversation(wsId, "", snap.summary.conversationId, timelinePageSize, 0);
+      const updated = await ThreadHost.getConversation({
+        workspaceId: wsId,
+        profileId: "",
+        conversationId: snap.summary.conversationId,
+        limit: timelinePageSize,
+        beforeItemSeq: 0,
+      });
       if (selectionIsCurrent(scope)) convSnapshot.set(updated);
     } catch (err) {
       if (selectionIsCurrent(scope)) convActionError.set(err instanceof Error ? err.message : String(err));
@@ -2054,7 +2029,7 @@ export function PullRequestView(props: {
       const ws = workspaceId();
       if (!hasLinkedTasks()) return;
       let current = true;
-      void TaskHost.list(ws, true).then((list) => {
+      void TaskHost.list({ workspaceId: ws, includeArchived: true }).then((list) => {
         if (current) tasks.set(list);
       }).catch(() => { /* Linked tasks can still be opened by ID. */ });
       return () => { current = false; };
@@ -2074,8 +2049,8 @@ export function PullRequestView(props: {
       let current = true;
       pending.set(true);
       void Promise.allSettled([
-        ContentHost.getPullRequestDiff(ws, id),
-        ContentHost.listPullRequestComments(ws, id),
+        ContentHost.getPullRequestDiff({ workspaceId: ws, pullRequestId: id }),
+        ContentHost.listPullRequestComments({ workspaceId: ws, pullRequestId: id }),
       ]).then(([changes, comments]) => {
         if (!current) return;
         if (changes.status === "fulfilled") files.set(changes.value.files);
@@ -3057,12 +3032,13 @@ export function PullRequestView(props: {
       onAfter: async () => {
         const active = convSnapshot();
         if (!active) return;
-        const updated = await ThreadHost.getConversation(
-          workspaceId(),
-          "",
-          active.summary.conversationId,
-          timelinePageSize,
-          0,
+        const updated = await ThreadHost.getConversation({
+          workspaceId: workspaceId(),
+          profileId: "",
+          conversationId: active.summary.conversationId,
+          limit: timelinePageSize,
+          beforeItemSeq: 0,
+        }
         );
         if (selectionIsCurrent(scope)) convSnapshot.set(updated);
       },
@@ -3122,7 +3098,13 @@ export function PullRequestView(props: {
             onLoadEarlier={async () => {
               const firstSeq = snap.items[0]?.itemSeq ?? 0;
               if (!firstSeq) return;
-              const earlier = await ThreadHost.getConversation(workspaceId(), "", snap.summary.conversationId, timelinePageSize, firstSeq);
+              const earlier = await ThreadHost.getConversation({
+                workspaceId: workspaceId(),
+                profileId: "",
+                conversationId: snap.summary.conversationId,
+                limit: timelinePageSize,
+                beforeItemSeq: firstSeq,
+              });
               if (selectionIsCurrent(scope)) {
                 convSnapshot.update((prev) => prev ? { ...prev, items: [...earlier.items, ...prev.items] } : earlier);
               }
@@ -3442,7 +3424,7 @@ export function PullRequestView(props: {
               </View>
               <View class="min-w-0 flex-row flex-wrap items-center gap-2">
                 <Icon name="branch" size={13} color={badge.color} /><Text class={controlText}>{badge.label}</Text>
-                <ReviewChecks />
+                <ReviewChecks pr={selectedPr()} width={props.width} open={showChecks()} onOpenChange={showChecks.set} />
                 <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-muted">{pr.repoName}  ·  {pr.headRef} → {pr.baseRef}</Text>
                 <DiffTotals additions={totals().additions} deletions={totals().deletions} />
                 <Text class="text-[11px] text-dev-subtle">{diff()?.files.length ?? 0} files</Text>
@@ -3463,7 +3445,7 @@ export function PullRequestView(props: {
               for (const file of fileRefs.values()) file.setCollapsed(allCollapsed());
             }}><Text class={controlText}>{allCollapsed() ? "Expand all" : "Collapse all"}</Text></Button>
             <View class="flex-1" />
-            {reviewScrolled() && <ReviewChecks />}
+            {reviewScrolled() && <ReviewChecks pr={selectedPr()} width={props.width} open={showChecks()} onOpenChange={showChecks.set} />}
             <ReviewActions />
           </View>
         </View>
@@ -3506,60 +3488,6 @@ export function PullRequestView(props: {
     scrollToTop: () => (selectedPrId() ? diffScroll : listScroll)?.scrollTo({ y: 0, animated: true }),
   };
 
-  const ReviewChecks = () => () => {
-    const pr = selectedPr();
-    if (!pr) return null;
-    const checks = parseChecks(pr.checksJson);
-    const rollup = checksRollup(checks);
-    if (!rollup) return null;
-    return (
-      <Popover
-        open={showChecks()}
-        onOpenChange={({ open }) => showChecks.set(open)}
-        placement="bottom"
-        align="start"
-        offset={2}
-        popupClass={glassPopupClass}
-        popupStyle={{ ...glassStyle, width: Math.min(270, props.width - 24) }}
-        popupMacos={popoverMacosProps}
-        trigger={
-          <Button accessibilityLabel="Toggle PR CI checks" selected={showChecks()}
-            class="h-5 shrink-0 flex-row items-center gap-1 rounded-md border px-1.5"
-            style={{ borderColor: checkColors[rollup] + "55", backgroundColor: checkColors[rollup] + "14" }}>
-            {rollup === "pending"
-              ? <View class="h-1 w-1 rounded-full" style={{ backgroundColor: checkColors[rollup] }} />
-              : <Icon name={rollup === "passed" ? "check" : "close"} size={11} color={checkColors[rollup]} />}
-            <Text class="text-[11px] font-medium" style={{ color: checkColors[rollup] }}>
-              CI {checkLabels[rollup]} · {checks.length} {checks.length === 1 ? "check" : "checks"}
-            </Text>
-            <Icon name="chevron" size={10} color={checkColors[rollup]} />
-          </Button>
-        }
-      >
-        <View class="px-3 pb-1">
-          <View class="h-[28px] flex-row items-center justify-between">
-            <Text class="text-[10px] uppercase tracking-[0.6px] text-[#777785]">GitHub checks</Text>
-            <Text class="font-mono text-[10px] text-[#777785]">{shortSha(pr.headOid).toUpperCase()}</Text>
-          </View>
-          <Scroll class="max-h-[224px]">
-            {checks.map((check) => (
-              <View class="h-7 flex-row items-center gap-1.5" accessibilityLabel={`${check.name} · ${checkLabels[check.status]}`}>
-                {check.status === "pending"
-                  ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-[#e9a43e]" />
-                  : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d3d3dd]">{check.name}</Text>
-                <Text class="shrink-0 font-mono text-[11px] text-dev-caption">
-                  {check.status === "pending" ? "running" : check.durationSeconds != null
-                    ? `${check.durationSeconds}s` : check.status}
-                </Text>
-              </View>
-            ))}
-          </Scroll>
-        </View>
-      </Popover>
-    );
-  };
-
   const ReviewActions = () => () => {
     const pr = selectedPr();
     if (!pr) return null;
@@ -3584,8 +3512,6 @@ export function PullRequestView(props: {
       </>
     );
   };
-  props.onCenterHeader?.(centerHeaderSlot);
-  cleanup(() => props.onCenterHeader?.(null, centerHeaderSlot));
 
   const rightPaneSlot: RightPaneSlot = {
     available: () => !selectedPrId() || !!selectedPr(),
@@ -3622,8 +3548,6 @@ export function PullRequestView(props: {
     },
     render: () => () => selectedPrId() ? renderChat() : <PrInspector />,
   };
-  props.onRightPane?.(rightPaneSlot);
-  cleanup(() => props.onRightPane?.(null, rightPaneSlot));
 
   const sidebarSlot: SidebarSlot = {
     pane: () => (selectedPrId() ? "diff-files" : "sidebar"),
@@ -3657,15 +3581,13 @@ export function PullRequestView(props: {
     ),
     render: () => () => selectedPrId() ? renderFileNavigator() : renderIndexSidebar(),
   };
-  props.onSidebar?.(sidebarSlot);
-  cleanup(() => props.onSidebar?.(null, sidebarSlot));
 
-  return (
+  return { sidebar: sidebarSlot, header: centerHeaderSlot, inspector: rightPaneSlot, render: () => (
     <View
       class="relative min-h-0 min-w-0 flex-1 border border-transparent bg-[#101012]"
       style={paneBorderStyle(selectedPrId() ? "pr-diff" : "pr-list")}
     >
       {selectedPrId() ? renderReview() : renderPrDashboard()}
     </View>
-  );
+  ) };
 }

@@ -66,7 +66,9 @@ fn run() -> Result<()> {
             println!("Started preview host {}", info.host_id);
             Ok(())
         }
+        #[cfg(feature = "dev-seed")]
         [command] if command == "seed" => devcroft_next_host::seed::seed_dev_data(false),
+        #[cfg(feature = "dev-seed")]
         [command, flag] if command == "seed" && flag == "--reset" => {
             devcroft_next_host::seed::seed_dev_data(true)
         }

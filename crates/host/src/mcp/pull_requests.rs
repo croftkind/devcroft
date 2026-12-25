@@ -69,7 +69,7 @@ pub(super) async fn execute(
     ctx: &McpAttemptContext,
     name: &str,
     args: &Value,
-    command_id: String,
+    _command_id: String,
 ) -> Result<Value, HostError> {
     let pr_id = ctx
         .pull_request_id
@@ -174,7 +174,6 @@ pub(super) async fn execute(
                 .unwrap_or_default()
                 .to_owned();
             let draft = pull_requests.upsert_draft_comment(UpsertPrDraftCommentRequest {
-                command_id,
                 workspace_id: ctx.workspace_id.clone(),
                 pull_request_id: pr_id.to_owned(),
                 draft_id,
@@ -202,7 +201,6 @@ pub(super) async fn execute(
         MATERIALIZE_CHECKOUT => {
             let resp = pull_requests
                 .materialize_checkout(MaterializePrCheckoutRequest {
-                    command_id,
                     workspace_id: ctx.workspace_id.clone(),
                     pull_request_id: pr_id.to_owned(),
                 })

@@ -147,7 +147,6 @@ message CreateWorkspaceRequest {
 }
 
 message UpdateWorkspaceRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string name = 3;
   string profile_id = 4;
@@ -155,7 +154,6 @@ message UpdateWorkspaceRequest {
 }
 
 message DeleteWorkspaceRequest {
-  string command_id = 1;
   string workspace_id = 2;
 }
 
@@ -164,19 +162,16 @@ message DeleteWorkspaceResponse {
 }
 
 message AddWorkspaceRepoRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string clone_url = 3;
 }
 
 message RemoveWorkspaceRepoRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string workspace_repo_id = 3;
 }
 
 message RefreshRepoIndexRequest {
-  string command_id = 1;
   string workspace_id = 2;
 }
 
@@ -201,14 +196,12 @@ message GetSessionRequest {
 }
 
 message RenameSessionRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string session_id = 3;
   string title = 4;
 }
 
 message CheckoutSessionReposRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string session_id = 3;
   repeated CheckoutRepoSpec repos = 4;
@@ -222,10 +215,8 @@ message CleanupDirtyRepoWarning {
 }
 
 message CleanupSessionRequest {
-  string command_id = 1;
   string workspace_id = 2;
   string session_id = 3;
-  bool confirm = 4;
   bool delete_artifacts = 5;
 }
 
@@ -290,7 +281,7 @@ service WorkspaceService {
   rpc RetrySessionCheckouts(GetSessionRequest) returns (Session);
   rpc ArchiveSession(CleanupSessionRequest) returns (CleanupSessionResponse);
   rpc DeleteSession(CleanupSessionRequest) returns (CleanupSessionResponse);
-  rpc CancelSessionCleanup(GetSessionRequest) returns (Session);
+  rpc InspectSessionCleanup(GetSessionRequest) returns (CleanupSessionResponse);
   rpc GetSessionDiff(GetSessionDiffRequest) returns (GetSessionDiffResponse);
   rpc DiscardSessionChanges(DiscardSessionChangesRequest) returns (DiscardSessionChangesResponse);
 }

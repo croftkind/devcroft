@@ -1,3 +1,7 @@
+import { type SidebarEntry, sidebarSessionStatus, hasLiveCheckout, sidebarRowBase, sidebarRowTone, actionMenuClass, actionMenuItemClass, windowActionButtonClass, conversationTitle, SidebarConversationRow } from "./SidebarConversationRow";
+import { createWorkspaceNavigation } from "./workspaceNavigation";
+import { createSessionStore } from "./sessionStore";
+import { createWorkspaceStore } from "./workspaceStore";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
@@ -41,11 +45,11 @@ import {
   type WorkspaceSummaryDto,
 } from "devcroft-next/native";
 import { AddPullRequestDialog } from "./AddPullRequestDialog";
-import { ArtifactView, artifactFormat, type ArtifactLocation } from "./ArtifactView";
+import { createArtifactView, artifactFormat, type ArtifactLocation } from "./ArtifactView";
 import { maxArtifactAnchors, type ArtifactAnchor, type MessageAnchor } from "./artifactAnchors";
 import { CreateChildThreadDialog } from "./CreateChildThreadDialog";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
-import { GeneralChatsView, type GeneralChatTarget } from "./GeneralChatsView";
+import { createGeneralChatsView, type GeneralChatTarget } from "./GeneralChatsView";
 import { OnboardingView } from "./OnboardingView";
 import { createEditorStore, bufferKeyFor, repoKeyFor } from "./editorStore";
 import { EditorFileList } from "./EditorFileList";
@@ -58,7 +62,7 @@ import {
   shortSha,
 } from "./hostUtils";
 import { preferredExternalEditor } from "./editorPreference";
-import { SharedEditor } from "./SharedEditor";
+import { createSharedEditor } from "./SharedEditor";
 import {
   SettingsView,
   globalSettingsSectionMeta,
@@ -66,9 +70,9 @@ import {
   type SettingsSectionId,
 } from "./SettingsView";
 import { StartReviewDialog } from "./StartReviewDialog";
-import { createPrTabState, PullRequestView, type PullRequestTarget } from "./PullRequestView";
+import { createPrTabState, createPullRequestView, type PullRequestTarget } from "./PullRequestView";
 import { ConversationCleanupDialog, type CleanupTarget } from "./ConversationCleanupDialog";
-import { SessionDiff, type DiffModeOption } from "./SessionDiff";
+import { createSessionDiff, type DiffModeOption } from "./SessionDiff";
 import type { FileExcerpt } from "./FileEditor";
 import { CheckoutFiles } from "./CheckoutFiles";
 import { checkoutOptions } from "./checkoutOptions";
@@ -94,7 +98,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import { WikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
+import { createWikiView, type WikiPageDraft, type WikiTarget } from "./WikiView";
 import { CommandPalette, commandPaletteShortcut, type PaletteGroup } from "./navigation/CommandPalette";
 import { KeybindingsHelpModal } from "./navigation/KeybindingsHelpModal";
 import { NavigationStatusBar } from "./navigation/NavigationStatusBar";
@@ -137,7 +141,7 @@ import {
   type CodeSearchMode,
 } from "./CodeSearchDialog";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
-import { createTaskTabState, TasksView } from "./TasksView";
+import { createTaskTabState, createTasksView } from "./TasksView";
 import { createUsageStore } from "./usageStore";
 import { UsageLimitsPopover } from "./UsageLimitsPopover";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
@@ -170,20 +174,11 @@ import {
 
   toolbarButtonClass,
   workspaceSurfaceClass,
-  type CenterHeaderSlot,
   type RightPaneSlot,
-  type SidebarSlot,
+  type WorkspaceScreen,
 } from "./workspaceUI";
 
-const globalDestinations = [
-  { id: "sessions", label: "Workspaces", icon: "grid" },
-  { id: "general-chats", label: "General Chats", icon: "chat", menuLabel: "General Chat", description: "Scratch chats across profiles" },
-  { id: "wiki", label: "Wiki", icon: "book", menuLabel: "Knowledge Wiki", description: "Local markdown vault" },
-  { id: "settings", label: "Settings", icon: "settings" },
-] as const;
-
-type Page = (typeof globalDestinations)[number]["id"] | "tasks" | "editor" | "artifacts" | "pull-requests" | "workspace-settings";
-
+import { globalDestinations, type Page } from "./workspaceNavigation";
 type HeaderDialog = "switcher" | "inbox" | "usage" | "keybindingsHelp";
 const timelinePageSize = 100;
 const draftComposerId = "new-session";
@@ -209,247 +204,6 @@ type ArtifactChatDraft = {
   commandId: string;
 };
 
-type SidebarEntry = { id: string; title: string; updatedAtMs: number; session: SessionSummaryDto };
-
-function sidebarSessionStatus(session: SessionSummaryDto, unread: boolean) {
-  if (session.cleanupPhase === "archived") return "archived";
-  if (session.uncertainCount || session.blockerCount) return "attention";
-  if (session.pendingApprovalCount) return "approval";
-  if (session.checkoutFailedCount) return "attention";
-  if (session.runningThreadCount) return "running";
-  if (unread) return "unread";
-  switch (session.latestAttemptStatus) {
-    case "completed": return "completed";
-    case "failed": return "failed";
-    case "cancelled":
-    case "interrupted": return "interrupted";
-    default: return "inactive";
-  }
-}
-
-type SidebarSessionStatus = ReturnType<typeof sidebarSessionStatus>;
-
-const sidebarSessionStatusLabels: Record<SidebarSessionStatus, string> = {
-  approval: "Waiting for approval",
-  attention: "Needs attention",
-  running: "Agent running",
-  unread: "Unread agent result",
-  completed: "Turn completed",
-  failed: "Turn failed",
-  interrupted: "Turn interrupted",
-  inactive: "Inactive",
-  archived: "Archived",
-};
-
-const hasLiveCheckout = (session: SessionSummaryDto) =>
-  session.checkoutReadyCount > 0 && (session.cleanupPhase === "active" || session.cleanupPhase === "confirming");
-
-const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-dev-focus";
-const sidebarRowTone = (selected: boolean, cursor: boolean) =>
-  cursor
-    ? "border-dev-cursor bg-dev-cursor-fill"
-    : selected
-      ? "border-transparent bg-[#ffffff1a]"
-      : "border-transparent hover:bg-[#ffffff0f]";
-const actionMenuClass = `${glassPopupClass} w-[184px] gap-0.5 rounded-[12px] p-1`;
-const actionMenuItemClass = "h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d]";
-const windowActionButtonClass = headerIconButtonClass;
-
-function conversationTitle(conversation: ConversationSummaryDto) {
-  switch (conversation.kind) {
-    case "session_main": return "Main";
-    case "session_child": return conversation.title || "Child thread";
-    case "session_review": return conversation.title || "Review";
-    default: return conversation.title || "Conversation";
-  }
-}
-
-function UnreadResult(props: { completedAt: number }) {
-  const remaining = props.completedAt + 650 - Date.now();
-  const justFinished = signal(remaining > 0);
-  if (remaining > 0) {
-    const timer = setTimeout(() => justFinished.set(false), Math.min(650, remaining));
-    cleanup(() => clearTimeout(timer));
-  }
-  const motion = createMotion({ enter: "popIn" });
-  return (
-    <View style={motion.style}>
-      {justFinished() ? <Icon name="checkCircle" size={13} color="#54d9a3" />
-        : <Icon name="mail" size={13} color="#34d399" />}
-    </View>
-  );
-}
-
-function SidebarConversationRow(props: {
-  entry: SidebarEntry;
-  timestamp: string;
-  selected: boolean;
-  cursor?: boolean;
-  status: SidebarSessionStatus;
-  hasUncommittedChanges: boolean;
-  rowRef?: (node: ViewRef | undefined) => void;
-  clipRef?: () => ViewRef | undefined;
-  onPress: () => void;
-  onSecondary?: () => void;
-  onToggleRead?: () => void;
-  unread: boolean;
-  completedAt: number;
-  onRename?: () => void;
-  onArchive?: () => void;
-  onDelete?: () => void;
-}) {
-  const hasHoverActions = !!(props.onRename || props.onArchive || props.onDelete);
-
-  const t = props.entry.session;
-  const secondaryNote = (): { text: string; tone: "warn" | "muted" } | null => {
-    if (t.uncertainCount > 0) return { text: "uncertain", tone: "warn" };
-    if (t.blockerCount > 0) {
-      return { text: `${t.blockerCount} ${t.blockerCount === 1 ? "blocker" : "blockers"}`, tone: "warn" };
-    }
-    if (t.pendingApprovalCount > 0) {
-      return { text: `${t.pendingApprovalCount} ${t.pendingApprovalCount === 1 ? "approval" : "approvals"}`, tone: "warn" };
-    }
-    if (t.checkoutFailedCount > 0) return { text: "checkout failed", tone: "warn" };
-    if (t.cleanupPhase === "archived") return { text: "archived", tone: "muted" };
-    return null;
-  };
-  const secondary = secondaryNote();
-  const emphasized = props.selected || props.status === "unread";
-  const quiet = props.status === "completed" || props.status === "inactive" || props.status === "archived";
-
-  return (
-    <View
-      ref={props.rowRef}
-      style={{ borderCurve: "continuous" }}
-      onContextMenu={({ pagePosition }) => {
-        void DesktopMenu.popup([
-          props.onToggleRead && { label: props.unread ? "Mark as read" : "Mark as unread", onSelect: props.onToggleRead },
-          t.cleanupPhase === "active" && { label: "Rename", onSelect: props.onRename },
-          t.cleanupPhase === "active" && { label: "Archive", onSelect: props.onArchive },
-          { label: "Delete", onSelect: props.onDelete },
-        ], pagePosition);
-      }}
-      class={`group relative min-w-0 gap-0.5 rounded-[10px] border px-[9px] py-1.5 ${
-        props.cursor
-          ? "border-dev-cursor bg-dev-cursor-fill"
-          : props.selected
-            ? "border-transparent bg-[#ffffff1c]"
-            : "border-transparent hover:bg-[#ffffff0c]"
-      }`}
-    >
-      {!props.selected && !props.cursor && props.unread && (
-        <View
-          accessibilityElementsHidden
-          class="absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-[#34d399aa]"
-        />
-      )}
-      <View class="relative min-h-5 flex-row items-start gap-1.5">
-        <Button
-          accessibilityLabel={props.entry.title}
-          accessibilityHint={props.hasUncommittedChanges
-            ? `${sidebarSessionStatusLabels[props.status]}. Uncommitted changes.`
-            : sidebarSessionStatusLabels[props.status]}
-          selected={props.selected}
-          onPress={props.onPress}
-          class="min-w-0 flex-1 flex-row items-start gap-1.5"
-        >
-          <Text
-            class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
-              emphasized ? "font-medium text-[#f4f4f8]"
-                : quiet ? "text-[#d3d4dc] group-hover:text-dev-foreground" : "text-[#dcdce6]"
-            }`}
-          >
-            {props.entry.title}
-          </Text>
-          {!quiet && (
-            <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
-              {props.status === "running" ? (
-                <Spinner size={10} color={runningColor} label={sidebarSessionStatusLabels[props.status]} />
-              ) : props.status === "attention" ? (
-                <Icon name="alert" size={12} color="#d9a441" />
-              ) : props.status === "unread" ? (
-                <UnreadResult completedAt={props.completedAt} />
-              ) : props.status === "approval" ? (
-                <Spinner size={10} color="#fbbf24" />
-              ) : props.status === "failed" ? (
-                <Icon name="failed" size={12} color="#e47b80" />
-              ) : (
-                <Icon name="pause" size={11} color="#cf996a" />
-              )}
-            </View>
-          )}
-        </Button>
-
-        <Text class={`shrink-0 font-mono text-[10px] ${
-          emphasized ? "text-dev-muted" : "text-dev-caption"
-        } ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
-          {props.timestamp}
-        </Text>
-
-        {hasHoverActions && (
-          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-[#18181de6] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
-            {props.onToggleRead && (
-              <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
-                onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]">
-                <Icon name={props.unread ? "eye" : "mail"} size={12} color="#9ba5b5" />
-              </Button>
-            )}
-            {props.onRename && t.cleanupPhase === "active" && (
-              <Button
-                accessibilityLabel={`Rename ${props.entry.title}`}
-                onPress={props.onRename}
-                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
-              >
-                <Icon name="edit" size={11} color="#8e8e9c" />
-              </Button>
-            )}
-            {props.onArchive && t.cleanupPhase === "active" && (
-              <Button
-                accessibilityLabel={`Archive ${props.entry.title}`}
-                onPress={props.onArchive}
-                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
-              >
-                <Icon name="archive" size={11} color="#8e8e9c" />
-              </Button>
-            )}
-            {props.onDelete && (
-              <Button
-                accessibilityLabel={`Delete ${props.entry.title}`}
-                onPress={props.onDelete}
-                class="h-5 w-5 items-center justify-center rounded hover:bg-[#2d1a1d]"
-              >
-                <Icon name="trash" size={11} color="#9a8286" />
-              </Button>
-            )}
-          </View>
-        )}
-      </View>
-
-      {(secondary || props.hasUncommittedChanges) && (
-        <Button
-          accessibilityLabel={`Open ${props.entry.title}`}
-          selected={props.selected}
-          onPress={props.onPress}
-          class="min-w-0 flex-row items-center gap-1.5"
-        >
-          {secondary && (
-            <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
-              {secondary.text}
-            </Text>
-          )}
-          {secondary && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
-          {props.hasUncommittedChanges && (
-            <View class="min-w-0 flex-row items-center gap-1">
-              <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">uncommitted changes</Text>
-            </View>
-          )}
-        </Button>
-      )}
-    </View>
-  );
-}
-
 export interface WorkspaceLayoutProps {
   inbox?: InboxStore;
   agentActivity?: InboxStore;
@@ -461,35 +215,11 @@ export interface WorkspaceLayoutProps {
 }
 
 export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
-  // --- Host connection & global metadata ---
-  const connection = signal<ConnectionDto | null>(null);
-  const hostReady = signal(false);
-  const connectionError = signal("");
-  const connecting = signal(true);
-  const hostUpdateDismissed = signal(false);
-  const hostRestartPending = signal(false);
-  const dataDir = signal<DataDirectoryInfoDto | null>(null);
-  const profiles = signal<ProfileDto[]>([]);
-  const usage = createUsageStore(profiles);
-  const workspaces = signal<WorkspaceSummaryDto[]>([]);
-  const providerLogin = signal<ProviderLoginTarget | null>(null);
-  const activeWorkspace = signal<WorkspaceDto | null>(null);
+  const { connection, hostReady, connectionError, connecting, hostUpdateDismissed, hostRestartPending, dataDir, profiles, usage, workspaces, providerLogin, activeWorkspace } = createWorkspaceStore();
 
-  // --- Navigation & selection ---
-  const page = signal<Page>("sessions");
-  const settingsPage = signal<"settings" | "workspace-settings">();
-  const generalChatTarget = signal<GeneralChatTarget>();
+  const { page, settingsPage, generalChatTarget, prTarget, activePrId, wikiTarget, activeWikiSlug, wikiPending, wikiMounted, wikiDrafts, settingsSection, selectedEntryId } = createWorkspaceNavigation();
   let generalChatTargetNonce = 0;
-  const prTarget = signal<PullRequestTarget>();
   let prTargetNonce = 0;
-  const activePrId = signal("");
-  const wikiTarget = signal<WikiTarget>();
-  const activeWikiSlug = signal("");
-  const wikiPending = signal(false);
-  const wikiMounted = computed(() => page() === "wiki" || wikiPending());
-  const wikiDrafts = new Map<string, WikiPageDraft>();
-  const settingsSection = signal<SettingsSectionId>("Profiles & Providers");
-  const selectedEntryId = signal<string>("");
   const lastWorkspaceStorageKey = "devcroft.ui.lastWorkspaceId";
   const lastRepoStorageKey = "devcroft.ui.lastRepoByWorkspace";
   const lastRepoByWorkspace = signal<Record<string, string>>({});
@@ -564,33 +294,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const artifactList = signal<{ workspaceId: string; entries: ArtifactSummaryDto[] } | null>(null);
   const artifactListError = signal("");
   const artifactVersion = signal(0);
-  const sessionDraft = signal<{ focus: number; tasks: TaskSummaryDto[] } | null>(null);
-  const selectedTaskId = signal("");
-  const taskRevision = signal(0);
+  const { sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError } = createSessionStore();
   let draftFocus = 0;
-  const taskChoices = signal<TaskSummaryDto[]>([]);
-  const taskChoiceError = signal("");
-  const activeSession = signal<SessionDto | null>(null);
-  const activeSessionThreadId = signal<string>("");
-  const sessionMainSummary = signal<ConversationSummaryDto | null>(null);
-  const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
-  const conversationLoaded = computed(() => activeSnapshot() !== null);
-  const tool = signal<"diff" | undefined>();
-  const toolInitialRepoId = signal<string | undefined>();
-  const diffInitialMode = signal<DiffModeOption["id"] | undefined>();
-  const diffInitialAttemptId = signal<string | undefined>();
-  const diffRefreshToken = signal(0);
-
-  // --- Conversation interaction state ---
-  const drafts = signal<Record<string, string>>({});
-  const executionOptionsByConv = signal<Record<string, TurnExecutionOptions>>({});
-  const draftAnchors = signal<Record<string, MessageAnchor[]>>({});
-  const enqueueReceipts = new Map<string, { key: string; commandId: string }>();
-  const modelSelections = signal<Record<string, ThreadModelSelection>>({});
-  const stream = createStreamingBuffers();
-  const actionBusy = signal(false);
-  const actionError = signal("");
-
   // --- Shell layout state ---
   const query = signal("");
   const headerDialog = signal<HeaderDialog | undefined>();
@@ -658,11 +363,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     renameBusy.set(true);
     renameError.set("");
     try {
-      const updated = await WorkspaceHost.renameSession(
-        nextCommandId("rename-session"),
-        target.workspaceId,
-        target.sessionId,
-        nextTitle,
+      const updated = await WorkspaceHost.renameSession({
+        workspaceId: target.workspaceId,
+        sessionId: target.sessionId,
+        title: nextTitle,
+      }
       );
       if (disposed) return;
       renameTarget.set(null);
@@ -687,30 +392,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const inspectorDocked = sidebarDocked;
   const sidebarOverride = signal<boolean | undefined>();
   const inspectorOverride = signal<boolean | undefined>();
-  const sidebarSlot = signal<SidebarSlot | null>(null);
-  const registerSidebar = (slot: SidebarSlot | null, owner?: SidebarSlot) => {
-    if (slot === null) {
-      if (!owner || untracked(sidebarSlot) === owner) sidebarSlot.set(null);
-    } else {
-      sidebarSlot.set(slot);
-    }
-  };
-  const centerHeaderSlot = signal<CenterHeaderSlot | null>(null);
-  const registerCenterHeader = (slot: CenterHeaderSlot | null, owner?: CenterHeaderSlot) => {
-    if (slot === null) {
-      if (!owner || untracked(centerHeaderSlot) === owner) centerHeaderSlot.set(null);
-    } else {
-      centerHeaderSlot.set(slot);
-    }
-  };
-  const rightPaneSlot = signal<RightPaneSlot | null>(null);
-  const registerRightPane = (slot: RightPaneSlot | null, owner?: RightPaneSlot) => {
-    if (slot === null) {
-      if (!owner || untracked(rightPaneSlot) === owner) rightPaneSlot.set(null);
-    } else {
-      rightPaneSlot.set(slot);
-    }
-  };
+  const wikiScreen = signal<WorkspaceScreen | null>(null);
+  const routedScreen = signal<WorkspaceScreen | null>(null);
+  const currentScreen = computed(() => page() === "wiki" ? wikiScreen() : routedScreen());
+  const sidebarSlot = computed(() => currentScreen()?.sidebar ?? null);
+  const centerHeaderSlot = computed(() => currentScreen()?.header ?? null);
+  const rightPaneSlot = computed(() => currentScreen()?.inspector ?? null);
   const activeSidebarPane = computed<PaneId | null>(() => {
     const slot = sidebarSlot();
     if (slot) return slot.pane ? slot.pane() : null;
@@ -999,7 +686,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     artifactVersion();
     let current = true;
     artifactListError.set("");
-    void ContentHost.listArtifacts(workspaceId).then(
+    void ContentHost.listArtifacts({ workspaceId }).then(
       (entries) => { if (current) artifactList.set({ workspaceId, entries }); },
       (error) => { if (current) artifactListError.set(String(error)); },
     );
@@ -1057,7 +744,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const myWsGen = workspaceGen;
     const myConvGen = ++convGen;
     try {
-      const latest = loaded ?? await ThreadHost.getConversation(wsId, "", conversationId, timelinePageSize, 0);
+      const latest = loaded ?? await ThreadHost.getConversation({
+        workspaceId: wsId,
+        profileId: "",
+        conversationId,
+        limit: timelinePageSize,
+        beforeItemSeq: 0,
+      });
       if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId || myConvGen !== convGen) {
         return;
       }
@@ -1092,7 +785,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const before = current.items[0]?.itemSeq;
     if (!before || before <= 1) return;
     const generation = workspaceGen;
-    const earlier = await ThreadHost.getConversation(wsId, "", conversationId, timelinePageSize, before);
+    const earlier = await ThreadHost.getConversation({
+      workspaceId: wsId,
+      profileId: "",
+      conversationId,
+      limit: timelinePageSize,
+      beforeItemSeq: before,
+    });
     const latest = activeSnapshot();
     if (disposed || generation !== workspaceGen || latest?.summary.conversationId !== conversationId
       || latest.items[0]?.itemSeq !== before) return;
@@ -1120,8 +819,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const mySessionGen = ++sessionGen;
     try {
       const [t, mainList] = await Promise.all([
-        WorkspaceHost.getSession(wsId, sessionId),
-        ThreadHost.listConversations(wsId, "", sessionId, "session_main").catch(() => [] as ConversationSummaryDto[]),
+        WorkspaceHost.getSession({ workspaceId: wsId, sessionId }),
+        ThreadHost.listConversations({
+          workspaceId: wsId,
+          profileId: "",
+          sessionId,
+          kind: "session_main",
+        }).catch(() => [] as ConversationSummaryDto[]),
       ]);
       if (disposed || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId || mySessionGen !== sessionGen) {
         return;
@@ -1207,7 +911,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (!id || id === activeSession()?.summary.sessionId || (eventSessionId && eventSessionId !== id)) return;
     const revision = ++checkoutRefresh;
     void editorStore.refreshOpenBuffersForSession(wsId, id);
-    void WorkspaceHost.getSession(wsId, id).then((session) => {
+    void WorkspaceHost.getSession({ workspaceId: wsId, sessionId: id }).then((session) => {
       if (disposed || revision !== checkoutRefresh || chosenSession() !== chosen) return;
       chosenSession.set(session);
       diffRefreshToken.update((n) => n + 1);
@@ -1395,25 +1099,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const myWsGen = workspaceGen;
     if (!wsId) return;
     try {
-      const sub = await ThreadHost.subscribeEvents(
-        wsId,
-        "",
-        "",
+      const sub = await ThreadHost.subscribeEvents({
+        workspaceId: wsId,
+        profileId: "",
+        scope: "",
         afterSeq,
-        (env) => {
+      }, (env) => {
           if (disposed || mySubGen !== subGen || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId) {
             return;
           }
           handleWorkspaceEvent(wsId, env);
-        },
-        (_err) => {
+        }, (_err) => {
           if (disposed || mySubGen !== subGen || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId) {
             return;
           }
           closeSubscription(workspaceSub);
           workspaceSub = null;
           scheduleSubscriptionReconnect(wsId, myWsGen);
-        },
+        }
       );
       if (disposed || mySubGen !== subGen || myWsGen !== workspaceGen || activeWorkspaceIdRef !== wsId) {
         closeSubscription(sub);
@@ -1578,7 +1281,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     closeSubscription(profileSub);
     profileSub = null;
     try {
-      const sub = await ThreadHost.subscribeEvents("", "", "host:profiles", 0, handleProfileEvent, scheduleProfileReconnect);
+      const sub = await ThreadHost.subscribeEvents({
+        workspaceId: "",
+        profileId: "",
+        scope: "host:profiles",
+        afterSeq: 0,
+      }, handleProfileEvent, scheduleProfileReconnect);
       if (disposed) closeSubscription(sub);
       else profileSub = sub;
     } catch {
@@ -1745,7 +1453,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (!conversationId) throw new Error(unavailable);
 
     if (!workspaceId) {
-      const snapshot = await ThreadHost.getConversation("", "", conversationId, timelinePageSize, 0)
+      const snapshot = await ThreadHost.getConversation({
+        workspaceId: "",
+        profileId: "",
+        conversationId,
+        limit: timelinePageSize,
+        beforeItemSeq: 0,
+      })
         .catch(() => { throw new Error(unavailable); });
       if (disposed || inboxNavigationGen !== navigation) return;
       batch(() => {
@@ -1762,9 +1476,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
     const [workspace, session, snapshot, main] = await Promise.all([
       WorkspaceHost.get(workspaceId),
-      sessionId ? WorkspaceHost.getSession(workspaceId, sessionId) : Promise.resolve(null),
-      ThreadHost.getConversation(workspaceId, "", conversationId, timelinePageSize, 0),
-      sessionId ? ThreadHost.listConversations(workspaceId, "", sessionId, "session_main").catch(() => []) : Promise.resolve([]),
+      sessionId ? WorkspaceHost.getSession({ workspaceId, sessionId }) : Promise.resolve(null),
+      ThreadHost.getConversation({
+        workspaceId,
+        profileId: "",
+        conversationId,
+        limit: timelinePageSize,
+        beforeItemSeq: 0,
+      }),
+      sessionId ? ThreadHost.listConversations({
+        workspaceId,
+        profileId: "",
+        sessionId,
+        kind: "session_main",
+      }).catch(() => []) : Promise.resolve([]),
     ]).catch(() => { throw new Error(unavailable); });
     if (disposed || workspaceGen !== startedIn || inboxNavigationGen !== navigation) return;
     if (snapshot.summary.kind === "pr_review" && snapshot.summary.pullRequestId) {
@@ -1807,8 +1532,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     let matched = findCached();
     if (!matched) {
       const [agentPage, globalPage] = await Promise.all([
-        InboxHost.list(false).catch(() => null),
-        InboxHost.list(true).catch(() => null),
+        InboxHost.list({ globalNotifications: false }).catch(() => null),
+        InboxHost.list({ globalNotifications: true }).catch(() => null),
       ]);
       const fromAgents = agentPage?.items.find((entry) => entry.inboxItemId === inboxItemId);
       const fromGlobal = globalPage?.items.find((entry) => entry.inboxItemId === inboxItemId);
@@ -1902,7 +1627,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (findings === undefined) {
       if (req.reviewConversationId) {
         try {
-          const reviewSnap = await ThreadHost.getConversation(wsId, "", req.reviewConversationId, 200, 0);
+          const reviewSnap = await ThreadHost.getConversation({
+            workspaceId: wsId,
+            profileId: "",
+            conversationId: req.reviewConversationId,
+            limit: 200,
+            beforeItemSeq: 0,
+          });
           findings = extractFullReviewFindings(reviewSnap, req.reviewAttemptId);
         } catch {
           findings = "";
@@ -2049,7 +1780,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         const existing = untracked(activeSnapshot);
         const snapshot = await (existing?.summary.conversationId === conversationId
           ? existing
-          : ThreadHost.getConversation(workspaceId, "", conversationId, 100, 0));
+          : ThreadHost.getConversation({
+            workspaceId,
+            profileId: "",
+            conversationId,
+            limit: 100,
+            beforeItemSeq: 0,
+          }));
         if (!current || disposed || page() !== "artifacts" || activeWorkspaceIdRef !== workspaceId || selectedArtifactId() !== artifactId) return;
         const origin = snapshot?.summary;
         if (!origin || origin.conversationId !== conversationId || !origin.sessionId) {
@@ -2135,7 +1872,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       actionError.set("");
       page.set("sessions");
     });
-    void TaskHost.list(workspaceId).then(
+    void TaskHost.list({ workspaceId }).then(
       (tasks) => {
         if (!disposed && sessionDraft()?.focus === focus) taskChoices.set(tasks);
       },
@@ -2153,9 +1890,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     actionBusy.set(true);
     actionError.set("");
     try {
-      const session = await WorkspaceHost.createSession(
-        commandId, workspaceId, taskIds, selection.providerInstanceId, text,
-        selection.model, effortToWire(selection.effort), serializeTurnExecutionOptions(options), JSON.stringify(anchors),
+      const session = await WorkspaceHost.createSession({
+        commandId,
+        workspaceId,
+        taskIds,
+        providerInstanceId: selection.providerInstanceId,
+        initialPrompt: text,
+        model: selection.model,
+        effort: effortToWire(selection.effort),
+        optionsJson: serializeTurnExecutionOptions(options),
+        anchorsJson: JSON.stringify(anchors),
+      }
       );
       rememberModel(workspaceId, selection);
       if (disposed || activeWorkspaceIdRef !== workspaceId) return;
@@ -2296,8 +2041,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       receipt = { key, commandId: nextCommandId("enqueue") };
       enqueueReceipts.set(convId, receipt);
     }
-    await ThreadHost.enqueueWork(
-      receipt.commandId, wsId, "", convId, providerId, sel.model, effort, optionsJson, text, [], anchorsJson, 0,
+    await ThreadHost.enqueueWork({
+      commandId: receipt.commandId,
+      workspaceId: wsId,
+      profileId: "",
+      conversationId: convId,
+      providerInstanceId: providerId,
+      model: sel.model,
+      effort,
+      optionsJson,
+      prompt: text,
+      targetRepos: [],
+      anchorsJson,
+      expectedRevision: 0,
+    }
     );
     rememberModel(wsId, sel);
     enqueueReceipts.delete(convId);
@@ -2392,9 +2149,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const checkoutSessionRepo = async (repoId: string, session = activeSession()) => {
     if (!session) return;
     const { workspaceId, sessionId } = session.summary;
-    const updated = await WorkspaceHost.checkoutSessionRepos(
-      nextCommandId("checkout-repo"), workspaceId, sessionId,
-      [{ workspaceRepoId: repoId, baseRef: "", branchName: "" }],
+    const updated = await WorkspaceHost.checkoutSessionRepos({
+      workspaceId,
+      sessionId,
+      repos: [{ workspaceRepoId: repoId, baseRef: "", branchName: "" }],
+    }
     );
     if (activeWorkspaceIdRef === workspaceId && activeSession()?.summary.sessionId === sessionId) {
       activeSession.set(updated);
@@ -2409,8 +2168,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const workspaceId = activeWorkspaceIdRef;
     const sessionId = activeSession()?.summary.sessionId;
     if (!workspaceId || !sessionId) return;
-    const updated = await WorkspaceHost.updateSessionRepoBase(
-      workspaceId, sessionId, repoId, baseRef,
+    const updated = await WorkspaceHost.updateSessionRepoBase({
+      workspaceId,
+      sessionId,
+      workspaceRepoId: repoId,
+      baseRef,
+    }
     );
     if (isSessionOpen(workspaceId, sessionId) && activeSession()?.summary.sessionId === sessionId) {
       activeSession.set(updated);
@@ -2424,7 +2187,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const t = activeSession();
     if (!ws || !t) return;
     try {
-      const updated = await WorkspaceHost.retrySessionCheckouts(ws.summary.workspaceId, t.summary.sessionId);
+      const updated = await WorkspaceHost.retrySessionCheckouts({ workspaceId: ws.summary.workspaceId, sessionId: t.summary.sessionId });
       activeSession.set(updated);
       bumpDirtyCheck();
       void refreshWorkspace(ws.summary.workspaceId);
@@ -3237,7 +3000,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         }
       }
       const checkoutSession = loc.page === "editor" && loc.editorSessionId && loc.workspaceId
-        ? await WorkspaceHost.getSession(loc.workspaceId, loc.editorSessionId).catch(() => undefined) : undefined;
+        ? await WorkspaceHost.getSession({ workspaceId: loc.workspaceId, sessionId: loc.editorSessionId }).catch(() => undefined) : undefined;
       if (disposed || myGen !== jumpRestoreGen) return;
       batch(() => {
         headerDialog.set(undefined);
@@ -4124,14 +3887,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 }
               }
               try {
-                const res = await ContentHost.listFiles(
-                  ws.summary.workspaceId,
-                  checkedOut.has(repo.workspaceRepoId) ? "session_repo" : "workspace_root",
-                  checkedOut.has(repo.workspaceRepoId) ? sessionId : "",
-                  repo.workspaceRepoId,
-                  "",
-                  5000,
-                  repoQuery,
+                const res = await ContentHost.listFiles({
+                  workspaceId: ws.summary.workspaceId,
+                  scope: checkedOut.has(repo.workspaceRepoId) ? "session_repo" : "workspace_root",
+                  sessionId: checkedOut.has(repo.workspaceRepoId) ? sessionId : "",
+                  workspaceRepoId: repo.workspaceRepoId,
+                  relPrefix: "",
+                  maxEntries: 5000,
+                  query: repoQuery,
+                }
                 );
                 const files: string[] = [];
                 for (const entry of res.entries) {
@@ -4676,7 +4440,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           open={headerDialog() === "inbox"}
           onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
           onOpenAgent={openAgentConversation}
-          onStopAgent={(session) => ThreadHost.cancelAttempt(nextCommandId("cancel"), session.workspaceId, "", session.attemptId)} />
+          onStopAgent={(session) => ThreadHost.cancelAttempt({
+            workspaceId: session.workspaceId,
+            profileId: "",
+            attemptId: session.attemptId,
+          })} />
       </View>
     </View>
   );
@@ -5037,7 +4805,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const repo = selectedWorkspaceRepo();
     if (!repo) return;
     try {
-      await HostBridge.openExternalEditor(preferredExternalEditor().target, artifactWorkspaceId(), editorCheckout()?.canonicalRelPath ?? repo.discoveryRelPath);
+      await HostBridge.openExternalEditor({
+        editor: preferredExternalEditor().target,
+        workspaceId: artifactWorkspaceId(),
+        relPath: editorCheckout()?.canonicalRelPath ?? repo.discoveryRelPath,
+      });
     } catch (error) {
       showToast(String(error), "error");
     }
@@ -5254,7 +5026,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       repoPickerOpen.set(false);
       refreshingRepos.set(true);
       try {
-        const updated = await WorkspaceHost.refreshRepoIndex(nextCommandId("refresh-index"), wsId);
+        const updated = await WorkspaceHost.refreshRepoIndex({ workspaceId: wsId });
         activeWorkspace.set(updated);
         refreshCurrentFiles();
       } finally {
@@ -5530,6 +5302,261 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
+  // The Wiki keeps its drafts and subscriptions when another route is visible.
+  effect(() => {
+    if (wikiMounted())
+      wikiScreen.set(
+        untracked(() =>
+          createWikiView({
+            onChoose: closeSidebarDrawer,
+            get target() {
+              return wikiTarget();
+            },
+            drafts: wikiDrafts,
+            get visible() {
+              return page() === "wiki";
+            },
+            get onPendingChange() {
+              return wikiPending.set;
+            },
+            onSelectedChange: (slug) => activeWikiSlug.set(slug),
+          }),
+        ),
+      );
+  });
+
+  // Only route identity owns the lifetime of a screen. Its props stay reactive
+  // when events replace a workspace, session, or conversation snapshot.
+  effect(() => {
+    const destination = page();
+    const tabs = workspaceTabs();
+    const workspaceId = tabs.workspaceId;
+    if (destination === "general-chats") {
+      routedScreen.set(
+        untracked(() =>
+          createGeneralChatsView({
+            onChoose: closeSidebarDrawer,
+            get profiles() {
+              return profiles();
+            },
+            get defaultProfileId() {
+              return activeProfile()?.profileId ?? "";
+            },
+            get target() {
+              return generalChatTarget();
+            },
+            onVisibleConversation: (id) => generalConversation.set(id),
+            unreadAttempt,
+            onResultSeen,
+            onOpenWiki: openWikiEntry,
+            onOpenProfiles: () =>
+              batch(() => {
+                settingsSection.set("Profiles & Providers");
+                navigate("settings");
+              }),
+          }),
+        ),
+      );
+    } else if (destination === "tasks" && workspaceId) {
+      routedScreen.set(
+        untracked(() =>
+          createTasksView({
+            get tab() {
+              return tabs.tasks;
+            },
+            get workspace() {
+              return activeWorkspace()!;
+            },
+            get taskId() {
+              return selectedTaskId();
+            },
+            get revision() {
+              return taskRevision();
+            },
+            get width() {
+              return windowSize().width;
+            },
+            get sidebarOpen() {
+              return sidebarOpen();
+            },
+            onSidebarOpen: (open) => sidebarOverride.set(open),
+            onSelect: (taskId) => selectedTaskId.set(taskId),
+            onNewSession: openSessionDraft,
+            onOpenSession: openTaskSession,
+            onOpenArtifact: (id, rev) => openArtifact(workspaceId, id, rev),
+            onOpenPullRequest: (id) => void openPullRequest(workspaceId, id),
+          }),
+        ),
+      );
+    } else if (destination === "pull-requests" && prSurface()) {
+      routedScreen.set(
+        untracked(() =>
+          createPullRequestView({
+            get tab() {
+              return tabs.prs;
+            },
+            onOpenTask: openTask,
+            onOpenSession: openTaskSession,
+            get workspace() {
+              return activeWorkspace()!;
+            },
+            get instances() {
+              return activeProfile()?.providerInstances ?? [];
+            },
+            get target() {
+              return prTarget();
+            },
+            get width() {
+              return windowSize().width;
+            },
+            get sidebarOpen() {
+              return sidebarOpen();
+            },
+            onSidebarOpen: (open) => sidebarOverride.set(open),
+            onOpenWiki: openWikiEntry,
+            onOpenArtifactRevision: (id, rev) => {
+              const workspaceId = activeWorkspace()?.summary.workspaceId;
+              if (workspaceId) openArtifact(workspaceId, id, rev);
+            },
+            onAddPullRequest: () => addPrOpen.set(true),
+            onSelectedChange: (prId) => activePrId.set(prId),
+            onVisibleReview: (prId, id) => {
+              visiblePr.set(prId);
+              reviewConversation.set(id);
+            },
+            unreadAttempt,
+            onResultSeen,
+            onOpenWatchRules: () =>
+              batch(() => {
+                settingsSection.set("PR Watch Rules");
+                navigate("workspace-settings");
+              }),
+          }),
+        ),
+      );
+    } else if (destination === "editor" && workspaceId && selectedRepoId() !== null) {
+      routedScreen.set(
+        untracked(() =>
+          createSharedEditor({
+            get workspaceId() {
+              return artifactWorkspaceId();
+            },
+            get repo() {
+              return selectedWorkspaceRepo();
+            },
+            get session() {
+              return editorSession();
+            },
+            onOpenThread: backToSession,
+            lockOwner: (attemptId) => {
+              const snapshot = activeSnapshot();
+              if (snapshot?.attempts.some((attempt) => attempt.attemptId === attemptId)) {
+                return {
+                  conversationId: snapshot.summary.conversationId,
+                  title: conversationTitle(snapshot.summary),
+                };
+              }
+              return agentActivity
+                .agents()
+                .sessions.find(
+                  (agent) =>
+                    agent.workspaceId === artifactWorkspaceId() &&
+                    agent.sessionId === editorSessionId() &&
+                    agent.attemptId === attemptId &&
+                    agent.conversationId,
+                );
+            },
+            actions: EditorActions,
+            get onAsk() {
+              return selectedWorkspaceRepo() ? askAboutFile : undefined;
+            },
+            store: editorStore,
+            onDirtyChange: (dirty, save) => {
+              repoDirty.set(dirty);
+              saveRepoFile = save;
+            },
+          }),
+        ),
+      );
+    } else if (destination === "artifacts" && workspaceId && hasArtifactSelection()) {
+      routedScreen.set(
+        untracked(() =>
+          createArtifactView({
+            get tab() {
+              return tabs.artifact;
+            },
+            get workspaceId() {
+              return artifactWorkspaceId();
+            },
+            selection: selectedArtifact,
+            metadata: selectedArtifactMetadata,
+            historyVersion: artifactVersion,
+            originControls: ArtifactOriginControls,
+            onMetadataLoaded: (metadata) => loadedArtifactMetadata.set(metadata),
+            onAttach: attachArtifactSelection,
+            onOpenRevision: openArtifact,
+          }),
+        ),
+      );
+    } else if (destination === "sessions" && workspaceId && sessionDiffOpen()) {
+      routedScreen.set(
+        untracked(() =>
+          createSessionDiff({
+            onClose: returnToSessionChat,
+            onChatStart: () => {
+              chatStartRequest.set(activeConversationId());
+              returnToSessionChat();
+            },
+            onEditor: () => selectTool("editor"),
+            onToggleChat: () => inspectorOverride.set(!inspectorOpen()),
+            get chatOpen() {
+              return inspectorOpen();
+            },
+            onToggleSidebar: () => sidebarOverride.set(!sidebarOpen()),
+            onSearch: () => actionRegistry.run("search.code"),
+            get provisional() {
+              return (
+                hasBackgroundWork(sessionInspectorMainSummary()) ||
+                activeSession()!.childConversations.some(hasBackgroundWork)
+              );
+            },
+            workspaceId,
+            get session() {
+              return activeSession()!;
+            },
+            get attempts() {
+              return activeSnapshot()?.attempts ?? [];
+            },
+            get initialRepoId() {
+              return toolInitialRepoId();
+            },
+            get initialMode() {
+              return diffInitialMode();
+            },
+            get initialAttemptId() {
+              return diffInitialAttemptId();
+            },
+            get refreshToken() {
+              return diffRefreshToken();
+            },
+            onReferenceInChat: (token) => {
+              const convId = activeConversationId();
+              if (convId) {
+                drafts.update((prev) => ({ ...prev, [convId]: `${prev[convId] ?? ""}${token}` }));
+              }
+              inspectorOverride.set(true);
+            },
+            get sidebarOpen() {
+              return sidebarOpen();
+            },
+          }),
+        ),
+      );
+    } else {
+      routedScreen.set(null);
+    }
+  });
+
   return (
     <View
       ref={(node) => registerNormalFocusSink(node)}
@@ -5681,14 +5708,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       )}
                       {wikiMounted() && (
                         <View class={page() === "wiki" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
-                          <WikiView
-                            onSidebar={registerSidebar} onChoose={closeSidebarDrawer}
-                            target={wikiTarget()}
-                            drafts={wikiDrafts}
-                            visible={page() === "wiki"}
-                            onPendingChange={wikiPending.set}
-                            onSelectedChange={(slug) => activeWikiSlug.set(slug)}
-                          />
+                          {() => wikiScreen()?.render() ?? null}
                         </View>
                       )}
                       {() => {
@@ -5696,44 +5716,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         const destination = page();
                         const tabs = workspaceTabs();
                         if (destination === "general-chats") {
-                          return (
-                            <GeneralChatsView
-                              onSidebar={registerSidebar} onChoose={closeSidebarDrawer}
-                              profiles={profiles()}
-                              defaultProfileId={activeProfile()?.profileId ?? ""}
-                              target={generalChatTarget()}
-                              onVisibleConversation={(id) => generalConversation.set(id)}
-                              unreadAttempt={unreadAttempt} onResultSeen={onResultSeen}
-                              onOpenWiki={openWikiEntry}
-                              onOpenProfiles={() => batch(() => {
-                                settingsSection.set("Profiles & Providers");
-                                navigate("settings");
-                              })}
-                            />
-                          );
+                          return routedScreen()?.render() ?? null;
                         }
                         if (destination === "tasks") {
                           const workspaceId = tabs.workspaceId;
                           if (!workspaceId) return null;
-                          return (
-                            <TasksView
-                              tab={tabs.tasks}
-                              workspace={activeWorkspace()!}
-                              taskId={selectedTaskId()}
-                              revision={taskRevision()}
-                              width={windowSize().width}
-                              sidebarOpen={sidebarOpen()}
-                              onSidebar={registerSidebar}
-                              onCenterHeader={registerCenterHeader}
-                              onRightPane={registerRightPane}
-                              onSidebarOpen={(open) => sidebarOverride.set(open)}
-                              onSelect={(taskId) => selectedTaskId.set(taskId)}
-                              onNewSession={openSessionDraft}
-                              onOpenSession={openTaskSession}
-                              onOpenArtifact={(id, rev) => openArtifact(workspaceId, id, rev)}
-                              onOpenPullRequest={(id) => void openPullRequest(workspaceId, id)}
-                            />
-                          );
+                          return routedScreen()?.render() ?? null;
                         }
                         if (destination === "pull-requests") {
                           // Keep the review mounted when workspace events replace its snapshot.
@@ -5744,35 +5732,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               </View>
                             );
                           }
-                          return (
-                            <PullRequestView
-                              tab={tabs.prs}
-                              onOpenTask={openTask}
-                              onOpenSession={openTaskSession}
-                              workspace={activeWorkspace()!}
-                              instances={activeProfile()?.providerInstances ?? []}
-                              target={prTarget()}
-                              width={windowSize().width}
-                              sidebarOpen={sidebarOpen()}
-                              onSidebar={registerSidebar}
-                              onCenterHeader={registerCenterHeader}
-                              onRightPane={registerRightPane}
-                              onSidebarOpen={(open) => sidebarOverride.set(open)}
-                              onOpenWiki={openWikiEntry}
-                              onOpenArtifactRevision={(id, rev) => {
-                                const workspaceId = activeWorkspace()?.summary.workspaceId;
-                                if (workspaceId) openArtifact(workspaceId, id, rev);
-                              }}
-                              onAddPullRequest={() => addPrOpen.set(true)}
-                              onSelectedChange={(prId) => activePrId.set(prId)}
-                              onVisibleReview={(prId, id) => { visiblePr.set(prId); reviewConversation.set(id); }}
-                              unreadAttempt={unreadAttempt} onResultSeen={onResultSeen}
-                              onOpenWatchRules={() => batch(() => {
-                                settingsSection.set("PR Watch Rules");
-                                navigate("workspace-settings");
-                              })}
-                            />
-                          );
+                          return routedScreen()?.render() ?? null;
                         }
 
                         if (page() === "editor" && artifactWorkspaceId()) {
@@ -5785,44 +5745,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                               </Button>
                             </View>
                           );
-                          return (
-                            <SharedEditor
-                              workspaceId={artifactWorkspaceId()}
-                              repo={selectedWorkspaceRepo()}
-                              session={editorSession()}
-                              onOpenThread={backToSession}
-                              lockOwner={(attemptId) => {
-                                const snapshot = activeSnapshot();
-                                if (snapshot?.attempts.some((attempt) => attempt.attemptId === attemptId)) {
-                                  return { conversationId: snapshot.summary.conversationId, title: conversationTitle(snapshot.summary) };
-                                }
-                                return agentActivity.agents().sessions.find((agent) =>
-                                  agent.workspaceId === artifactWorkspaceId() && agent.sessionId === editorSessionId()
-                                  && agent.attemptId === attemptId && agent.conversationId);
-                              }}
-                              actions={EditorActions}
-                              onCenterHeader={registerCenterHeader}
-                              onAsk={selectedWorkspaceRepo() ? askAboutFile : undefined}
-                              store={editorStore}
-                              onDirtyChange={(dirty, save) => { repoDirty.set(dirty); saveRepoFile = save; }}
-                            />
-                          );
+                          return routedScreen()?.render() ?? null;
                         }
 
                         if (page() === "artifacts" && artifactWorkspaceId()) {
                           return hasArtifactSelection() ? (
-                            <ArtifactView
-                              tab={tabs.artifact}
-                              workspaceId={artifactWorkspaceId()}
-                              selection={selectedArtifact}
-                              metadata={selectedArtifactMetadata}
-                              historyVersion={artifactVersion}
-                              onCenterHeader={registerCenterHeader}
-                              originControls={ArtifactOriginControls}
-                              onMetadataLoaded={(metadata) => loadedArtifactMetadata.set(metadata)}
-                              onAttach={attachArtifactSelection}
-                              onOpenRevision={openArtifact}
-                            />
+                            routedScreen()?.render() ?? null
                           ) : (
                             <View class="flex-1 items-center justify-center p-6">
                               <Text class="text-[13px] text-[#9696a3]">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
@@ -5846,34 +5774,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         }
 
                         if (sessionDiffOpen()) {
-                          return (
-                            <SessionDiff
-                              onClose={returnToSessionChat}
-                              onChatStart={() => { chatStartRequest.set(activeConversationId()); returnToSessionChat(); }}
-                              onEditor={() => selectTool("editor")}
-                              onToggleChat={() => inspectorOverride.set(!inspectorOpen())}
-                              chatOpen={inspectorOpen()}
-                              onToggleSidebar={() => sidebarOverride.set(!sidebarOpen())}
-                              onSearch={() => actionRegistry.run("search.code")}
-                              provisional={hasBackgroundWork(sessionInspectorMainSummary()) || activeSession()!.childConversations.some(hasBackgroundWork)}
-                              workspaceId={workspaceId}
-                              session={activeSession()!}
-                              attempts={activeSnapshot()?.attempts ?? []}
-                              initialRepoId={toolInitialRepoId()}
-                              initialMode={diffInitialMode()}
-                              initialAttemptId={diffInitialAttemptId()}
-                              refreshToken={diffRefreshToken()}
-                              onReferenceInChat={(token) => {
-                                const convId = activeConversationId();
-                                if (convId) {
-                                  drafts.update((prev) => ({ ...prev, [convId]: `${prev[convId] ?? ""}${token}` }));
-                                }
-                                inspectorOverride.set(true);
-                              }}
-                              sidebarOpen={sidebarOpen()}
-                              onSidebar={registerSidebar}
-                            />
-                          );
+                          return routedScreen()?.render() ?? null;
                         }
 
                         if (sessionDraft()) {

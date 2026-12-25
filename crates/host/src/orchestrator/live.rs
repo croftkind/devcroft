@@ -86,6 +86,9 @@ impl Orchestrator {
             ProviderDriver::Claude => &self.claude,
             ProviderDriver::Codex => &self.codex,
             ProviderDriver::Antigravity => &self.antigravity,
+            #[cfg(not(any(test, feature = "dev-seed")))]
+            ProviderDriver::Scripted => unreachable!("scripted provider disabled"),
+            #[cfg(any(test, feature = "dev-seed"))]
             ProviderDriver::Scripted => &self.scripted,
         };
         let handle = Arc::new(adapter.start_session(start, events)?);
@@ -114,13 +117,6 @@ impl Orchestrator {
 }
 
 impl ActiveAttemptRuntime {
-    fn prefix(&self) -> &'static str {
-        if self.workspace_id.is_empty() {
-            "general_"
-        } else {
-            ""
-        }
-    }
     fn tx<T>(
         &self,
         host: &Orchestrator,
@@ -209,7 +205,6 @@ impl ActiveAttemptRuntime {
         progress: &str,
         steps: &[trace::TurnStep],
     ) -> Result<(), HostError> {
-        let p = self.prefix();
         let id = &self.conversation_id;
         let owner = &self.attempt_id;
         let now = now_ms();
@@ -217,7 +212,7 @@ impl ActiveAttemptRuntime {
         let (item, transition, proactive) = self.tx(host, |tx| {
             let changed = tx.execute(
                 &format!(
-                    "UPDATE {p}attempts SET status='background_running'
+                    "UPDATE main.attempts SET status='background_running'
                  WHERE attempt_id=?1 AND status='running'"
                 ),
                 [owner],
@@ -229,7 +224,7 @@ impl ActiveAttemptRuntime {
             }
             let proactive: bool = tx.query_row(
                 &format!(
-                    "UPDATE {p}work_requests SET status='completed',updated_at_ms=?2
+                    "UPDATE main.work_requests SET status='completed',updated_at_ms=?2
                  WHERE request_id=?3 AND owner_attempt_id=?1 AND status='running'
                  RETURNING source_kind='provider_proactive'"
                 ),
@@ -237,11 +232,7 @@ impl ActiveAttemptRuntime {
                 |r| r.get(0),
             )?;
             let item_id = format!("item-{}", Uuid::new_v4());
-            let kind = if p.is_empty() {
-                "message"
-            } else {
-                "assistant_message"
-            };
+            let kind = "message";
             let mut metadata =
                 json!({"request_id":request,"status":"completed","progress":progress});
             if !steps.is_empty() {
@@ -249,17 +240,17 @@ impl ActiveAttemptRuntime {
             }
             let seq: i64 = tx.query_row(
                 &format!(
-                    "INSERT INTO {p}timeline_items(item_id,conversation_id,item_seq,role,kind,
+                    "INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,
                     content,anchors_json,attempt_id,metadata_json,created_at_ms)
                  SELECT ?1,?2,COALESCE(MAX(item_seq),0)+1,'assistant',?3,?4,'[]',?5,?6,?7
-                 FROM {p}timeline_items WHERE conversation_id=?2 RETURNING item_seq"
+                 FROM timeline_items WHERE conversation_id=?2 RETURNING item_seq"
                 ),
                 params![item_id, id, kind, text, owner, metadata.to_string(), now],
                 |r| r.get(0),
             )?;
             tx.execute(
                 &format!(
-                    "UPDATE {p}conversations SET revision=revision+1,updated_at_ms=?1
+                    "UPDATE main.conversations SET revision=revision+1,updated_at_ms=?1
                         WHERE conversation_id=?2"
                 ),
                 params![now, id],
@@ -353,10 +344,10 @@ impl LiveProviderSession {
         let proactive = trigger.is_some();
         let owner = &rt.attempt_id;
         let id = &rt.conversation_id;
-        let p = rt.prefix();
+
         let running: bool = tx.query_row(
             &format!(
-                "SELECT status='background_running' AND cwd=?2 FROM {p}attempts WHERE attempt_id=?1"
+                "SELECT status='background_running' AND cwd=?2 FROM attempts WHERE attempt_id=?1"
             ),
             params![owner, self.cwd.to_string_lossy()],
             |r| r.get(0),
@@ -407,17 +398,17 @@ impl LiveProviderSession {
         let turn = if let Some(task_id) = trigger {
             let request_id = format!("wr-{}", Uuid::new_v4());
             tx.execute(&format!(
-                    "INSERT INTO {p}work_requests(request_id,command_id,conversation_id,source_kind,
+                    "INSERT INTO main.work_requests(request_id,command_id,conversation_id,source_kind,
                         provider_instance_id,model,effort,options_json,prompt,status,owner_attempt_id,created_at_ms,updated_at_ms)
                      SELECT ?1,?1,conversation_id,'provider_proactive',provider_instance_id,model,effort,
-                        ?5,'','running',?2,?3,?3 FROM {p}work_requests WHERE request_id=?4"),
+                        ?5,'','running',?2,?3,?3 FROM work_requests WHERE request_id=?4"),
                     params![request_id,owner,now,rt.request_id,json!({"trigger_task_id":task_id}).to_string()])?;
             SendTurnRequest {
                 request_id,
                 ..Default::default()
             }
         } else {
-            let targets = if p.is_empty() {
+            let targets = if !rt.workspace_id.is_empty() {
                 "w.target_repos_json"
             } else {
                 "'[]'"
@@ -428,7 +419,7 @@ impl LiveProviderSession {
                         "SELECT w.request_id,w.prompt,w.anchors_json,w.options_json,{targets},
                             w.source_kind='user' AND w.provider_instance_id=o.provider_instance_id
                             AND w.model=o.model AND w.effort=o.effort
-                     FROM {p}work_requests w JOIN {p}work_requests o ON o.request_id=?1
+                     FROM work_requests w JOIN work_requests o ON o.request_id=?1
                      WHERE w.conversation_id=?2 AND w.status='queued'
                      ORDER BY w.created_at_ms,w.rowid LIMIT 1"
                     ),
@@ -460,9 +451,9 @@ impl LiveProviderSession {
                 return Ok(None);
             }
             tx.execute(&format!(
-                    "UPDATE {p}work_requests SET status='running',owner_attempt_id=?1,updated_at_ms=?2
+                    "UPDATE main.work_requests SET status='running',owner_attempt_id=?1,updated_at_ms=?2
                      WHERE request_id=?3"),params![owner,now,request_id])?;
-            promote_admitted_user_item_in_tx(tx, p, id, &request_id, now)?;
+            promote_admitted_user_item_in_tx(tx, id, &request_id, now)?;
             SendTurnRequest {
                 request_id,
                 prompt: prompt_with_artifact_anchors(prompt, &anchors),
@@ -472,7 +463,7 @@ impl LiveProviderSession {
             }
         };
         tx.execute(
-            &format!("UPDATE {p}attempts SET status='running' WHERE attempt_id=?1"),
+            &format!("UPDATE main.attempts SET status='running' WHERE attempt_id=?1"),
             [owner],
         )?;
         let event = append_stream_event(
@@ -556,6 +547,7 @@ pub(crate) async fn next(
             ProactiveTurnPending {
                 trigger_task_id, ..
             } => {
+                #[cfg(any(test, feature = "dev-seed"))]
                 if let Some((entered, release)) = host
                     .test_hooks()
                     .and_then(|h| h.proactive_admission.clone())
@@ -615,12 +607,11 @@ pub(crate) async fn next(
                 && matches!(event, ProactiveTurnPending { .. })
                 && !rt.cancel_requested.load(Ordering::Acquire)
             {
-                let p = rt.prefix();
                 if rt
                     .tx(host, |tx| {
                         Ok(tx.execute(
                             &format!(
-                                "UPDATE {p}work_requests SET status='queued',owner_attempt_id=NULL
+                                "UPDATE main.work_requests SET status='queued',owner_attempt_id=NULL
                      WHERE request_id=?1 AND status='running' AND owner_attempt_id=?2"
                             ),
                             params![*current, rt.attempt_id],

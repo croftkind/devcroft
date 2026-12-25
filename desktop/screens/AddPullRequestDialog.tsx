@@ -48,7 +48,7 @@ export function AddPullRequestDialog(props: {
     loadingOpenPrs.set(true);
     openPrsError.set("");
     try {
-      const resp = await ContentHost.discoverOpenPullRequests(wsId, "");
+      const resp = await ContentHost.discoverOpenPullRequests({ workspaceId: wsId, workspaceRepoId: "" });
       if (disposed) return;
       openPrs.set(resp.pullRequests);
     } catch (err) {
@@ -84,12 +84,12 @@ export function AddPullRequestDialog(props: {
     submitting.set(true);
     error.set("");
     try {
-      const pr = await ContentHost.addPullRequest(
-        nextCommandId("add-pr"),
-        props.workspace.summary.workspaceId,
-        repoId,
-        input,
+      const pr = await ContentHost.addPullRequest({
+        workspaceId: props.workspace.summary.workspaceId,
+        workspaceRepoId: repoId,
+        pullRequest: input,
         watched,
+      }
       );
       if (!disposed) props.onAdded(pr);
     } catch (err) {
@@ -105,12 +105,12 @@ export function AddPullRequestDialog(props: {
     addingKey.set(key);
     error.set("");
     try {
-      const pr = await ContentHost.addPullRequest(
-        nextCommandId("add-pr"),
-        props.workspace.summary.workspaceId,
-        item.workspaceRepoId,
-        String(item.prNumber),
-        watchUpdates(),
+      const pr = await ContentHost.addPullRequest({
+        workspaceId: props.workspace.summary.workspaceId,
+        workspaceRepoId: item.workspaceRepoId,
+        pullRequest: String(item.prNumber),
+        watched: watchUpdates(),
+      }
       );
       if (!disposed) props.onAdded(pr);
     } catch (err) {

@@ -43,7 +43,12 @@ export function ArtifactHtmlPreview(props: {
     ready.set(false);
     error.set("");
     missing.set(false);
-    const assets = paths.length ? ContentHost.getArtifactAssets(workspaceId, artifactId, rev, paths) : Promise.resolve([]);
+    const assets = paths.length ? ContentHost.getArtifactAssets({
+      workspaceId,
+      artifactId,
+      rev,
+      paths,
+    }) : Promise.resolve([]);
     void assets.then(
       (assets) => { if (active) document.set({ token, content, assets, reveal: null }); },
       (errorValue) => { if (active) error.set(`Could not load revision assets. ${String(errorValue)}`); },

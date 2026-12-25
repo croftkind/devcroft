@@ -5,6 +5,7 @@ pub mod codex;
 pub mod context;
 pub mod process;
 mod rpc_session;
+#[cfg(any(test, feature = "dev-seed"))]
 pub mod scripted;
 pub mod usage;
 
@@ -29,6 +30,7 @@ pub use context::{
 pub use process::{
     is_process_alive, is_process_group_alive, process_start_time_ms, terminate_process_group,
 };
+#[cfg(any(test, feature = "dev-seed"))]
 pub use scripted::{
     ScriptBackgroundTask, ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, ScriptedProvider,
 };
@@ -337,7 +339,8 @@ impl PromptAttachment {
 
     pub fn read_base64(&self) -> Result<String> {
         let bytes = std::fs::read(&self.path)?;
-        Ok(encode_base64(&bytes))
+        use base64::Engine;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
     pub fn read_utf8_text(&self, max_bytes: usize) -> Option<String> {
@@ -390,30 +393,6 @@ pub fn format_non_image_attachments_for_prompt(
                 att.mime_type,
                 att.path.display()
             ));
-        }
-    }
-    out
-}
-
-pub fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
         }
     }
     out
@@ -637,4 +616,27 @@ mod tests {
         };
         assert!(bin_att.read_utf8_text(64 * 1024).is_none());
     }
+}
+
+mod binary;
+pub use binary::find_binary;
+mod transport;
+mod turn_handle;
+
+#[derive(Serialize, Deserialize)]
+struct NativeRef {
+    id: String,
+    reuse_key: String,
+}
+fn encode_native_ref(id: &str, reuse_key: &str) -> String {
+    serde_json::to_string(&NativeRef {
+        id: id.into(),
+        reuse_key: reuse_key.into(),
+    })
+    .expect("native session reference")
+}
+fn parse_resumable_session_id(raw: &str, key: &str) -> Option<String> {
+    let session: NativeRef = serde_json::from_str(raw).ok()?;
+    (session.reuse_key == key && !session.id.trim().is_empty())
+        .then(|| session.id.trim().to_owned())
 }

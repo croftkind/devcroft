@@ -4,6 +4,13 @@ import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import type { PaneId } from "./navigation/navigationStore";
 
+export interface WorkspaceScreen {
+  sidebar?: SidebarSlot;
+  header?: CenterHeaderSlot;
+  inspector?: RightPaneSlot;
+  render: () => JSX.Element;
+}
+
 export interface SidebarSlot {
   /** Pane ID for keyboard navigation focus ring & focus tracking (none when omitted). */
   pane?: () => PaneId | null;

@@ -258,7 +258,12 @@ function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onP
       return;
     }
     let current = true;
-    void ContentHost.getArtifactAssets(workspaceId, target.artifactId, target.rev, [target.path]).then(([entry]) => {
+    void ContentHost.getArtifactAssets({
+      workspaceId,
+      artifactId: target.artifactId,
+      rev: target.rev,
+      paths: [target.path],
+    }).then(([entry]) => {
       if (!current || entry?.path !== target.path) return;
       const uri = `data:${entry.mimeType};base64,${entry.contentBase64}`;
       if (allowedImage(uri)) {

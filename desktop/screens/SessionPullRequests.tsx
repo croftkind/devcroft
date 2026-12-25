@@ -211,7 +211,10 @@ export function SessionPullRequests(props: {
 
   function refresh() {
     return run("refresh", async () => {
-      const prs = await ContentHost.syncPullRequests(nextCommandId("refresh-prs"), props.workspaceId, sessionId());
+      const prs = await ContentHost.syncPullRequests({
+        workspaceId: props.workspaceId,
+        sessionId: sessionId(),
+      });
       return prs.length > 0 || hasLinks();
     });
   }
@@ -229,7 +232,7 @@ export function SessionPullRequests(props: {
     const linkedTasks = props.session.linkedTasks;
     prTasks.set([...linkedTasks]);
     taskChoices.set([...linkedTasks]);
-    void TaskHost.list(props.workspaceId).then(
+    void TaskHost.list({ workspaceId: props.workspaceId }).then(
       (tasks) => { if (current === generation && creating()) taskChoices.set(tasks); },
       (failure) => { if (current === generation && creating()) error.set(String(failure)); },
     );
@@ -240,15 +243,16 @@ export function SessionPullRequests(props: {
     const repo = selectedRepo();
     if (!repo || !prTitle().trim() || busy()) return;
     void run("create", async () => {
-      await ContentHost.createPullRequest(
-        props.workspaceId,
-        sessionId(),
-        repo.workspaceRepoId,
-        prTitle().trim(),
-        prBody().trim(),
-        prBase().trim(),
-        prDraft(),
-        prTasks().map((task) => task.taskId),
+      await ContentHost.createPullRequest({
+        workspaceId: props.workspaceId,
+        sessionId: sessionId(),
+        workspaceRepoId: repo.workspaceRepoId,
+        title: prTitle().trim(),
+        body: prBody().trim(),
+        baseRef: prBase().trim(),
+        draft: prDraft(),
+        taskIds: prTasks().map((task) => task.taskId),
+      }
       );
       return true;
     });

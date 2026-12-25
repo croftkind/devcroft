@@ -14,9 +14,9 @@ use uuid::Uuid;
 use crate::{
     db::{
         AGENT_INBOX_SCOPE, EventBus, HostDb, WorkspaceRegistry, append_stream_event,
-        insert_receipt, lookup_receipt, query_high_water_seq, scope_matches,
+        query_high_water_seq, scope_matches,
     },
-    error::{HostError, hash_payload, now_ms, require_text},
+    error::{HostError, now_ms, require_text},
 };
 
 const GLOBAL_INBOX_SCOPE: &str = "global-inbox";
@@ -81,22 +81,12 @@ impl InboxManager {
         })
     }
 
-    /// Reconciles actionable workspace states (pending `runtime_requests`, blocked `delegations`,
-    /// and `uncertain` attempts) from all readable `<ws>/workspace.db` stores into
-    /// `host.db.inbox_items`. Any workspace whose database cannot be read is preserved untouched
-    /// so outstanding attention items are never erroneously resolved.
+    /// Restore actionable inbox entries from the current conversation state.
     pub fn reconcile_on_startup(&self) -> Result<ReconcileInboxSummary, HostError> {
-        let scan = self.workspaces.scan_workspaces()?;
+        let scan = self.workspaces.list()?;
         let mut failed_workspace_ids = HashSet::new();
-        for (workspace_id, error) in &scan.failed {
-            eprintln!(
-                "Inbox reconciliation skipped unreadable workspace '{workspace_id}': {error}"
-            );
-            failed_workspace_ids.insert(workspace_id.clone());
-        }
-
         let mut live_signals = Vec::new();
-        for ws_db in scan.opened {
+        for ws_db in scan.into_iter().chain([self.workspaces.general()]) {
             let workspace_id = ws_db.workspace_id().to_owned();
             let ws_signals = ws_db.with_conn(|conn| {
                 let mut collected = Vec::new();
@@ -352,94 +342,6 @@ impl InboxManager {
             }
         }
 
-        // Also reconcile actionable General Chat states from `host.db`.
-        let general_signals = self.host_db.with_conn(|conn| {
-            let mut collected = Vec::new();
-
-            // 1. Pending general approval/question runtime_requests
-            let mut req_stmt = conn.prepare(
-                "SELECT rr.runtime_request_id, rr.conversation_id, rr.kind, rr.title, rr.detail
-                 FROM general_runtime_requests rr
-                 WHERE rr.status = 'pending'",
-            )?;
-            let mut rows = req_stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let kind: String = row.get(2)?;
-                let raw_title: String = row.get(3)?;
-                let title = if raw_title.trim().is_empty() {
-                    format!("Pending {kind} request")
-                } else {
-                    raw_title
-                };
-                collected.push(ReconciledSignal {
-                    workspace_id: String::new(),
-                    session_id: String::new(),
-                    conversation_id: row.get(1)?,
-                    source_kind: "runtime_request",
-                    source_id: row.get(0)?,
-                    severity: "attention",
-                    title,
-                    body: row.get(4)?,
-                    created_at_ms: None,
-                });
-            }
-
-            // 2. Uncertain general attempts
-            let mut att_stmt = conn.prepare(
-                "SELECT a.attempt_id, wr.conversation_id, a.error_message
-                 FROM general_attempts a
-                 JOIN general_work_requests wr ON wr.request_id = a.request_id
-                 WHERE a.status = 'uncertain'",
-            )?;
-            let mut rows = att_stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let err_msg: String = row.get(2)?;
-                let body = if !err_msg.trim().is_empty() {
-                    err_msg
-                } else {
-                    "General chat attempt stopped in uncertain state".to_owned()
-                };
-                collected.push(ReconciledSignal {
-                    workspace_id: String::new(),
-                    session_id: String::new(),
-                    conversation_id: row.get(1)?,
-                    source_kind: "uncertain_attempt",
-                    source_id: row.get(0)?,
-                    severity: "error",
-                    title: "Uncertain attempt requires resolution".to_owned(),
-                    body,
-                    created_at_ms: None,
-                });
-            }
-
-            // 3. Recover only the latest result per General Chat.
-            let mut completed = conn.prepare(
-                "SELECT * FROM (SELECT a.attempt_id, wr.conversation_id, a.summary, a.completed_at_ms,
-                        (SELECT source_kind FROM general_work_requests WHERE owner_attempt_id=a.attempt_id ORDER BY created_at_ms DESC,rowid DESC LIMIT 1) IS 'provider_proactive',
-                     ROW_NUMBER() OVER (PARTITION BY wr.conversation_id ORDER BY a.completed_at_ms DESC, a.rowid DESC) AS rank
-                 FROM general_attempts a
-                 JOIN general_work_requests wr ON wr.request_id = a.request_id
-                 WHERE a.status = 'completed' AND a.completed_at_ms IS NOT NULL) WHERE rank=1",
-            )?;
-            let mut rows = completed.query([])?;
-            while let Some(row) = rows.next()? {
-                collected.push(ReconciledSignal {
-                    workspace_id: String::new(),
-                    session_id: String::new(),
-                    conversation_id: row.get(1)?,
-                    source_kind: COMPLETION_SOURCE,
-                    source_id: row.get(0)?,
-                    severity: "info",
-                    title: if row.get::<_,bool>(4)?{BACKGROUND_TITLE}else{COMPLETION_TITLE}.to_owned(),
-                    body: row.get(2)?,
-                    created_at_ms: row.get(3)?,
-                });
-            }
-
-            Ok(collected)
-        })?;
-        live_signals.extend(general_signals);
-
         let live_keys: HashSet<(String, String, String)> = live_signals
             .iter()
             .map(|sig| {
@@ -657,69 +559,25 @@ impl InboxManager {
     }
 
     pub fn list_agent_sessions(&self) -> Result<ListAgentSessionsResponse, HostError> {
-        let mut sessions = Vec::new();
-        for workspace in self.workspaces.scan_workspaces()?.opened {
-            let workspace_id = workspace.workspace_id();
-            let rows = workspace.with_conn(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT COALESCE(c.session_id, ''), c.conversation_id, c.title, a.attempt_id,
-                            a.status, wr.provider_instance_id, wr.model, a.locked_repos_json,
-                            a.created_at_ms
-                     FROM attempts a
-                     JOIN work_requests wr ON wr.request_id = a.request_id
-                     JOIN conversations c ON c.conversation_id = wr.conversation_id
-                     WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
-                )?;
-                Ok(stmt.query_map([], |row| {
-                    let repos: String = row.get(7)?;
-                    Ok(AgentSession {
-                        workspace_id: workspace_id.to_owned(),
-                        session_id: row.get(0)?,
-                        conversation_id: row.get(1)?,
-                        title: row.get(2)?,
-                        attempt_id: row.get(3)?,
-                        status: row.get(4)?,
-                        provider_instance_id: row.get(5)?,
-                        model: row.get(6)?,
-                        locked_repos: serde_json::from_str(&repos).unwrap_or_default(),
-                        created_at_ms: row.get(8)?,
-                    })
-                })?.collect::<Result<Vec<_>, _>>()?)
-            });
-            match rows {
-                Ok(mut rows) => sessions.append(&mut rows),
-                Err(error) => {
-                    eprintln!("Agent sessions query skipped workspace '{workspace_id}': {error}")
-                }
-            }
-        }
-        let general_sessions = self.host_db.with_conn(|conn| {
+        let mut sessions = self.host_db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT c.conversation_id, c.title, a.attempt_id, a.status,
-                        wr.provider_instance_id, wr.model, a.created_at_ms
-                 FROM general_attempts a
-                 JOIN general_work_requests wr ON wr.request_id = a.request_id
-                 JOIN general_conversations c ON c.conversation_id = wr.conversation_id
+                "SELECT COALESCE(c.workspace_id, ''), COALESCE(c.session_id, ''), c.conversation_id, c.title,
+                        a.attempt_id, a.status, wr.provider_instance_id, wr.model, a.locked_repos_json, a.created_at_ms
+                 FROM main.attempts a JOIN main.work_requests wr USING(request_id)
+                 JOIN main.conversations c USING(conversation_id)
                  WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
             )?;
-            Ok(stmt
-                .query_map([], |row| {
-                    Ok(AgentSession {
-                        workspace_id: String::new(),
-                        session_id: String::new(),
-                        conversation_id: row.get(0)?,
-                        title: row.get(1)?,
-                        attempt_id: row.get(2)?,
-                        status: row.get(3)?,
-                        provider_instance_id: row.get(4)?,
-                        model: row.get(5)?,
-                        locked_repos: Vec::new(),
-                        created_at_ms: row.get(6)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?)
+            Ok(stmt.query_map([], |row| {
+                let repos: String = row.get(8)?;
+                Ok(AgentSession {
+                    workspace_id: row.get(0)?, session_id: row.get(1)?, conversation_id: row.get(2)?,
+                    title: row.get(3)?, attempt_id: row.get(4)?, status: row.get(5)?,
+                    provider_instance_id: row.get(6)?, model: row.get(7)?,
+                    locked_repos: serde_json::from_str(&repos).unwrap_or_default(),
+                    created_at_ms: row.get(9)?,
+                })
+            })?.collect::<Result<Vec<_>, _>>()?)
         })?;
-        sessions.extend(general_sessions);
         sessions.sort_by(|a, b| {
             b.created_at_ms
                 .cmp(&a.created_at_ms)
@@ -749,22 +607,10 @@ impl InboxManager {
     }
 
     pub fn mark_read(&self, req: &MarkInboxReadRequest) -> Result<InboxItem, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let inbox_item_id = require_text(&req.inbox_item_id, "inbox_item_id is required")?;
-        let payload_hash = hash_payload(&json!({
-            "inbox_item_id": inbox_item_id,
-            "read": req.read,
-        }));
 
         let (item, _) = self.host_db.with_tx_post_commit(
             |tx| {
-                if lookup_receipt(tx, command_id, "mark_inbox_read", &payload_hash)?.is_some() {
-                    let item = load_inbox_item(tx, inbox_item_id)?.ok_or_else(|| {
-                        HostError::NotFound(format!("inbox item '{inbox_item_id}' was not found"))
-                    })?;
-                    return Ok((item, None));
-                }
-
                 if load_inbox_item(tx, inbox_item_id)?.is_none() {
                     return Err(HostError::NotFound(format!(
                         "inbox item '{inbox_item_id}' was not found"
@@ -779,13 +625,7 @@ impl InboxManager {
                      WHERE inbox_item_id = ?3",
                     params![read_at, now, inbox_item_id],
                 )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "mark_inbox_read",
-                    &payload_hash,
-                    &json!({ "inbox_item_id": inbox_item_id, "read": req.read }).to_string(),
-                )?;
+
                 let item = load_inbox_item(tx, inbox_item_id)?.ok_or_else(|| {
                     HostError::NotFound(format!("inbox item '{inbox_item_id}' was not found"))
                 })?;
@@ -1070,22 +910,8 @@ fn append_item_event(
         inbox_scope(global_notifications),
         kind,
         &json!({
-            "unreadCount": unread_count(tx, "", false, global_notifications)?,
-            "item": {
-                "inboxItemId": item.inbox_item_id,
-                "workspaceId": item.workspace_id,
-                "sessionId": item.session_id,
-                "conversationId": item.conversation_id,
-                "sourceKind": item.source_kind,
-                "sourceId": item.source_id,
-                "severity": item.severity,
-                "title": item.title,
-                "body": item.body,
-                "readAtMs": item.read_at_ms,
-                "resolvedAtMs": item.resolved_at_ms,
-                "createdAtMs": item.created_at_ms,
-                "updatedAtMs": item.updated_at_ms,
-            },
+            "unread_count": unread_count(tx, "", false, global_notifications)?,
+            "item": item,
         }),
     )
 }
@@ -1239,9 +1065,9 @@ mod tests {
                     .unwrap();
                 assert_eq!(event.scope, ["inbox", "global-inbox"][i]);
                 let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap();
-                assert_eq!(payload["item"]["sessionId"], "session");
-                assert_eq!(payload["item"]["sourceKind"], kind);
-                assert_eq!(payload["item"]["sourceId"], id);
+                assert_eq!(payload["item"]["session_id"], "session");
+                assert_eq!(payload["item"]["source_kind"], kind);
+                assert_eq!(payload["item"]["source_id"], id);
                 cursors[i] = event.seq;
             }
         }

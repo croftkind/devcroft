@@ -559,7 +559,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
         assert_eq!(attempt_usage["turn"]["cachedReadTokens"], 61_200);
         assert_eq!(attempt_usage["context"]["capacityTokens"], 1_000_000);
 
-        let mut content = client.content_service();
+        let mut content = client.pull_request_service();
         let prs = content
             .list_pull_requests(ListPullRequestsRequest {
                 workspace_id: work_ws_id.clone(),
@@ -603,7 +603,6 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
         assert_eq!(drafts.drafts.len(), 1);
         let checkout = content
             .materialize_pr_checkout(MaterializePrCheckoutRequest {
-                command_id: "try-demo-pr-checkout".to_owned(),
                 workspace_id: work_ws_id.clone(),
                 pull_request_id: pr.pull_request_id.clone(),
             })
@@ -679,7 +678,6 @@ fn seed_creates_a_workspace_for_an_existing_profile() {
         let profile = client
             .profile_service()
             .upsert_profile(UpsertProfileRequest {
-                command_id: "create-dev-profile".to_owned(),
                 name: "Existing profile".to_owned(),
                 ..Default::default()
             })

@@ -15,17 +15,13 @@ use devcroft_next_protocol::v1::{
     SearchFilesRequest, SearchFilesResponse, WorkspaceFileRef,
 };
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::{
     checkouts::CheckoutIoLocks,
-    db::{
-        EventBus, WorkspaceDb, WorkspaceRegistry, append_stream_event, insert_receipt,
-        lookup_receipt,
-    },
-    error::{HostError, hash_payload, require_text},
+    db::{EventBus, WorkspaceDb, WorkspaceRegistry, append_stream_event},
+    error::{HostError, require_text},
     workspaces::WorkspaceManager,
 };
 
@@ -38,48 +34,15 @@ pub(crate) use artifacts::{
     validate_provider_attachments,
 };
 
-/// Optional test hooks allowing deterministic concurrency and crash-recovery tests of `SaveFile`.
+/// Optional test hooks allowing deterministic concurrency tests of `SaveFile`.
 #[doc(hidden)]
 #[derive(Default)]
+#[cfg(any(test, feature = "dev-seed"))]
 pub struct ContentTestHooks {
     /// Invoked inside the active write lock (`checkout_io_lock`, `workspace_repo_locks`, or
-    /// `workspace_root_locks`) after reserving the `command_id` receipt and verifying
+    /// `workspace_root_locks`) after verifying
     /// preconditions + `expected_content_sha256`, right before writing the file to disk.
     pub before_save_write: Option<Arc<dyn Fn(&str, &str, &str) + Send + Sync>>,
-    /// Invoked after `atomic_write_file` has renamed the new bytes into place and right before
-    /// finalizing the `command_receipts` row and emitting `file_saved`. Returning `Err(...)`
-    /// simulates a crash or SQLite failure between disk rename and receipt commit.
-    pub before_save_commit:
-        Option<Arc<dyn Fn(&str, &str, &str) -> Result<(), HostError> + Send + Sync>>,
-}
-
-fn default_receipt_status() -> String {
-    "committed".to_owned()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredSaveFileReceipt {
-    #[serde(default = "default_receipt_status")]
-    status: String,
-    content_sha256: String,
-    #[serde(default)]
-    previous_sha256: Option<String>,
-    /// Immutable `workspace_repo_id` bound when the save was first reserved (critical for
-    /// path-addressed `repos/<name>/...` saves so recovery never writes into a replacement repo
-    /// added under the same name after the original repo was removed).
-    #[serde(default)]
-    resolved_workspace_repo_id: Option<String>,
-    workspace_id: String,
-    scope: i32,
-    session_id: String,
-    workspace_repo_id: String,
-    rel_path: String,
-}
-
-enum SaveReceiptLookup {
-    None,
-    Committed(SaveFileResponse),
-    Pending(StoredSaveFileReceipt),
 }
 
 enum ParsedFileTarget {
@@ -121,8 +84,8 @@ pub struct ContentManager {
     workspaces: Arc<WorkspaceManager>,
     events: Arc<EventBus>,
     checkout_io_locks: Arc<CheckoutIoLocks>,
-    command_locks: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
     workspace_root_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    #[cfg(any(test, feature = "dev-seed"))]
     test_hooks: Mutex<Option<Arc<ContentTestHooks>>>,
 }
 
@@ -138,17 +101,19 @@ impl ContentManager {
             workspaces,
             events,
             checkout_io_locks,
-            command_locks: Mutex::new(HashMap::new()),
             workspace_root_locks: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "dev-seed"))]
             test_hooks: Mutex::new(None),
         })
     }
 
     #[doc(hidden)]
+    #[cfg(any(test, feature = "dev-seed"))]
     pub fn set_test_hooks(&self, hooks: Option<Arc<ContentTestHooks>>) {
         *self.test_hooks.lock().expect("content test hooks lock") = hooks;
     }
 
+    #[cfg(any(test, feature = "dev-seed"))]
     fn test_hooks(&self) -> Option<Arc<ContentTestHooks>> {
         self.test_hooks
             .lock()
@@ -156,37 +121,6 @@ impl ContentManager {
             .clone()
     }
 
-    fn with_command_lock<R>(
-        &self,
-        workspace_id: &str,
-        command_id: &str,
-        f: impl FnOnce() -> R,
-    ) -> R {
-        let key = (workspace_id.trim().to_owned(), command_id.trim().to_owned());
-        let mutex = {
-            let mut map = self
-                .command_locks
-                .lock()
-                .expect("content command locks map");
-            Arc::clone(map.entry(key.clone()).or_default())
-        };
-        let result = {
-            let _guard = mutex.lock().expect("content command lock");
-            f()
-        };
-        let mut map = self
-            .command_locks
-            .lock()
-            .expect("content command locks map");
-        if Arc::strong_count(&mutex) == 2 {
-            map.remove(&key);
-        }
-        result
-    }
-
-    /// Serializes reads/writes of non-repo workspace-root files (e.g., `AGENTS.md`, `skills/...`)
-    /// per workspace so concurrent `SaveFile` calls enforce `expected_content_sha256` atomically
-    /// and never race on nested directory creation.
     fn with_workspace_root_lock<R>(&self, workspace_id: &str, f: impl FnOnce() -> R) -> R {
         let mutex = {
             let mut map = self
@@ -220,7 +154,7 @@ impl ContentManager {
                 std::slice::from_ref(&workspace_repo_id),
                 || {
                     let state = load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
-                    if !matches!(state.cleanup_phase.as_str(), "active" | "confirming") {
+                    if !matches!(state.cleanup_phase.as_str(), "active") {
                         return Err(HostError::FailedPrecondition(format!(
                             "session '{session_id}' checkouts are unavailable while cleanup_phase is '{}'",
                             state.cleanup_phase
@@ -356,12 +290,12 @@ impl ContentManager {
             FileScope::SessionRepo => {
                 let session_id = require_text(
                     &req.session_id,
-                    "session_id is required for FILE_SCOPE_TASK_REPO",
+                    "session_id is required for FILE_SCOPE_SESSION_REPO",
                 )?
                 .to_owned();
                 let workspace_repo_id = require_text(
                     &req.workspace_repo_id,
-                    "workspace_repo_id is required for FILE_SCOPE_TASK_REPO",
+                    "workspace_repo_id is required for FILE_SCOPE_SESSION_REPO",
                 )?
                 .to_owned();
                 self.checkout_io_locks.with_repo_io_locks(
@@ -370,7 +304,7 @@ impl ContentManager {
                     std::slice::from_ref(&workspace_repo_id),
                     || {
                         let state = load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
-                        if !matches!(state.cleanup_phase.as_str(), "active" | "confirming") {
+                        if !matches!(state.cleanup_phase.as_str(), "active") {
                             return Err(HostError::FailedPrecondition(format!(
                                 "session '{session_id}' checkouts are unavailable while cleanup_phase is '{}'",
                                 state.cleanup_phase
@@ -493,7 +427,7 @@ impl ContentManager {
             FileScope::SessionRepo => {
                 let session_id = require_text(
                     &req.session_id,
-                    "session_id is required for FILE_SCOPE_TASK_REPO",
+                    "session_id is required for FILE_SCOPE_SESSION_REPO",
                 )?
                 .to_owned();
                 ws_db.with_conn(|conn| {
@@ -503,7 +437,7 @@ impl ContentManager {
                          JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                          JOIN sessions t ON t.session_id = tr.session_id
                          WHERE tr.session_id = ?1
-                           AND t.cleanup_phase IN ('active', 'confirming')
+                           AND t.cleanup_phase = 'active'
                            AND tr.checkout_phase = 'ready'
                          ORDER BY wr.repo_name ASC",
                     )?;
@@ -649,7 +583,7 @@ impl ContentManager {
                     }
                     if let Some(lock_attempt) = state.locked_by_attempt_id.as_deref() {
                         return Err(HostError::FailedPrecondition(format!(
-                            "repository '{workspace_repo_id}' is locked by active attempt '{lock_attempt}'"
+                            "repo_locked_by_agent: repository '{workspace_repo_id}' is locked by active attempt '{lock_attempt}'"
                         )));
                     }
                     let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
@@ -704,7 +638,6 @@ impl ContentManager {
     }
 
     pub fn create_entry(&self, req: CreateEntryRequest) -> Result<CreateEntryResponse, HostError> {
-        let _command_id = require_text(&req.command_id, "command_id is required")?;
         let file_ref = req
             .file_ref
             .as_ref()
@@ -737,7 +670,6 @@ impl ContentManager {
     }
 
     pub fn rename_entry(&self, req: RenameEntryRequest) -> Result<RenameEntryResponse, HostError> {
-        let _command_id = require_text(&req.command_id, "command_id is required")?;
         let from_ref = req
             .from_ref
             .as_ref()
@@ -775,7 +707,6 @@ impl ContentManager {
     }
 
     pub fn delete_entry(&self, req: DeleteEntryRequest) -> Result<DeleteEntryResponse, HostError> {
-        let _command_id = require_text(&req.command_id, "command_id is required")?;
         let file_ref = req
             .file_ref
             .as_ref()
@@ -808,459 +739,48 @@ impl ContentManager {
     }
 
     pub fn save_file(&self, req: SaveFileRequest) -> Result<SaveFileResponse, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let file_ref = req
             .file_ref
             .as_ref()
-            .ok_or_else(|| HostError::InvalidArgument("file_ref is required".to_owned()))?;
-        let target = parse_file_target(file_ref)?;
-        let workspace_id = target.normalized_ref().workspace_id.clone();
-        let ws_db = self.registry.open(&workspace_id)?;
-        let expected_sha = normalize_expected_sha(&req.expected_content_sha256)?;
-        let new_sha = sha256_hex(&req.content);
-
-        let normalized_ref = target.normalized_ref().clone();
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": normalized_ref.workspace_id,
-            "scope": normalized_ref.scope,
-            "session_id": normalized_ref.session_id,
-            "workspace_repo_id": normalized_ref.workspace_repo_id,
-            "rel_path": normalized_ref.rel_path,
-            "content_sha256": new_sha,
-            "expected_content_sha256": expected_sha.as_deref().unwrap_or(""),
-        }));
-
-        self.with_command_lock(&workspace_id, &command_id, || {
-            // Check idempotency receipt BEFORE inspecting live repo/session rows so retries of an
-            // already-committed `SaveFile` still deduplicate cleanly after repo removal or archive,
-            // and retries of a pending path-addressed repo save stay pinned to the original repo ID.
-            let initial_receipt = lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
-            let initial_pending_repo_id = match initial_receipt {
-                SaveReceiptLookup::Committed(resp) => return Ok(resp),
-                SaveReceiptLookup::Pending(pending) => pending.resolved_workspace_repo_id,
-                SaveReceiptLookup::None => None,
-            };
-
-            match target {
-                ParsedFileTarget::SessionRepo {
-                    normalized_ref,
-                    session_id,
-                    workspace_repo_id,
-                    rel_components,
-                } => self.checkout_io_locks.with_repo_io_locks(
-                    &workspace_id,
-                    &session_id,
-                    std::slice::from_ref(&workspace_repo_id),
-                    || {
-                        let receipt_state =
-                            lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
-                        if let SaveReceiptLookup::Committed(resp) = receipt_state {
-                            return Ok(resp);
-                        }
-                        let pending = match receipt_state {
-                            SaveReceiptLookup::Pending(p) => Some(p),
-                            SaveReceiptLookup::None => None,
-                            SaveReceiptLookup::Committed(_) => unreachable!(),
-                        };
-
-                        let state =
-                            load_session_repo_file_state(&ws_db, &session_id, &workspace_repo_id)?;
-                        let repo_root = ws_db.workspace_dir().join(&state.canonical_rel_path);
-
-                        // If recovering from a post-rename failure and the disk already contains
-                        // the exact target bytes, finalize the pending receipt without re-writing.
-                        if pending.is_some()
-                            && matches!(state.cleanup_phase.as_str(), "active" | "confirming")
-                            && state.checkout_phase == "ready"
-                        {
-                            if let Ok(target_path) =
-                                resolve_existing_file_path(&ws_db, &repo_root, &rel_components)
-                            {
-                                if read_existing_sha_on_disk(&target_path)?.as_deref()
-                                    == Some(new_sha.as_str())
-                                {
-                                    return self.finalize_pending_save_receipt(
-                                        &ws_db,
-                                        &workspace_id,
-                                        &command_id,
-                                        normalized_ref,
-                                        new_sha,
-                                        &session_id,
-                                        &workspace_repo_id,
-                                    );
-                                }
-                            }
-                        }
-
-                        if state.cleanup_phase != "active" {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "cannot save file in session '{session_id}' while cleanup_phase is '{}'",
-                                state.cleanup_phase
-                            )));
-                        }
-                        if state.checkout_phase != "ready" {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "session repository '{workspace_repo_id}' checkout is not ready (phase: '{}')",
-                                state.checkout_phase
-                            )));
-                        }
-                        if let Some(attempt_id) = state.locked_by_attempt_id {
-                            let conv_suffix = state
-                                .locked_by_conversation_id
-                                .map(|c| format!(" (conversation '{c}')"))
-                                .unwrap_or_default();
-                            return Err(HostError::FailedPrecondition(format!(
-                                "repo_locked_by_agent: repository '{workspace_repo_id}' is write-locked by attempt '{attempt_id}'{conv_suffix}"
-                            )));
-                        }
-
-                        self.execute_reserved_write_and_commit(
-                            &ws_db,
-                            &workspace_id,
-                            &command_id,
-                            &payload_hash,
-                            normalized_ref,
-                            &repo_root,
-                            &rel_components,
-                            &req.content,
-                            expected_sha.as_deref(),
-                            new_sha,
-                            pending,
-                            &session_id,
-                            &workspace_repo_id,
-                        )
-                    },
-                ),
-                ParsedFileTarget::WorkspaceRepoById {
-                    normalized_ref,
-                    workspace_repo_id,
-                    rel_components,
-                } => self.save_workspace_repo_file(
-                    &ws_db,
-                    &workspace_id,
-                    &workspace_repo_id,
-                    &command_id,
-                    &payload_hash,
-                    normalized_ref,
-                    &rel_components,
-                    &req.content,
-                    expected_sha.as_deref(),
-                    new_sha,
-                ),
-                ParsedFileTarget::WorkspaceRepoByPath {
-                    normalized_ref,
-                    repo_name,
-                    repo_rel_components,
-                } => {
-                    // When recovering a pending path-addressed save, stay bound to the immutable
-                    // `workspace_repo_id` that received the original reservation rather than
-                    // re-resolving `repo_name` (which could now point to a different repo).
-                    let workspace_repo_id = match initial_pending_repo_id {
-                        Some(orig_id) => orig_id,
-                        None => resolve_active_repo_id_by_name(&ws_db, &repo_name)?,
-                    };
-                    self.save_workspace_repo_file(
-                        &ws_db,
-                        &workspace_id,
-                        &workspace_repo_id,
-                        &command_id,
-                        &payload_hash,
-                        normalized_ref,
-                        &repo_rel_components,
-                        &req.content,
-                        expected_sha.as_deref(),
-                        new_sha,
+            .ok_or_else(|| HostError::InvalidArgument("file_ref is required".into()))?;
+        let expected = normalize_expected_sha(&req.expected_content_sha256)?;
+        self.with_mutable_target(file_ref, |db, root, parts, file, _| {
+            let path = resolve_writable_file_path(db, root, parts)?;
+            let current = read_existing_sha_on_disk(&path)?;
+            verify_expected_sha(current.as_deref(), expected.as_deref())?;
+            #[cfg(any(test, feature = "dev-seed"))]
+            if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_write.clone()) {
+                hook(&file.session_id, &file.workspace_repo_id, &file.rel_path);
+            }
+            atomic_write_file(root, parts, &req.content)?;
+            let content_sha256 = sha256_hex(&req.content);
+            let workspace_id = db.workspace_id();
+            let payload = json!({
+                "workspace_id": workspace_id,
+                "scope": file.scope,
+                "session_id": file.session_id,
+                "workspace_repo_id": file.workspace_repo_id,
+                "rel_path": file.rel_path,
+                "content_sha256": content_sha256,
+            });
+            db.with_tx_post_commit(
+                |tx| {
+                    append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "file_saved",
+                        &payload,
                     )
-                }
-                ParsedFileTarget::WorkspaceRootOther {
-                    normalized_ref,
-                    rel_components,
-                } => self.with_workspace_root_lock(&workspace_id, || {
-                    let receipt_state =
-                        lookup_save_receipt_state(&ws_db, &command_id, &payload_hash)?;
-                    if let SaveReceiptLookup::Committed(resp) = receipt_state {
-                        return Ok(resp);
-                    }
-                    let pending = match receipt_state {
-                        SaveReceiptLookup::Pending(p) => Some(p),
-                        SaveReceiptLookup::None => None,
-                        SaveReceiptLookup::Committed(_) => unreachable!(),
-                    };
-                    let root_dir = ws_db.workspace_dir().to_path_buf();
-                    self.execute_reserved_write_and_commit(
-                        &ws_db,
-                        &workspace_id,
-                        &command_id,
-                        &payload_hash,
-                        normalized_ref,
-                        &root_dir,
-                        &rel_components,
-                        &req.content,
-                        expected_sha.as_deref(),
-                        new_sha,
-                        pending,
-                        "",
-                        "",
-                    )
-                }),
-            }
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn save_workspace_repo_file(
-        &self,
-        ws_db: &WorkspaceDb,
-        workspace_id: &str,
-        workspace_repo_id: &str,
-        command_id: &str,
-        payload_hash: &str,
-        normalized_ref: WorkspaceFileRef,
-        rel_components: &[String],
-        content: &[u8],
-        expected_sha: Option<&str>,
-        new_sha: String,
-    ) -> Result<SaveFileResponse, HostError> {
-        self.workspaces
-            .with_repo_locks(workspace_id, &[workspace_repo_id.to_owned()], || {
-                let receipt_state = lookup_save_receipt_state(ws_db, command_id, payload_hash)?;
-                if let SaveReceiptLookup::Committed(resp) = receipt_state {
-                    return Ok(resp);
-                }
-                let pending = match receipt_state {
-                    SaveReceiptLookup::Pending(p) => Some(p),
-                    SaveReceiptLookup::None => None,
-                    SaveReceiptLookup::Committed(_) => unreachable!(),
-                };
-                // Re-verify `removed_at_ms IS NULL` inside `workspace_repo_locks` so a concurrent
-                // `RemoveWorkspaceRepo` cannot have deleted `<ws>/repos/<repo>` underneath us,
-                // and bind `root_dir` to `<ws>/<discovery_rel_path>` so `atomic_write_file` can
-                // never recreate a removed repo directory.
-                let discovery_rel_path =
-                    load_active_repo_discovery_rel_path(ws_db, workspace_repo_id)?;
-                let root_dir = ws_db.workspace_dir().join(discovery_rel_path);
-                self.execute_reserved_write_and_commit(
-                    ws_db,
-                    workspace_id,
-                    command_id,
-                    payload_hash,
-                    normalized_ref,
-                    &root_dir,
-                    rel_components,
-                    content,
-                    expected_sha,
-                    new_sha,
-                    pending,
-                    "",
-                    workspace_repo_id,
-                )
-            })
-    }
-
-    /// Reserves `command_id` durably in `workspace.db.command_receipts` (`status = "pending"`)
-    /// BEFORE writing to disk, preventing any concurrent RPC sharing `command_receipts` from
-    /// claiming the same `command_id` after preflight, and enabling idempotent recovery if a
-    /// crash or DB failure happens between atomic disk rename and receipt finalization.
-    #[allow(clippy::too_many_arguments)]
-    fn execute_reserved_write_and_commit(
-        &self,
-        ws_db: &WorkspaceDb,
-        workspace_id: &str,
-        command_id: &str,
-        payload_hash: &str,
-        normalized_ref: WorkspaceFileRef,
-        root_dir: &Path,
-        rel_components: &[String],
-        content: &[u8],
-        expected_sha: Option<&str>,
-        new_sha: String,
-        pending: Option<StoredSaveFileReceipt>,
-        hook_session_id: &str,
-        hook_repo_id: &str,
-    ) -> Result<SaveFileResponse, HostError> {
-        let target_path = resolve_writable_file_path(ws_db, root_dir, rel_components)?;
-        let current_sha = read_existing_sha_on_disk(&target_path)?;
-        let resolved_repo_id = (!hook_repo_id.is_empty()).then(|| hook_repo_id.to_owned());
-
-        if let Some(pending_receipt) = pending {
-            if pending_receipt.resolved_workspace_repo_id != resolved_repo_id {
-                return Err(HostError::FailedPrecondition(
-                    "pending save_file belongs to a different repository instance".to_owned(),
-                ));
-            }
-            // Recovering a previously reserved save:
-            if current_sha.as_deref() == Some(new_sha.as_str()) {
-                // Disk write already landed before the previous failure/crash -> finalize only.
-                return self.finalize_pending_save_receipt(
-                    ws_db,
-                    workspace_id,
-                    command_id,
-                    normalized_ref,
-                    new_sha,
-                    hook_session_id,
-                    hook_repo_id,
-                );
-            }
-            if current_sha != pending_receipt.previous_sha256 {
-                return Err(HostError::FailedPrecondition(format!(
-                    "content_sha256_conflict: file changed on disk during save recovery (expected {:?}, actual {:?})",
-                    pending_receipt.previous_sha256, current_sha
-                )));
-            }
-        } else {
-            verify_expected_sha(current_sha.as_deref(), expected_sha)?;
-            // Atomically reserve `command_id` in `workspace.db.command_receipts` BEFORE mutating
-            // disk so any competing RPC (e.g., `UpdateSessionState` with the same `command_id`)
-            // is strictly serialized via SQLite's PRIMARY KEY constraint.
-            let pending_record = StoredSaveFileReceipt {
-                status: "pending".to_owned(),
-                content_sha256: new_sha.clone(),
-                previous_sha256: current_sha.clone(),
-                resolved_workspace_repo_id: resolved_repo_id.clone(),
-                workspace_id: normalized_ref.workspace_id.clone(),
-                scope: normalized_ref.scope,
-                session_id: normalized_ref.session_id.clone(),
-                workspace_repo_id: normalized_ref.workspace_repo_id.clone(),
-                rel_path: normalized_ref.rel_path.clone(),
-            };
-            let pending_json = serde_json::to_string(&pending_record)?;
-            let existing = ws_db.with_tx(|tx| {
-                if let Some(existing_json) =
-                    lookup_receipt(tx, command_id, "save_file", payload_hash)?
-                {
-                    let stored: StoredSaveFileReceipt = serde_json::from_str(&existing_json)?;
-                    return Ok(Some(stored));
-                }
-                insert_receipt(tx, command_id, "save_file", payload_hash, &pending_json)?;
-                Ok(None)
-            })?;
-            if let Some(stored) = existing {
-                if stored.status == "committed" {
-                    return Ok(stored_to_dedup_response(stored));
-                }
-                if stored.resolved_workspace_repo_id != resolved_repo_id {
-                    return Err(HostError::FailedPrecondition(
-                        "pending save_file belongs to a different repository instance".to_owned(),
-                    ));
-                }
-                if current_sha.as_deref() == Some(new_sha.as_str()) {
-                    return self.finalize_pending_save_receipt(
-                        ws_db,
-                        workspace_id,
-                        command_id,
-                        normalized_ref,
-                        new_sha,
-                        hook_session_id,
-                        hook_repo_id,
-                    );
-                }
-            }
-        }
-
-        if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_write.clone()) {
-            hook(hook_session_id, hook_repo_id, &normalized_ref.rel_path);
-        }
-
-        if let Err(err) = atomic_write_file(root_dir, rel_components, content) {
-            // If the disk write failed without landing `new_sha`, clean up the pending
-            // reservation so the caller can fix the issue or retry cleanly.
-            if read_existing_sha_on_disk(&target_path)
-                .ok()
-                .flatten()
-                .as_deref()
-                != Some(new_sha.as_str())
-            {
-                let _ = ws_db.with_tx(|tx| {
-                    tx.execute(
-                        "DELETE FROM command_receipts
-                         WHERE command_id = ?1 AND command_kind = 'save_file'
-                           AND json_extract(response_json, '$.status') = 'pending'",
-                        params![command_id],
-                    )?;
+                },
+                |event| {
+                    self.events.publish_workspace(workspace_id, event.clone());
                     Ok(())
-                });
-            }
-            return Err(err);
-        }
-
-        self.finalize_pending_save_receipt(
-            ws_db,
-            workspace_id,
-            command_id,
-            normalized_ref,
-            new_sha,
-            hook_session_id,
-            hook_repo_id,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn finalize_pending_save_receipt(
-        &self,
-        ws_db: &WorkspaceDb,
-        workspace_id: &str,
-        command_id: &str,
-        normalized_ref: WorkspaceFileRef,
-        content_sha256: String,
-        hook_session_id: &str,
-        hook_repo_id: &str,
-    ) -> Result<SaveFileResponse, HostError> {
-        if let Some(hook) = self.test_hooks().and_then(|h| h.before_save_commit.clone()) {
-            hook(hook_session_id, hook_repo_id, &normalized_ref.rel_path)?;
-        }
-
-        let stored = StoredSaveFileReceipt {
-            status: "committed".to_owned(),
-            content_sha256: content_sha256.clone(),
-            previous_sha256: None,
-            resolved_workspace_repo_id: (!hook_repo_id.is_empty()).then(|| hook_repo_id.to_owned()),
-            workspace_id: normalized_ref.workspace_id.clone(),
-            scope: normalized_ref.scope,
-            session_id: normalized_ref.session_id.clone(),
-            workspace_repo_id: normalized_ref.workspace_repo_id.clone(),
-            rel_path: normalized_ref.rel_path.clone(),
-        };
-        let stored_json = serde_json::to_string(&stored)?;
-        let event_payload = json!({
-            "workspace_id": normalized_ref.workspace_id,
-            "scope": normalized_ref.scope,
-            "session_id": normalized_ref.session_id,
-            "workspace_repo_id": normalized_ref.workspace_repo_id,
-            "rel_path": normalized_ref.rel_path,
-            "content_sha256": content_sha256,
-        });
-
-        ws_db.with_tx_post_commit(
-            |tx| {
-                let updated = tx.execute(
-                    "UPDATE command_receipts
-                     SET response_json = ?1
-                     WHERE command_id = ?2 AND command_kind = 'save_file'",
-                    params![stored_json, command_id],
-                )?;
-                if updated == 0 {
-                    return Err(HostError::Internal(anyhow::anyhow!(
-                        "missing pending save_file receipt for command_id '{command_id}'"
-                    )));
-                }
-                let evt = append_stream_event(
-                    tx,
-                    &format!("workspace:{workspace_id}"),
-                    "file_saved",
-                    &event_payload,
-                )?;
-                Ok(evt)
-            },
-            |evt| {
-                self.events.publish_workspace(workspace_id, evt.clone());
-                Ok(())
-            },
-        )?;
-
-        Ok(SaveFileResponse {
-            file_ref: Some(normalized_ref),
-            content_sha256,
-            deduplicated: false,
+                },
+            )?;
+            Ok(SaveFileResponse {
+                file_ref: Some(file),
+                content_sha256,
+            })
         })
     }
 }
@@ -1373,40 +893,6 @@ fn load_session_repo_file_state(
     })
 }
 
-fn stored_to_dedup_response(stored: StoredSaveFileReceipt) -> SaveFileResponse {
-    SaveFileResponse {
-        file_ref: Some(WorkspaceFileRef {
-            workspace_id: stored.workspace_id,
-            scope: stored.scope,
-            session_id: stored.session_id,
-            workspace_repo_id: stored.workspace_repo_id,
-            rel_path: stored.rel_path,
-        }),
-        content_sha256: stored.content_sha256,
-        deduplicated: true,
-    }
-}
-
-fn lookup_save_receipt_state(
-    ws_db: &WorkspaceDb,
-    command_id: &str,
-    payload_hash: &str,
-) -> Result<SaveReceiptLookup, HostError> {
-    let Some(json_str) =
-        ws_db.with_conn(|conn| lookup_receipt(conn, command_id, "save_file", payload_hash))?
-    else {
-        return Ok(SaveReceiptLookup::None);
-    };
-    let stored: StoredSaveFileReceipt = serde_json::from_str(&json_str)?;
-    if stored.status == "pending" {
-        Ok(SaveReceiptLookup::Pending(stored))
-    } else {
-        Ok(SaveReceiptLookup::Committed(stored_to_dedup_response(
-            stored,
-        )))
-    }
-}
-
 fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, HostError> {
     let scope = FileScope::try_from(file_ref.scope).map_err(|_| {
         HostError::InvalidArgument(format!("invalid FileScope value {}", file_ref.scope))
@@ -1417,16 +903,17 @@ fn parse_file_target(file_ref: &WorkspaceFileRef) -> Result<ParsedFileTarget, Ho
 
     match scope {
         FileScope::Unspecified => Err(HostError::InvalidArgument(
-            "file_ref.scope must be FILE_SCOPE_WORKSPACE_ROOT or FILE_SCOPE_TASK_REPO".to_owned(),
+            "file_ref.scope must be FILE_SCOPE_WORKSPACE_ROOT or FILE_SCOPE_SESSION_REPO"
+                .to_owned(),
         )),
         FileScope::SessionRepo => {
             let session_id = require_text(
                 &file_ref.session_id,
-                "session_id is required for FILE_SCOPE_TASK_REPO",
+                "session_id is required for FILE_SCOPE_SESSION_REPO",
             )?;
             let workspace_repo_id = require_text(
                 &file_ref.workspace_repo_id,
-                "workspace_repo_id is required for FILE_SCOPE_TASK_REPO",
+                "workspace_repo_id is required for FILE_SCOPE_SESSION_REPO",
             )?;
             Ok(ParsedFileTarget::SessionRepo {
                 normalized_ref: WorkspaceFileRef {

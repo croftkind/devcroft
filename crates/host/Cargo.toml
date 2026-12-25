@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+devcroft-next-checklist = { path = "../checklist" }
 anyhow.workspace = true
 base64.workspace = true
 bytes.workspace = true
@@ -15,7 +16,7 @@ devcroft-next-protocol.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
+hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util.workspace = true
 libc.workspace = true
 libghostty-vt.workspace = true
@@ -32,3 +33,9 @@ tokio-stream.workspace = true
 tonic.workspace = true
 uuid.workspace = true
 yaml-rust = "0.4"
+
+[features]
+dev-seed = ["devcroft-next-agent-runtime/dev-seed"]
+
+[dev-dependencies]
+devcroft-next-host = { path = ".", features = ["dev-seed"] }

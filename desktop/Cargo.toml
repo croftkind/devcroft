@@ -8,6 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
+devcroft-next-checklist = { path = "../crates/checklist" }
 base64 = "0.22"
 nsh-core = "=0.11.0"
 nsh-base = "=0.11.0"

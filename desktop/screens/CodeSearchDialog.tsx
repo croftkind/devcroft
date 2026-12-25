@@ -68,14 +68,15 @@ export function CodeSearchDialog(props: {
           const perRepo = await Promise.all(
             repos.map(async (repo) => {
               try {
-                const res = await ContentHost.listFiles(
-                  wsId,
-                  scope(),
+                const res = await ContentHost.listFiles({
+                  workspaceId: wsId,
+                  scope: scope(),
                   sessionId,
-                  repo.workspaceRepoId,
-                  "",
-                  200,
-                  q,
+                  workspaceRepoId: repo.workspaceRepoId,
+                  relPrefix: "",
+                  maxEntries: 200,
+                  query: q,
+                }
                 );
                 const items: QuickOpenCandidate[] = [];
                 for (const entry of res.entries) {
@@ -113,7 +114,15 @@ export function CodeSearchDialog(props: {
           });
         })();
       } else {
-        void ContentHost.searchFiles(wsId, scope(), sessionId, "", q, cs, 200)
+        void ContentHost.searchFiles({
+          workspaceId: wsId,
+          scope: scope(),
+          sessionId,
+          workspaceRepoId: "",
+          query: q,
+          caseSensitive: cs,
+          maxMatches: 200,
+        })
           .then((res) => {
             if (cancelled) return;
             batch(() => {

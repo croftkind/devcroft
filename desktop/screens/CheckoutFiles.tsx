@@ -50,7 +50,13 @@ export function CheckoutFiles(props: {
     changes.set(new Map());
     if (!repoId) return;
     let stale = false;
-    void WorkspaceHost.getSessionDiff(props.workspaceId, props.sessionId, "against_base", "", repoId)
+    void WorkspaceHost.getSessionDiff({
+      workspaceId: props.workspaceId,
+      sessionId: props.sessionId,
+      mode: "against_base",
+      attemptId: "",
+      workspaceRepoId: repoId,
+    })
       .then(({ repos }) => {
         if (stale) return;
         const repo = repos.find((item) => item.workspaceRepoId === repoId);

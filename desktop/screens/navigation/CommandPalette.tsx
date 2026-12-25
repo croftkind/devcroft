@@ -96,7 +96,15 @@ export function CommandPalette(props: {
     prEntries.set([]);
     if (!wsId || !openPr) return;
     let active = true;
-    void ContentHost.listPullRequests(wsId, "", false, "", "", false, "")
+    void ContentHost.listPullRequests({
+      workspaceId: wsId,
+      state: "",
+      watchedOnly: false,
+      sessionId: "",
+      author: "",
+      participatingOnly: false,
+      workspaceRepoId: "",
+    })
       .then((prs) => {
         if (!active) return;
         const repoNames = props.repoNameById ?? {};
@@ -127,7 +135,7 @@ export function CommandPalette(props: {
     taskEntries.set([]);
     if (!wsId || !openTask) return;
     let active = true;
-    void TaskHost.list(wsId, false)
+    void TaskHost.list({ workspaceId: wsId, includeArchived: false })
       .then((tasks) => {
         if (!active) return;
         taskEntries.set(

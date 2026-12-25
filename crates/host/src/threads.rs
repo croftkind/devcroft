@@ -21,15 +21,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::{
-    db::{
-        EventBus, HostDb, WorkspaceDb, WorkspaceRegistry, append_stream_event, insert_receipt,
-        lookup_receipt, scope_matches,
-    },
-    error::{HostError, hash_payload, now_ms, require_text},
-    general_chats::{
-        load_general_attempts_for_conversation, load_general_work_requests_for_conversation,
-        load_pending_general_runtime_requests,
-    },
+    db::{EventBus, HostDb, WorkspaceDb, WorkspaceRegistry, append_stream_event, scope_matches},
+    error::{HostError, now_ms, require_text},
     orchestrator::{AttemptRecoverySummary, Orchestrator},
     profiles::ProfileManager,
 };
@@ -70,7 +63,7 @@ pub(crate) fn append_system_timeline_item_in_tx(
     )?;
     let item_id = format!("item-{}", Uuid::new_v4());
     tx.execute(
-        "INSERT INTO timeline_items (
+        "INSERT INTO main.timeline_items (
              item_id, conversation_id, item_seq, role, kind, content,
              anchors_json, attempt_id, metadata_json, created_at_ms
          ) VALUES (?1, ?2, ?3, 'system', ?4, ?5, '[]', ?6, ?7, ?8)",
@@ -86,7 +79,7 @@ pub(crate) fn append_system_timeline_item_in_tx(
         ],
     )?;
     tx.execute(
-        "UPDATE conversations
+        "UPDATE main.conversations
          SET revision = revision + 1, updated_at_ms = ?1
          WHERE conversation_id = ?2",
         params![now, conversation_id],
@@ -258,25 +251,17 @@ impl ThreadManager {
         &self,
         req: DeleteGeneralChatRequest,
     ) -> Result<DeleteGeneralChatResponse, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let conv_id = require_text(&req.conversation_id, "conversation_id is required")?;
         let requested_profile_id = req.profile_id.trim();
         // The host DB transaction below also serializes the active check and deletion.
         let _cleanup = self.workspaces.admission.write().unwrap();
-        let command_kind = "delete_general_chat";
-        let payload_hash = hash_payload(&json!({
-            "profile_id": requested_profile_id,
-            "conversation_id": conv_id,
-        }));
 
         let (response, _) = self.host_db.with_tx_post_commit(
             |tx| {
-                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
-                    return Ok((DeleteGeneralChatResponse { deleted: true }, Vec::new()));
-                }
+
                 let profile_id: Option<String> = tx
                     .query_row(
-                        "SELECT profile_id FROM general_conversations WHERE conversation_id = ?1",
+                        "SELECT profile_id FROM conversations WHERE conversation_id = ?1",
                         params![conv_id],
                         |row| row.get(0),
                     )
@@ -293,8 +278,8 @@ impl ThreadManager {
                 }
                 let has_active_attempts: bool = tx.query_row(
                     "SELECT EXISTS (
-                        SELECT 1 FROM general_attempts a
-                        JOIN general_work_requests w ON w.request_id = a.request_id
+                        SELECT 1 FROM attempts a
+                        JOIN work_requests w ON w.request_id = a.request_id
                         WHERE w.conversation_id = ?1
                           AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
                      )",
@@ -315,14 +300,14 @@ impl ThreadManager {
                     params![now, conv_id],
                 )?;
                 tx.execute(
-                    "DELETE FROM general_conversations WHERE conversation_id = ?1",
+                    "DELETE FROM main.conversations WHERE conversation_id = ?1",
                     params![conv_id],
                 )?;
                 tx.execute(
-                    "DELETE FROM stream_events WHERE scope = ?1",
+                    "DELETE FROM main.stream_events WHERE scope = ?1",
                     params![format!("conversation:{conv_id}")],
                 )?;
-                insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+
                 let mut events = vec![append_stream_event(
                     tx,
                     &format!("profile:{profile_id}"),
@@ -353,29 +338,18 @@ impl ThreadManager {
         &self,
         req: RenameConversationRequest,
     ) -> Result<ConversationSummary, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let conv_id = require_text(&req.conversation_id, "conversation_id is required")?;
         let title = require_text(&req.title, "title is required")?;
         let ws_id = req.workspace_id.trim();
         let requested_profile_id = req.profile_id.trim();
-        let command_kind = "rename_conversation";
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": ws_id,
-            "profile_id": requested_profile_id,
-            "conversation_id": conv_id,
-            "title": title,
-        }));
 
         if ws_id.is_empty() {
             let (summary, _) = self.host_db.with_tx_post_commit(
                 |tx| {
-                    if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
-                        let snap = load_general_conversation_snapshot(tx, conv_id, 1, 0)?;
-                        return Ok((snap.summary.expect("summary"), None));
-                    }
+
                     let profile_id: Option<String> = tx
                         .query_row(
-                            "SELECT profile_id FROM general_conversations WHERE conversation_id = ?1",
+                            "SELECT profile_id FROM conversations WHERE conversation_id = ?1",
                             params![conv_id],
                             |row| row.get(0),
                         )
@@ -392,12 +366,12 @@ impl ThreadManager {
                     }
                     let now = now_ms();
                     tx.execute(
-                        "UPDATE general_conversations
+                        "UPDATE main.conversations
                          SET title = ?1, revision = revision + 1, updated_at_ms = ?2
                          WHERE conversation_id = ?3",
                         params![title, now, conv_id],
                     )?;
-                    insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+
                     let evt = append_stream_event(
                         tx,
                         &format!("conversation:{conv_id}"),
@@ -424,12 +398,8 @@ impl ThreadManager {
         let ws_db = self.workspaces.open(ws_id)?;
         let (summary, _) = ws_db.with_tx_post_commit(
             |tx| {
-                if lookup_receipt(tx, command_id, command_kind, &payload_hash)?.is_some() {
-                    let snap = load_workspace_conversation_snapshot(tx, ws_id, conv_id, 1, 0)?;
-                    return Ok((snap.summary.expect("summary"), None));
-                }
                 let updated = tx.execute(
-                    "UPDATE conversations
+                    "UPDATE main.conversations
                      SET title = ?1, revision = revision + 1, updated_at_ms = ?2
                      WHERE conversation_id = ?3",
                     params![title, now_ms(), conv_id],
@@ -439,7 +409,7 @@ impl ThreadManager {
                         "conversation '{conv_id}' was not found"
                     )));
                 }
-                insert_receipt(tx, command_id, command_kind, &payload_hash, "{}")?;
+
                 let evt = append_stream_event(
                     tx,
                     &format!("conversation:{conv_id}"),
@@ -467,7 +437,6 @@ impl ThreadManager {
         &self,
         req: CreateConversationRequest,
     ) -> Result<ConversationSnapshot, HostError> {
-        let command_id = require_text(&req.command_id, "command_id is required")?;
         let kind = ConversationKind::try_from(req.kind).unwrap_or(ConversationKind::Unspecified);
         let ws_id = req.workspace_id.trim();
 
@@ -488,29 +457,14 @@ impl ThreadManager {
                     "profile '{profile_id}' was not found"
                 )));
             }
-            let payload_hash = hash_payload(&json!({
-                "kind": "general",
-                "profile_id": profile_id,
-                "title": req.title.trim(),
-                "provider_instance_id": req.provider_instance_id.trim(),
-            }));
+
             let (conv_id, _) = self.host_db.with_tx_post_commit(
                 |tx| {
-                    if let Some(receipt) = lookup_receipt(
-                        tx,
-                        command_id,
-                        "create_general_conversation",
-                        &payload_hash,
-                    )? {
-                        let parsed: serde_json::Value = serde_json::from_str(&receipt)?;
-                        if let Some(id) = parsed.get("conversation_id").and_then(|v| v.as_str()) {
-                            return Ok((id.to_owned(), None));
-                        }
-                    }
+
                     let conv_id = format!("conv-{}", Uuid::new_v4());
                     let now = now_ms();
                     tx.execute(
-                        "INSERT INTO general_conversations (
+                        "INSERT INTO main.conversations (
                              conversation_id, profile_id, title, provider_instance_id,
                              revision, created_at_ms, updated_at_ms
                          ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
@@ -528,13 +482,7 @@ impl ThreadManager {
                         "conversation_created",
                         &json!({ "conversation_id": conv_id, "kind": "general", "profile_id": profile_id }),
                     )?;
-                    insert_receipt(
-                        tx,
-                        command_id,
-                        "create_general_conversation",
-                        &payload_hash,
-                        &json!({ "conversation_id": conv_id }).to_string(),
-                    )?;
+
                     Ok((conv_id, Some(evt)))
                 },
                 |(_, evt)| {
@@ -586,30 +534,12 @@ impl ThreadManager {
             _ => unreachable!(),
         }
 
-        let payload_hash = hash_payload(&json!({
-            "workspace_id": ws_id,
-            "kind": kind_db,
-            "session_id": session_id,
-            "parent_conversation_id": parent_id,
-            "pull_request_id": pr_id,
-            "title": req.title.trim(),
-            "provider_instance_id": req.provider_instance_id.trim(),
-        }));
-
         let (conv_id, _) = ws_db.with_tx_post_commit(
             |tx| {
-                if let Some(receipt) =
-                    lookup_receipt(tx, command_id, "create_conversation", &payload_hash)?
-                {
-                    let parsed: serde_json::Value = serde_json::from_str(&receipt)?;
-                    if let Some(id) = parsed.get("conversation_id").and_then(|v| v.as_str()) {
-                        return Ok((id.to_owned(), None));
-                    }
-                }
                 let conv_id = format!("conv-{}", Uuid::new_v4());
                 let now = now_ms();
                 tx.execute(
-                    "INSERT INTO conversations (
+                    "INSERT INTO main.conversations (
                          conversation_id, kind, session_id, parent_conversation_id, pull_request_id,
                          title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
                          revision, created_at_ms, updated_at_ms
@@ -636,13 +566,7 @@ impl ThreadManager {
                         "session_id": session_id,
                     }),
                 )?;
-                insert_receipt(
-                    tx,
-                    command_id,
-                    "create_conversation",
-                    &payload_hash,
-                    &json!({ "conversation_id": conv_id }).to_string(),
-                )?;
+
                 Ok((conv_id, Some(evt)))
             },
             |(_, evt)| {
@@ -831,15 +755,15 @@ fn list_general_conversations(
         "SELECT c.conversation_id, c.profile_id, c.title, c.provider_instance_id,
                 c.revision, c.created_at_ms, c.updated_at_ms,
                 (SELECT a.status
-                 FROM general_attempts a
-                 JOIN general_work_requests wr ON wr.request_id = a.request_id
+                 FROM attempts a
+                 JOIN work_requests wr ON wr.request_id = a.request_id
                  WHERE wr.conversation_id = c.conversation_id
                  ORDER BY a.created_at_ms DESC LIMIT 1),
-                (SELECT COUNT(*) FROM general_work_requests wr
+                (SELECT COUNT(*) FROM work_requests wr
                  WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
-                (SELECT COUNT(*) FROM general_runtime_requests rr
+                (SELECT COUNT(*) FROM runtime_requests rr
                  WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending')
-         FROM general_conversations c
+         FROM conversations c
          WHERE c.profile_id = ?1
          ORDER BY c.updated_at_ms DESC",
     )?;
@@ -901,7 +825,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
                     (SELECT COUNT(*) FROM runtime_requests rr
                      WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending'),
                     EXISTS(SELECT 1 FROM delegations d
-                     WHERE d.child_conversation_id = c.conversation_id AND d.status = 'blocked')
+                     WHERE d.child_conversation_id = c.conversation_id AND d.status = 'blocked'), COALESCE(c.profile_id, '')
              FROM conversations c
              WHERE c.conversation_id = ?1",
             params![conversation_id],
@@ -916,7 +840,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
                     )?,
                     conversation_id: row.get(0)?,
                     workspace_id: workspace_id.to_owned(),
-                    profile_id: String::new(),
+                    profile_id: row.get(15)?,
                     session_id: row.get(2)?,
                     parent_conversation_id: row.get(3)?,
                     pull_request_id: row.get(4)?,
@@ -951,14 +875,8 @@ pub(crate) fn load_workspace_conversation_snapshot(
     let mut items_stmt = conn.prepare(
         "SELECT i.item_id, i.conversation_id, i.item_seq, i.role, i.kind, i.content,
                 i.anchors_json, COALESCE(i.attempt_id, ''),
-                CASE WHEN receipt.command_id IS NULL THEN i.metadata_json ELSE
-                    json_set(i.metadata_json, '$.session_id', json_extract(receipt.response_json, '$.session_id'))
-                END, i.created_at_ms
+                i.metadata_json, i.created_at_ms
          FROM timeline_items i
-         LEFT JOIN command_receipts receipt
-             ON i.kind = 'session_draft'
-             AND receipt.command_id = 'accept-session-draft:' || json_extract(i.metadata_json, '$.draft_id')
-             AND receipt.command_kind = 'create_session'
          WHERE i.conversation_id = ?1 AND (?2 <= 0 OR i.item_seq < ?2)
          ORDER BY i.item_seq DESC LIMIT ?3",
     )?;
@@ -1180,114 +1098,7 @@ fn load_general_conversation_snapshot(
     limit: i32,
     before_item_seq: i64,
 ) -> Result<ConversationSnapshot, HostError> {
-    let summary = conn
-        .query_row(
-            "SELECT c.conversation_id, c.profile_id, c.title, c.provider_instance_id,
-                    c.revision, c.created_at_ms, c.updated_at_ms,
-                    (SELECT a.status
-                     FROM general_attempts a
-                     JOIN general_work_requests wr ON wr.request_id = a.request_id
-                     WHERE wr.conversation_id = c.conversation_id
-                     ORDER BY a.created_at_ms DESC LIMIT 1),
-                    (SELECT COUNT(*) FROM general_work_requests wr
-                     WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
-                    (SELECT COUNT(*) FROM general_runtime_requests rr
-                     WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending')
-             FROM general_conversations c
-             WHERE c.conversation_id = ?1",
-            params![conversation_id],
-            |row| {
-                let attempt_status_str: Option<String> = row.get(7)?;
-                Ok(ConversationSummary {
-                    active_background_task_count: conn.query_row(
-                        "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
-                        [row.get::<_, String>(0)?],
-                        |r| r.get(0),
-                    )?,
-                    conversation_id: row.get(0)?,
-                    workspace_id: String::new(),
-                    profile_id: row.get(1)?,
-                    session_id: String::new(),
-                    parent_conversation_id: String::new(),
-                    pull_request_id: String::new(),
-                    kind: ConversationKind::General as i32,
-                    title: row.get(2)?,
-                    provider_instance_id: row.get(3)?,
-                    pinned_refs_json: "{}".to_owned(),
-                    active_attempt_status: attempt_status_str
-                        .as_deref()
-                        .map(attempt_status_from_db)
-                        .unwrap_or(AttemptStatus::Unspecified)
-                        as i32,
-                    queued_count: row.get(8)?,
-                    pending_request_count: row.get(9)?,
-                    blocked: false,
-                    revision: row.get(4)?,
-                    created_at_ms: row.get(5)?,
-                    updated_at_ms: row.get(6)?,
-                })
-            },
-        )
-        .optional()?
-        .ok_or_else(|| {
-            HostError::NotFound(format!(
-                "general conversation '{conversation_id}' was not found"
-            ))
-        })?;
-
-    let high_water_seq: i64 =
-        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM stream_events", [], |r| {
-            r.get(0)
-        })?;
-
-    let mut items_stmt = if before_item_seq > 0 {
-        conn.prepare(
-            "SELECT item_id, conversation_id, item_seq, role, kind, content,
-                    anchors_json, COALESCE(attempt_id, ''), metadata_json, created_at_ms
-             FROM general_timeline_items
-             WHERE conversation_id = ?1 AND item_seq < ?2
-             ORDER BY item_seq DESC LIMIT ?3",
-        )?
-    } else {
-        conn.prepare(
-            "SELECT item_id, conversation_id, item_seq, role, kind, content,
-                    anchors_json, COALESCE(attempt_id, ''), metadata_json, created_at_ms
-             FROM general_timeline_items
-             WHERE conversation_id = ?1
-             ORDER BY item_seq DESC LIMIT ?2",
-        )?
-    };
-    let mut items = Vec::new();
-    if before_item_seq > 0 {
-        let mut rows = items_stmt.query(params![conversation_id, before_item_seq, limit])?;
-        while let Some(row) = rows.next()? {
-            items.push(row_to_timeline_item(row)?);
-        }
-    } else {
-        let mut rows = items_stmt.query(params![conversation_id, limit])?;
-        while let Some(row) = rows.next()? {
-            items.push(row_to_timeline_item(row)?);
-        }
-    }
-    items.reverse();
-
-    let work_requests = load_general_work_requests_for_conversation(conn, conversation_id)?;
-    let attempts = load_general_attempts_for_conversation(conn, conversation_id)?;
-    let pending_requests = load_pending_general_runtime_requests(conn, conversation_id)?;
-
-    Ok(ConversationSnapshot {
-        background_tasks: load_background_tasks(conn, conversation_id)?,
-        summary: Some(summary),
-        high_water_seq,
-        items,
-        work_requests,
-        attempts,
-        pending_requests,
-        pending_child_request_ids: Vec::new(),
-        delegations: Vec::new(),
-        artifact_publications: Vec::new(),
-        live_trace_json: String::new(),
-    })
+    load_workspace_conversation_snapshot(conn, "", conversation_id, limit, before_item_seq)
 }
 
 fn row_to_timeline_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineItem> {

@@ -309,7 +309,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
 
     let profile = profiles
         .upsert(UpsertProfileRequest {
-            command_id: "cmd-pr-prof".to_owned(),
             name: "Reviewer".to_owned(),
             gh_config_dir: gh_cfg_dir.to_string_lossy().into_owned(),
             provider_instances: vec![ProviderInstanceInput {
@@ -344,7 +343,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE workspace_repos SET clone_url = 'https://github.com/example/api.git' WHERE workspace_repo_id = ?1",
+                "UPDATE main.workspace_repos SET clone_url = 'https://github.com/example/api.git' WHERE workspace_repo_id = ?1",
                 [&repo_id],
             )?;
             Ok(())
@@ -391,7 +390,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     // 1. Workspace-wide discovery & filters.
     let synced = pull_requests
         .sync(SyncPullRequestsRequest {
-            command_id: "cmd-sync-all".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: String::new(),
         })
@@ -425,7 +423,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     //    important events (approved, merged) DO emit Global Inbox notifications.
     let watched = pull_requests
         .set_watched(SetPullRequestWatchedRequest {
-            command_id: "cmd-watch-10".to_owned(),
             workspace_id: ws_id.clone(),
             pull_request_id: pr10.pull_request_id.clone(),
             watched: true,
@@ -495,7 +492,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     // 3. Create pr_review conversation, enqueue work with PrDiff anchor -> runs read-only.
     let pr_conv = threads
         .create_conversation(CreateConversationRequest {
-            command_id: "cmd-pr-conv".to_owned(),
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             session_id: String::new(),
@@ -653,7 +649,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     assert_eq!(diff.files.len(), 1);
     let mat2 = pull_requests
         .materialize_checkout(MaterializePrCheckoutRequest {
-            command_id: "cmd-mat-2".to_owned(),
             workspace_id: ws_id.clone(),
             pull_request_id: pr10.pull_request_id.clone(),
         })
@@ -664,7 +659,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     // 5. Outdated head_oid rejection.
     let stale_draft = pull_requests
         .upsert_draft_comment(UpsertPrDraftCommentRequest {
-            command_id: "cmd-stale-draft".to_owned(),
             workspace_id: ws_id.clone(),
             pull_request_id: pr10.pull_request_id.clone(),
             draft_id: String::new(),
@@ -695,7 +689,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     );
     let discarded = pull_requests
         .discard_draft_comment(DiscardPrDraftCommentRequest {
-            command_id: "cmd-discard-stale".to_owned(),
             workspace_id: ws_id.clone(),
             pull_request_id: pr10.pull_request_id.clone(),
             draft_id: stale_draft.draft_id,
@@ -737,11 +730,8 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         .unwrap();
     assert_eq!(crashed_draft.status, "submitting");
 
-    // Startup reconciliation detects the live GitHub comment and marks the draft `'submitted'`.
-    let reconciled = pull_requests
-        .reconcile_submitting_drafts_on_startup()
-        .await
-        .unwrap();
+    // Interrupted submissions require manual verification, even if a matching comment exists.
+    let reconciled = pull_requests.release_interrupted_drafts().unwrap();
     assert_eq!(reconciled, 1);
 
     let after_drafts = pull_requests
@@ -755,8 +745,9 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         .iter()
         .find(|d| d.draft_id == agent_draft_id)
         .unwrap();
-    assert_eq!(settled_draft.status, "submitted");
-    assert_eq!(settled_draft.github_comment_id, "9001");
+    assert_eq!(settled_draft.status, "draft");
+    assert!(settled_draft.github_comment_id.is_empty());
+    assert!(settled_draft.submit_error.contains("Check GitHub"));
 
     // 7. Pruning on PR merge.
     let merged_prs = vec![
@@ -797,7 +788,6 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     // 8. DeleteWorkspace resolves workspace PR inbox items in Global Inbox.
     workspaces
         .delete(DeleteWorkspaceRequest {
-            command_id: "cmd-del-ws".to_owned(),
             workspace_id: ws_id.clone(),
         })
         .unwrap();

@@ -1,9 +1,9 @@
 pub mod host_db;
-pub mod workspace_db;
+pub mod workspace;
 
 use std::{
-    collections::{HashMap, HashSet},
-    fs, io,
+    collections::HashMap,
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -11,16 +11,16 @@ use std::{
 
 use anyhow::{Context, Result};
 use devcroft_next_protocol::v1::EventEnvelope;
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use tokio::sync::broadcast;
 
 use crate::error::{HostError, event_ring_size, now_ms};
 
 pub use host_db::HostDb;
-pub use workspace_db::{AttemptCheckpointRow, SessionRepoRow, WorkspaceDb};
+pub use workspace::{AttemptCheckpointRow, SessionRepoRow, WorkspaceDb};
 
 pub const WORKSPACE_CREATION_MARKER: &str = ".devcroft-workspace-creation";
-pub const WORKSPACE_DB_FILE: &str = "workspace.db";
+
 pub(crate) const AGENT_SESSIONS_CHANGED: &str = "agent_sessions_changed";
 pub(crate) const AGENT_INBOX_SCOPE: &str = "inbox";
 
@@ -39,71 +39,64 @@ pub fn open_sqlite(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-pub fn apply_migration(conn: &Connection, version: i64, sql: &str) -> Result<()> {
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
-             version INTEGER PRIMARY KEY,
-             applied_at_ms INTEGER NOT NULL
-         )",
-        [],
-    )?;
-    let applied: Option<i64> = conn
-        .query_row(
-            "SELECT version FROM schema_migrations WHERE version = ?1",
-            params![version],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if applied.is_some() {
-        return Ok(());
-    }
-    conn.execute_batch(sql)
-        .with_context(|| format!("apply sqlite migration v{version}"))?;
-    conn.execute(
-        "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
-        params![version, now_ms()],
-    )?;
-    Ok(())
+// Each handle sees only its workspace, or the general conversation scope for the host.
+// Reads use connection-local views. Writes explicitly address main so SQLite retains
+// normal row counts, UPSERT, RETURNING and foreign-key semantics.
+pub fn configure_scope(conn: &Connection, workspace: Option<&str>) -> Result<()> {
+    set_scope(conn, workspace)?;
+    install_views(conn)
 }
-
-pub fn lookup_receipt(
-    conn: &Connection,
-    command_id: &str,
-    command_kind: &str,
-    payload_hash: &str,
-) -> Result<Option<String>, HostError> {
-    let existing: Option<(String, String, String)> = conn
-        .query_row(
-            "SELECT command_kind, payload_hash, response_json
-             FROM command_receipts
-             WHERE command_id = ?1",
-            params![command_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((existing_kind, existing_hash, response_json)) = existing else {
-        return Ok(None);
-    };
-    if existing_kind != command_kind || existing_hash != payload_hash {
-        return Err(HostError::CommandConflict(format!(
-            "command_id '{command_id}' was already used with a different request payload"
-        )));
-    }
-    Ok(Some(response_json))
+fn set_scope(conn: &Connection, workspace: Option<&str>) -> rusqlite::Result<()> {
+    let scope = workspace.map(str::to_owned);
+    conn.create_scalar_function(
+        "current_workspace",
+        0,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8
+            | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+        move |_| Ok(scope.clone()),
+    )
 }
-
-pub fn insert_receipt(
-    tx: &Transaction<'_>,
-    command_id: &str,
-    command_kind: &str,
-    payload_hash: &str,
-    response_json: &str,
-) -> Result<(), HostError> {
-    tx.execute(
-        "INSERT INTO command_receipts (command_id, command_kind, payload_hash, response_json, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![command_id, command_kind, payload_hash, response_json, now_ms()],
-    )?;
+fn install_views(conn: &Connection) -> Result<()> {
+    for table in [
+        "workspace_repos",
+        "sessions",
+        "session_repos",
+        "tasks",
+        "session_tasks",
+        "pull_requests",
+        "task_pull_requests",
+        "conversations",
+        "task_comments",
+        "delegations",
+        "attempt_checkpoints",
+        "timeline_items",
+        "native_sessions",
+        "runtime_requests",
+        "artifacts",
+        "artifact_revisions",
+        "artifact_revision_assets",
+        "session_artifacts",
+        "task_artifacts",
+        "pr_draft_comments",
+        "pr_watch_rules",
+        "stream_events",
+        "work_requests",
+        "attempts",
+    ] {
+        conn.execute_batch(&format!(
+            "CREATE TEMP VIEW {table} AS SELECT rowid AS rowid, * FROM main.{table}
+            WHERE workspace_id IS current_workspace();"
+        ))?;
+        if table != "stream_events" && !conn.is_readonly("main")? {
+            for op in ["UPDATE", "DELETE"] {
+                conn.execute_batch(&format!("CREATE TEMP TRIGGER scope_{op}_{table} BEFORE {op} ON main.{table}
+                    WHEN OLD.workspace_id IS NOT current_workspace()
+                    AND (OLD.workspace_id IS NULL OR EXISTS (SELECT 1 FROM workspaces WHERE workspace_id=OLD.workspace_id))
+                    BEGIN SELECT RAISE(IGNORE); END;"))?;
+            }
+        }
+    }
+    conn.execute_batch("CREATE TEMP VIEW workspace_meta AS SELECT * FROM main.workspaces WHERE workspace_id IS current_workspace()")?;
     Ok(())
 }
 
@@ -115,8 +108,8 @@ pub fn append_stream_event(
 ) -> Result<EventEnvelope, HostError> {
     let payload_json = serde_json::to_string(payload)?;
     tx.execute(
-        "INSERT INTO stream_events (scope, kind, payload_json, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO main.stream_events (scope, kind, payload_json, created_at_ms, workspace_id)
+         VALUES (?1, ?2, ?3, ?4, CASE WHEN ?1 LIKE 'host:%' THEN NULL ELSE current_workspace() END)",
         params![scope, kind, payload_json, now_ms()],
     )?;
     let seq = tx.last_insert_rowid();
@@ -124,7 +117,10 @@ pub fn append_stream_event(
     let cutoff = seq - ring;
     let prune_interval = (ring / 8).clamp(1, 64);
     if cutoff > 0 && seq % prune_interval == 0 {
-        tx.execute("DELETE FROM stream_events WHERE seq <= ?1", params![cutoff])?;
+        tx.execute(
+            "DELETE FROM main.stream_events WHERE seq <= ?1",
+            params![cutoff],
+        )?;
     }
     Ok(EventEnvelope {
         seq,
@@ -141,7 +137,9 @@ pub fn replay_stream_events(
     after_seq: i64,
 ) -> Result<(bool, Vec<EventEnvelope>), HostError> {
     let min_seq: Option<i64> =
-        conn.query_row("SELECT MIN(seq) FROM stream_events", [], |row| row.get(0))?;
+        conn.query_row("SELECT MIN(seq) FROM main.stream_events", [], |row| {
+            row.get(0)
+        })?;
     if after_seq > 0 {
         if let Some(min_retained) = min_seq {
             if after_seq + 1 < min_retained {
@@ -213,7 +211,9 @@ pub fn replay_stream_events(
 
 pub fn query_high_water_seq(conn: &Connection) -> Result<i64, HostError> {
     let seq: Option<i64> =
-        conn.query_row("SELECT MAX(seq) FROM stream_events", [], |row| row.get(0))?;
+        conn.query_row("SELECT MAX(seq) FROM main.stream_events", [], |row| {
+            row.get(0)
+        })?;
     Ok(seq.unwrap_or(0))
 }
 
@@ -271,6 +271,9 @@ impl EventBus {
     }
 
     pub fn publish_workspace(&self, workspace_id: &str, event: EventEnvelope) {
+        if workspace_id.is_empty() {
+            return self.publish_host(event);
+        }
         if matches!(
             event.kind.as_str(),
             "attempt_started"
@@ -323,34 +326,11 @@ impl EventBus {
     }
 }
 
-pub struct WorkspaceScan {
-    pub opened: Vec<Arc<WorkspaceDb>>,
-    pub failed: Vec<(String, HostError)>,
-}
-
-impl WorkspaceScan {
-    fn into_opened(self) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
-        if !self.failed.is_empty() {
-            let detail = self
-                .failed
-                .iter()
-                .map(|(id, err)| format!("{id} ({err})"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(HostError::FailedPrecondition(format!(
-                "unable to inspect all workspaces: {detail}"
-            )));
-        }
-        Ok(self.opened)
-    }
-}
-
 pub struct WorkspaceRegistry {
     // Admission and cleanup share a fence across the host and workspace databases.
     pub(crate) admission: std::sync::RwLock<()>,
     data_root: PathBuf,
     host_db: Arc<HostDb>,
-    open_dbs: Mutex<HashMap<String, Arc<WorkspaceDb>>>,
 }
 
 impl WorkspaceRegistry {
@@ -359,7 +339,6 @@ impl WorkspaceRegistry {
             data_root,
             host_db,
             admission: Default::default(),
-            open_dbs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -376,217 +355,54 @@ impl WorkspaceRegistry {
         Ok(self.workspaces_root().join(workspace_id))
     }
 
-    /// Scans `<data-root>/workspaces/*/workspace.db`, skipping pending deletions and
-    /// unpublished creations (while still inspecting committed receipt-backed workspaces
-    /// even if a crash-left creation marker remains), and surfacing any unreadable/corrupt
-    /// existing `workspace.db` in `WorkspaceScan::failed` rather than silently omitting it.
-    pub fn scan_workspaces(&self) -> Result<WorkspaceScan, HostError> {
-        let (deleting, committed_creations) = self.host_db.with_conn(|conn| {
-            Ok((
-                host_db::query_pending_workspace_deletion_ids(conn)?,
-                host_db::query_committed_creation_workspace_ids(conn)?,
-            ))
-        })?;
-        self.scan_workspaces_with_state(&deleting, &committed_creations)
+    pub fn list(&self) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
+        self.host_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT workspace_id FROM workspaces
+                WHERE workspace_id NOT IN (SELECT workspace_id FROM workspace_deletions)
+                ORDER BY workspace_id",
+            )?;
+            stmt.query_map([], |r| r.get::<_, String>(0))?
+                .map(|id| {
+                    let id = id?;
+                    let dir = self.workspace_dir(&id)?;
+                    Ok(Arc::new(WorkspaceDb::new(self.host_db.clone(), id, dir)))
+                })
+                .collect()
+        })
     }
 
-    /// Same as [`scan_workspaces`], accepting already-loaded `deleting_ids` and
-    /// `committed_creation_ids` so callers inside a `host.db` transaction never re-lock `host.db`.
-    pub fn scan_workspaces_with_state(
-        &self,
-        deleting_ids: &HashSet<String>,
-        committed_creation_ids: &HashSet<String>,
-    ) -> Result<WorkspaceScan, HostError> {
-        let workspaces_root = self.workspaces_root();
-        let entries = match fs::read_dir(&workspaces_root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(WorkspaceScan {
-                    opened: Vec::new(),
-                    failed: Vec::new(),
-                });
-            }
-            Err(error) => return Err(error.into()),
-        };
+    pub(crate) fn general(&self) -> Arc<WorkspaceDb> {
+        Arc::new(WorkspaceDb::new(
+            self.host_db.clone(),
+            String::new(),
+            self.data_root.join("general-scratch"),
+        ))
+    }
 
-        let mut candidates = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            let Some(workspace_id) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if validate_workspace_id(&workspace_id).is_err() {
-                continue;
-            }
-            if deleting_ids.contains(&workspace_id) {
-                continue;
-            }
-            candidates.push((workspace_id, entry.path()));
+    pub(crate) fn conversation_db(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Arc<WorkspaceDb>, HostError> {
+        if workspace_id.is_empty() {
+            Ok(self.general())
+        } else {
+            self.open(workspace_id)
         }
-        candidates.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let mut opened = Vec::new();
-        let mut failed = Vec::new();
-        for (workspace_id, dir) in candidates {
-            let is_committed_creation = committed_creation_ids.contains(&workspace_id);
-            // Unpublished creations carry `.devcroft-workspace-creation` until host.db commits.
-            // If host.db ALREADY committed a creation receipt for this workspace, never skip it
-            // even if a crash-left marker remains on disk.
-            match fs::symlink_metadata(dir.join(WORKSPACE_CREATION_MARKER)) {
-                Ok(_) if !is_committed_creation => continue,
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    failed.push((workspace_id, error.into()));
-                    continue;
-                }
-            }
-
-            // Unmanaged folders without a `workspace.db` file are ignored unless host.db
-            // committed a creation receipt for them.
-            match fs::symlink_metadata(dir.join(WORKSPACE_DB_FILE)) {
-                Ok(meta) if meta.is_file() => {}
-                Ok(_) => {
-                    failed.push((
-                        workspace_id,
-                        HostError::FailedPrecondition(
-                            "workspace.db is not a regular file".to_owned(),
-                        ),
-                    ));
-                    continue;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound && !is_committed_creation => {
-                    continue;
-                }
-                Err(error) => {
-                    failed.push((workspace_id, error.into()));
-                    continue;
-                }
-            }
-
-            match self.open_cached_or_load(&workspace_id, &dir) {
-                Ok(db) => match db.has_workspace_meta() {
-                    Ok(true) => opened.push(db),
-                    Ok(false) => {
-                        self.evict(&workspace_id);
-                        failed.push((
-                            workspace_id,
-                            HostError::FailedPrecondition(
-                                "workspace.db is missing workspace_meta".to_owned(),
-                            ),
-                        ));
-                    }
-                    Err(error) => {
-                        self.evict(&workspace_id);
-                        failed.push((workspace_id, error));
-                    }
-                },
-                Err(error) => {
-                    self.evict(&workspace_id);
-                    failed.push((workspace_id, error));
-                }
-            }
-        }
-
-        Ok(WorkspaceScan { opened, failed })
-    }
-
-    /// Opens every existing workspace DB, failing with `FailedPrecondition` if any
-    /// workspace DB on disk cannot be read (used by guards that require a complete scan).
-    pub fn open_all_strict_with_state(
-        &self,
-        deleting_ids: &HashSet<String>,
-        committed_creation_ids: &HashSet<String>,
-    ) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
-        let scan = self.scan_workspaces_with_state(deleting_ids, committed_creation_ids)?;
-        scan.into_opened()
-    }
-
-    /// Task-only workspaces cannot run agents or receive Git config updates.
-    /// Destructive operations still require a complete, strict scan.
-    pub(crate) fn open_session_workspaces(
-        &self,
-        deleting_ids: &HashSet<String>,
-        committed_creation_ids: &HashSet<String>,
-    ) -> Result<Vec<Arc<WorkspaceDb>>, HostError> {
-        let mut scan = self.scan_workspaces_with_state(deleting_ids, committed_creation_ids)?;
-        scan.failed.retain(|(_, err)| {
-            !matches!(err, HostError::Internal(source) if source.is::<workspace_db::PreSessionWorkspace>())
-        });
-        scan.into_opened()
     }
 
     pub fn open(&self, workspace_id: &str) -> Result<Arc<WorkspaceDb>, HostError> {
         let dir = self.workspace_dir(workspace_id)?;
-        if self.host_db.is_workspace_deleting(workspace_id)? {
-            self.evict(workspace_id);
-            return Err(HostError::NotFound(format!(
-                "workspace '{workspace_id}' is being deleted"
-            )));
-        }
-        if fs::symlink_metadata(dir.join(WORKSPACE_CREATION_MARKER)).is_ok()
-            && !self
-                .host_db
-                .committed_creation_workspace_ids()?
-                .contains(workspace_id)
-        {
+        if !self.host_db.workspace_exists(workspace_id)? {
             return Err(HostError::NotFound(format!(
                 "workspace '{workspace_id}' was not found"
             )));
         }
-        if !fs::symlink_metadata(dir.join(WORKSPACE_DB_FILE)).is_ok_and(|m| m.is_file()) {
-            self.evict(workspace_id);
-            return Err(HostError::NotFound(format!(
-                "workspace '{workspace_id}' was not found"
-            )));
-        }
-        let db = self.open_cached_or_load(workspace_id, &dir)?;
-        if !db.has_workspace_meta()? {
-            self.evict(workspace_id);
-            return Err(HostError::NotFound(format!(
-                "workspace '{workspace_id}' was not found"
-            )));
-        }
-        Ok(db)
-    }
-
-    pub fn register(&self, workspace_id: String, db: Arc<WorkspaceDb>) {
-        self.open_dbs
-            .lock()
-            .expect("workspace registry lock")
-            .insert(workspace_id, db);
-    }
-
-    pub fn evict(&self, workspace_id: &str) -> Option<Arc<WorkspaceDb>> {
-        self.open_dbs
-            .lock()
-            .expect("workspace registry lock")
-            .remove(workspace_id)
-    }
-
-    fn open_cached_or_load(
-        &self,
-        workspace_id: &str,
-        dir: &Path,
-    ) -> Result<Arc<WorkspaceDb>, HostError> {
-        if let Some(existing) = self
-            .open_dbs
-            .lock()
-            .expect("workspace registry lock")
-            .get(workspace_id)
-            .cloned()
-        {
-            return Ok(existing);
-        }
-        let opened = Arc::new(WorkspaceDb::open(workspace_id, dir.to_path_buf())?);
-        let mut guard = self.open_dbs.lock().expect("workspace registry lock");
-        Ok(guard
-            .entry(workspace_id.to_owned())
-            .or_insert_with(|| Arc::clone(&opened))
-            .clone())
+        Ok(Arc::new(WorkspaceDb::new(
+            self.host_db.clone(),
+            workspace_id.to_owned(),
+            dir,
+        )))
     }
 }
 
@@ -602,16 +418,5 @@ pub fn validate_workspace_id(workspace_id: &str) -> Result<(), HostError> {
             "invalid workspace_id '{workspace_id}'"
         )));
     }
-    Ok(())
-}
-
-/// Live metadata belongs to this host connection. Only the execution owner survives restart.
-fn init_background_tasks(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE TEMP TABLE background_tasks (
-        conversation_id TEXT NOT NULL, task_id TEXT NOT NULL, kind TEXT NOT NULL,
-        title TEXT NOT NULL, detail TEXT NOT NULL, started_at_ms INTEGER NOT NULL,
-        PRIMARY KEY(conversation_id,task_id))",
-    )?;
     Ok(())
 }

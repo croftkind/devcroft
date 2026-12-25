@@ -34,7 +34,7 @@ export function ProviderLoginDialog(props: {
     const closeTerminal = (id: string) => { void TerminalHost.close(id).catch(() => {}); };
     const open = "github" in target
       ? TerminalHost.openGitHubLogin(target.profileId)
-      : TerminalHost.openProviderLogin(target.profileId, target.instance.providerInstanceId);
+      : TerminalHost.openProviderLogin({ profileId: target.profileId, providerInstanceId: target.instance.providerInstanceId });
     void open.then(
       (terminal) => {
         id = terminal.terminalId;

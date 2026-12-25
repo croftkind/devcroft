@@ -5,14 +5,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use devcroft_next_agent_runtime::McpServerSpec;
 use devcroft_next_protocol::v1::{
     CheckoutRepoSpec, CheckoutSessionReposRequest, GetSessionRequest, RefreshRepoIndexRequest,
 };
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::{Notify, watch},
     task::JoinHandle,
@@ -75,6 +74,7 @@ pub struct McpSessionLease {
 
 #[doc(hidden)]
 #[derive(Default)]
+#[cfg(any(test, feature = "dev-seed"))]
 pub struct McpTestHooks {
     /// Invoked inside `tools/call` while the in-flight call guard is held and right before the
     /// tool handler executes. Arguments: `(attempt_id, tool_name)`.
@@ -115,7 +115,15 @@ enum TokenScope {
     },
 }
 
+struct RecentCall {
+    attempt: String,
+    id: String,
+    fingerprint: String,
+    value: Value,
+}
+
 struct McpState {
+    recent_calls: VecDeque<RecentCall>,
     conversations: HashMap<String, ConversationFenceState>,
     tokens: HashMap<String, TokenScope>,
     attempt_tokens: HashMap<String, String>,
@@ -129,6 +137,7 @@ struct McpState {
 impl McpState {
     fn new() -> Self {
         Self {
+            recent_calls: VecDeque::new(),
             conversations: HashMap::new(),
             tokens: HashMap::new(),
             attempt_tokens: HashMap::new(),
@@ -202,6 +211,7 @@ pub struct McpServer {
     state: Mutex<McpState>,
     local_addr: Mutex<Option<SocketAddr>>,
     listener: tokio::sync::Mutex<Option<RunningListener>>,
+    #[cfg(any(test, feature = "dev-seed"))]
     test_hooks: Mutex<Option<Arc<McpTestHooks>>>,
 }
 
@@ -223,6 +233,7 @@ impl McpServer {
             state: Mutex::new(McpState::new()),
             local_addr: Mutex::new(None),
             listener: tokio::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "dev-seed"))]
             test_hooks: Mutex::new(None),
         })
     }
@@ -240,10 +251,12 @@ impl McpServer {
     }
 
     #[doc(hidden)]
+    #[cfg(any(test, feature = "dev-seed"))]
     pub fn set_test_hooks(&self, hooks: Option<Arc<McpTestHooks>>) {
         *self.test_hooks.lock().expect("mcp test_hooks lock") = hooks;
     }
 
+    #[cfg(any(test, feature = "dev-seed"))]
     fn test_hooks(&self) -> Option<Arc<McpTestHooks>> {
         self.test_hooks.lock().expect("mcp test_hooks lock").clone()
     }
@@ -681,7 +694,6 @@ impl McpServer {
             Err(err) => {
                 return jsonrpc_http_response(
                     400,
-                    "Bad Request",
                     None,
                     json!({
                         "jsonrpc": "2.0",
@@ -698,7 +710,6 @@ impl McpServer {
         let Some(obj) = parsed.as_object() else {
             return jsonrpc_http_response(
                 400,
-                "Bad Request",
                 None,
                 json!({
                     "jsonrpc": "2.0",
@@ -715,7 +726,6 @@ impl McpServer {
         let Some(method) = obj.get("method").and_then(Value::as_str) else {
             return jsonrpc_http_response(
                 400,
-                "Bad Request",
                 None,
                 json!({
                     "jsonrpc": "2.0",
@@ -734,7 +744,6 @@ impl McpServer {
             Err(AuthFailure::Unauthorized(msg)) => {
                 return jsonrpc_http_response(
                     401,
-                    "Unauthorized",
                     None,
                     json!({
                         "jsonrpc": "2.0",
@@ -749,7 +758,6 @@ impl McpServer {
             Err(AuthFailure::Fenced(msg)) => {
                 return jsonrpc_http_response(
                     403,
-                    "Forbidden",
                     None,
                     json!({
                         "jsonrpc": "2.0",
@@ -765,7 +773,7 @@ impl McpServer {
 
         // Notifications (no `id` or `notifications/*`) receive 202 Accepted per Streamable HTTP spec.
         if req_id.is_none() || method.starts_with("notifications/") {
-            return HttpResponse::empty(202, "Accepted", Some(token.to_owned()));
+            return response(202, Some(token.to_owned()), Vec::new());
         }
         let id = req_id.unwrap_or(Value::Null);
 
@@ -781,7 +789,6 @@ impl McpServer {
                 };
                 jsonrpc_http_response(
                     200,
-                    "OK",
                     Some(token.to_owned()),
                     json!({
                         "jsonrpc": "2.0",
@@ -801,7 +808,6 @@ impl McpServer {
             }
             "ping" => jsonrpc_http_response(
                 200,
-                "OK",
                 Some(token.to_owned()),
                 json!({
                     "jsonrpc": "2.0",
@@ -816,7 +822,6 @@ impl McpServer {
                 );
                 jsonrpc_http_response(
                     200,
-                    "OK",
                     Some(token.to_owned()),
                     json!({
                         "jsonrpc": "2.0",
@@ -831,7 +836,6 @@ impl McpServer {
                 let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
                     return jsonrpc_http_response(
                         200,
-                        "OK",
                         Some(token.to_owned()),
                         json!({
                             "jsonrpc": "2.0",
@@ -846,7 +850,6 @@ impl McpServer {
                 if !is_tool_allowed(&guard.context.conversation_kind, tool_name) {
                     return jsonrpc_http_response(
                         200,
-                        "OK",
                         Some(token.to_owned()),
                         json!({
                             "jsonrpc": "2.0",
@@ -864,7 +867,6 @@ impl McpServer {
                 if requires_attempt(tool_name) && !guard.attempt_scoped {
                     return jsonrpc_http_response(
                         200,
-                        "OK",
                         Some(token.to_owned()),
                         json!({"jsonrpc": "2.0", "id": id, "error": {
                             "code": -32601, "message": format!("{tool_name} requires an attempt-scoped lease")
@@ -879,7 +881,6 @@ impl McpServer {
                 if !arguments.is_object() {
                     return jsonrpc_http_response(
                         200,
-                        "OK",
                         Some(token.to_owned()),
                         json!({
                             "jsonrpc": "2.0",
@@ -901,11 +902,63 @@ impl McpServer {
                 let orchestrator = self.upgrade_orchestrator();
                 let ctx = guard.context.clone();
                 let tool_name_owned = tool_name.to_owned();
+                #[cfg(any(test, feature = "dev-seed"))]
                 let hook = self
                     .test_hooks()
                     .and_then(|h| h.before_tool_execute.clone());
 
-                let call_res = if matches!(
+                // A transport disconnect can lose a successful tool response. Only replay
+                // mutations in the same live attempt, never reads or transient errors.
+                let cacheable = !ctx.attempt_id.is_empty()
+                    && matches!(
+                        tool_name,
+                        "delegate_child"
+                            | "start_review"
+                            | "report_progress"
+                            | "report_blocker"
+                            | "acquire_repo_write_lock"
+                            | "create_artifact"
+                            | "update_artifact"
+                            | "create_task"
+                            | "update_task"
+                            | "add_task_comment"
+                            | "update_task_comment"
+                            | "link_session_task"
+                            | "unlink_session_task"
+                            | "link_task_artifact"
+                            | "unlink_task_artifact"
+                            | "link_task_pull_request"
+                            | "unlink_task_pull_request"
+                            | pull_requests::DRAFT_COMMENT
+                    );
+                let key = cacheable.then(|| {
+                    (
+                        ctx.attempt_id.clone(),
+                        tool_call_id.clone(),
+                        crate::error::hash_payload(&json!([tool_name, arguments])),
+                    )
+                });
+                let cached = key.as_ref().and_then(|(attempt, id, fingerprint)| {
+                    let state = self.state.lock().expect("MCP state");
+                    let call = state
+                        .recent_calls
+                        .iter()
+                        .find(|entry| entry.attempt == *attempt && entry.id == *id)?;
+                    if call.fingerprint != *fingerprint {
+                        return Some(Err(HostError::CommandConflict(
+                            "tool_call_id reused with different arguments".into(),
+                        )));
+                    }
+                    let mut value = call.value.clone();
+                    if let Some(flag) = value.get_mut("deduplicated") {
+                        *flag = Value::Bool(true);
+                    }
+                    Some(Ok(value))
+                });
+                let replay = cached.is_some();
+                let call_res = if let Some(result) = cached {
+                    Ok(result)
+                } else if matches!(
                     tool_name,
                     pull_requests::READ_DIFF
                         | pull_requests::READ_COMMENTS
@@ -913,6 +966,7 @@ impl McpServer {
                         | pull_requests::MATERIALIZE_CHECKOUT
                 ) {
                     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
+                    #[cfg(any(test, feature = "dev-seed"))]
                     if let Some(hook) = hook {
                         let att_for_hook = ctx.attempt_id.clone();
                         let name_for_hook = tool_name_owned.clone();
@@ -932,6 +986,7 @@ impl McpServer {
                     Ok(res)
                 } else if tool_name == "start_review" {
                     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
+                    #[cfg(any(test, feature = "dev-seed"))]
                     if let Some(hook) = hook {
                         let att_for_hook = ctx.attempt_id.clone();
                         let name_for_hook = tool_name_owned.clone();
@@ -954,6 +1009,7 @@ impl McpServer {
                     Ok(res)
                 } else {
                     tokio::task::spawn_blocking(move || {
+                        #[cfg(any(test, feature = "dev-seed"))]
                         if let Some(hook) = hook {
                             hook(&ctx.attempt_id, &tool_name_owned);
                         }
@@ -972,6 +1028,22 @@ impl McpServer {
                     .await
                 };
 
+                if !replay
+                    && let Some((attempt, id, fingerprint)) = key
+                    && let Ok(Ok(value)) = &call_res
+                    && value.to_string().len() <= 128 * 1024
+                {
+                    let mut state = self.state.lock().expect("MCP state");
+                    if state.recent_calls.len() >= 64 {
+                        state.recent_calls.pop_front();
+                    }
+                    state.recent_calls.push_back(RecentCall {
+                        attempt,
+                        id,
+                        fingerprint,
+                        value: value.clone(),
+                    });
+                }
                 // Hold `guard` alive through execution completion before dropping.
                 drop(guard);
 
@@ -1018,7 +1090,6 @@ impl McpServer {
 
                 jsonrpc_http_response(
                     200,
-                    "OK",
                     Some(token.to_owned()),
                     json!({
                         "jsonrpc": "2.0",
@@ -1029,7 +1100,6 @@ impl McpServer {
             }
             _ => jsonrpc_http_response(
                 200,
-                "OK",
                 Some(token.to_owned()),
                 json!({
                     "jsonrpc": "2.0",
@@ -1577,7 +1647,6 @@ fn execute_mcp_tool(
         "refresh_repo_index" => {
             let (ws, deduplicated) =
                 workspaces.refresh_repo_index_with_meta(RefreshRepoIndexRequest {
-                    command_id: shared_command_id,
                     workspace_id: ctx.workspace_id.clone(),
                 })?;
             let repos: Vec<Value> = ws
@@ -1626,7 +1695,6 @@ fn execute_mcp_tool(
                 })
                 .collect::<Result<Vec<_>, HostError>>()?;
             let session = workspaces.checkout_session_repos(CheckoutSessionReposRequest {
-                command_id: shared_command_id.clone(),
                 workspace_id: ctx.workspace_id.clone(),
                 session_id,
                 repos: specs.clone(),
@@ -1870,389 +1938,5 @@ fn require_string_arg<'a>(args: &'a Value, field: &str) -> Result<&'a str, HostE
         .ok_or_else(|| HostError::InvalidArgument(format!("argument '{field}' is required")))
 }
 
-// ---------------------------------------------------------------------------
-// Minimal HTTP/1.1 Streamable HTTP transport on loopback TCP
-// ---------------------------------------------------------------------------
-
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status_code: u16,
-    reason: &'static str,
-    content_type: Option<&'static str>,
-    session_id: Option<String>,
-    extra_headers: Vec<(&'static str, &'static str)>,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn empty(status_code: u16, reason: &'static str, session_id: Option<String>) -> Self {
-        Self {
-            status_code,
-            reason,
-            content_type: None,
-            session_id,
-            extra_headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
-}
-
-fn jsonrpc_http_response(
-    status_code: u16,
-    reason: &'static str,
-    session_id: Option<String>,
-    payload: Value,
-) -> HttpResponse {
-    let body = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
-    HttpResponse {
-        status_code,
-        reason,
-        content_type: Some("application/json"),
-        session_id,
-        extra_headers: Vec::new(),
-        body,
-    }
-}
-
-async fn serve_connection(server: Arc<McpServer>, stream: TcpStream, shutdown: Arc<Notify>) {
-    let _ = stream.set_nodelay(true);
-    let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
-
-    loop {
-        let req_res = tokio::select! {
-            _ = shutdown.notified() => break,
-            res = tokio::time::timeout(KEEP_ALIVE_IDLE_TIMEOUT, read_http_request(&mut reader)) => {
-                match res {
-                    Ok(inner) => inner,
-                    Err(_) => break,
-                }
-            }
-        };
-
-        let req = match req_res {
-            Ok(Some(req)) => req,
-            Ok(None) => break,
-            Err(err) => {
-                let resp = jsonrpc_http_response(
-                    400,
-                    "Bad Request",
-                    None,
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": Value::Null,
-                        "error": {
-                            "code": -32700,
-                            "message": format!("HTTP parse error: {err:#}"),
-                        }
-                    }),
-                );
-                let _ = write_http_response(&mut write_half, &resp, true).await;
-                break;
-            }
-        };
-
-        let close_conn = req
-            .headers
-            .get("connection")
-            .is_some_and(|v| v.to_ascii_lowercase().contains("close"));
-
-        let response = route_http_request(&server, &req).await;
-        if write_http_response(&mut write_half, &response, close_conn)
-            .await
-            .is_err()
-        {
-            break;
-        }
-        if close_conn {
-            break;
-        }
-    }
-}
-
-async fn route_http_request(server: &Arc<McpServer>, req: &HttpRequest) -> HttpResponse {
-    let token = match extract_and_verify_request_token(&req.path, &req.headers) {
-        Ok(token) => token,
-        Err(msg) => {
-            return jsonrpc_http_response(
-                401,
-                "Unauthorized",
-                None,
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": {
-                        "code": -32001,
-                        "message": msg,
-                    }
-                }),
-            );
-        }
-    };
-
-    match req.method.as_str() {
-        "POST" => server.handle_jsonrpc(&token, &req.body).await,
-        "DELETE" => HttpResponse::empty(204, "No Content", None),
-        "GET" => {
-            // Confirm caller is authorized before signaling that standalone SSE GET is unused.
-            match server.begin_authorized_call(&token) {
-                Ok(_guard) => HttpResponse {
-                    status_code: 405,
-                    reason: "Method Not Allowed",
-                    content_type: None,
-                    session_id: None,
-                    extra_headers: vec![("Allow", "POST, DELETE")],
-                    body: Vec::new(),
-                },
-                Err(AuthFailure::Unauthorized(msg)) => jsonrpc_http_response(
-                    401,
-                    "Unauthorized",
-                    None,
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": Value::Null,
-                        "error": { "code": -32001, "message": msg }
-                    }),
-                ),
-                Err(AuthFailure::Fenced(msg)) => jsonrpc_http_response(
-                    403,
-                    "Forbidden",
-                    None,
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": Value::Null,
-                        "error": { "code": -32001, "message": msg }
-                    }),
-                ),
-            }
-        }
-        _ => HttpResponse {
-            status_code: 405,
-            reason: "Method Not Allowed",
-            content_type: None,
-            session_id: None,
-            extra_headers: vec![("Allow", "POST, DELETE")],
-            body: Vec::new(),
-        },
-    }
-}
-
-fn extract_and_verify_request_token(
-    raw_path: &str,
-    headers: &HashMap<String, String>,
-) -> Result<String, String> {
-    let path = raw_path.split('?').next().unwrap_or(raw_path);
-    let path_token: Option<&str> = if path == "/mcp" || path == "/mcp/" {
-        None
-    } else if let Some(rest) = path.strip_prefix("/mcp/") {
-        let trimmed = rest.trim_end_matches('/');
-        if trimmed.is_empty() || trimmed.contains('/') {
-            return Err("invalid MCP endpoint path".to_owned());
-        }
-        Some(trimmed)
-    } else {
-        return Err(format!("unknown MCP endpoint path '{path}'"));
-    };
-
-    let bearer_token: Option<&str> = headers.get("authorization").and_then(|val| {
-        let mut parts = val.splitn(2, ' ');
-        let scheme = parts.next()?;
-        let tok = parts.next()?.trim();
-        if scheme.eq_ignore_ascii_case("bearer") && !tok.is_empty() {
-            Some(tok)
-        } else {
-            None
-        }
-    });
-
-    let custom_header_token: Option<&str> = headers
-        .get("x-devcroft-mcp-token")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
-
-    let candidates: Vec<&str> = [path_token, bearer_token, custom_header_token]
-        .into_iter()
-        .flatten()
-        .collect();
-    let Some(&first) = candidates.first() else {
-        return Err("missing MCP authentication token".to_owned());
-    };
-    if candidates.iter().any(|&c| c != first) {
-        return Err("conflicting MCP authentication tokens between URL and headers".to_owned());
-    }
-    Ok(first.to_owned())
-}
-
-async fn read_http_request<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
-    reader: &mut R,
-) -> Result<Option<HttpRequest>> {
-    let mut request_line = String::new();
-    let n = read_bounded_line(reader, &mut request_line, MAX_HTTP_HEADER_LINE_BYTES).await?;
-    if n == 0 {
-        return Ok(None);
-    }
-    let trimmed = request_line.trim_end_matches(['\r', '\n']);
-    let mut parts = trimmed.split_whitespace();
-    let Some(method) = parts.next() else {
-        bail!("empty HTTP request line");
-    };
-    let Some(path) = parts.next() else {
-        bail!("missing HTTP request path");
-    };
-    let Some(_version) = parts.next() else {
-        bail!("missing HTTP version");
-    };
-
-    let mut headers = HashMap::new();
-    for _ in 0..MAX_HTTP_HEADERS {
-        let mut line = String::new();
-        let read = read_bounded_line(reader, &mut line, MAX_HTTP_HEADER_LINE_BYTES).await?;
-        if read == 0 {
-            bail!("unexpected EOF while reading HTTP headers");
-        }
-        let line_trimmed = line.trim_end_matches(['\r', '\n']);
-        if line_trimmed.is_empty() {
-            break;
-        }
-        let Some((name, value)) = line_trimmed.split_once(':') else {
-            bail!("malformed HTTP header");
-        };
-        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
-    }
-
-    let is_chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-    let body = if is_chunked {
-        read_chunked_body(reader).await?
-    } else if let Some(len_str) = headers.get("content-length") {
-        let len: usize = len_str
-            .parse()
-            .with_context(|| format!("invalid Content-Length '{len_str}'"))?;
-        if len > MAX_HTTP_BODY_BYTES {
-            bail!("HTTP request body exceeds {MAX_HTTP_BODY_BYTES} bytes");
-        }
-        let mut buf = vec![0u8; len];
-        reader.read_exact(&mut buf).await?;
-        buf
-    } else {
-        Vec::new()
-    };
-
-    Ok(Some(HttpRequest {
-        method: method.to_owned(),
-        path: path.to_owned(),
-        headers,
-        body,
-    }))
-}
-
-async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
-    reader: &mut R,
-    out: &mut String,
-    max_bytes: usize,
-) -> Result<usize> {
-    let mut bytes = Vec::new();
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            break;
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            let take = pos + 1;
-            if bytes.len() + take > max_bytes {
-                bail!("HTTP line exceeds {max_bytes} bytes");
-            }
-            bytes.extend_from_slice(&available[..take]);
-            reader.consume(take);
-            break;
-        }
-        let take = available.len();
-        if bytes.len() + take > max_bytes {
-            bail!("HTTP line exceeds {max_bytes} bytes");
-        }
-        bytes.extend_from_slice(available);
-        reader.consume(take);
-    }
-    let len = bytes.len();
-    *out = String::from_utf8(bytes).context("HTTP header line is not valid UTF-8")?;
-    Ok(len)
-}
-
-async fn read_chunked_body<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
-    reader: &mut R,
-) -> Result<Vec<u8>> {
-    let mut body = Vec::new();
-    loop {
-        let mut size_line = String::new();
-        let read = read_bounded_line(reader, &mut size_line, 1024).await?;
-        if read == 0 {
-            bail!("unexpected EOF while reading chunk size");
-        }
-        let size_hex = size_line
-            .trim_end_matches(['\r', '\n'])
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_size = usize::from_str_radix(size_hex, 16)
-            .with_context(|| format!("invalid chunk size '{size_hex}'"))?;
-        if chunk_size == 0 {
-            // Drain optional trailer headers until blank line.
-            loop {
-                let mut trailer = String::new();
-                let r = read_bounded_line(reader, &mut trailer, MAX_HTTP_HEADER_LINE_BYTES).await?;
-                if r == 0 || trailer.trim_end_matches(['\r', '\n']).is_empty() {
-                    break;
-                }
-            }
-            break;
-        }
-        if body.len().saturating_add(chunk_size) > MAX_HTTP_BODY_BYTES {
-            bail!("chunked HTTP body exceeds {MAX_HTTP_BODY_BYTES} bytes");
-        }
-        let start = body.len();
-        body.resize(start + chunk_size, 0);
-        reader.read_exact(&mut body[start..]).await?;
-        let mut crlf = [0u8; 2];
-        reader.read_exact(&mut crlf).await?;
-    }
-    Ok(body)
-}
-
-async fn write_http_response<W: AsyncWriteExt + Unpin>(
-    writer: &mut W,
-    resp: &HttpResponse,
-    close: bool,
-) -> Result<()> {
-    let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: {}\r\n",
-        resp.status_code,
-        resp.reason,
-        resp.body.len(),
-        if close { "close" } else { "keep-alive" }
-    );
-    if let Some(ct) = resp.content_type {
-        head.push_str(&format!("Content-Type: {ct}\r\n"));
-    }
-    if let Some(session_id) = &resp.session_id {
-        head.push_str(&format!("Mcp-Session-Id: {session_id}\r\n"));
-    }
-    for (k, v) in &resp.extra_headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
-
-    writer.write_all(head.as_bytes()).await?;
-    if !resp.body.is_empty() {
-        writer.write_all(&resp.body).await?;
-    }
-    writer.flush().await?;
-    Ok(())
-}
+mod http;
+use http::{HttpResponse, jsonrpc_http_response, response, serve_connection};

@@ -580,12 +580,13 @@ function buildNativeMocks(state: MockState) {
       return true;
     },
     "HostBridge.listProfiles": async () => clone(state.profiles),
-    "HostBridge.getUsageSummary": async (_profileId: string) => [],
+    "HostBridge.getUsageSummary": async ({ profileId: _profileId }: import("devcroft-next/native").AppGetUsageSummaryInput) => [],
     "HostBridge.getGitHubAccount": async (profileId: string) => {
       const profile = state.profiles.find((item) => item.profileId === profileId);
       return profile?.useManagedGithubConfig ? "" : "current-user";
     },
-    "HostBridge.upsertProfile": async (...args: unknown[]) => {
+    "HostBridge.upsertProfile": async (request: import("devcroft-next/native").AppUpsertProfileInput) => {
+      const args: unknown[] = [undefined, request.profileId, request.name, request.ghConfigDir, request.gitAuthorName, request.gitAuthorEmail, request.sshCommand, request.instructionsMd, request.skillsDir, request.providerInstances, request.useManagedGithubConfig, request.githubHost, request.gitSigningFormat, request.gitSigningKey, request.mcpServersJson];
       record("HostBridge.upsertProfile", args);
       const [
         ,
@@ -663,11 +664,13 @@ function buildNativeMocks(state: MockState) {
         : [...state.profiles, saved];
       return clone(saved);
     },
-    "HostBridge.deleteProfile": async (...args: unknown[]) => {
+    "HostBridge.deleteProfile": async (request: import("devcroft-next/native").AppDeleteProfileInput) => {
+      const args: unknown[] = [undefined, request.profileId];
       record("HostBridge.deleteProfile", args);
       throw new Error("profile is still referenced by workspace 'cluster-platform'");
     },
-    "HostBridge.listProviderModels": async (...args: unknown[]) => {
+    "HostBridge.listProviderModels": async (request: import("devcroft-next/native").AppListProviderModelsInput) => {
+      const args: unknown[] = [request.providerInstanceId, request.provider, request.forceRefresh];
       record("HostBridge.listProviderModels", args);
       const [, provider] = args as [string, string];
       if (provider === "scripted") {
@@ -730,11 +733,13 @@ function buildNativeMocks(state: MockState) {
         models: [],
       };
     },
-    "HostBridge.openExternalEditor": async (...args: unknown[]) => {
+    "HostBridge.openExternalEditor": async (request: import("devcroft-next/native").AppOpenExternalEditorInput) => {
+      const args: unknown[] = [request.editor, request.workspaceId, request.relPath];
       record("HostBridge.openExternalEditor", args);
       return true;
     },
-    "HostBridge.savePastedImage": async (...args: unknown[]) => {
+    "HostBridge.savePastedImage": async (request: import("devcroft-next/native").AppSavePastedImageInput) => {
+      const args: unknown[] = [request.mime, request.data];
       record("HostBridge.savePastedImage", args);
       return "/tmp/direct-paste.png";
     },
@@ -760,7 +765,8 @@ function buildNativeMocks(state: MockState) {
       if (!ws) throw new Error(`workspace ${wsId} not found`);
       return clone(ws);
     },
-    "WorkspaceHost.create": async (...args: unknown[]) => {
+    "WorkspaceHost.create": async (request: import("devcroft-next/native").WorkspaceCreateInput) => {
+      const args: unknown[] = [request.commandId, request.profileId, request.name, request.cloneUrls, request.accentColor];
       record("WorkspaceHost.create", args);
       const [, profileId, name, urls, accentColor] = args as [string, string, string, string[], string];
       const ws: WorkspaceDto = {
@@ -795,7 +801,8 @@ function buildNativeMocks(state: MockState) {
       state.workspaces = [...state.workspaces, ws];
       return ws;
     },
-    "WorkspaceHost.update": async (...args: unknown[]) => {
+    "WorkspaceHost.update": async (request: import("devcroft-next/native").WorkspaceUpdateInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.name, request.profileId, request.accentColor];
       record("WorkspaceHost.update", args);
       const [, wsId, name, profileId, accentColor] = args as [string, string, string, string, string];
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
@@ -807,7 +814,7 @@ function buildNativeMocks(state: MockState) {
       return clone(ws);
     },
     "WorkspaceHost.delete": async () => true,
-    "WorkspaceHost.addRepo": async (_cmd: string, wsId: string, cloneUrl: string) => {
+    "WorkspaceHost.addRepo": async ({ workspaceId: wsId, cloneUrl }: import("devcroft-next/native").WorkspaceAddRepoInput) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
       ws.repos = [
         ...ws.repos,
@@ -824,17 +831,18 @@ function buildNativeMocks(state: MockState) {
       ];
       return { ...ws };
     },
-    "WorkspaceHost.removeRepo": async (_cmd: string, wsId: string, repoId: string) => {
+    "WorkspaceHost.removeRepo": async ({ workspaceId: wsId, workspaceRepoId: repoId }: import("devcroft-next/native").WorkspaceRemoveRepoInput) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
       ws.repos = ws.repos.filter((r) => r.workspaceRepoId !== repoId);
       return { ...ws };
     },
-    "WorkspaceHost.refreshRepoIndex": async (_cmd: string, wsId: string) => {
+    "WorkspaceHost.refreshRepoIndex": async ({ workspaceId: wsId }: import("devcroft-next/native").WorkspaceRefreshRepoIndexInput) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
       ws.repoIndexMd = "# Refreshed Index";
       return { ...ws };
     },
-    "WorkspaceHost.createSession": async (...args: unknown[]) => {
+    "WorkspaceHost.createSession": async (request: import("devcroft-next/native").WorkspaceCreateSessionInput) => {
+      const args: unknown[] = [request.commandId, request.workspaceId, request.taskIds, request.providerInstanceId, request.initialPrompt, request.model, request.effort, request.optionsJson, request.anchorsJson];
       record("WorkspaceHost.createSession", args);
       const [command, wsId, ticketIds, provider, prompt, model, effort, options, anchors] =
         args as [string, string, string[], string, string, string, string, string, string];
@@ -870,18 +878,18 @@ function buildNativeMocks(state: MockState) {
       workspace.sessions = [summary, ...workspace.sessions];
       return clone(session);
     },
-    "WorkspaceHost.getSession": async (_wsId: string, sessionId: string) => clone(state.sessions[sessionId]),
-    "WorkspaceHost.retrySessionCheckouts": async (_wsId: string, sessionId: string) => clone(state.sessions[sessionId]),
-    "WorkspaceHost.renameSession": async (commandId: string, workspaceId: string, sessionId: string, title: string) => {
-      record("WorkspaceHost.renameSession", [commandId, workspaceId, sessionId, title]);
+    "WorkspaceHost.getSession": async ({ workspaceId: _wsId, sessionId }: import("devcroft-next/native").WorkspaceGetSessionInput) => clone(state.sessions[sessionId]),
+    "WorkspaceHost.retrySessionCheckouts": async ({ workspaceId: _wsId, sessionId }: import("devcroft-next/native").WorkspaceRetrySessionCheckoutsInput) => clone(state.sessions[sessionId]),
+    "WorkspaceHost.renameSession": async ({ workspaceId, sessionId, title }: import("devcroft-next/native").WorkspaceRenameSessionInput) => {
+      record("WorkspaceHost.renameSession", [undefined, workspaceId, sessionId, title]);
       const session = state.sessions[sessionId];
       session.summary.title = title;
       const workspace = state.workspaces.find((entry) => entry.summary.workspaceId === workspaceId)!;
       workspace.sessions = workspace.sessions.map((entry) => entry.sessionId === sessionId ? session.summary : entry);
       return clone(session);
     },
-    "WorkspaceHost.checkoutSessionRepos": async (commandId: string, workspaceId: string, sessionId: string, repos: { workspaceRepoId: string }[]) => {
-      record("WorkspaceHost.checkoutSessionRepos", [commandId, workspaceId, sessionId, repos]);
+    "WorkspaceHost.checkoutSessionRepos": async ({ workspaceId, sessionId, repos }: import("devcroft-next/native").WorkspaceCheckoutSessionReposInput) => {
+      record("WorkspaceHost.checkoutSessionRepos", [undefined, workspaceId, sessionId, repos]);
       const session = state.sessions[sessionId];
       session.repos = repos.flatMap(({ workspaceRepoId }) => {
         const repo = state.sessions["session-1"].repos.find((entry) => entry.workspaceRepoId === workspaceRepoId);
@@ -889,7 +897,7 @@ function buildNativeMocks(state: MockState) {
       });
       return clone(session);
     },
-    "WorkspaceHost.updateSessionRepoBase": async (workspaceId: string, sessionId: string, workspaceRepoId: string, baseRef: string) => {
+    "WorkspaceHost.updateSessionRepoBase": async ({ workspaceId, sessionId, workspaceRepoId, baseRef }: import("devcroft-next/native").WorkspaceUpdateSessionRepoBaseInput) => {
       record("WorkspaceHost.updateSessionRepoBase", [workspaceId, sessionId, workspaceRepoId, baseRef]);
       const session = state.sessions[sessionId];
       session.repos = session.repos.map((entry) =>
@@ -903,78 +911,55 @@ function buildNativeMocks(state: MockState) {
       return clone(session);
     },
     "TaskHost.list": async () => clone(state.tickets),
-    "TaskHost.linkSession": async (_command: string, _workspaceId: string, sessionId: string, ticketId: string) => {
+    "TaskHost.linkSession": async ({ workspaceId: _workspaceId, sessionId, taskId: ticketId }: import("devcroft-next/native").TaskLinkSessionInput) => {
       const ticket = state.tickets.find((entry) => entry.taskId === ticketId)!;
       const session = state.sessions[sessionId];
       session.linkedTasks = [...session.linkedTasks, ticket];
       session.summary.linkedTasks = session.linkedTasks;
     },
-    "TaskHost.unlinkSession": async (_command: string, _workspaceId: string, sessionId: string, ticketId: string) => {
+    "TaskHost.unlinkSession": async ({ workspaceId: _workspaceId, sessionId, taskId: ticketId }: import("devcroft-next/native").TaskUnlinkSessionInput) => {
       const session = state.sessions[sessionId];
       session.linkedTasks = session.linkedTasks.filter((entry) => entry.taskId !== ticketId);
       session.summary.linkedTasks = session.linkedTasks;
     },
-    "WorkspaceHost.archiveSession": async (_cmd: string, _wsId: string, sessionId: string, confirm: boolean) => {
-      record("WorkspaceHost.archiveSession", [sessionId, confirm]);
-      return {
-        sessionId,
-        cleanupOp: "archive",
-        cleanupPhase: confirm ? "archived" : "confirming",
-        deleted: false,
-        warnings: confirm
-          ? []
-          : [
-              {
-                workspaceRepoId: "repo-api",
-                repoName: "api",
-                uncommittedFileCount: 1,
-                localOnlyCommitCount: 1,
-              },
-            ],
-        artifacts: [],
-      };
+    "WorkspaceHost.inspectSessionCleanup": async ({ workspaceId: _wsId, sessionId }: import("devcroft-next/native").WorkspaceInspectSessionCleanupInput): Promise<CleanupSessionResultDto> => {
+      record("WorkspaceHost.inspectSessionCleanup", [sessionId]);
+      return {sessionId, cleanupOp: "", cleanupPhase: "active", deleted: false,
+        warnings: [{workspaceRepoId: "repo-api", repoName: "api", uncommittedFileCount: 1, localOnlyCommitCount: 1}],
+        artifacts: []};
     },
-    "WorkspaceHost.deleteSession": async (_cmd: string, wsId: string, sessionId: string, confirm: boolean, deleteArtifacts: boolean): Promise<CleanupSessionResultDto> => {
-      record("WorkspaceHost.deleteSession", [sessionId, confirm, deleteArtifacts]);
-      if (confirm) {
-        const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
-        ws.sessions = ws.sessions.filter((task) => task.sessionId !== sessionId);
-        delete state.sessions[sessionId];
-      }
-      return {
-        sessionId,
-        cleanupOp: "delete",
-        cleanupPhase: confirm ? "deleted" : "confirming",
-        deleted: confirm,
-        warnings: [],
-        artifacts: [],
-      };
+    "WorkspaceHost.archiveSession": async ({ workspaceId: _wsId, sessionId, deleteArtifacts }: import("devcroft-next/native").WorkspaceArchiveSessionInput) => {
+      record("WorkspaceHost.archiveSession", [sessionId, deleteArtifacts]);
+      return {sessionId, cleanupOp: "archive", cleanupPhase: "archived", deleted: false, warnings: [], artifacts: []};
     },
-    "WorkspaceHost.cancelSessionCleanup": async (_wsId: string, sessionId: string) => {
-      record("WorkspaceHost.cancelSessionCleanup", [sessionId]);
-      state.sessions[sessionId].summary.cleanupPhase = "active";
-      state.sessions[sessionId].summary.cleanupOp = "";
-      return clone(state.sessions[sessionId]);
+    "WorkspaceHost.deleteSession": async ({ workspaceId: wsId, sessionId, deleteArtifacts }: import("devcroft-next/native").WorkspaceDeleteSessionInput) => {
+      record("WorkspaceHost.deleteSession", [sessionId, deleteArtifacts]);
+      const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      ws.sessions = ws.sessions.filter((task) => task.sessionId !== sessionId);
+      delete state.sessions[sessionId];
+      return {sessionId, cleanupOp: "delete", cleanupPhase: "deleted", deleted: true, warnings: [], artifacts: []};
     },
-    "WorkspaceHost.getSessionDiff": async (_wsId: string, _sessionId: string, mode: string, attemptId: string) => {
+    "WorkspaceHost.getSessionDiff": async ({ workspaceId: _wsId, sessionId: _sessionId, mode, attemptId }: import("devcroft-next/native").WorkspaceGetSessionDiffInput) => {
       record("WorkspaceHost.getSessionDiff", [mode, attemptId]);
       const diff = state.diffs[`${mode}:${attemptId}`];
       return diff?.sessionId === _sessionId ? diff : { sessionId: _sessionId, mode, repos: [] };
     },
-    "ThreadHost.deleteGeneralChat": async (...args: unknown[]) => {
+    "ThreadHost.deleteGeneralChat": async (request: import("devcroft-next/native").ThreadDeleteGeneralChatInput) => {
+      const args: unknown[] = [undefined, request.profileId, request.conversationId];
       record("ThreadHost.deleteGeneralChat", args);
       const [, , convId] = args as string[];
       delete state.conversations[convId];
       return true;
     },
-    "ThreadHost.renameConversation": async (...args: unknown[]) => {
+    "ThreadHost.renameConversation": async (request: import("devcroft-next/native").ThreadRenameConversationInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.conversationId, request.title];
       record("ThreadHost.renameConversation", args);
       const [, , , convId, title] = args as string[];
       const snap = state.conversations[convId];
       snap.summary = { ...snap.summary, title, revision: snap.summary.revision + 1 };
       return clone(snap.summary);
     },
-    "ThreadHost.listConversations": async (wsId: string, profId: string, sessionId: string, kind: string) =>
+    "ThreadHost.listConversations": async ({ workspaceId: wsId, profileId: profId, sessionId, kind }: import("devcroft-next/native").ThreadListConversationsInput) =>
       clone(
         Object.values(state.conversations)
           .map((c) => c.summary)
@@ -986,12 +971,13 @@ function buildNativeMocks(state: MockState) {
               && (!kind || s.kind === kind),
           ),
       ),
-    "ThreadHost.getConversation": async (_wsId: string, _profId: string, convId: string, limit = 100, before = 0) => {
+    "ThreadHost.getConversation": async ({ workspaceId: _wsId, profileId: _profId, conversationId: convId, limit, beforeItemSeq: before }: import("devcroft-next/native").ThreadGetConversationInput) => {
       const snap = clone(state.conversations[convId]);
-      snap.items = snap.items.filter((item) => !before || item.itemSeq < before).slice(-limit);
+      snap.items = snap.items.filter((item) => !before || item.itemSeq < before).slice(-(limit ?? 100));
       return snap;
     },
-    "ThreadHost.createConversation": async (...args: unknown[]) => {
+    "ThreadHost.createConversation": async (request: import("devcroft-next/native").ThreadCreateConversationInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.sessionId, request.parentConversationId, request.pullRequestId, request.kind, request.title, request.providerInstanceId];
       record("ThreadHost.createConversation", args);
       const [, wsId, profId, sessionId, parentConversationId, pullRequestId, kind, title, providerInstanceId] = args as string[];
       const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
@@ -1033,11 +1019,13 @@ function buildNativeMocks(state: MockState) {
       }
       return clone(snap);
     },
-    "ThreadHost.enqueueWork": async (...args: unknown[]) => {
+    "ThreadHost.enqueueWork": async (request: import("devcroft-next/native").ThreadEnqueueWorkInput) => {
+      const args: unknown[] = [request.commandId, request.workspaceId, request.profileId, request.conversationId, request.providerInstanceId, request.model, request.effort, request.optionsJson, request.prompt, request.targetRepos, request.anchorsJson, request.expectedRevision];
       record("ThreadHost.enqueueWork", args);
       return enqueueWork(args);
     },
-    "ThreadHost.delegateChild": async (...args: unknown[]) => {
+    "ThreadHost.delegateChild": async (request: import("devcroft-next/native").ThreadDelegateChildInput) => {
+      const args: unknown[] = [request.commandId, request.workspaceId, request.sessionId, request.title, request.prompt, request.providerInstanceId, request.model, request.effort, request.optionsJson, request.targetRepos];
       record("ThreadHost.delegateChild", args);
       const [, wsId, sessionId, title, prompt, providerInstanceId, model, effort, optionsJson, targetRepos] = args as [
         string,
@@ -1164,7 +1152,8 @@ function buildNativeMocks(state: MockState) {
         deduplicated: false,
       };
     },
-    "ThreadHost.startReview": async (...args: unknown[]) => {
+    "ThreadHost.startReview": async (request: import("devcroft-next/native").ThreadStartReviewInput) => {
+      const args: unknown[] = [request.commandId, request.workspaceId, request.sessionId, request.prompt, request.providerInstanceId, request.model, request.effort, request.targetRepos];
       record("ThreadHost.startReview", args);
       const [, wsId, sessionId, prompt, providerInstanceId, model, effort, targetRepos] = args as [
         string,
@@ -1290,15 +1279,18 @@ function buildNativeMocks(state: MockState) {
         deduplicated: false,
       };
     },
-    "ThreadHost.stopBackgroundWork": async (...args: unknown[]) => {
+    "ThreadHost.stopBackgroundWork": async (request: import("devcroft-next/native").ThreadStopBackgroundWorkInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.ownerAttemptId];
       record("ThreadHost.stopBackgroundWork", args);
       return { attempt: null, deduplicated: false };
     },
-    "ThreadHost.cancelAttempt": async (...args: unknown[]) => {
+    "ThreadHost.cancelAttempt": async (request: import("devcroft-next/native").ThreadCancelAttemptInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.attemptId];
       record("ThreadHost.cancelAttempt", args);
       return { attempt: null, deduplicated: false };
     },
-    "ThreadHost.cancelQueuedWork": async (...args: unknown[]) => {
+    "ThreadHost.cancelQueuedWork": async (request: import("devcroft-next/native").ThreadCancelQueuedWorkInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.requestId];
       record("ThreadHost.cancelQueuedWork", args);
       const [, , , requestId] = args as string[];
       for (const conv of Object.values(state.conversations)) {
@@ -1320,11 +1312,13 @@ function buildNativeMocks(state: MockState) {
       }
       return { workRequest: null, deduplicated: false };
     },
-    "ThreadHost.retryAttempt": async (...args: unknown[]) => {
+    "ThreadHost.retryAttempt": async (request: import("devcroft-next/native").ThreadRetryAttemptInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.requestId];
       record("ThreadHost.retryAttempt", args);
       return { workRequest: null, attempt: null, deduplicated: false };
     },
-    "ThreadHost.resolveUncertainAttempt": async (...args: unknown[]) => {
+    "ThreadHost.resolveUncertainAttempt": async (request: import("devcroft-next/native").ThreadResolveUncertainAttemptInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.attemptId, request.resolution, request.note];
       record("ThreadHost.resolveUncertainAttempt", args);
       const conv = state.conversations["conv-session-1"];
       if (conv) {
@@ -1333,7 +1327,8 @@ function buildNativeMocks(state: MockState) {
       state.sessions["session-1"].repos[0].writeLockAttemptId = "";
       return { attempt: null, releasedRepos: ["api"], deduplicated: false };
     },
-    "ThreadHost.answerRequest": async (...args: unknown[]) => {
+    "ThreadHost.answerRequest": async (request: import("devcroft-next/native").ThreadAnswerRequestInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.profileId, request.runtimeRequestId, request.decision, request.answerJson];
       record("ThreadHost.answerRequest", args);
       const [, , , rrId, decision, answerJson] = args as string[];
       const conv = state.conversations["conv-session-1"];
@@ -1341,26 +1336,14 @@ function buildNativeMocks(state: MockState) {
       conv.pendingRequests = conv.pendingRequests.filter((r) => r.runtimeRequestId !== rrId);
       return { ...(req ?? {}), status: "answered", decision, answerJson };
     },
-    "ThreadHost.subscribeEvents": async (
-      wsId: string,
-      _profId: string,
-      scope: string,
-      afterSeq: number,
-      onEvent: (env: EventEnvelopeDto) => void,
+    "ThreadHost.subscribeEvents": async ({ workspaceId: wsId, profileId: _profId, scope, afterSeq }: import("devcroft-next/native").ThreadSubscribeEventsInput, onEvent: (env: EventEnvelopeDto) => void
     ) => {
       record("ThreadHost.subscribeEvents", [wsId, scope, afterSeq]);
       state.eventHandler = onEvent;
       return { close: () => {} };
     },
 
-    "ContentHost.listFiles": async (
-      _wsId: string,
-      scope: string,
-      sessionId: string,
-      repoId: string,
-      _relPrefix = "",
-      _maxEntries = 1000,
-      query = "",
+    "ContentHost.listFiles": async ({ workspaceId: _wsId, scope, sessionId, workspaceRepoId: repoId, relPrefix: _relPrefix, maxEntries: _maxEntries, query }: import("devcroft-next/native").ContentListFilesInput
     ) => {
       const prefix = `${scope}:${sessionId}:${repoId}:`;
       const q = (query || "").toLowerCase();
@@ -1377,13 +1360,7 @@ function buildNativeMocks(state: MockState) {
         lockedByConversationId: "",
       };
     },
-    "ContentHost.searchFiles": async (
-      wsId: string,
-      scope: string,
-      sessionId: string,
-      repoId: string,
-      query: string,
-      caseSensitive = false,
+    "ContentHost.searchFiles": async ({ workspaceId: wsId, scope, sessionId, workspaceRepoId: repoId, query, caseSensitive }: import("devcroft-next/native").ContentSearchFilesInput
     ) => {
       record("ContentHost.searchFiles", [wsId, scope, sessionId, repoId, query, caseSensitive]);
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId);
@@ -1406,31 +1383,16 @@ function buildNativeMocks(state: MockState) {
       }
       return { matches, truncated: false };
     },
-    "ContentHost.createEntry": async (
-      _cmd: string,
-      _wsId: string,
-      scope: string,
-      sessionId: string,
-      repoId: string,
-      relPath: string,
-      isDir: boolean,
-      initialContent = "",
+    "ContentHost.createEntry": async ({ workspaceId: _wsId, scope, sessionId, workspaceRepoId: repoId, relPath, isDir, initialContent }: import("devcroft-next/native").ContentCreateEntryInput
     ) => {
       record("ContentHost.createEntry", [scope, sessionId, repoId, relPath, isDir]);
       if (!isDir) {
         const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
-        state.files[key] = { content: initialContent, sha: `sha-${Date.now()}` };
+        state.files[key] = { content: initialContent ?? "", sha: `sha-${Date.now()}` };
       }
       return { relPath, isDir };
     },
-    "ContentHost.renameEntry": async (
-      _cmd: string,
-      _wsId: string,
-      scope: string,
-      sessionId: string,
-      repoId: string,
-      fromRelPath: string,
-      newRelPath: string,
+    "ContentHost.renameEntry": async ({ workspaceId: _wsId, scope, sessionId, workspaceRepoId: repoId, fromRelPath, newRelPath }: import("devcroft-next/native").ContentRenameEntryInput
     ) => {
       record("ContentHost.renameEntry", [scope, sessionId, repoId, fromRelPath, newRelPath]);
       const oldKey = `${scope}:${sessionId}:${repoId}:${fromRelPath}`;
@@ -1441,21 +1403,14 @@ function buildNativeMocks(state: MockState) {
       }
       return { relPath: newRelPath };
     },
-    "ContentHost.deleteEntry": async (
-      _cmd: string,
-      _wsId: string,
-      scope: string,
-      sessionId: string,
-      repoId: string,
-      relPath: string,
-      recursive: boolean,
+    "ContentHost.deleteEntry": async ({ workspaceId: _wsId, scope, sessionId, workspaceRepoId: repoId, relPath, recursive }: import("devcroft-next/native").ContentDeleteEntryInput
     ) => {
       record("ContentHost.deleteEntry", [scope, sessionId, repoId, relPath, recursive]);
       const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
       delete state.files[key];
       return { relPath, deleted: true };
     },
-    "ContentHost.readFile": async (_wsId: string, scope: string, sessionId: string, repoId: string, relPath: string) => {
+    "ContentHost.readFile": async ({ workspaceId: _wsId, scope, sessionId, workspaceRepoId: repoId, relPath }: import("devcroft-next/native").ContentReadFileInput) => {
       const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
       const f = state.files[key];
       if (!f) throw new Error(`file ${relPath} not found`);
@@ -1468,16 +1423,9 @@ function buildNativeMocks(state: MockState) {
         lockedByConversationId: "",
       };
     },
-    "ContentHost.saveFile": async (
-      _cmd: string,
-      _wsId: string,
-      scope: string,
-      sessionId: string,
-      repoId: string,
-      relPath: string,
-      content: string,
-      expectedSha: string,
-    ) => {
+    "ContentHost.saveFile": async ({scope, sessionId, workspaceRepoId: repoId, relPath, content, expectedContentSha256: expectedSha}: {
+      scope: string; sessionId: string; workspaceRepoId: string; relPath: string; content: string; expectedContentSha256: string;
+    }) => {
       record("ContentHost.saveFile", [scope, sessionId, repoId, relPath, expectedSha]);
       const key = `${scope}:${sessionId}:${repoId}:${relPath}`;
       const existing = state.files[key];
@@ -1487,7 +1435,7 @@ function buildNativeMocks(state: MockState) {
       }
       const nextSha = `sha-saved-${Date.now()}`;
       state.files[key] = { content, sha: nextSha, readOnly: false, lockedByAttemptId: "" };
-      return { relPath, contentSha256: nextSha, deduplicated: false };
+      return { relPath, contentSha256: nextSha };
     },
     "ContentHost.listArtifacts": async () => [],
     "ContentHost.listPullRequests": async () => [],
@@ -1508,15 +1456,7 @@ function buildNativeMocks(state: MockState) {
     "ContentHost.submitPrReview": async () => ({ drafts: [], githubReviewId: "", deduplicated: false }),
     "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
 
-    "TerminalHost.open": async (
-      scope: string,
-      workspaceId: string,
-      sessionId: string,
-      repoName: string,
-      _cwd: string,
-      cols: number,
-      rows: number,
-      label: string,
+    "TerminalHost.open": async ({ scope, workspaceId, sessionId, repoName, cwd: _cwd, cols, rows, label }: import("devcroft-next/native").TerminalOpenInput
     ) => {
       record("TerminalHost.open", [scope, workspaceId, sessionId, repoName, label]);
       const fallsBack = scope === "session_scoped" && !repoName
@@ -1528,15 +1468,15 @@ function buildNativeMocks(state: MockState) {
         sessionId,
         repoName,
         cwd: _cwd || `${sessionId && !fallsBack ? `/tmp/ws/sessions/${sessionId}/repos` : "/tmp/ws/repos"}${repoName ? `/${repoName}` : ""}`,
-        cols,
-        rows,
+        cols: cols ?? 100,
+        rows: rows ?? 28,
         label,
         alive: true,
       };
       state.terminals = [...state.terminals, info];
       return info;
     },
-    "TerminalHost.openProviderLogin": async (profileId: string, instanceId: string) => {
+    "TerminalHost.openProviderLogin": async ({ profileId, providerInstanceId: instanceId }: import("devcroft-next/native").TerminalOpenProviderLoginInput) => {
       record("TerminalHost.openProviderLogin", [profileId, instanceId]);
       return {
         terminalId: "provider-login", scope: "", workspaceId: "", sessionId: "", repoName: "",
@@ -1550,7 +1490,7 @@ function buildNativeMocks(state: MockState) {
         cwd: "/tmp/ws/profiles/work/gh", cols: 100, rows: 28, label: "GitHub sign-in", alive: true,
       };
     },
-    "TerminalHost.list": async (workspaceId: string, sessionId: string) =>
+    "TerminalHost.list": async ({ workspaceId, sessionId }: import("devcroft-next/native").TerminalListInput) =>
       state.terminals.filter(
         (t) => (!workspaceId || t.workspaceId === workspaceId) && (!sessionId || t.sessionId === sessionId),
       ),
@@ -1693,17 +1633,17 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   let agentSubscriptions = 0;
   const mocks = {
     ...buildNativeMocks(state),
-    "InboxHost.list": async (global: boolean, before?: InboxCursorDto) => global
+    "InboxHost.list": async ({ globalNotifications: global, before }: import("devcroft-next/native").InboxListInput) => global
       ? { items: [notification], unreadCount: notification.readAtMs ? 0 : 1, highWaterSeq: 5 }
       : { items: before ? [history] : [committed, completion], unreadCount: (committed.readAtMs ? 0 : 1) + (completion.readAtMs ? 0 : 1),
         highWaterSeq: 5, nextPage: before ? undefined : older },
     "InboxHost.listAgentSessions": async () => ({ sessions: [running], attention: [committed, currentWsApproval] }),
-    "InboxHost.subscribe": async (global: boolean, cursor: number) => {
+    "InboxHost.subscribe": async ({ globalNotifications: global, afterSeq: cursor }: import("devcroft-next/native").InboxSubscribeInput) => {
       state.calls.push({ name: "InboxHost.subscribe", args: [global, cursor] });
       if (!global && ++agentSubscriptions === 1) throw new Error("Fixture host disconnected");
       return { close: () => {} };
     },
-    "InboxHost.markRead": async (_command: string, id: string, read: boolean) => {
+    "InboxHost.markRead": async ({ inboxItemId: id, read }: import("devcroft-next/native").InboxMarkReadInput) => {
       if (id === approval.inboxItemId) {
         committed = { ...approval, readAtMs: read ? 30 : 0, updatedAtMs: 30 };
         return committed;
@@ -1773,7 +1713,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     seq: 6,
     scope: "global-inbox",
     kind: "inbox_item_updated",
-    payloadJson: JSON.stringify({ item: notification, unreadCount: 0 }),
+    payloadJson: inboxEventJson({ item: notification, unreadCount: 0 }),
     resnapshotRequired: false,
   });
   await app.waitFor("label:Mark PR checks passed as unread");
@@ -1827,9 +1767,9 @@ test("Inbox deduplicates live requests and checks permission status before Allow
     width: 1440, height: 900, platform: "macos",
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "InboxHost.list": async (global: boolean) => ({ items: global ? [] : attention(), unreadCount: 0, highWaterSeq: 1 }),
+      "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => ({ items: global ? [] : attention(), unreadCount: 0, highWaterSeq: 1 }),
       "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: attention() }),
-      "ThreadHost.answerRequest": async (_cmd: string, ws: string, _profile: string, id: string, decision: string) => {
+      "ThreadHost.answerRequest": async ({ workspaceId: ws, profileId: _profile, runtimeRequestId: id, decision }: import("devcroft-next/native").ThreadAnswerRequestInput) => {
         if (id === "error") throw new Error("Cannot submit decision");
         answered.push([ws, id, decision].join("/"));
         snapshot.pendingRequests = snapshot.pendingRequests.filter(r => r.runtimeRequestId !== id);
@@ -1907,9 +1847,9 @@ test("Inbox prioritizes uncertain locks and PR reviews and expands running agent
     width: 1440, height: 900, platform: "macos",
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "InboxHost.list": async (global: boolean) => ({ items: global ? [review] : [lock], unreadCount: 1, highWaterSeq: 1 }),
+      "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => ({ items: global ? [review] : [lock], unreadCount: 1, highWaterSeq: 1 }),
       "InboxHost.listAgentSessions": async () => ({ sessions, attention: [lock] }),
-      "InboxHost.markRead": async (_cmd: string, id: string) => {
+      "InboxHost.markRead": async ({ inboxItemId: id }: import("devcroft-next/native").InboxMarkReadInput) => {
         opened.push(id);
         return { ...lock, readAtMs: 30 };
       },
@@ -2334,7 +2274,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
         diagramRenders += 1;
         return `data:image/png;base64,${png}`;
       },
-      "ContentHost.getArtifactAssets": async (workspaceId: string, artifactId: string, rev: number, paths: string[]) => {
+      "ContentHost.getArtifactAssets": async ({ workspaceId, artifactId, rev, paths }: import("devcroft-next/native").ContentGetArtifactAssetsInput) => {
         if (paths[0] === "missing.png") throw new Error("Missing asset");
         expect([workspaceId, artifactId, rev, paths]).toEqual(["ws-1", "art-rich", 2, ["img/chart.png"]]);
         return [{ path: paths[0], mimeType: "image/png", contentBase64: png }];
@@ -2582,7 +2522,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async () => clone(detail),
-      "TaskHost.linkSession": async (_cmd: string, _ws: string, id: string, taskId: string) => {
+      "TaskHost.linkSession": async ({ workspaceId: _ws, sessionId: id, taskId }: import("devcroft-next/native").TaskLinkSessionInput) => {
         expect(id).toBe(session.sessionId);
         expect(taskId).toBe(task.taskId);
         detail.sessions = [session];
@@ -2629,12 +2569,12 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
     width: 1440, height: 900, platform: "macos", host: {},
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "TaskHost.get": async (_ws: string, id: string) => clone(detail(id)),
-      "TaskHost.addComment": async (_cmd: string, _ws: string, _id: string, body: string) => {
+      "TaskHost.get": async ({ workspaceId: _ws, taskId: id }: import("devcroft-next/native").TaskGetInput) => clone(detail(id)),
+      "TaskHost.addComment": async ({ workspaceId: _ws, taskId: _id, body }: import("devcroft-next/native").TaskAddCommentInput) => {
         comments.push({ commentId: "comment-1", authorKind: "user", authorLabel: "You", sessionId: "", conversationId: "", body, createdAtMs: Date.now() });
         return clone(comments[0]);
       },
-      "TaskHost.create": async (_cmd: string, _ws: string, title: string, description: string, _sessions: string[], parentTaskId?: string) => {
+      "TaskHost.create": async ({ workspaceId: _ws, title, description, sessionIds: _sessions, parentTaskId }: import("devcroft-next/native").TaskCreateInput) => {
         expect(description).toBe(parentTaskId ? "Add tests" : "Write docs");
         const task: TaskSummaryDto = {
           ...parent, taskId: `ticket-${state.tickets.length + 7}`, taskNumber: state.tickets.length + 7,
@@ -2644,7 +2584,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
         if (parentTaskId) parent.progress.subtaskTotal++;
         return { ...task };
       },
-      "TaskHost.update": async (_cmd: string, _ws: string, id: string, changes: TaskUpdateDto) => {
+      "TaskHost.update": async ({ workspaceId: _ws, taskId: id, changes }: import("devcroft-next/native").TaskUpdateInput) => {
         const { summary } = detail(id);
         if (changes.status) summary.status = changes.status;
         if (changes.title) summary.title = changes.title;
@@ -2652,7 +2592,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
         parent.progress.subtaskDone = detail(parent.taskId).subtasks.filter((task) => task.status === "done").length;
         return clone(detail(id));
       },
-      "TaskHost.archive": async (_cmd: string, _ws: string, id: string, archived: boolean) => {
+      "TaskHost.archive": async ({ workspaceId: _ws, taskId: id, archived }: import("devcroft-next/native").TaskArchiveInput) => {
         detail(id).summary.archivedAtMs = archived ? Date.now() : 0;
         return clone(detail(id));
       },
@@ -2763,7 +2703,8 @@ test("creates a linked task with a description from the session inspector", asyn
     width: 1440, height: 900, platform: "macos",
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "TaskHost.create": async (...args: unknown[]) => {
+      "TaskHost.create": async (request: import("devcroft-next/native").TaskCreateInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.title, request.description, request.sessionIds, request.parentTaskId];
         state.calls.push({ name: "TaskHost.create", args });
         return state.tickets[0];
       },
@@ -2814,11 +2755,13 @@ test("passes task links selected in the session pull request form", async () => 
     width: 1440, height: 900, platform: "macos",
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "ContentHost.syncPullRequests": async (...args: unknown[]) => {
+      "ContentHost.syncPullRequests": async (request: import("devcroft-next/native").ContentSyncPullRequestsInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.sessionId];
         state.calls.push({ name: "ContentHost.syncPullRequests", args });
         return [];
       },
-      "ContentHost.createPullRequest": async (...args: unknown[]) => {
+      "ContentHost.createPullRequest": async (request: import("devcroft-next/native").ContentCreatePullRequestInput) => {
+      const args: unknown[] = [request.workspaceId, request.sessionId, request.workspaceRepoId, request.title, request.body, request.baseRef, request.draft, request.taskIds];
         state.calls.push({ name: "ContentHost.createPullRequest", args });
       },
     } },
@@ -3242,7 +3185,7 @@ test("archive task dialog previews dirty repo warnings before confirming", async
   await app.press("label:Archive Add rate limiting");
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Confirm Archive Session");
-  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[1] === true)).toBe(true);
+  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[0] === "session-1")).toBe(true);
 });
 
 test("walks a new user through 2-step onboarding: storage + profile/providers -> 1-repo workspace", async () => {
@@ -3406,7 +3349,7 @@ test("resubscribes workspace event stream after resnapshotRequired and stream er
   expect(afterReconnect[afterReconnect.length - 1].args[2]).toBe(55);
 });
 
-test("cancelling Archive or Delete cleanup dialog calls CancelSessionCleanup to restore active state", async () => {
+test("cancelling an archive or delete inspection leaves the session active", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -3421,22 +3364,22 @@ test("cancelling Archive or Delete cleanup dialog calls CancelSessionCleanup to 
   await app.waitFor("Local work will be discarded:");
   await app.press("label:Cancel cleanup");
   await app.waitFor("label:Add rate limiting");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(1);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.inspectSessionCleanup").length).toBe(1);
 
   await app.hover("label:Add rate limiting");
   await app.press("label:Delete Add rate limiting");
-  await app.waitFor("All session checkouts are clean with no local-only commits.");
+  await app.waitFor("Unpushed work detected in session checkouts");
   await app.press("label:Cancel cleanup");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.cancelSessionCleanup").length).toBe(2);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.inspectSessionCleanup").length).toBe(2);
 });
 
 test("deletes a task from its status menu with opt-in artifact cleanup", async () => {
   const state = createFixtureState();
   const mocks = buildNativeMocks(state);
-  const deleteSession = mocks["WorkspaceHost.deleteSession"];
-  mocks["WorkspaceHost.deleteSession"] = async (...args: Parameters<typeof deleteSession>) => {
-    const result = await deleteSession(...args);
-    return args[3] ? result : {
+  const inspect = mocks["WorkspaceHost.inspectSessionCleanup"];
+  mocks["WorkspaceHost.inspectSessionCleanup"] = async (...args: Parameters<typeof inspect>) => {
+    const result = await inspect(...args);
+    return {
       ...result,
       warnings: [{
         repoName: "api", workspaceRepoId: "repo-api",
@@ -3457,13 +3400,11 @@ test("deletes a task from its status menu with opt-in artifact cleanup", async (
   await app.press("label:Delete Add rate limiting");
   await app.waitFor("1 uncommitted file · 2 local commits");
   await app.waitFor("Generated design notes");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").map((c) => c.args)).toEqual([
-    ["session-1", false, false],
-  ]);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").map((c) => c.args)).toEqual([]);
   await app.press("label:Delete generated artifacts");
   await app.press("label:Delete Permanently");
   await app.waitFor("Where should rate limiting live?");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").at(-1)?.args).toEqual(["session-1", true, true]);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").at(-1)?.args).toEqual(["session-1", true]);
   expect(app.shows("label:Add rate limiting")).toBe(false);
 });
 
@@ -3674,12 +3615,12 @@ test("discards stale SessionDiff responses when switching diff modes out of orde
   const releaseAgainstBase: Array<() => void> = [];
   const mocks = buildNativeMocks(state);
   const origDiff = mocks["WorkspaceHost.getSessionDiff"];
-  mocks["WorkspaceHost.getSessionDiff"] = async (wsId: string, sessionId: string, mode: string, attemptId: string) => {
-    if (mode === "against_base" && stallNextAgainstBase) {
+  mocks["WorkspaceHost.getSessionDiff"] = async (request) => {
+    if (request.mode === "against_base" && stallNextAgainstBase) {
       stallNextAgainstBase = false;
       await new Promise<void>((resolve) => { releaseAgainstBase.push(resolve); });
     }
-    return origDiff(wsId, sessionId, mode, attemptId);
+    return origDiff(request);
   };
 
   const app = await open("./App.tsx", {
@@ -3904,10 +3845,10 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   ];
   const mocks = {
     ...buildNativeMocks(state),
-    "ContentHost.listArtifacts": async (workspaceId: string) =>
+    "ContentHost.listArtifacts": async ({ workspaceId }: import("devcroft-next/native").ContentListArtifactsInput) =>
       workspaceId === "ws-1" ? [{ ...artifact }] : [],
     "ContentHost.listArtifactRevisions": async () => [...revisions],
-    "ContentHost.getArtifact": async (workspaceId: string, artifactId: string, rev: number): Promise<ArtifactBodyDto> => {
+    "ContentHost.getArtifact": async ({ workspaceId, artifactId, rev }: import("devcroft-next/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
       state.calls.push({ name: "ContentHost.getArtifact", args: [workspaceId, artifactId, rev] });
       return { artifact: { ...artifact }, rev, assetPaths: [], content: rev === 1 ? "# Original rollout\n\n## Goals\n\n### Milestones" : "# Revised rollout" };
     },
@@ -3975,7 +3916,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
     ...buildNativeMocks(state),
     "ContentHost.listArtifacts": async () => [first, second],
     "ContentHost.listArtifactRevisions": async () => [{ rev: 1, summary: "", createdAtMs: 1, authorKind: "user" }],
-    "ContentHost.getArtifact": async (_ws: string, id: string, rev: number): Promise<ArtifactBodyDto> =>
+    "ContentHost.getArtifact": async ({ workspaceId: _ws, artifactId: id, rev }: import("devcroft-next/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> =>
       id === first.artifactId
         ? { artifact: first, rev, content: firstBody, assetPaths: [] }
         : { artifact: second, rev, content: secondBody, assetPaths: [] },
@@ -3983,13 +3924,13 @@ test("keeps an artifact selection scoped to its revision and retries the first c
 
   const createSession = mocks["WorkspaceHost.createSession"];
   let fail = true;
-  mocks["WorkspaceHost.createSession"] = async (...args: unknown[]) => {
+  mocks["WorkspaceHost.createSession"] = async (request) => {
     if (fail) {
       fail = false;
-      state.calls.push({ name: "WorkspaceHost.createSession", args });
+      state.calls.push({ name: "WorkspaceHost.createSession", args: [request.commandId, request.workspaceId, request.taskIds, request.providerInstanceId, request.initialPrompt, request.model, request.effort, request.optionsJson, request.anchorsJson] });
       throw new Error("Retry this artifact prompt");
     }
-    return createSession(...args);
+    return createSession(request);
   };
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos", modules: { "devcroft-next/native": mocks },
@@ -4159,7 +4100,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
       ...buildNativeMocks(state),
       "ContentHost.listArtifacts": async () => artifacts,
       "ContentHost.listArtifactRevisions": async () => [],
-      "ContentHost.getArtifact": async (_ws: string, id: string, rev: number): Promise<ArtifactBodyDto> => {
+      "ContentHost.getArtifact": async ({ workspaceId: _ws, artifactId: id, rev }: import("devcroft-next/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
         const artifact = artifacts.find((item) => item.artifactId === id)!;
         return { artifact, rev, content: `Preview of ${artifact.title}`, assetPaths: [] };
       },
@@ -4236,9 +4177,9 @@ test("new workspace chat can send a selected live Antigravity model", async () =
     ] }),
   }];
   const listModels = mocks["HostBridge.listProviderModels"];
-  mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
-    if (args[1] !== "antigravity") return listModels(...args);
-    expect(args[0]).toBe("pi-antigravity-1");
+  mocks["HostBridge.listProviderModels"] = async (request) => {
+    if (request.provider !== "antigravity") return listModels(request);
+    expect(request.providerInstanceId).toBe("pi-antigravity-1");
     return {
       provider: "antigravity",
       live: true,
@@ -4313,10 +4254,10 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
       "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
       "devcroft-next/native": {
         ...buildNativeMocks(createFixtureState()),
-        "InboxHost.list": async (global: boolean) => ({
+        "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => ({
           items: global ? items : [], unreadCount: global ? items.length : 0, highWaterSeq: 1,
         }),
-        "InboxHost.markRead": async (_command: string, id: string) => {
+        "InboxHost.markRead": async ({ inboxItemId: id }: import("devcroft-next/native").InboxMarkReadInput) => {
           opened.push(id);
           return { ...items.find(item => item.inboxItemId === id)!, readAtMs: 10 };
         },
@@ -4335,7 +4276,7 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
   await app.keyboard.press("k");
   await app.host.send("devcroft:inbox_event", {
     seq: 2, scope: "global-inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
-    payloadJson: JSON.stringify({ unreadCount: 3, item: {
+    payloadJson: inboxEventJson({ unreadCount: 3, item: {
       ...items[0], inboxItemId: "4", sourceId: "4", title: "Update 4", createdAtMs: 4,
     } }),
   });
@@ -4390,9 +4331,9 @@ test("new workspace chat can send a selected live Claude model", async () => {
   });
   const mocks = buildNativeMocks(state);
   const listModels = mocks["HostBridge.listProviderModels"];
-  mocks["HostBridge.listProviderModels"] = async (...args: unknown[]) => {
-    if (args[1] !== "claude") return listModels(...args);
-    expect(args[0]).toBe("pi-claude-1");
+  mocks["HostBridge.listProviderModels"] = async (request) => {
+    if (request.provider !== "claude") return listModels(request);
+    expect(request.providerInstanceId).toBe("pi-claude-1");
     return {
       provider: "claude",
       live: true,
@@ -4756,10 +4697,10 @@ test("session sidebar moves viewed results to Today and refreshes uncommitted ch
       "devcroft-next/native": {
         ...buildNativeMocks(state),
         "WorkspaceHost.listDirtySessions": async () => dirtySessionIds,
-        "InboxHost.list": async (global: boolean) => ({
+        "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => ({
           items: [], latestCompletions: global ? [] : [result], unreadCount: !global && !result.readAtMs ? 1 : 0, highWaterSeq: 1,
         }),
-        "InboxHost.markRead": async (_commandId: string, id: string, read: boolean) => {
+        "InboxHost.markRead": async ({ inboxItemId: id, read }: import("devcroft-next/native").InboxMarkReadInput) => {
           expect(id).toBe(result.inboxItemId);
           result = { ...result, readAtMs: read ? Date.now() : 0, updatedAtMs: Date.now() };
           return result;
@@ -4793,7 +4734,7 @@ test("session sidebar moves viewed results to Today and refreshes uncommitted ch
     createdAtMs: Date.now() + 1, updatedAtMs: Date.now() + 1 };
   await app.host.send("devcroft:inbox_event", {
     seq: 2, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
-    payloadJson: JSON.stringify({ unreadCount: 1, item: result }),
+    payloadJson: inboxEventJson({ unreadCount: 1, item: result }),
   });
   await app.waitFor("ACTIVE");
   await app.clock!.runFor(500);
@@ -5450,14 +5391,14 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
   const baseEnqueue = mocks["ThreadHost.enqueueWork"];
   let resolveDelayedEnqueue: (() => void) | undefined;
   let delayedFirst = true;
-  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
+  mocks["ThreadHost.enqueueWork"] = async (request) => {
     if (delayedFirst) {
       delayedFirst = false;
       await new Promise<void>((resolve) => {
         resolveDelayedEnqueue = resolve;
       });
     }
-    return baseEnqueue(...args);
+    return baseEnqueue(request);
   };
 
   const app = await open("./App.tsx", {
@@ -5804,18 +5745,18 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
       },
       "devcroft-next/native": {
         ...buildNativeMocks(state),
-        "InboxHost.list": async (global: boolean) => global
+        "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => global
           ? { items: [], unreadCount: 0, highWaterSeq: 5 }
           : { items: agentItems, unreadCount: agentItems.filter((i) => !i.readAtMs).length, highWaterSeq: agentSeq },
         "InboxHost.listAgentSessions": async () => ({
           sessions: [],
           attention: agentItems.filter((i) => i.sourceKind === "runtime_request" && !i.resolvedAtMs),
         }),
-        "InboxHost.subscribe": async (global: boolean) => {
+        "InboxHost.subscribe": async ({ globalNotifications: global }: import("devcroft-next/native").InboxSubscribeInput) => {
           if (!global) agentSubscribes++;
           return { close: () => {} };
         },
-        "InboxHost.markRead": async (_cmd: string, id: string, read: boolean) => {
+        "InboxHost.markRead": async ({ inboxItemId: id, read }: import("devcroft-next/native").InboxMarkReadInput) => {
           if (read) markedRead.push(id);
           agentItems = agentItems.map((i) => i.inboxItemId === id ? { ...i, readAtMs: read ? 50 : 0 } : i);
           return agentItems.find((i) => i.inboxItemId === id) ?? liveApproval;
@@ -5860,7 +5801,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
     seq: 6,
     scope: "inbox",
     kind: "inbox_item_upserted",
-    payloadJson: JSON.stringify({ item: liveApproval, unreadCount: 2 }),
+    payloadJson: inboxEventJson({ item: liveApproval, unreadCount: 2 }),
     resnapshotRequired: false,
   };
   await app.host.send("devcroft:inbox_event", liveEnvelope);
@@ -5910,15 +5851,15 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
       },
       "devcroft-next/native": {
         ...buildNativeMocks(state),
-        "InboxHost.list": async (global: boolean) => global
+        "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => global
           ? { items: globalItems, unreadCount: globalItems.filter((i) => !i.readAtMs).length, highWaterSeq: 2 }
           : { items: [], unreadCount: 0, highWaterSeq: 2 },
         "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
-        "InboxHost.subscribe": async (global: boolean) => {
+        "InboxHost.subscribe": async ({ globalNotifications: global }: import("devcroft-next/native").InboxSubscribeInput) => {
           if (global) globalSubscribes++;
           return { close: () => {} };
         },
-        "InboxHost.markRead": async (_cmd: string, id: string, read: boolean) => {
+        "InboxHost.markRead": async ({ inboxItemId: id, read }: import("devcroft-next/native").InboxMarkReadInput) => {
           globalItems = globalItems.map((i) => i.inboxItemId === id ? { ...i, readAtMs: read ? 60 : 0 } : i);
           return globalItems[0] ?? prNotice;
         },
@@ -5951,7 +5892,7 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
     seq: 3,
     scope: "global-inbox",
     kind: "inbox_item_upserted",
-    payloadJson: JSON.stringify({ item: prNotice, unreadCount: 1 }),
+    payloadJson: inboxEventJson({ item: prNotice, unreadCount: 1 }),
     resnapshotRequired: false,
   });
 
@@ -5998,7 +5939,7 @@ test("usage badge refreshes live quota every minute with the popup closed", asyn
     clock: { time: Date.now() },
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(createFixtureState()),
-      "HostBridge.getUsageSummary": async (_profileId: string, refreshCodex: boolean) => {
+      "HostBridge.getUsageSummary": async ({ profileId: _profileId, refreshCodex }: import("devcroft-next/native").AppGetUsageSummaryInput) => {
         if (refreshCodex) observed = used;
         return [{
           providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
@@ -6030,7 +5971,7 @@ test("composer quota follows the selected provider account and hides unavailable
     clock: { time: now },
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "HostBridge.getUsageSummary": async (profileId: string) => {
+      "HostBridge.getUsageSummary": async ({ profileId }: import("devcroft-next/native").AppGetUsageSummaryInput) => {
         expect(profileId).toBe("prof-work");
         return [
           {
@@ -6259,7 +6200,7 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
     width: 1100, height: 760, platform: "macos", host: {},
     modules: { "devcroft-next/native": {
       ...buildNativeMocks(state),
-      "HostBridge.getUsageSummary": async (profileId: string) => {
+      "HostBridge.getUsageSummary": async ({ profileId }: import("devcroft-next/native").AppGetUsageSummaryInput) => {
         expect(profileId).toBe("prof-work");
         return [
           {
@@ -6374,9 +6315,9 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   const state = createFixtureState();
   const mocks = buildNativeMocks(state);
   const enqueueWork = mocks["ThreadHost.enqueueWork"];
-  mocks["ThreadHost.enqueueWork"] = async (...args: unknown[]) => {
-    const result = await enqueueWork(...args);
-    const chat = state.conversations[String(args[3])];
+  mocks["ThreadHost.enqueueWork"] = async (request) => {
+    const result = await enqueueWork(request);
+    const chat = state.conversations[String(request.conversationId)];
     const completedAtMs = Date.now();
     const attempt: AttemptDto = {
       ...state.conversations["conv-session-1"].attempts[0],
@@ -6627,29 +6568,29 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
 
   const mocks = {
     ...buildNativeMocks(state),
-    "ContentHost.listPullRequests": async (...args: unknown[]) => {
+    "ContentHost.listPullRequests": async (request: import("devcroft-next/native").ContentListPullRequestsInput) => {
+      const args: unknown[] = [request.workspaceId, request.state, request.watchedOnly, request.sessionId, request.author, request.participatingOnly, request.workspaceRepoId];
       prCalls.push({ name: "listPullRequests", args });
       return [{ ...prRecord }, { ...draftPr }];
     },
-    "ContentHost.syncPullRequests": async (...args: unknown[]) => {
+    "ContentHost.syncPullRequests": async (request: import("devcroft-next/native").ContentSyncPullRequestsInput) => {
+      const args: unknown[] = [undefined, request.workspaceId, request.sessionId];
       prCalls.push({ name: "syncPullRequests", args });
       return [{ ...prRecord }, { ...draftPr }];
     },
-    "ContentHost.getPullRequest": async (_workspaceId: string, prId: string) => ({ ...(prId === draftPr.pullRequestId ? draftPr : prRecord) }),
-    "ContentHost.setPullRequestWatched": async (_cmd: string, _ws: string, _prId: string, watched: boolean) => {
+    "ContentHost.getPullRequest": async ({ workspaceId: _workspaceId, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestInput) => ({ ...(prId === draftPr.pullRequestId ? draftPr : prRecord) }),
+    "ContentHost.setPullRequestWatched": async ({ workspaceId: _ws, pullRequestId: _prId, watched }: import("devcroft-next/native").ContentSetPullRequestWatchedInput) => {
       prCalls.push({ name: "setPullRequestWatched", args: [watched] });
       prRecord.watched = watched;
       return { ...prRecord };
     },
-    "ContentHost.getPullRequestDiff": async (_workspaceId: string, prId: string) => {
+    "ContentHost.getPullRequestDiff": async ({ workspaceId: _workspaceId, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestDiffInput) => {
       if (prId === draftPr.pullRequestId) return { ...prDiff, pullRequestId: prId, files: [prDiff.files[1]] };
       return { ...prDiff, headOid: prRecord.headOid };
     },
-    "ContentHost.listPullRequestComments": async (_workspaceId: string, prId: string) => prId === prRecord.pullRequestId ? [...ghComments] : [],
-    "ContentHost.listPrDraftComments": async (_workspaceId: string, prId: string) => prId === prRecord.pullRequestId ? [...drafts] : [],
-    "ContentHost.upsertPrDraftComment": async (
-      _cmd: string, _ws: string, prId: string, draftId: string, authorKind: string,
-      headOid: string, filePath: string, lineStart: number, lineEnd: number, side: string, body: string,
+    "ContentHost.listPullRequestComments": async ({ workspaceId: _workspaceId, pullRequestId: prId }: import("devcroft-next/native").ContentListPullRequestCommentsInput) => prId === prRecord.pullRequestId ? [...ghComments] : [],
+    "ContentHost.listPrDraftComments": async ({ workspaceId: _workspaceId, pullRequestId: prId }: import("devcroft-next/native").ContentListPrDraftCommentsInput) => prId === prRecord.pullRequestId ? [...drafts] : [],
+    "ContentHost.upsertPrDraftComment": async ({ workspaceId: _ws, pullRequestId: prId, draftId, authorKind, headOid, filePath, lineStart, lineEnd, side, body }: import("devcroft-next/native").ContentUpsertPrDraftCommentInput
     ) => {
       const saved = {
         draftId: draftId || "draft-user-3",
@@ -6672,12 +6613,13 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
       drafts = [...drafts.filter((draft) => draft.draftId !== saved.draftId), saved];
       return saved;
     },
-    "ContentHost.discardPrDraftComment": async (_cmd: string, _ws: string, _prId: string, draftId: string) => {
+    "ContentHost.discardPrDraftComment": async ({ workspaceId: _ws, pullRequestId: _prId, draftId }: import("devcroft-next/native").ContentDiscardPrDraftCommentInput) => {
       prCalls.push({ name: "discardPrDraftComment", args: [draftId] });
       drafts = drafts.map((d) => d.draftId === draftId ? { ...d, status: "discarded" } : d);
       return drafts.find((d) => d.draftId === draftId)!;
     },
-    "ContentHost.submitPrReview": async (...args: unknown[]) => {
+    "ContentHost.submitPrReview": async (request: import("devcroft-next/native").ContentSubmitPrReviewInput) => {
+      const args: unknown[] = [request.commandId, request.workspaceId, request.pullRequestId, request.draftIds, request.event, request.body, request.mode];
       prCalls.push({ name: "submitPrReview", args });
       const submittedIds = args[3] as string[];
       drafts = drafts.map((d) => submittedIds.includes(d.draftId) ? { ...d, status: "submitted" } : d);
@@ -7070,7 +7012,7 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
   const mocks = {
     ...buildNativeMocks(state),
     "ContentHost.listPullRequests": async () => [...trackedPrs],
-    "ContentHost.getPullRequest": async (_ws: string, prId: string) =>
+    "ContentHost.getPullRequest": async ({ workspaceId: _ws, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestInput) =>
       trackedPrs.find((p) => p.pullRequestId === prId) ?? makeTrackedPr(82, "Add Prometheus histograms", "emruz", true),
     "ContentHost.discoverOpenPullRequests": async () => {
       prCalls.push({ name: "discover", args: [] });
@@ -7086,7 +7028,7 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
       }),
       viewerLogin: "emruz",
     }); },
-    "ContentHost.addPullRequest": async (_cmd: string, _ws: string, repoId: string, pullRequest: string, watched: boolean) => {
+    "ContentHost.addPullRequest": async ({ workspaceId: _ws, workspaceRepoId: repoId, pullRequest, watched }: import("devcroft-next/native").ContentAddPullRequestInput) => {
       prCalls.push({ name: "addPullRequest", args: [repoId, pullRequest, watched] });
       const num = Number(pullRequest.replace(/\D+/g, "")) || 82;
       const found = discoveredPrs.find((d) => d.prNumber === num);
@@ -7095,16 +7037,7 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
       return created;
     },
     "ContentHost.listPrWatchRules": async () => [...rules],
-    "ContentHost.upsertPrWatchRule": async (
-      _cmd: string,
-      workspaceId: string,
-      ruleId: string,
-      ruleKind: string,
-      workspaceRepoId: string,
-      matchValue: string,
-      autoWatch: boolean,
-      includeDrafts: boolean,
-      enabled: boolean,
+    "ContentHost.upsertPrWatchRule": async ({ workspaceId, ruleId, ruleKind, workspaceRepoId, matchValue, autoWatch, includeDrafts, enabled }: import("devcroft-next/native").ContentUpsertPrWatchRuleInput
     ) => {
       prCalls.push({ name: "upsertPrWatchRule", args: [ruleId, ruleKind, workspaceRepoId, matchValue, autoWatch, includeDrafts, enabled] });
       const saved = {
@@ -7122,7 +7055,7 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
       rules = [...rules.filter((r) => r.ruleId !== saved.ruleId), saved];
       return saved;
     },
-    "ContentHost.deletePrWatchRule": async (_cmd: string, _ws: string, ruleId: string) => {
+    "ContentHost.deletePrWatchRule": async ({ workspaceId: _ws, ruleId }: import("devcroft-next/native").ContentDeletePrWatchRuleInput) => {
       prCalls.push({ name: "deletePrWatchRule", args: [ruleId] });
       rules = rules.filter((r) => r.ruleId !== ruleId);
       return true;
@@ -7658,7 +7591,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
       },
       "devcroft-next/native": {
         ...baseMocks,
-        "ContentHost.listArtifacts": async (wsId: string) => (wsId === "ws-1" ? [{ ...artSummary }] : []),
+        "ContentHost.listArtifacts": async ({ workspaceId: wsId }: import("devcroft-next/native").ContentListArtifactsInput) => (wsId === "ws-1" ? [{ ...artSummary }] : []),
         "ContentHost.listArtifactRevisions": async () => [
           { rev: 1, summary: "Initial", createdAtMs: Date.now(), authorKind: "agent" },
         ],
@@ -8119,8 +8052,8 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
           attention: [inboxItem1, inboxItem2],
         }),
         "ContentHost.listPullRequests": async () => [pr99, pr100],
-        "ContentHost.getPullRequest": async (_ws: string, prId: string) => (prId === "pr-100" ? pr100 : pr99),
-        "ContentHost.getPullRequestDiff": async (_ws: string, prId: string) => ({
+        "ContentHost.getPullRequest": async ({ workspaceId: _ws, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestInput) => (prId === "pr-100" ? pr100 : pr99),
+        "ContentHost.getPullRequestDiff": async ({ workspaceId: _ws, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestDiffInput) => ({
           pullRequestId: prId,
           baseOid: "aaaa1111",
           headOid: "cccc3333",
@@ -8299,8 +8232,8 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
           attention: [blockerItem],
         }),
         "ContentHost.listPullRequests": async () => [pr99, pr100],
-        "ContentHost.getPullRequest": async (_ws: string, prId: string) => (prId === "pr-100" ? pr100 : pr99),
-        "ContentHost.getPullRequestDiff": async (_ws: string, prId: string) => ({
+        "ContentHost.getPullRequest": async ({ workspaceId: _ws, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestInput) => (prId === "pr-100" ? pr100 : pr99),
+        "ContentHost.getPullRequestDiff": async ({ workspaceId: _ws, pullRequestId: prId }: import("devcroft-next/native").ContentGetPullRequestDiffInput) => ({
           pullRequestId: prId,
           baseOid: "aaaa1111",
           headOid: "cccc3333",
@@ -8541,7 +8474,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
         ...buildNativeMocks(state),
         "ContentHost.listArtifacts": async () => artifacts,
         "ContentHost.listArtifactRevisions": async () => [],
-        "ContentHost.getArtifact": async (_ws: string, id: string, rev: number): Promise<ArtifactBodyDto> => {
+        "ContentHost.getArtifact": async ({ workspaceId: _ws, artifactId: id, rev }: import("devcroft-next/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
           requestedArtifacts.push(id);
           const artifact = artifacts.find((item) => item.artifactId === id)!;
           return { artifact, rev, content: `Preview of ${artifact.title}`, assetPaths: [] };
@@ -8692,11 +8625,11 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
       },
       "devcroft-next/native": {
         ...baseMocks,
-        "HostBridge.getUsageSummary": async (_profileId: string, refreshCodex: boolean) => {
+        "HostBridge.getUsageSummary": async ({ profileId: _profileId, refreshCodex }: import("devcroft-next/native").AppGetUsageSummaryInput) => {
           if (refreshCodex) usageFetches += 1;
           return [];
         },
-        "InboxHost.list": async (global: boolean) => global
+        "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => global
           ? {
               items: inboxItems.map((i) => ({ ...i })),
               unreadCount: inboxItems.filter((i) => !i.readAtMs).length,
@@ -8707,7 +8640,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
           sessions: [runningAgent],
           attention: [],
         }),
-        "InboxHost.markRead": async (_cmd: string, id: string, read: boolean) => {
+        "InboxHost.markRead": async ({ inboxItemId: id, read }: import("devcroft-next/native").InboxMarkReadInput) => {
           const found = inboxItems.find((i) => i.inboxItemId === id);
           if (found) {
             found.readAtMs = read ? Date.now() : 0;
@@ -8780,7 +8713,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
     seq: 6,
     scope: "global-inbox",
     kind: "inbox_item_updated",
-    payloadJson: JSON.stringify({ item: { ...unreadOne }, unreadCount: 1 }),
+    payloadJson: inboxEventJson({ item: { ...unreadOne }, unreadCount: 1 }),
     resnapshotRequired: false,
   });
   await app.waitFor("label:Mark CI checks green on api as unread");
@@ -8792,7 +8725,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
     seq: 7,
     scope: "global-inbox",
     kind: "inbox_item_updated",
-    payloadJson: JSON.stringify({ item: { ...unreadTwo }, unreadCount: 0 }),
+    payloadJson: inboxEventJson({ item: { ...unreadTwo }, unreadCount: 0 }),
     resnapshotRequired: false,
   });
   await app.waitUntil(() => !app.shows("label:Shortcut R: Mark all read"));
@@ -9828,9 +9761,9 @@ test("ignores burst of ephemeral command_completed events without triggering wor
           wsGetCount += 1;
           return baseMocks["WorkspaceHost.get"](wsId);
         },
-        "WorkspaceHost.getSession": async (wsId: string, sessionId: string) => {
+        "WorkspaceHost.getSession": async ({ workspaceId: wsId, sessionId }: import("devcroft-next/native").WorkspaceGetSessionInput) => {
           getSessionCount += 1;
-          return baseMocks["WorkspaceHost.getSession"](wsId, sessionId);
+          return baseMocks["WorkspaceHost.getSession"]({workspaceId:wsId, sessionId});
         },
       },
     },
@@ -9882,9 +9815,9 @@ test("coalesces rapid lifecycle event bursts into a single workspace and session
           wsGetCount += 1;
           return baseMocks["WorkspaceHost.get"](wsId);
         },
-        "WorkspaceHost.getSession": async (wsId: string, sessionId: string) => {
+        "WorkspaceHost.getSession": async ({ workspaceId: wsId, sessionId }: import("devcroft-next/native").WorkspaceGetSessionInput) => {
           getSessionCount += 1;
-          return baseMocks["WorkspaceHost.getSession"](wsId, sessionId);
+          return baseMocks["WorkspaceHost.getSession"]({workspaceId:wsId, sessionId});
         },
       },
     },
@@ -9976,9 +9909,9 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
           wsGetCount += 1;
           return baseMocks["WorkspaceHost.get"](wsId);
         },
-        "WorkspaceHost.getSession": async (wsId: string, sessionId: string) => {
+        "WorkspaceHost.getSession": async ({ workspaceId: wsId, sessionId }: import("devcroft-next/native").WorkspaceGetSessionInput) => {
           getSessionCount += 1;
-          return baseMocks["WorkspaceHost.getSession"](wsId, sessionId);
+          return baseMocks["WorkspaceHost.getSession"]({workspaceId:wsId, sessionId});
         },
       },
     },
@@ -10007,7 +9940,7 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
 
   await app.host.send("devcroft:inbox_event", {
     seq: 31, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
-    payloadJson: JSON.stringify({ unreadCount: 1, item: {
+    payloadJson: inboxEventJson({ unreadCount: 1, item: {
       inboxItemId: "background-result", workspaceId: state.workspaces[0].summary.workspaceId,
       sessionId: "session-explore", conversationId: "conv-chat-1", sourceKind: "attempt_completion",
       sourceId: "background-attempt", createdAtMs: Date.now(), readAtMs: 0,
@@ -10144,8 +10077,8 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   const baseMocks = buildNativeMocks(state);
   const mocks = {
     ...baseMocks,
-    "InboxHost.list": async (global: boolean) => ({ items: global ? [notice] : [], unreadCount: 1, highWaterSeq: 0 }),
-    "InboxHost.markRead": async (_cmd: string, id: string) => {
+    "InboxHost.list": async ({ globalNotifications: global }: import("devcroft-next/native").InboxListInput) => ({ items: global ? [notice] : [], unreadCount: 1, highWaterSeq: 0 }),
+    "InboxHost.markRead": async ({ inboxItemId: id }: import("devcroft-next/native").InboxMarkReadInput) => {
       expect(id).toBe(notice.inboxItemId);
       notice.readAtMs = Date.now();
       return { ...notice };
@@ -10158,9 +10091,9 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
       draftListCount += 1;
       return drafts.map((d) => ({ ...d }));
     },
-    "ThreadHost.getConversation": async (wsId: string, profId: string, convId: string, limit = 100, before = 0) => {
+    "ThreadHost.getConversation": async ({ workspaceId: wsId, profileId: profId, conversationId: convId, limit, beforeItemSeq: before }: import("devcroft-next/native").ThreadGetConversationInput) => {
       if (convId === prConvId) prConvGetCount += 1;
-      return baseMocks["ThreadHost.getConversation"](wsId, profId, convId, limit, before);
+      return baseMocks["ThreadHost.getConversation"]({workspaceId:wsId, profileId:profId, conversationId:convId, limit, beforeItemSeq:before});
     },
   };
 
@@ -10289,7 +10222,7 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
   let completion: InboxItemDto;
   const mocks = {
     ...buildNativeMocks(state),
-    "InboxHost.markRead": async (_cmd: string, id: string) => {
+    "InboxHost.markRead": async ({ inboxItemId: id }: import("devcroft-next/native").InboxMarkReadInput) => {
       reads.push(id);
       return { ...completion, readAtMs: Date.now() };
     },
@@ -10333,45 +10266,31 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
   });
   await app.waitFor("Working…");
 
-  // Emit multiple text_delta chunks back-to-back + tool_activity.
-  await Promise.all([
-    app.host.send("devcroft:event", {
+  // The host stream delivers deltas in order. Dispatch them without any render waits.
+  for (const text of ["First chunk, ", "second chunk, ", "third chunk."]) {
+    await app.host.send("devcroft:event", {
       seq: 0,
       scope: `conversation:${convId}`,
       kind: "text_delta",
-      payloadJson: JSON.stringify({ conversation_id: convId, text: "First chunk, " }),
+      payloadJson: JSON.stringify({ conversation_id: convId, text }),
       resnapshotRequired: false,
+    });
+  }
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: `conversation:${convId}`,
+    kind: "tool_call",
+    payloadJson: JSON.stringify({
+      conversation_id: convId,
+      phase: "started",
+      tool_call_id: "tc-hosts",
+      kind: "read",
+      title: "Checking /etc/hosts",
+      target: "/etc/hosts",
+      timestamp_ms: Date.now(),
     }),
-    app.host.send("devcroft:event", {
-      seq: 0,
-      scope: `conversation:${convId}`,
-      kind: "text_delta",
-      payloadJson: JSON.stringify({ conversation_id: convId, text: "second chunk, " }),
-      resnapshotRequired: false,
-    }),
-    app.host.send("devcroft:event", {
-      seq: 0,
-      scope: `conversation:${convId}`,
-      kind: "text_delta",
-      payloadJson: JSON.stringify({ conversation_id: convId, text: "third chunk." }),
-      resnapshotRequired: false,
-    }),
-    app.host.send("devcroft:event", {
-      seq: 0,
-      scope: `conversation:${convId}`,
-      kind: "tool_call",
-      payloadJson: JSON.stringify({
-        conversation_id: convId,
-        phase: "started",
-        tool_call_id: "tc-hosts",
-        kind: "read",
-        title: "Checking /etc/hosts",
-        target: "/etc/hosts",
-        timestamp_ms: Date.now(),
-      }),
-      resnapshotRequired: false,
-    }),
-  ]);
+    resnapshotRequired: false,
+  });
 
   await app.waitFor("First chunk, second chunk, third chunk.");
   await app.waitFor("Checking /etc/hosts");
@@ -10404,7 +10323,7 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
   };
   await app.host.send("devcroft:inbox_event", {
     seq: 3, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
-    payloadJson: JSON.stringify({ item: completion, unreadCount: 1 }),
+    payloadJson: inboxEventJson({ item: completion, unreadCount: 1 }),
   });
   await app.waitUntil(() => reads.includes("general-completion"));
   await app.waitUntil(() => !app.shows("First chunk, second chunk, third chunk."));
@@ -10638,8 +10557,9 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   await Promise.all([
     app.press("label:Workspace Tasks"),
     app.press("label:Pull Requests"),
-    app.press("label:Editor"),
   ]);
+  // Concurrent presses have no ordering guarantee. Issue the final selection last.
+  await app.press("label:Editor");
   await app.waitFor("Read-only mirror");
   expect(app.accessibility("label:Editor")?.selected).toBe(true);
 });
@@ -11190,7 +11110,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
       "devcroft-next/native": {
         ...buildNativeMocks(state),
         "TaskHost.list": async () => state.tickets,
-        "TaskHost.get": async (_ws: string, taskId: string) => {
+        "TaskHost.get": async ({ workspaceId: _ws, taskId }: import("devcroft-next/native").TaskGetInput) => {
           const summary = state.tickets.find((t) => t.taskId === taskId) ?? state.tickets[0];
           return {
             summary,
@@ -11510,3 +11430,10 @@ test("terminal drawer restores tabs when switching sessions and hiding the drawe
   await app.waitFor("label:Workspace terminal tab api-2");
   expect(state.terminals.length).toBe(3);
 });
+
+function inboxEventJson(payload: { item: object; unreadCount: number }) {
+  const item = Object.fromEntries(Object.entries(payload.item).map(([key, value]) => [
+    key.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase()), value,
+  ]));
+  return JSON.stringify({ item, unread_count: payload.unreadCount });
+}

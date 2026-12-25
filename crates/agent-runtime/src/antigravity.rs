@@ -2,22 +2,22 @@ use crate::{
     ProviderSession, ProviderSessionHandle, SessionCommand as Control, StartSessionRequest,
     rpc_session::{self, Jobs},
 };
+use crate::{
+    encode_native_ref, parse_resumable_session_id, transport::*, turn_handle::ProcessHandle,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::BufReader,
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::mpsc,
 };
@@ -27,14 +27,11 @@ use crate::{
     ApprovalPolicy, DispatchTurnRequest, McpServerSpec, ProfileAccountConfig, ProviderAdapter,
     ProviderDriver, ProviderEffortOption, ProviderEvent, ProviderModelInfo, ProviderTurnHandle,
     RuntimeRequestKind, ScrubbedEnv, ToolCallKind, ToolCallStatus,
-    process::{
-        is_process_alive, is_process_group_alive, process_start_time_ms, shutdown_child,
-        terminate_process_group, terminate_remaining_process_group,
-    },
+    process::{process_start_time_ms, shutdown_child},
 };
 
-pub const MAX_ACP_FRAME_BYTES: usize = 4 * 1024 * 1024;
-const MAX_FRAME: usize = MAX_ACP_FRAME_BYTES;
+pub const MAX_ACP_FRAME_BYTES: usize = MAX_FRAME;
+
 const SETUP_TIMEOUT: Duration = Duration::from_secs(55);
 const IO_TIMEOUT: Duration = Duration::from_secs(3);
 const CANCEL_GRACE: Duration = Duration::from_secs(3);
@@ -151,6 +148,9 @@ impl AntigravityAdapter {
             .spawn()
             .context("launch Antigravity to list models")?;
         let pid = child.id().context("Antigravity process has no PID")?;
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(collect_stderr(stderr, Arc::default()));
+        }
         let mut acp = Acp::new(
             child.stdin.take().expect("piped stdin"),
             child.stdout.take().expect("piped stdout"),
@@ -211,41 +211,17 @@ fn acp_command(
     env.apply_to_tokio_command(&mut cmd);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .process_group(0);
     Ok(cmd)
 }
 
 fn resolve_binary() -> Result<PathBuf> {
-    if let Some(explicit) =
-        std::env::var_os("DEVCROFT_NEXT_AGY_BIN").filter(|path| !path.is_empty())
-    {
-        return PathBuf::from(explicit)
-            .canonicalize()
-            .context("resolve DEVCROFT_NEXT_AGY_BIN");
-    }
-    let mut dirs: Vec<_> = std::env::var_os("PATH")
-        .as_deref()
-        .map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .collect();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        dirs.extend([
-            home.join(".local/share/mise/shims"),
-            home.join(".local/bin"),
-        ]);
-    }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.into_iter()
-        .map(|dir| dir.join("agy"))
-        .find(|path| {
-            use std::os::unix::fs::PermissionsExt;
-            path.metadata()
-                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
-        })
-        .context("Antigravity CLI (agy) was not found; set DEVCROFT_NEXT_AGY_BIN to its executable")
+    crate::find_binary("agy", Some("DEVCROFT_NEXT_AGY_BIN"))
+        .context("agy CLI was not found")?
+        .canonicalize()
+        .context("resolve agy CLI")
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf> {
@@ -316,51 +292,6 @@ fn account_paths<'a>(
     Ok((home, state))
 }
 
-struct Handle {
-    pid: u32,
-    process_start_ms: Option<i64>,
-    leader_reaped: Arc<AtomicBool>,
-    group_alive: Arc<AtomicBool>,
-    control: mpsc::UnboundedSender<Control>,
-}
-
-impl ProviderTurnHandle for Handle {
-    fn cancel(&self) -> Result<()> {
-        let _ = self.control.send(Control::Cancel);
-        Ok(())
-    }
-
-    fn force_kill(&self) -> Result<()> {
-        let _ = self.control.send(Control::Shutdown(true));
-        if self.pid != 0 && self.group_alive.load(Ordering::Acquire) {
-            if !self.leader_reaped.load(Ordering::Acquire) {
-                if is_process_alive(self.pid, self.process_start_ms)
-                    || is_process_group_alive(self.pid)
-                {
-                    let _ = terminate_process_group(self.pid, Duration::from_millis(500));
-                }
-            } else if is_process_group_alive(self.pid) {
-                let _ = terminate_remaining_process_group(self.pid, Duration::from_millis(500));
-            }
-        }
-        Ok(())
-    }
-
-    fn answer_request(&self, id: &str, decision: &str, answer_json: &str) -> Result<()> {
-        self.control
-            .send(Control::Answer(
-                id.into(),
-                decision.into(),
-                answer_json.into(),
-            ))
-            .map_err(|_| anyhow!("Antigravity turn is no longer running"))
-    }
-
-    fn process_pid(&self) -> Option<u32> {
-        (self.pid != 0 && self.group_alive.load(Ordering::Acquire)).then_some(self.pid)
-    }
-}
-
 impl ProviderAdapter for AntigravityAdapter {
     fn driver(&self) -> ProviderDriver {
         ProviderDriver::Antigravity
@@ -384,7 +315,7 @@ impl ProviderSession for AntigravityAdapter {
         let handle = self.spawn(start.dispatch(Default::default()), events, true)?;
         Ok(ProviderSessionHandle {
             pid: handle.process_pid(),
-            tx: handle.control,
+            tx: handle.control_tx,
         })
     }
 }
@@ -395,7 +326,7 @@ impl AntigravityAdapter {
         mut req: DispatchTurnRequest,
         events: mpsc::UnboundedSender<ProviderEvent>,
         persistent: bool,
-    ) -> Result<Handle> {
+    ) -> Result<ProcessHandle> {
         req.cwd = req
             .cwd
             .canonicalize()
@@ -436,12 +367,13 @@ impl AntigravityAdapter {
             )
             .await;
         });
-        Ok(Handle {
+        Ok(ProcessHandle {
             pid,
             process_start_ms: os_start_ms,
             leader_reaped,
             group_alive,
-            control: tx,
+            control_tx: tx,
+            force_killed: Arc::new(AtomicBool::new(false)),
         })
     }
 }
@@ -464,18 +396,8 @@ impl Acp {
     }
 
     async fn send(&mut self, value: Value) -> Result<()> {
-        let mut frame = serde_json::to_vec(&value)?;
-        ensure!(
-            frame.len() < MAX_FRAME,
-            "Antigravity request exceeded the ACP frame limit"
-        );
-        frame.push(b'\n');
-        tokio::time::timeout(IO_TIMEOUT, self.stdin.write_all(&frame))
-            .await
-            .context("timed out writing Antigravity ACP")??;
-        Ok(())
+        write_frame(&mut self.stdin, &value).await
     }
-
     async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
@@ -485,24 +407,14 @@ impl Acp {
     }
 
     async fn next(&mut self) -> Result<Value> {
-        loop {
-            let available = self.stdout.fill_buf().await?;
-            ensure!(!available.is_empty(), "Antigravity ACP disconnected");
-            let newline = available.iter().position(|&byte| byte == b'\n');
-            let take = newline.map_or(available.len(), |pos| pos + 1);
-            ensure!(
-                self.partial.len() + take <= MAX_FRAME,
-                "Antigravity exceeded the ACP frame limit"
-            );
-            self.partial.extend_from_slice(&available[..take]);
-            self.stdout.consume(take);
-            if newline.is_some() {
-                let packet =
-                    serde_json::from_slice(&self.partial).context("invalid Antigravity ACP frame");
-                self.partial.clear();
-                return packet;
-            }
-        }
+        let n = read_bounded_line(&mut self.stdout, &mut self.partial, MAX_FRAME).await?;
+        ensure!(
+            n > 0 && self.partial.ends_with(b"\n"),
+            "Antigravity ACP disconnected"
+        );
+        let packet = serde_json::from_slice(&self.partial).context("invalid Antigravity ACP frame");
+        self.partial.clear();
+        packet
     }
 
     async fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -732,11 +644,8 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
                 && record.provider_instance_id == req.provider_instance_id
                 && record.cwd == req.cwd
         })
-        .and_then(|record| record.native_ref.split_once(':'))
-        .filter(|(key, _)| *key == reuse_key)
-        .map(|(_, id)| id);
-
-    let loaded = if let Some(id) = session_id {
+        .and_then(|record| parse_resumable_session_id(&record.native_ref, reuse_key));
+    let loaded = if let Some(id) = session_id.as_deref() {
         acp.rpc(
             "session/load",
             json!({"sessionId":id,"cwd":req.cwd,"mcpServers":servers}),
@@ -759,21 +668,21 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
             )
         } else {
             let mut params = json!({"cwd":req.cwd,"mcpServers":servers});
-            let system_prompt_appended =
-                if caps["_meta"]["antigravity"]["systemPrompt"]["append"] == true
-                    && let Some(system_prompt) = req.launch_context.instructions_for_session(true)
-                {
-                    params["_meta"] = json!({
-                        "antigravity": {
-                            "systemPrompt": {
-                                "append": system_prompt,
-                            }
+            let system_prompt_appended = if caps["_meta"]["antigravity"]["systemPrompt"]["append"]
+                == true
+                && let Some(system_prompt) = req.launch_context.instructions_for_session(true)
+            {
+                params["_meta"] = json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": system_prompt,
                         }
-                    });
-                    true
-                } else {
-                    false
-                };
+                    }
+                });
+                true
+            } else {
+                false
+            };
             let result = acp.rpc("session/new", params).await?;
             options = result["configOptions"].clone();
             (
@@ -1032,7 +941,7 @@ async fn send_prompt(
         )
         .await?;
     let _ = events.send(ProviderEvent::Acknowledged {
-        native_conversation_id: format!("{key}:{}", session.id),
+        native_conversation_id: encode_native_ref(&session.id, &key),
         native_turn_id: turn_id,
         cwd: req.cwd.clone(),
     });
@@ -1223,6 +1132,11 @@ async fn run(
     let mut prompt_started = false;
     let mut session_closed = false;
     let mut force = false;
+    let stderr = Arc::default();
+    let reader = tokio::spawn(collect_stderr(
+        child.stderr.take().expect("piped stderr"),
+        Arc::clone(&stderr),
+    ));
     let outcome = async {
         if persistent {
             let Some(Control::Send(turn)) = control.recv().await else {return Ok(ProviderEvent::Cancelled)};
@@ -1408,6 +1322,7 @@ async fn run(
         force,
     )
     .await;
+    let stderr = drain_stderr_bounded(reader, &stderr).await;
     let event = if !stopped || (!force && prompt_started && !session_closed) {
         ProviderEvent::StopUnconfirmed {
             process_pid: pid,
@@ -1415,7 +1330,7 @@ async fn run(
         }
     } else {
         outcome.unwrap_or_else(|err| ProviderEvent::Failed {
-            message: format!("{err:#}"),
+            message: append_stderr_context(format!("{err:#}"), &stderr),
         })
     };
     rpc_session::settle(&events, persistent, event);

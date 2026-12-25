@@ -122,12 +122,13 @@ export function CreateWorkspaceDialog(props: {
       cloneStatusByUrl.update((prev) => ({ ...prev, [evt.clone_url!]: evt.phase! }));
     });
     try {
-      const created = await WorkspaceHost.create(
-        pendingCommand.id,
-        profile.profileId,
-        trimmedName,
-        urls,
-        accent(),
+      const created = await WorkspaceHost.create({
+        commandId: pendingCommand.id,
+        profileId: profile.profileId,
+        name: trimmedName,
+        cloneUrls: urls,
+        accentColor: accent(),
+      }
       );
       const doneStatus: Record<string, RepoClonePhase> = {};
       for (const url of urls) doneStatus[url] = "completed";

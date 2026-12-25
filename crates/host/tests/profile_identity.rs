@@ -170,7 +170,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     //    signing settings, and distinct GitHub hosts.
     let work_profile = profiles
         .upsert(UpsertProfileRequest {
-            command_id: "cmd-prof-work".into(),
             profile_id: String::new(),
             name: "Work".into(),
             gh_config_dir: String::new(),
@@ -197,7 +196,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
 
     let personal_profile = profiles
         .upsert(UpsertProfileRequest {
-            command_id: "cmd-prof-personal".into(),
             profile_id: String::new(),
             name: "Personal".into(),
             gh_config_dir: String::new(),
@@ -313,7 +311,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     fs::write(&ssh_log, "").unwrap();
     workspaces
         .refresh_repo_index(devcroft_next_protocol::v1::RefreshRepoIndexRequest {
-            command_id: "fetch-work".into(),
             workspace_id: work_ws_id.clone(),
         })
         .unwrap();
@@ -334,7 +331,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         );
         workspaces
             .checkout_session_repos(CheckoutSessionReposRequest {
-                command_id: format!("checkout-{session_id}"),
                 workspace_id: workspace_id.to_owned(),
                 session_id: session_id.to_owned(),
                 repos,
@@ -364,9 +360,9 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
         &["update-ref", "refs/pull/42/head", &pr_head_oid],
     );
     work_ws_db
-        .with_conn(|conn| {
+        .with_tx(|conn| {
             conn.execute(
-                "INSERT INTO pull_requests (
+                "INSERT INTO main.pull_requests (
                      pull_request_id, workspace_repo_id, pr_number, title, author,
                      state, base_ref, head_ref, base_oid, head_oid, watched, checks_json,
                      synced_at_ms
@@ -386,7 +382,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     fs::write(&ssh_log, "").unwrap();
     let pr_mat = pull_requests
         .materialize_checkout(MaterializePrCheckoutRequest {
-            command_id: "cmd-pr-mat-42".into(),
             workspace_id: work_ws_id.clone(),
             pull_request_id: "pr-42".into(),
         })
@@ -410,7 +405,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     //    while Personal is unchanged.
     profiles
         .upsert(UpsertProfileRequest {
-            command_id: "cmd-prof-work-update".into(),
             profile_id: work_profile.profile_id.clone(),
             name: "Work".into(),
             gh_config_dir: String::new(),
@@ -469,7 +463,6 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     let lock_file = work_discovery.join(".git/config.lock");
     fs::write(&lock_file, "lock").unwrap();
     let retry_req = UpsertProfileRequest {
-        command_id: "cmd-prof-work-lock-retry".into(),
         profile_id: work_profile.profile_id.clone(),
         name: "Work".into(),
         gh_config_dir: String::new(),
@@ -565,9 +558,9 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     );
     let work_task_id = work_task.summary.as_ref().unwrap().session_id.clone();
     work_ws_db
-        .with_conn(|conn| {
+        .with_tx(|conn| {
             conn.execute(
-                "UPDATE session_repos SET checkout_phase = 'failed' WHERE session_id = ?1",
+                "UPDATE main.session_repos SET checkout_phase = 'failed' WHERE session_id = ?1",
                 rusqlite::params![work_task_id],
             )?;
             Ok(())

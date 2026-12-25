@@ -157,7 +157,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
 
     let profile = profiles
         .upsert(UpsertProfileRequest {
-            command_id: "cmd-profile".into(),
             profile_id: String::new(),
             name: "Work".into(),
             gh_config_dir: gh_cfg_dir.to_string_lossy().into_owned(),
@@ -212,11 +211,11 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     ws_db
         .with_tx(|tx| {
             tx.execute(
-                "UPDATE workspace_repos SET clone_url = ?1 WHERE workspace_repo_id = ?2",
+                "UPDATE main.workspace_repos SET clone_url = ?1 WHERE workspace_repo_id = ?2",
                 ["https://github.com/qdrant/cluster-service.git", &ws_repo_a],
             )?;
             tx.execute(
-                "UPDATE workspace_repos SET clone_url = ?1 WHERE workspace_repo_id = ?2",
+                "UPDATE main.workspace_repos SET clone_url = ?1 WHERE workspace_repo_id = ?2",
                 ["https://github.com/qdrant/shared-proto.git", &ws_repo_b],
             )?;
             Ok(())
@@ -325,7 +324,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     // 2. Add PR manually by full GitHub URL (with watch=true) + replay idempotency.
     let added_82 = pull_requests
         .add_pull_request(AddPullRequestRequest {
-            command_id: "cmd-add-82".into(),
             workspace_id: ws_id.clone(),
             workspace_repo_id: String::new(),
             pull_request: "https://github.com/qdrant/cluster-service/pull/82".into(),
@@ -343,7 +341,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
 
     let replayed_82 = pull_requests
         .add_pull_request(AddPullRequestRequest {
-            command_id: "cmd-add-82".into(),
             workspace_id: ws_id.clone(),
             workspace_repo_id: String::new(),
             pull_request: "https://github.com/qdrant/cluster-service/pull/82".into(),
@@ -356,7 +353,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     // 3. Add PR manually by repo#number shorthand.
     let added_43 = pull_requests
         .add_pull_request(AddPullRequestRequest {
-            command_id: "cmd-add-43".into(),
             workspace_id: ws_id.clone(),
             workspace_repo_id: String::new(),
             pull_request: "shared-proto#43".into(),
@@ -372,7 +368,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     //    and a disabled rule for label "urgent".
     let rule_review = pull_requests
         .upsert_watch_rule(UpsertPrWatchRuleRequest {
-            command_id: "cmd-rule-1".into(),
             workspace_id: ws_id.clone(),
             rule_id: String::new(),
             rule_kind: "review_requested".into(),
@@ -385,7 +380,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
         .unwrap();
     let rule_label = pull_requests
         .upsert_watch_rule(UpsertPrWatchRuleRequest {
-            command_id: "cmd-rule-2".into(),
             workspace_id: ws_id.clone(),
             rule_id: String::new(),
             rule_kind: "label".into(),
@@ -408,7 +402,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     //    disabled label rule does not fire.
     let sync_res = pull_requests
         .sync_watch_rules(SyncPrWatchRulesRequest {
-            command_id: "cmd-sync-rules-1".into(),
             workspace_id: ws_id.clone(),
         })
         .await
@@ -432,7 +425,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     //    PR #42 should now be automatically discovered and watched!
     pull_requests
         .upsert_watch_rule(UpsertPrWatchRuleRequest {
-            command_id: "cmd-rule-2-enable".into(),
             workspace_id: ws_id.clone(),
             rule_id: rule_label.rule_id.clone(),
             rule_kind: "label".into(),
@@ -461,7 +453,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     // 7. Delete a rule.
     let del = pull_requests
         .delete_watch_rule(DeletePrWatchRuleRequest {
-            command_id: "cmd-del-rule".into(),
             workspace_id: ws_id.clone(),
             rule_id: rule_review.rule_id,
         })
@@ -480,9 +471,9 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
 
     // Discover a chat-created PR from an empty session, excluding a fork with the same head.
     ws_db.with_tx(|tx| {
-        tx.execute("INSERT INTO sessions(session_id, session_rel_path, created_at_ms, updated_at_ms)
+        tx.execute("INSERT INTO main.sessions(session_id, session_rel_path, created_at_ms, updated_at_ms)
                     VALUES ('chat', 'sessions/chat', 1, 1)", [])?;
-        tx.execute("INSERT INTO session_repos(session_id, workspace_repo_id, strategy, canonical_rel_path,
+        tx.execute("INSERT INTO main.session_repos(session_id, workspace_repo_id, strategy, canonical_rel_path,
                     branch_name, base_ref, base_oid, checkout_phase, updated_at_ms)
                     VALUES ('chat', ?1, 'clone', 'repo', 'feat/95', 'main', ?2, 'ready', 1)", [&ws_repo_a, &oid_a])?;
         Ok(())
@@ -507,7 +498,6 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     .unwrap();
     let linked = pull_requests
         .sync(devcroft_next_protocol::v1::SyncPullRequestsRequest {
-            command_id: "sync-chat".into(),
             workspace_id: ws_id,
             session_id: "chat".into(),
         })

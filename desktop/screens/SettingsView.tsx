@@ -1,3 +1,6 @@
+import { type EditableMcpServer, makeEditableMcpServer, parseMcpServersJson, serializeMcpServersJson, type EditableInstance, type GitHubConfigMode, githubConfigOptions, githubConfigMode, makeInstance } from "./profileSetup";
+import { AppearanceSettings } from "./AppearanceSettings";
+import { DataDirectorySettings } from "./DataDirectorySettings";
 import { compactConversation, toggleCompactConversation } from "./conversationAppearance";
 import { Scroll, View, batch, computed, effect, signal, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
@@ -31,6 +34,7 @@ import {
   approvalPolicyOptionsForProvider,
   availabilityBadge,
   defaultNetworkAccessForProvider,
+  defaultProviderConfig,
   ensureModelsLoadedForConfig,
   findModelOption,
   formatEffortLabel,
@@ -83,142 +87,6 @@ const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap
 const primaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-white disabled:opacity-45";
 const dangerBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#612d31] bg-[#2a1518] px-3 hover:bg-[#3a1c20] disabled:opacity-45";
 
-type EditableMcpServer = {
-  id: string;
-  name: Signal<string>;
-  enabled: Signal<boolean>;
-  transport: Signal<"stdio" | "http">;
-  command: Signal<string>;
-  argsText: Signal<string>;
-  url: Signal<string>;
-  envText: Signal<string>;
-};
-
-let nextEditableMcpSeq = 1;
-function makeEditableMcpServer(partial?: {
-  name?: string;
-  enabled?: boolean;
-  transport?: "stdio" | "http";
-  command?: string;
-  argsText?: string;
-  url?: string;
-  envText?: string;
-}): EditableMcpServer {
-  return {
-    id: `mcp-${nextEditableMcpSeq++}`,
-    name: signal(partial?.name ?? ""),
-    enabled: signal(partial?.enabled ?? true),
-    transport: signal(partial?.transport ?? "stdio"),
-    command: signal(partial?.command ?? ""),
-    argsText: signal(partial?.argsText ?? ""),
-    url: signal(partial?.url ?? ""),
-    envText: signal(partial?.envText ?? ""),
-  };
-}
-
-function parseMcpServersJson(raw?: string): EditableMcpServer[] {
-  if (!raw || !raw.trim()) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      .map((item) => {
-        const isHttp = typeof item.url === "string" && item.url.trim().length > 0;
-        const kvObj = (isHttp ? item.http_headers : item.env) as Record<string, unknown> | undefined;
-        const envText = kvObj && typeof kvObj === "object"
-          ? Object.entries(kvObj)
-              .map(([k, v]) => `${k}=${String(v ?? "")}`)
-              .join("\n")
-          : "";
-        return makeEditableMcpServer({
-          name: typeof item.name === "string" ? item.name : "",
-          enabled: item.enabled !== false,
-          transport: isHttp ? "http" : "stdio",
-          command: typeof item.command === "string" ? item.command : "",
-          argsText: Array.isArray(item.args) ? formatMcpArgsText(item.args.map(String)) : "",
-          url: typeof item.url === "string" ? item.url : "",
-          envText,
-        });
-      });
-  } catch {
-    return [];
-  }
-}
-
-function serializeMcpServersJson(servers: EditableMcpServer[]): string {
-  const payload = servers
-    .filter((s) => s.name().trim().length > 0 || s.command().trim().length > 0 || s.url().trim().length > 0)
-    .map((s) => {
-      const kv: Record<string, string> = {};
-      for (const line of s.envText().split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const eq = trimmed.indexOf("=");
-        if (eq > 0) {
-          kv[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-        }
-      }
-      if (s.transport() === "http") {
-        return {
-          name: s.name().trim(),
-          enabled: s.enabled(),
-          url: s.url().trim(),
-          http_headers: kv,
-        };
-      }
-      const args = parseMcpArgsText(s.argsText());
-      return {
-        name: s.name().trim(),
-        enabled: s.enabled(),
-        command: s.command().trim(),
-        args,
-        env: kv,
-      };
-    });
-  return JSON.stringify(payload);
-}
-
-type EditableInstance = {
-  providerInstanceId: string;
-  provider: ProviderKindId;
-  displayName: string;
-  defaultModel: string;
-  defaultEffort: string;
-  approvalPolicy: ApprovalPolicyId;
-  networkAccess: boolean;
-  extraConfig: Record<string, unknown>;
-};
-
-type GitHubConfigMode = "default" | "managed" | "custom";
-const githubConfigOptions = [
-  { value: "default", title: "Use existing GitHub CLI sign-in" },
-  { value: "managed", title: "Use a separate sign-in" },
-  { value: "custom", title: "Use a custom config folder" },
-];
-
-function githubConfigMode(profile: ProfileDto): GitHubConfigMode {
-  return profile.useManagedGithubConfig ? "managed" : profile.ghConfigDir ? "custom" : "default";
-}
-
-function makeInstance(kind: ProviderKindId): EditableInstance {
-  const firstModel = modelsForProviderKind(kind)[0];
-  const defaultEffort = firstModel.defaultEffort
-    || firstModel.efforts.find((eff) => eff.value === "high")?.value
-    || firstModel.efforts[0]?.value
-    || "";
-  return {
-    providerInstanceId: "",
-    provider: kind,
-    displayName: providers[kind].name,
-    defaultModel: firstModel.slug,
-    defaultEffort,
-    approvalPolicy: "on-request",
-    networkAccess: defaultNetworkAccessForProvider(kind),
-    extraConfig: {},
-  };
-}
-
 export function SettingsView(props: {
   section: SettingsSectionId;
   usage: import("./usageStore").UsageStore;
@@ -231,67 +99,6 @@ export function SettingsView(props: {
   onWorkspaceDeleted: (workspaceId: string) => Promise<void>;
   onAddPullRequest?: () => void;
 }) {
-  // --- Data directory state ---
-  const dataDirInput = signal(props.dataDir?.savedDir || props.dataDir?.activeDir || "");
-  const dataDirPending = signal(false);
-  const dataDirMessage = signal("");
-  const dataDirError = signal("");
-
-  effect(() => {
-    const info = props.dataDir;
-    if (info) {
-      dataDirInput.set(info.savedDir || info.activeDir);
-    }
-  });
-
-  const saveDataDir = async (nextDir: string) => {
-    if (dataDirPending()) return;
-    dataDirPending.set(true);
-    dataDirError.set("");
-    dataDirMessage.set("");
-    try {
-      const updated = await HostBridge.setDataDirectory(nextDir.trim());
-      props.onDataDirChanged(updated);
-      dataDirInput.set(updated.savedDir || updated.activeDir);
-      dataDirMessage.set(
-        updated.restartRequired
-          ? "Saved. Restart the host and app to switch to the new folder."
-          : "Storage folder saved.",
-      );
-    } catch (err) {
-      dataDirError.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      dataDirPending.set(false);
-    }
-  };
-
-  const browseDataDir = async () => {
-    if (dataDirPending()) return;
-    dataDirError.set("");
-    dataDirMessage.set("");
-    try {
-      const initial = dataDirInput().trim() || props.dataDir?.activeDir || props.dataDir?.defaultDir || "";
-      const picked = await pickFolder("Choose Devcroft Next Data Directory", initial);
-      if (!picked) return;
-      dataDirInput.set(picked);
-      await saveDataDir(picked);
-    } catch (err) {
-      dataDirError.set(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const restartHostAndApp = async () => {
-    dataDirPending.set(true);
-    dataDirError.set("");
-    try {
-      await HostBridge.stopHost();
-      Application.restart();
-    } catch (err) {
-      dataDirError.set(err instanceof Error ? err.message : String(err));
-      dataDirPending.set(false);
-    }
-  };
-
   // --- Profile editor state ---
   const profileGroups = ["Accounts & models", "Instructions", "MCP", "Usage"] as const;
   const profileGroup = signal<(typeof profileGroups)[number]>("Accounts & models");
@@ -460,22 +267,22 @@ export function SettingsView(props: {
           ),
         };
       });
-      const saved = await HostBridge.upsertProfile(
-        nextCommandId("profile"),
-        selectedProfileId() === "__new__" ? "" : selectedProfileId(),
-        profileName().trim(),
-        githubMode() === "custom" ? ghConfigDir().trim() : "",
-        gitAuthorName().trim(),
-        gitAuthorEmail().trim(),
-        sshCommand().trim(),
-        instructionsMd(),
-        skillsDir().trim(),
-        payloadInstances,
-        githubMode() === "managed",
-        githubHost().trim(),
-        gitSigningFormat().trim(),
-        gitSigningKey().trim(),
-        serializeMcpServersJson(mcpServers()),
+      const saved = await HostBridge.upsertProfile({
+        profileId: selectedProfileId() === "__new__" ? "" : selectedProfileId(),
+        name: profileName().trim(),
+        ghConfigDir: githubMode() === "custom" ? ghConfigDir().trim() : "",
+        gitAuthorName: gitAuthorName().trim(),
+        gitAuthorEmail: gitAuthorEmail().trim(),
+        sshCommand: sshCommand().trim(),
+        instructionsMd: instructionsMd(),
+        skillsDir: skillsDir().trim(),
+        providerInstances: payloadInstances,
+        useManagedGithubConfig: githubMode() === "managed",
+        githubHost: githubHost().trim(),
+        gitSigningFormat: gitSigningFormat().trim(),
+        gitSigningKey: gitSigningKey().trim(),
+        mcpServersJson: serializeMcpServersJson(mcpServers()),
+      }
       );
       await props.onProfilesChanged();
       selectedProfileId.set(saved.profileId);
@@ -494,7 +301,7 @@ export function SettingsView(props: {
     profileError.set("");
     profileSuccess.set("");
     try {
-      await HostBridge.deleteProfile(nextCommandId("del-profile"), id);
+      await HostBridge.deleteProfile({ profileId: id });
       await props.onProfilesChanged();
       loadProfileForm(props.profiles.find((p) => p.profileId !== id)?.profileId ?? "__new__");
       profileSuccess.set("Profile deleted.");
@@ -549,12 +356,12 @@ export function SettingsView(props: {
     wsError.set("");
     wsMessage.set("");
     try {
-      const updated = await WorkspaceHost.update(
-        nextCommandId("update-ws"),
-        ws.summary.workspaceId,
-        nextName,
-        nextProfileId,
-        ws.summary.accentColor,
+      const updated = await WorkspaceHost.update({
+        workspaceId: ws.summary.workspaceId,
+        name: nextName,
+        profileId: nextProfileId,
+        accentColor: ws.summary.accentColor,
+      }
       );
       props.onWorkspaceChanged(updated);
       await props.onProfilesChanged();
@@ -588,7 +395,7 @@ export function SettingsView(props: {
       ]);
     }
 
-    void WorkspaceHost.addRepo(nextCommandId("add-repo"), wsId, url).then(
+    void WorkspaceHost.addRepo({ workspaceId: wsId, cloneUrl: url }).then(
       (updated) => {
         pendingClones.update((list) => list.filter((item) => item.id !== cloneId));
         if (props.workspace?.summary.workspaceId === wsId) {
@@ -636,7 +443,7 @@ export function SettingsView(props: {
     wsError.set("");
     wsMessage.set("");
     try {
-      const updated = await WorkspaceHost.removeRepo(nextCommandId("rm-repo"), ws.summary.workspaceId, repoId);
+      const updated = await WorkspaceHost.removeRepo({ workspaceId: ws.summary.workspaceId, workspaceRepoId: repoId });
       props.onWorkspaceChanged(updated);
       wsMessage.set(`Removed repository "${repoName}".`);
     } catch (err) {
@@ -653,7 +460,9 @@ export function SettingsView(props: {
     wsError.set("");
     wsMessage.set("");
     try {
-      const updated = await WorkspaceHost.refreshRepoIndex(nextCommandId("refresh-index"), ws.summary.workspaceId);
+      const updated = await WorkspaceHost.refreshRepoIndex({
+        workspaceId: ws.summary.workspaceId,
+      });
       props.onWorkspaceChanged(updated);
       wsMessage.set("Repository index refreshed.");
     } catch (err) {
@@ -669,7 +478,7 @@ export function SettingsView(props: {
     wsPending.set(true);
     wsError.set("");
     try {
-      await WorkspaceHost.delete(nextCommandId("del-ws"), ws.summary.workspaceId);
+      await WorkspaceHost.delete({ workspaceId: ws.summary.workspaceId });
       confirmDeleteWs.set(false);
       await props.onWorkspaceDeleted(ws.summary.workspaceId);
     } catch (err) {
@@ -739,253 +548,9 @@ export function SettingsView(props: {
         )}
 
         {() => props.section === "Data Directory" ? (
-          <View class="gap-4">
-            {props.dataDir?.overriddenByEnv && (
-              <View class="flex-row items-start gap-2.5 rounded-xl border border-[#5f471c] bg-[#241b0d] px-3.5 py-2.5">
-                <View class="pt-0.5"><Icon name="alert" size={14} color="#f0b649" /></View>
-                <View class="min-w-0 flex-1 gap-0.5">
-                  <Text class="text-[12px] font-medium text-[#f5d28c]">
-                    Overridden by DEVCROFT_NEXT_DATA_DIR
-                  </Text>
-                  <Text class="text-[11.5px] leading-[17px] text-[#dfc28a]">
-                    The running host is currently using {props.dataDir.activeDir}. Any folder you choose below is saved for when that environment variable is unset.
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            <View class={cardClass}>
-              <View class="gap-1">
-                <Text class="text-[13px] font-semibold text-dev-foreground">Storage Folder</Text>
-                <Text class="text-[12px] leading-[18px] text-dev-muted">
-                  Where Devcroft Next stores your local SQLite databases, cloned workspace repositories, isolated session checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
-                </Text>
-              </View>
-
-              <View class="gap-1.5">
-                <View class="flex-row items-center gap-2">
-                  <Input
-                    accessibilityLabel="Data directory path"
-                    value={dataDirInput()}
-                    onChange={({ value }) => dataDirInput.set(value)}
-                    placeholder={props.dataDir?.defaultDir || "/Users/you/Documents/DevcroftNext"}
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    class={`${monoInputClass} min-w-0 flex-1`}
-                  />
-                  <Button
-                    accessibilityLabel="Choose data directory"
-                    disabled={dataDirPending()}
-                    onPress={() => void browseDataDir()}
-                    class={secondaryBtnClass}
-                  >
-                    <Icon name="folder" size={13} color="#8ab4fb" />
-                    <Text class="text-[12px] font-medium text-[#e4e4ec]">Browse…</Text>
-                  </Button>
-                </View>
-                <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
-                  Default: {props.dataDir?.defaultDir || "platform default"} · Must stay separate from stable Devcroft's data folder.
-                </Text>
-                {props.dataDir?.activeDir ? (
-                  <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
-                    Host log: {props.dataDir.activeDir}/logs/host.log
-                  </Text>
-                ) : null}
-              </View>
-
-              {props.dataDir?.restartRequired && !props.dataDir?.overriddenByEnv && (
-                <View class="gap-1 rounded-lg border border-[#2d4a3c] bg-[#102019] px-3 py-2.5">
-                  <Text class="text-[11.5px] font-medium text-[#82dfb0]">Restart required to apply new folder</Text>
-                  <Text class="font-mono text-[11px] text-[#9dc4b0]">
-                    Currently running in: {props.dataDir.activeDir}
-                  </Text>
-                  <Text class="font-mono text-[11px] text-[#c7edd9]">
-                    After restart: {props.dataDir.savedDir || props.dataDir.defaultDir}
-                  </Text>
-                </View>
-              )}
-
-              {dataDirError() ? (
-                <Text role="alert" class="text-[12px] text-dev-error">{dataDirError()}</Text>
-              ) : null}
-              {dataDirMessage() ? (
-                <Text class="text-[12px] text-[#6cd09d]">{dataDirMessage()}</Text>
-              ) : null}
-
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Button
-                  accessibilityLabel="Save data directory"
-                  disabled={
-                    dataDirPending() ||
-                    !dataDirInput().trim() ||
-                    dataDirInput().trim() === (props.dataDir?.savedDir || props.dataDir?.activeDir || "")
-                  }
-                  onPress={() => void saveDataDir(dataDirInput())}
-                  class={primaryBtnClass}
-                >
-                  <Text class="text-[12px] font-semibold text-dev-on-primary">
-                    {dataDirPending() ? "Saving…" : "Save Path"}
-                  </Text>
-                </Button>
-                <Button
-                  accessibilityLabel="Reset data directory to default"
-                  disabled={dataDirPending() || !props.dataDir?.savedDir}
-                  onPress={() => void saveDataDir("")}
-                  class={secondaryBtnClass}
-                >
-                  <Text class="text-[12px] font-medium text-[#d4d4de]">Reset to Default</Text>
-                </Button>
-                {props.dataDir?.restartRequired && (
-                  <Button
-                    accessibilityLabel="Restart host and app"
-                    disabled={dataDirPending()}
-                    onPress={() => void restartHostAndApp()}
-                    class="h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#325b47] bg-[#142a1f] px-3 hover:bg-[#1a3829]"
-                  >
-                    <Icon name="refresh" size={12} color="#6cd09d" />
-                    <Text class="text-[12px] font-medium text-[#82dfb0]">Restart Host &amp; App</Text>
-                  </Button>
-                )}
-              </View>
-            </View>
-          </View>
+          <DataDirectorySettings dataDir={props.dataDir} onDataDirChanged={props.onDataDirChanged} />
         ) : props.section === "Appearance" ? (
-          <View class="gap-4">
-            <View class={cardClass}>
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="min-w-0 flex-1 gap-1">
-                  <Text class="text-[13px] font-semibold text-dev-foreground">Compact conversation view</Text>
-                  <Text class="text-[12px] text-dev-muted">Reduce spacing between messages in all conversations.</Text>
-                </View>
-                <Button
-                  accessibilityLabel="Compact conversation view"
-                  selected={compactConversation()}
-                  onPress={toggleCompactConversation}
-                  class="h-8 justify-center rounded-lg border border-dev-field-outline bg-dev-panel px-3"
-                >
-                  <Text class="text-[12px] text-dev-foreground">{compactConversation() ? "On" : "Off"}</Text>
-                </Button>
-              </View>
-            </View>
-            <View class={cardClass}>
-              <View class="flex-row items-start justify-between gap-3">
-                <View class="min-w-0 flex-1 gap-1">
-                  <Text class="text-[13px] font-semibold text-dev-foreground">App Font Size</Text>
-                  <Text class="text-[12px] leading-[18px] text-dev-muted">
-                    Scale text across the interface, chats, code editors, diffs, and terminals. You can also use ⌘+, ⌘-, and ⌘0 anytime.
-                  </Text>
-                </View>
-                <View class="flex-row items-center gap-1.5">
-                  <Button
-                    accessibilityLabel="Decrease font size"
-                    disabled={!canDecreaseFontScale()}
-                    onPress={() => stepAppFontScale(-1)}
-                    class="h-8 w-8 items-center justify-center rounded-lg border border-dev-field-outline bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
-                  >
-                    <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">−</Text>
-                  </Button>
-                  <View class="h-8 min-w-[58px] items-center justify-center rounded-lg border border-[#262630] bg-[#0d0d11] px-2">
-                    <Text class="font-mono text-[12px] font-semibold text-dev-foreground">
-                      {appFontSize()}px
-                    </Text>
-                  </View>
-                  <Button
-                    accessibilityLabel="Increase font size"
-                    disabled={!canIncreaseFontScale()}
-                    onPress={() => stepAppFontScale(1)}
-                    class="h-8 w-8 items-center justify-center rounded-lg border border-dev-field-outline bg-[#17171d] hover:bg-[#22222c] disabled:opacity-40"
-                  >
-                    <Text class="font-mono text-[13px] font-semibold text-[#e4e4ec]">+</Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel="Reset font size"
-                    disabled={appFontPreset().id === "default"}
-                    onPress={() => resetAppFontScale()}
-                    class={secondaryBtnClass}
-                  >
-                    <Text class="text-[12px] font-medium text-[#d4d4de]">Reset</Text>
-                  </Button>
-                </View>
-              </View>
-
-              <View class="flex-row flex-wrap gap-2">
-                {FONT_SCALE_PRESETS.map((preset) => {
-                  const active = () => appFontPreset().id === preset.id;
-                  return (
-                    <Button
-                      accessibilityLabel={`Font size preset: ${preset.label}`}
-                      selected={active()}
-                      onPress={() => setAppFontPreset(preset.id)}
-                      class="min-w-[100px] flex-1 gap-0.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-dev-cursor selected:bg-[#142038]"
-                    >
-                      <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
-                        {preset.label}
-                      </Text>
-                      <Text class={`font-mono text-[11px] ${active() ? "text-[#8cb4ff]" : "text-dev-subtle"}`}>
-                        {preset.baseSize}px
-                      </Text>
-                    </Button>
-                  );
-                })}
-              </View>
-
-              <View class="gap-2 rounded-lg border border-[#23232c] bg-dev-field p-3">
-                <Text class="text-[11px] font-semibold uppercase tracking-wide text-dev-subtle">Preview</Text>
-                <Text class="text-[13px] font-semibold text-dev-foreground">
-                  Migrate CreateEphemeralDashboardToken RPC to cluster-service
-                </Text>
-                <Text class="text-[12px] leading-[18px] text-[#b4b4c2]">
-                  Reviewing pull requests, reading agent transcripts, and editing files will use this text scale across all workspaces.
-                </Text>
-                <Text class="font-mono text-[12px] text-[#7ea9f4]">
-                  fn seal_cookie(cluster_id: &amp;str, ttl: Duration) -&gt; Result&lt;String&gt;
-                </Text>
-              </View>
-            </View>
-
-            <View class={cardClass}>
-              <View class="gap-1">
-                <Text class="text-[13px] font-semibold text-dev-foreground">Preferred External Editor</Text>
-                <Text class="text-[12px] leading-[18px] text-dev-muted">
-                  Used by "Open in Editor" buttons in Session Editor, Session Diff, and Session Inspector.
-                </Text>
-              </View>
-
-              <View class="flex-row flex-wrap gap-2">
-                {EXTERNAL_EDITOR_PRESETS.map((preset) => {
-                  const active = () => externalEditorPreset() === preset;
-                  return (
-                    <Button
-                      accessibilityLabel={`External editor preset: ${preset}`}
-                      selected={active()}
-                      onPress={() => setExternalEditorPreset(preset)}
-                      class="min-w-[110px] flex-1 flex-row items-center justify-center gap-1.5 rounded-lg border border-[#262630] bg-[#0e0e12] px-3 py-2 hover:bg-[#16161d] selected:border-dev-cursor selected:bg-[#142038]"
-                    >
-                      <EditorIcon editor={preset === "Custom" ? externalEditorCustomTarget() : preset} size={15} />
-                      <Text class={`text-[12px] font-semibold ${active() ? "text-[#f2f5ff]" : "text-[#d4d4de]"}`}>
-                        {preset}
-                      </Text>
-                    </Button>
-                  );
-                })}
-              </View>
-
-              {externalEditorPreset() === "Custom" && (
-                <View class="gap-1.5">
-                  <Text class="text-[11px] font-medium text-[#b8b8c6]">Custom App Name or CLI Binary</Text>
-                  <Input
-                    accessibilityLabel="Custom external editor target"
-                    value={externalEditorCustomTarget()}
-                    onChange={({ value }) => setExternalEditorCustomTarget(value)}
-                    placeholder="e.g. Windsurf, Sublime Text, /usr/local/bin/nvim"
-                    autoCorrect={false}
-                    autoCapitalize="none"
-                    class={monoInputClass}
-                  />
-                </View>
-              )}
-            </View>
-          </View>
+          <AppearanceSettings />
         ) : props.section === "Keybindings" ? (
           <KeybindingsSettings />
         ) : props.section === "Profiles & Providers" ? (
