@@ -270,6 +270,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       lastRepoLoaded.set(true);
     });
 
+  const rememberRepo = (workspaceId: string, repoId: string) => {
+    lastRepoByWorkspace.update((prev) => {
+      if (prev[workspaceId] === repoId) return prev;
+      const next = { ...prev, [workspaceId]: repoId };
+      void Storage.setItem(lastRepoStorageKey, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  };
+
   const selectWorkspaceRepo = (repoId: string | null, session?: SessionDto) => {
     chosenSession.set(session);
     checkoutPickerOpen.set(false);
@@ -278,14 +287,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     repoPickerOpen.set(false);
     const wsId = activeWorkspace()?.summary.workspaceId;
     if (wsId) repoRestoredForWs = wsId;
-    if (wsId && repoId !== null) {
-      const stored = repoId === "" ? "__root__" : repoId;
-      lastRepoByWorkspace.update((prev) => {
-        const next = { ...prev, [wsId]: stored };
-        void Storage.setItem(lastRepoStorageKey, JSON.stringify(next)).catch(() => {});
-        return next;
-      });
-    }
+    if (wsId && repoId !== null) rememberRepo(wsId, repoId || "__root__");
   };
   const selectedArtifact = signal<(ArtifactLocation & { openedFromConversationId?: string }) | null>(null);
   const artifactOrigin = signal<ConversationSummaryDto | null>(null);
@@ -2224,39 +2226,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     setActivePane("center");
   });
 
-  // Remember manual scope changes independently for each session and editor checkout.
-  const terminalContext = computed(() => {
-    const ws = activeWorkspace()?.summary.workspaceId ?? "";
-    if (page() === "editor") return `editor:${repoExplorerKey()}`;
-    return `${ws}:${page() === "sessions" ? selectedEntry()?.id ?? "" : ""}`;
-  });
-  const terminalSelections = signal<Record<string, TerminalSelection>>({});
+  const terminalSelection = signal<TerminalSelection>();
   const selectTerminal = (target: TerminalSelection) => {
-    const key = terminalContext();
-    terminalSelections.update((all) => ({ ...all, [key]: target }));
+    terminalSelection.set(target);
+    const repo = activeRepos().find((r) => r.repoName === target.repo);
+    if (repo) rememberRepo(target.workspaceId, repo.workspaceRepoId);
   };
-  const terminalSelection = computed<TerminalSelection>(() => {
-    const saved = terminalSelections()[terminalContext()];
-    if (saved) return saved;
-    const editor = page() === "editor";
-    const session = editor ? editorSession() : isSessionSelected() ? activeSession() : undefined;
-    const checkout = editor ? editorCheckout() : session?.repos.find((r) => r.checkoutPhase === "ready");
-    return {
-      workspaceId: activeWorkspace()?.summary.workspaceId ?? "",
-      repo: checkout?.repoName ?? (editor ? selectedWorkspaceRepo()?.repoName : undefined) ?? "",
-      sessionId: checkout ? session!.summary.sessionId : "",
-      branch: checkout ? checkout.branchName || "detached" : "",
-    };
-  });
   const toggleSidebar = () => {
     animateLayout("pane");
     sidebarOverride.set(!sidebarOpen());
   };
-  const toggleTerminal = () => {
-    if (!modalOpen()) {
-      terminalOpen.update((open) => !open);
+  const toggleTerminal = () => batch(() => {
+    if (modalOpen()) return;
+    if (!terminalOpen()) {
+      const workspaceId = activeWorkspace()?.summary.workspaceId ?? "";
+      const recent = lastRepoByWorkspace()[workspaceId];
+      const repo = activeRepos().find((r) => r.workspaceRepoId === recent) ?? activeRepos()[0];
+      terminalSelection.set({ workspaceId, repo: repo?.repoName ?? "", sessionId: "", branch: "" });
     }
-  };
+    terminalOpen.update((open) => !open);
+  });
 
   const selectTool = (id: SessionTool, repoId?: string) => batch(() => {
     if (id !== "diff") {
@@ -2264,7 +2253,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       if (!session) return;
       if (id === "terminal") {
         const checkout = session.repos.find((r) => r.workspaceRepoId === repoId && r.checkoutPhase === "ready");
-        if (checkout) selectTerminal({ workspaceId: session.summary.workspaceId, repo: checkout.repoName,
+        if (!checkout) return;
+        selectTerminal({ workspaceId: session.summary.workspaceId, repo: checkout.repoName,
           sessionId: session.summary.sessionId, branch: checkout.branchName || "detached" });
         terminalOpen.set(true);
         return;

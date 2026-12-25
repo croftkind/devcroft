@@ -3357,7 +3357,10 @@ export function createPullRequestView(props: {
       ? { hide: "Hide changed files", show: "Show changed files" }
       : { hide: "Hide pull request views", show: "Show pull request views" }),
     primary: () => () => selectedPrId() ? (
-      <Button accessibilityLabel="Back to pull requests" onPress={() => resetReview("")} class={headerPillButtonClass} style={glassControlStyle}>
+      <Button accessibilityLabel="Back to pull requests" onPress={() => {
+        resetReview("");
+        focusPane("pr-list");
+      }} class={headerPillButtonClass} style={glassControlStyle}>
         <Icon name="arrowLeft" size={12} /><Text class={controlText}>All PRs</Text>
       </Button>
     ) : props.onAddPullRequest && (

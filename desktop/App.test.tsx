@@ -2797,8 +2797,8 @@ test("supports exploratory sessions before and after their first checkout", asyn
   await app.waitFor("No repositories checked out.");
   await app.press("label:Close session tools");
   await app.keyboard.press("mod+/");
-  await app.waitFor("/tmp/ws/repos");
-  expect(state.terminals[0].cwd).toBe("/tmp/ws/repos");
+  await app.waitFor("/tmp/ws/repos/api");
+  expect(state.terminals[0].cwd).toBe("/tmp/ws/repos/api");
   await app.keyboard.press("mod+/");
   await app.keyboard.press("mod+shift+e");
   await app.press("label:Check out to edit");
@@ -2808,7 +2808,7 @@ test("supports exploratory sessions before and after their first checkout", asyn
   expect(checkout?.args.slice(1, 3)).toEqual(["ws-1", "session-explore"]);
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab web-1");
-  expect(state.terminals[1].cwd).toBe("/tmp/ws/sessions/session-explore/repos/web");
+  expect(state.terminals[1].cwd).toBe("/tmp/ws/repos/web");
 });
 
 test("toggles the session terminal and switches between session checkout shells", async () => {
@@ -2823,7 +2823,7 @@ test("toggles the session terminal and switches between session checkout shells"
 
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+/");
-  await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
+  await app.waitFor("/tmp/ws/repos/api");
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.hover("label:Repository card: api");
@@ -2833,7 +2833,10 @@ test("toggles the session terminal and switches between session checkout shells"
   await app.hover("label:Repository card: web");
   await app.press("label:Terminal: web");
   await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
-  expect(state.terminals.length).toBe(2);
+  expect(state.terminals.length).toBe(3);
+  await app.press("label:Close terminal");
+  await app.keyboard.press("mod+/");
+  await app.waitFor("/tmp/ws/repos/web");
   await app.press("label:Close terminal");
   await app.hover("label:Repository card: api");
   await app.press("label:Terminal: api");
@@ -2876,11 +2879,11 @@ test("toggles the session terminal and switches between session checkout shells"
   expect(state.terminals[5].workspaceId).toBe("");
   await app.press("label:Close terminal");
   await app.press("label:Open terminal");
-  await app.waitFor("label:Workspace terminal tab global-1");
+  await app.waitFor("/tmp/ws/repos/api");
   expect(state.terminals.length).toBe(6);
 });
 
-test("global terminal opens a fresh shell in the selected session checkout", async () => {
+test("terminal remembers the selected repository and reopens on its default branch", async () => {
   const state = createFixtureState();
   state.workspaces[0].repos[1].defaultBranch = "stable";
   const app = await open("./App.tsx", {
@@ -2898,6 +2901,11 @@ test("global terminal opens a fresh shell in the selected session checkout", asy
   await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
   expect(state.calls.filter((call) => call.name === "TerminalHost.open").at(-1)?.args.slice(0, 4))
     .toEqual(["session_scoped", "ws-1", "session-1", "web"]);
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
+  await app.keyboard.press("mod+/");
+  await app.waitFor("/tmp/ws/repos/web");
+  await app.waitFor("label:Workspace terminal checkout >> text:stable");
 });
 
 test("Completed replies keep progress updates collapsed until opened", async () => {
@@ -5335,7 +5343,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   await app.waitFor("label:Tab auth.rs");
   expect(app.shows("label:Tab limiter.rs")).toBe(false);
   await app.press("label:Open terminal");
-  await app.waitFor("/tmp/ws/sessions/session-2/repos/api");
+  await app.waitFor("/tmp/ws/repos/api");
   await app.press("label:Close terminal");
   await app.press("label:Back to session");
   await app.waitFor("label:Editor: api");
@@ -11089,8 +11097,8 @@ test("repository actions show tooltips on hover and open the requested checkout"
   await app.waitFor("label:Repository editor");
   await app.waitFor("label:Select repository >> text:web");
   await app.press("label:Open repository terminal");
-  await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
-  expect(state.terminals.length).toBe(1);
+  await app.waitFor("/tmp/ws/repos/web");
+  expect(state.terminals.length).toBe(2);
   await app.press("label:Close terminal");
   await app.press("label:Back to session");
   await app.waitFor("label:Conversation messages");
@@ -11477,7 +11485,7 @@ test("terminal dialog restores tabs when switching sessions and closing the dial
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.press("label:Architecture exploration");
   await app.keyboard.press("mod+/");
-  await app.waitFor("label:Workspace terminal tab ws-1");
+  await app.waitFor("label:Workspace terminal tab api-2");
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.press("label:Add rate limiting");
@@ -11487,7 +11495,7 @@ test("terminal dialog restores tabs when switching sessions and closing the dial
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-2");
-  expect(state.terminals.length).toBe(3);
+  expect(state.terminals.length).toBe(2);
 });
 
 test("left sidebar session row navigates on a single click across the full row", async () => {
