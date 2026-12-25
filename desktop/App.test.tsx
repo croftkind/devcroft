@@ -2068,7 +2068,7 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.waitFor("label:Workspace name");
   await app.press("label:Data Directory");
   await app.waitFor("label:Data directory path");
-  await app.waitFor("label:Global Settings dialog");
+  await app.waitFor("label:Global Settings window");
   expect(app.shows("Implement per-account rate limiting in api.")).toBe(true);
   await app.press("label:Choose data directory");
   await app.waitFor("label:Restart host and app");
@@ -6237,7 +6237,7 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   usedPercent = 43;
   await app.press("label:Refresh provider usage");
   await app.waitFor("43% used");
-  await app.press("label:Close settings");
+  await app.keyboard.press("escape");
   await app.waitFor("label:Usage & Limits >> text:57%");
 });
 
@@ -7234,7 +7234,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.press("label:External editor preset: Cursor");
 
   // 2. Edit workspace name in Workspace Settings.
-  await app.press("label:Close settings");
+  await app.keyboard.press("escape");
   await app.press("label:Workspace");
   await app.press("label:Workspace Settings");
   await app.waitFor("label:Workspace name");
@@ -7246,7 +7246,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   expect(updateCall.args[2]).toBe("Renamed Core Workspace");
 
   // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in the global editor.
-  await app.press("label:Close settings");
+  await app.keyboard.press("escape");
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+p");
   await app.waitFor("label:Quick open file query");
@@ -7465,11 +7465,11 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.waitFor("label:Shortcut esc: Close");
   await app.keyboard.press("mod+shift+e");
   await app.keyboard.press("space");
-  expect(app.shows("label:Global Settings dialog")).toBe(true);
+  expect(app.shows("label:Global Settings window")).toBe(true);
   expect(app.shows("label:Repository editor")).toBe(false);
   // Second Esc in NORMAL mode closes Settings cleanly.
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
+  await app.waitUntil(() => !app.shows("label:Global Settings window"));
 
   // 4. Space and f do not enter LEADER/FLASH or show a which-key popup; bottom bar handles discovery.
   await app.keyboard.press("space");
@@ -7508,21 +7508,21 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.keyboard.press("mod+,");
   await app.waitFor("Navigation Preset");
   await app.keyboard.press("ctrl+o");
-  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
+  await app.waitUntil(() => !app.shows("label:Global Settings window"));
   await app.waitFor("Choose an entry or create a new one.");
 
   await app.keyboard.press("ctrl+i");
   await app.waitFor("Navigation Preset");
 
   await app.keyboard.press("ctrl+6");
-  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
+  await app.waitUntil(() => !app.shows("label:Global Settings window"));
   await app.waitFor("Choose an entry or create a new one.");
 
   // Default macOS Cmd+[ / Cmd+] also drive the same jumplist.
   await app.keyboard.press("mod+]");
   await app.waitFor("Navigation Preset");
   await app.keyboard.press("mod+[");
-  await app.waitUntil(() => !app.shows("label:Global Settings dialog"));
+  await app.waitUntil(() => !app.shows("label:Global Settings window"));
 });
 
 test("Navigation Phase 1 review regressions: empty restore, stale wiki query, terminal escape validation, async jump ordering, and checkpoint diff history", async () => {
@@ -7697,7 +7697,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
   await app.press("label:Keybindings");
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
-  await app.press("label:Close settings");
+  await app.keyboard.press("escape");
 
   // Finding 2: Prevent an older async cross-workspace jump from overwriting a newer jump.
   await app.keyboard.press("mod+j");
@@ -9527,7 +9527,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.press("label:Terminal escape preset: ctrl+escape");
   await app.waitUntil(() => storageMap.get("devcroft.nav.terminalEscape") === "ctrl+escape");
 
-  await app.press("label:Close settings");
+  await app.keyboard.press("escape");
   await app.waitFor("Add rate limiting");
 
   // Open cheat sheet via '?' and verify bottom bar shortcuts + dynamic terminal escape '⌃⎋' (no Flash section).
@@ -11209,9 +11209,9 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.keyboard.press("shift+;");
   await app.type("label:Vim workspace command", "ws");
   await app.keyboard.press("enter");
-  await app.waitFor("label:Workspace Settings dialog");
+  await app.waitFor("label:Workspace Settings window");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Workspace Settings dialog"));
+  await app.waitUntil(() => !app.shows("label:Workspace Settings window"));
 
   await app.keyboard.press("shift+;");
   await app.type("label:Vim workspace command", "wiki");

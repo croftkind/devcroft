@@ -3,8 +3,8 @@ import { createWorkspaceNavigation } from "./workspaceNavigation";
 import { createSessionStore } from "./sessionStore";
 import { createWorkspaceStore } from "./workspaceStore";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
-import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
-import { Text, Input, resetAppFontScale, stepAppFontScale } from "./fontScale";
+import { Scroll, Storage, View, batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Text, Input, appFontPreset, canDecreaseFontScale, canIncreaseFontScale, resetAppFontScale, stepAppFontScale } from "./fontScale";
 import { applyContextUpdate, formatLocalClock } from "./providerUsage";
 import {
   TURN_END_EVENTS,
@@ -17,7 +17,7 @@ import {
   payloadString,
 } from "./conversationStream";
 import { Button, Dialog, Menu, MenuButton, MenuItem, ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
-import { Menu as DesktopMenu, isAvailable as desktopAvailable, titleBar, windowState } from "nsh/desktop";
+import { Menu as DesktopMenu, Window as DesktopWindow, isAvailable as desktopAvailable, titleBar, windowState } from "nsh/desktop";
 import {
   ContentHost,
   HostBridge,
@@ -110,6 +110,7 @@ import {
   beginJumpRestore,
   clearActiveDiffVisual,
   isGlobalShortcutBlockedByScope,
+  isRecordingShortcut,
   jumpAlternate,
   jumpBack,
   jumpForward,
@@ -1684,6 +1685,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         }
         headerDialog.set(undefined);
         settingsPage.set(next);
+        if (desktopAvailable) DesktopWindow.get("settings")?.focus();
         return;
       }
       settingsPage.set(undefined);
@@ -3775,7 +3777,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const headerDialogBlur = () =>
-    settingsPage() || headerDialog() === "switcher" || headerDialog() === "keybindingsHelp"
+    (!desktopAvailable && settingsPage()) || headerDialog() === "switcher" || headerDialog() === "keybindingsHelp"
       ? "blur(3px)"
       : undefined;
 
@@ -4468,67 +4470,139 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   if (desktopAvailable && platform.os === "macos") {
-    DesktopMenu.setApplicationMenu([
-      {
-        label: "Devcroft Next",
-        submenu: [
-          { role: "about" },
-          { type: "separator" },
-          { label: "Settings…", symbol: "gearshape", onSelect: () => navigate("settings") },
-          { type: "separator" },
-          { role: "hide" },
-          { role: "hideOthers" },
-          { role: "showAll" },
-          { type: "separator" },
-          { role: "quit" },
-        ],
-      },
-      {
-        label: "File",
-        submenu: [
-          { label: "New Session", symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
-          { label: "Open Terminal", symbol: "terminal", onSelect: () => toggleTerminal() },
-          { type: "separator" },
-          { role: "close" },
-        ],
-      },
-      {
-        label: "Edit",
-        submenu: [
-          { role: "undo" },
-          { role: "redo" },
-          { type: "separator" },
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
-          { role: "selectAll" },
-        ],
-      },
-      {
-        label: "View",
-        submenu: [
-          { label: "Toggle Sidebar", symbol: "sidebar.left", onSelect: () => sidebarOverride.set(!sidebarOpen()) },
-          { label: "Command Palette", symbol: "command", onSelect: () => toggleHeaderDialog("switcher") },
-          { type: "separator" },
-          { label: "Actual Size", symbol: "textformat.size", onSelect: () => resetAppFontScale() },
-          { label: "Zoom In", symbol: "plus.magnifyingglass", onSelect: () => stepAppFontScale(1) },
-          { label: "Zoom Out", symbol: "minus.magnifyingglass", onSelect: () => stepAppFontScale(-1) },
-          { type: "separator" },
-          { role: "toggleFullScreen" },
-        ],
-      },
-      {
-        label: "Window",
-        submenu: [
-          { role: "minimize" },
-          { role: "zoom" },
-        ],
-      },
-    ]);
-    DesktopMenu.setDockMenu([
-      { label: "New Session", symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
-      { label: "Settings…", symbol: "gearshape", onSelect: () => navigate("settings") },
-    ]);
+    effect(() => {
+      const recording = isRecordingShortcut();
+      const sc = (key: string) => (recording ? undefined : key);
+      const hasWorkspace = !!activeWorkspace();
+      const hasActiveSession = !!activeSession();
+      const sidebarShown = sidebarOpen();
+      const canToggleInspector = !!rightSidebarToggle();
+      const inspectorShown = rightOpen();
+      const terminalShown = terminalOpen();
+      const currentPage = page();
+      const diffActive = sessionDiffOpen();
+      const canZoomIn = canIncreaseFontScale();
+      const canZoomOut = canDecreaseFontScale();
+      const isDefaultZoom = appFontPreset().id === "default";
+
+      DesktopMenu.setApplicationMenu([
+        {
+          label: "Devcroft Next",
+          submenu: [
+            { role: "about" },
+            { type: "separator" },
+            { label: "Settings…", shortcut: sc("mod+,"), symbol: "gearshape", onSelect: () => navigate("settings") },
+            { label: "Workspace Settings…", disabled: !hasWorkspace, symbol: "slider.horizontal.3", onSelect: () => navigate("workspace-settings") },
+            { type: "separator" },
+            { role: "hide" },
+            { role: "hideOthers" },
+            { role: "showAll" },
+            { type: "separator" },
+            { role: "quit" },
+          ],
+        },
+        {
+          label: "File",
+          submenu: [
+            { label: "New Session", shortcut: sc("mod+n"), disabled: !hasWorkspace, symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
+            { label: "New Workspace…", symbol: "folder.badge.plus", onSelect: () => createWorkspaceOpen.set(true) },
+            { type: "separator" },
+            { label: "Quick Open…", shortcut: sc(quickOpenShortcut), disabled: !hasWorkspace, symbol: "doc.text.magnifyingglass", onSelect: () => codeSearchMode.set("quick-open") },
+            { label: "Search in Files…", shortcut: sc(codeSearchShortcut), disabled: !hasWorkspace, symbol: "magnifyingglass", onSelect: () => codeSearchMode.set("search") },
+            { type: "separator" },
+            { role: "close" },
+          ],
+        },
+        {
+          label: "Edit",
+          submenu: [
+            { role: "undo" },
+            { role: "redo" },
+            { type: "separator" },
+            { role: "cut" },
+            { role: "copy" },
+            { role: "paste" },
+            { role: "selectAll" },
+          ],
+        },
+        {
+          label: "View",
+          submenu: [
+            { label: sidebarShown ? "Hide Sidebar" : "Show Sidebar", shortcut: sc("mod+b"), symbol: "sidebar.left", onSelect: () => sidebarOverride.set(!sidebarOpen()) },
+            { label: inspectorShown ? "Hide Inspector" : "Show Inspector", shortcut: sc("mod+\\"), disabled: !canToggleInspector, symbol: "sidebar.right", onSelect: () => rightSidebarToggle()?.() },
+            { label: terminalShown ? "Hide Terminal" : "Show Terminal", shortcut: sc(terminalShortcut), disabled: !hasWorkspace, symbol: "terminal", onSelect: () => toggleTerminal() },
+            { type: "separator" },
+            { label: "Command Palette…", shortcut: sc(commandPaletteShortcut), symbol: "command", onSelect: () => toggleHeaderDialog("switcher") },
+            { type: "separator" },
+            { label: "Actual Size", shortcut: sc("mod+0"), disabled: isDefaultZoom, symbol: "textformat.size", onSelect: () => resetAppFontScale() },
+            { label: "Zoom In", shortcut: sc("mod+plus"), disabled: !canZoomIn, symbol: "plus.magnifyingglass", onSelect: () => stepAppFontScale(1) },
+            { label: "Zoom Out", shortcut: sc("mod+minus"), disabled: !canZoomOut, symbol: "minus.magnifyingglass", onSelect: () => stepAppFontScale(-1) },
+            { type: "separator" },
+            { role: "toggleFullScreen" },
+          ],
+        },
+        {
+          label: "Go",
+          submenu: [
+            { label: "Sessions", checked: currentPage === "sessions", disabled: !hasWorkspace, symbol: "bubble.left.and.bubble.right", onSelect: () => navigate("sessions") },
+            { label: "Tasks", checked: currentPage === "tasks", disabled: !hasWorkspace, symbol: "checklist", onSelect: () => navigate("tasks") },
+            { label: "Pull Requests", checked: currentPage === "pull-requests", disabled: !hasWorkspace, symbol: "arrow.triangle.pull", onSelect: () => navigate("pull-requests") },
+            { label: "Artifacts", checked: currentPage === "artifacts", disabled: !hasWorkspace, symbol: "square.stack.3d.up", onSelect: () => navigate("artifacts") },
+            { label: "Editor", checked: currentPage === "editor", disabled: !hasWorkspace, symbol: "folder", onSelect: () => navigate("editor") },
+            { type: "separator" },
+            { label: "General Chat", checked: currentPage === "general-chats", symbol: "message", onSelect: () => navigate("general-chats") },
+            { label: "Knowledge Wiki", checked: currentPage === "wiki", symbol: "book", onSelect: () => navigate("wiki") },
+            { type: "separator" },
+            { label: "Inbox", shortcut: sc("mod+shift+i"), symbol: "tray", onSelect: () => toggleHeaderDialog("inbox") },
+            { label: "Usage Limits", shortcut: sc("mod+shift+u"), symbol: "chart.bar", onSelect: () => toggleHeaderDialog("usage") },
+          ],
+        },
+        {
+          label: "Session",
+          submenu: [
+            {
+              label: "Session Diff",
+              disabled: !hasActiveSession,
+              checked: diffActive,
+              symbol: "doc.text.below.ecg",
+              onSelect: () => { if (activeSession()) tool.set(sessionDiffOpen() ? undefined : "diff"); },
+            },
+            {
+              label: "Start Review…",
+              disabled: !hasActiveSession,
+              symbol: "checkmark.shield",
+              onSelect: () => { if (activeSession()) startReviewDialog.set({}); },
+            },
+            {
+              label: "New Child Thread…",
+              disabled: !hasActiveSession,
+              symbol: "arrow.branch",
+              onSelect: () => { if (activeSession()) createChildDialog.set({}); },
+            },
+          ],
+        },
+        {
+          label: "Window",
+          submenu: [
+            { role: "minimize" },
+            { role: "zoom" },
+          ],
+        },
+        {
+          label: "Help",
+          submenu: [
+            { label: "Keyboard Shortcuts", shortcut: sc(keybindingsHelpShortcut), symbol: "keyboard", onSelect: () => toggleHeaderDialog("keybindingsHelp") },
+            { type: "separator" },
+            { label: "Devcroft Documentation", symbol: "book.closed", onSelect: () => { void openUrl("https://devcroft.dev"); } },
+            { label: "Report an Issue…", symbol: "exclamationmark.bubble", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft-next/issues"); } },
+          ],
+        },
+      ]);
+      DesktopMenu.setDockMenu([
+        { label: "New Session", disabled: !hasWorkspace, symbol: "square.and.pencil", onSelect: () => openSessionDraft() },
+        { label: "Settings…", symbol: "gearshape", onSelect: () => navigate("settings") },
+      ]);
+    });
     cleanup(() => {
       DesktopMenu.setApplicationMenu(null);
       DesktopMenu.setDockMenu(null);
@@ -4675,6 +4749,177 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
+  const SettingsPanelContent = (panelProps: { inWindow?: boolean }) => {
+    if (panelProps.inWindow) {
+      cleanup(
+        keymap.bind(
+          {
+            escape: () => {
+              if (navigationPreset() === "neovim" && navigationMode() === "normal" && !isRecordingShortcut()) {
+                settingsPage.set(undefined);
+              }
+            },
+            "ctrl+o": () => {
+              if (navigationPreset() === "neovim" && navigationMode() === "normal" && !isRecordingShortcut()) {
+                void restoreJumpLocation(jumpBack());
+              }
+            },
+            "ctrl+6": () => {
+              if (navigationPreset() === "neovim" && navigationMode() === "normal" && !isRecordingShortcut()) {
+                void restoreJumpLocation(jumpAlternate());
+              }
+            },
+            "mod+[": () => {
+              if (!isRecordingShortcut()) {
+                void restoreJumpLocation(jumpBack());
+              }
+            },
+            "mod+]": () => {
+              if (!isRecordingShortcut()) {
+                void restoreJumpLocation(jumpForward());
+              }
+            },
+          },
+          { when: "notEditing" },
+        ),
+      );
+    }
+    return (
+    <View class="min-h-0 min-w-0 flex-1 flex-row">
+      <View
+        ref={(node) => { settingsNavigationRef = node; }}
+        focusable
+        onFocusIn={() => setActivePane("settings-nav")}
+        macos={panelProps.inWindow ? paneMacosProps : undefined}
+        style={{ width: panelProps.inWindow ? 214 : windowSize().width >= 900 ? 228 : 172 }}
+        class={`relative min-h-0 shrink-0 border-r border-[#242429] ${panelProps.inWindow ? chromePaneSurfaceClass() : "bg-dev-sidebar"}`}
+      >
+        <PaneFocusRing pane="settings-nav" style={panelProps.inWindow ? undefined : { borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
+        {panelProps.inWindow ? (
+          <TitleBar class="h-11 shrink-0 items-center justify-between pr-3" style={{ paddingLeft: platform.os === "macos" ? 76 : 12 }}>
+            <Text class="text-[13px] font-semibold text-[#efeff2]">
+              {settingsPage() === "settings" ? "Settings" : "Workspace Settings"}
+            </Text>
+          </TitleBar>
+        ) : (
+          <View class="h-11 shrink-0 flex-row items-center justify-between px-3">
+            <Text class="text-[13px] font-semibold text-[#efeff2]">
+              {settingsPage() === "settings" ? "Settings" : "Workspace Settings"}
+            </Text>
+            {settingsPage() === "settings" && (
+              <Text class="rounded border border-[#2b2b32] bg-[#19191f] px-1 py-0.5 font-mono text-[10px] text-[#858593]">
+                {keymap.label("mod+,")}
+              </Text>
+            )}
+          </View>
+        )}
+        {!!workspaces().length && (
+          <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mx-2 mt-2 justify-start`}
+            items={workspaces().map((workspace) => ({
+              id: workspace.workspaceId, label: workspace.name, checked: workspace.workspaceId === activeWorkspace()?.summary.workspaceId,
+            }))}
+            onSelect={({ id }) => { if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id); }}>
+            <Icon name="folder" size={13} />
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#efeff2]">{activeWorkspace()?.summary.name ?? "Workspace"}</Text>
+            <Icon name="chevron" size={11} />
+          </MenuButton>
+        )}
+        <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
+          {settingsNavigationSections.map(({ id, icon }) => (
+            <>
+              {(id === globalSettingsSectionMeta[0].id || id === workspaceSettingsSectionMeta[0].id) &&
+                <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">{id === globalSettingsSectionMeta[0].id ? "Global" : "Workspace"}</Text>}
+              <Button
+                ref={bindMapRef(settingsNavRowRefs, id)}
+                accessibilityLabel={id}
+                selected={settingsSection() === id}
+                class="h-[34px] flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-[#1a1a20] selected:bg-[#26262d]"
+                onPress={() => chooseSettingsSection(id)}
+              >
+                <Icon name={icon} size={14} color={settingsSection() === id ? "#ededf2" : "#838391"} />
+                <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${settingsSection() === id ? "font-medium text-[#f2f2f5]" : "text-[#9a9aa8]"}`}>{id}</Text>
+              </Button>
+            </>
+          ))}
+        </Scroll>
+      </View>
+      <SettingsView
+        section={settingsSection()}
+        usage={usage}
+        dataDir={dataDir()}
+        profiles={profiles()}
+        workspace={activeWorkspace()}
+        onDataDirChanged={(info) => dataDir.set(info)}
+        onProfilesChanged={reloadProfilesAndWorkspaces}
+        onWorkspaceChanged={(ws) => activeWorkspace.set(ws)}
+        onWorkspaceDeleted={async () => {
+          await reloadProfilesAndWorkspaces();
+          navigate("sessions");
+        }}
+        onAddPullRequest={() => { settingsPage.set(undefined); addPrOpen.set(true); }}
+      />
+      {!panelProps.inWindow && (
+        <View class="absolute right-3 top-3">
+          <IconButton label="Close settings" icon="close" size={13} class="h-6 w-6 rounded-full bg-[#17171b]" onPress={() => settingsPage.set(undefined)} />
+        </View>
+      )}
+    </View>
+    );
+  };
+
+  if (desktopAvailable) {
+    effect(() => {
+      const current = settingsPage();
+      const closeOnEscape = navigationPreset() !== "neovim";
+      const existing = untracked(() => DesktopWindow.get("settings"));
+      if (!current) {
+        if (existing) {
+          existing.close();
+          untracked(() => DesktopWindow.get("main"))?.focus();
+        }
+        return;
+      }
+      const title = current === "settings" ? "Settings" : "Workspace Settings";
+      if (existing) {
+        existing.set({ title, closeOnEscape });
+        existing.focus();
+        return;
+      }
+      const win = DesktopWindow.open(
+        () => (
+          <View
+            accessibilityLabel={settingsPage() === "settings" ? "Global Settings window" : "Workspace Settings window"}
+            class={`min-h-0 flex-1 ${rootWindowSurfaceClass()}`}
+          >
+            <SettingsPanelContent inWindow />
+          </View>
+        ),
+        {
+          id: "settings",
+          parent: "main",
+          title,
+          defaultSize: { width: 840, height: 620 },
+          minSize: { width: 640, height: 480 },
+          defaultPosition: "parentCenter",
+          backdrop: platform.os === "macos" ? "sidebar" : "none",
+          titleBar: {
+            style: "hidden",
+            height: 44,
+            controlsOffset: platform.os === "macos" ? { x: 15, y: 15 } : undefined,
+          },
+          closeOnEscape,
+        },
+      );
+      win.on("close", () => {
+        if (untracked(settingsPage)) settingsPage.set(undefined);
+        untracked(() => DesktopWindow.get("main"))?.focus();
+      });
+    });
+    cleanup(() => {
+      untracked(() => DesktopWindow.get("settings"))?.close();
+    });
+  }
+
   const SettingsDialog = () => (
     <Dialog
       accessibilityLabel={settingsPage() === "settings" ? "Global Settings dialog" : "Workspace Settings dialog"}
@@ -4687,69 +4932,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     >
       <View class="overflow-hidden rounded-xl corner-squircle border border-[#303034] bg-dev-field shadow-2xl"
         style={{ width: Math.min(980, windowSize().width - 32), height: Math.min(680, windowSize().height - 32) }}>
-        <View class="min-h-0 min-w-0 flex-1 flex-row">
-          <View ref={(node) => { settingsNavigationRef = node; }} focusable onFocusIn={() => setActivePane("settings-nav")}
-            class="relative min-h-0 shrink-0 border-r border-[#242429] bg-dev-sidebar" style={{ width: windowSize().width >= 900 ? 228 : 172 }}>
-            <PaneFocusRing pane="settings-nav" style={{ borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
-            <View class="h-11 shrink-0 flex-row items-center justify-between px-3">
-              <Text class="text-[13px] font-semibold text-[#efeff2]">
-                {settingsPage() === "settings" ? "Settings" : "Workspace Settings"}
-              </Text>
-              {settingsPage() === "settings" && (
-                <Text class="rounded border border-[#2b2b32] bg-[#19191f] px-1 py-0.5 font-mono text-[10px] text-[#858593]">
-                  {keymap.label("mod+,")}
-                </Text>
-              )}
-            </View>
-            {!!workspaces().length && (
-              <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mx-2 mt-2 justify-start`}
-                items={workspaces().map((workspace) => ({
-                  id: workspace.workspaceId, label: workspace.name, checked: workspace.workspaceId === activeWorkspace()?.summary.workspaceId,
-                }))}
-                onSelect={({ id }) => { if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id); }}>
-                <Icon name="folder" size={13} />
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#efeff2]">{activeWorkspace()?.summary.name ?? "Workspace"}</Text>
-                <Icon name="chevron" size={11} />
-              </MenuButton>
-            )}
-            <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
-              {settingsNavigationSections.map(({ id, icon }) => (
-                <>
-                {(id === globalSettingsSectionMeta[0].id || id === workspaceSettingsSectionMeta[0].id) &&
-                  <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">{id === globalSettingsSectionMeta[0].id ? "Global" : "Workspace"}</Text>}
-                <Button
-                  ref={bindMapRef(settingsNavRowRefs, id)}
-                  accessibilityLabel={id}
-                  selected={settingsSection() === id}
-                  class="h-[34px] flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-[#1a1a20] selected:bg-[#26262d]"
-                  onPress={() => chooseSettingsSection(id)}
-                >
-                  <Icon name={icon} size={14} color={settingsSection() === id ? "#ededf2" : "#838391"} />
-                  <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${settingsSection() === id ? "font-medium text-[#f2f2f5]" : "text-[#9a9aa8]"}`}>{id}</Text>
-                </Button>
-                </>
-              ))}
-            </Scroll>
-          </View>
-          <SettingsView
-            section={settingsSection()}
-            usage={usage}
-            dataDir={dataDir()}
-            profiles={profiles()}
-            workspace={activeWorkspace()}
-            onDataDirChanged={(info) => dataDir.set(info)}
-            onProfilesChanged={reloadProfilesAndWorkspaces}
-            onWorkspaceChanged={(ws) => activeWorkspace.set(ws)}
-            onWorkspaceDeleted={async () => {
-              await reloadProfilesAndWorkspaces();
-              navigate("sessions");
-            }}
-            onAddPullRequest={() => { settingsPage.set(undefined); addPrOpen.set(true); }}
-          />
-          <View class="absolute right-3 top-3">
-            <IconButton label="Close settings" icon="close" size={13} class="h-6 w-6 rounded-full bg-[#17171b]" onPress={() => settingsPage.set(undefined)} />
-          </View>
-        </View>
+        <SettingsPanelContent />
       </View>
     </Dialog>
   );
@@ -5902,7 +6085,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       )}
 
-      {settingsPage() && <SettingsDialog />}
+      {!desktopAvailable && settingsPage() && <SettingsDialog />}
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       {() => headerDialog() === "switcher" && (
         <CommandPalette

@@ -517,6 +517,12 @@ export function SettingsView(props: {
     });
   });
 
+  effect(() => {
+    void props.section;
+    settingsScrollY = 0;
+    settingsScroll?.scrollTo({ y: 0, animated: false });
+  });
+
   return (
     <>
       <ProviderLoginDialog
@@ -539,7 +545,7 @@ export function SettingsView(props: {
         class="min-h-0 flex-1"
         contentClass="items-center p-5"
       >
-      <View class="w-full max-w-[780px] gap-3.5">
+      <View class="w-full max-w-[600px] gap-3.5">
         {props.section !== "PR Watch Rules" && (
           <View class="gap-1 pr-8">
             <Text class="text-[16px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
@@ -627,6 +633,8 @@ export function SettingsView(props: {
                       value={githubMode()}
                       onChange={({ value }) => { if (value) githubMode.set(value as GitHubConfigMode); }}
                       cover={false}
+                      placement="bottom"
+                      align="end"
                       offset={4}
                       popupClass={`${workspaceSurfaceClass} min-w-[240px] rounded-xl p-1.5 shadow-xl`}
                       itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
@@ -820,6 +828,8 @@ export function SettingsView(props: {
                             });
                         }}
                         cover={false}
+                        placement="bottom"
+                        align="end"
                         offset={4}
                         popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
                         itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
@@ -909,6 +919,8 @@ export function SettingsView(props: {
                                 });
                               }}
                               cover={false}
+                              placement="bottom"
+                              align="end"
                               offset={4}
                               popupClass={`${workspaceSurfaceClass} min-w-[210px] rounded-xl p-1.5 shadow-xl`}
                               itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
@@ -961,6 +973,8 @@ export function SettingsView(props: {
                               }
                             }}
                             cover={false}
+                            placement="bottom"
+                            align="end"
                             offset={4}
                             popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
@@ -993,6 +1007,8 @@ export function SettingsView(props: {
                             }
                           }}
                           cover={false}
+                          placement="bottom"
+                          align="end"
                           offset={4}
                           popupClass={`${workspaceSurfaceClass} min-w-[172px] rounded-xl p-1.5 shadow-xl`}
                           itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
@@ -1141,6 +1157,8 @@ export function SettingsView(props: {
                               }
                             }}
                             cover={false}
+                            placement="bottom"
+                            align="end"
                             offset={4}
                             popupClass={`${workspaceSurfaceClass} min-w-[110px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
@@ -1307,6 +1325,8 @@ export function SettingsView(props: {
                             value={wsEditProfileId()}
                             onChange={({ value }) => { if (value) wsEditProfileId.set(value); }}
                             cover={false}
+                            placement="bottom"
+                            align="end"
                             offset={4}
                             popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
