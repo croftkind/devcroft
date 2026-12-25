@@ -1,8 +1,10 @@
 import { checkoutOptions } from "./checkoutOptions";
 import { homedir } from "os";
-import { View, batch, cleanup, computed, effect, keymap, signal } from "nsh";
+import { View, batch, cleanup, computed, effect, keymap, platform, signal } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, Menu, MenuItem } from "nsh/base";
+import { Button, Dialog, Menu, MenuItem } from "nsh/base";
+import { titleBar } from "nsh/desktop";
+import { dialogAnimation } from "../ui/motion";
 import {
   GhosttyTerminal,
   TerminalHost,
@@ -18,6 +20,7 @@ import {
   formatShortcutHint,
   isNeovimPreset,
   navigationMode,
+  navigationPreset,
   registerFocusedTerminal,
   registerShortcutScope,
   terminalShortcut,
@@ -301,8 +304,24 @@ export function TerminalDrawer(props: {
   });
 
   return (
-    <View accessibilityLabel="Workspace Terminal" class="min-h-0 flex-1 overflow-hidden border bg-[#0d0e10]"
-      style={paneBorderStyle("terminal")}>
+    <Dialog
+      accessibilityLabel="Workspace Terminal dialog"
+      open={props.open}
+      animation={dialogAnimation("fade")}
+      backdropClass="bg-[#00000073]"
+      closeOnEscape={false}
+      class="absolute inset-x-0 top-0"
+      style={{ bottom: navigationPreset() === "neovim" ? 24 : 0 }}
+      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+    >
+      <View
+        accessibilityLabel="Workspace Terminal"
+        class="m-3 min-h-0 flex-1 overflow-hidden rounded-[18px] corner-squircle border border-[#ffffff20] bg-[#0d0e10] shadow-2xl"
+        style={{
+          ...paneBorderStyle("terminal"),
+          marginTop: platform.os === "macos" ? Math.max(52, titleBar().height) : undefined,
+        }}
+      >
         <View class="h-12 shrink-0 flex-row items-center gap-1.5 border-b border-[#24252a] bg-[#111217] px-3">
           <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle, width: 264 }} popupMacos={popupMacosProps}
             onOpenChange={({ open }) => menu.set(open ? "repo" : null)}
@@ -470,5 +489,6 @@ export function TerminalDrawer(props: {
           )}
         </View>
       </View>
+    </Dialog>
   );
 }

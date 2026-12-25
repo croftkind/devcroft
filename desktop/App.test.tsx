@@ -3109,7 +3109,7 @@ test("repository search and new session drafting use the selected file without s
   expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
 });
 
-test("docks a resizable terminal below the selected repository editor and reuses its shell", async () => {
+test("opens the terminal as a dialog like diff view from the repository editor and reuses its shell", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440,
@@ -3127,38 +3127,39 @@ test("docks a resizable terminal below the selected repository editor and reuses
   const editor = "label:Repository code editor: limiter.rs";
   const toggle = "label:Open repository terminal";
   const panel = "label:Workspace Terminal";
-  const divider = "label:Resize terminal";
   const apiPath = String.raw`${panel} >> text:/repos\/api$/`;
   const webPath = String.raw`${panel} >> text:/repos\/web$/`;
   await app.waitFor(editor);
   await app.press(toggle);
   await app.waitFor(apiPath);
-  const initial = app.layout(panel)!;
-  expect(initial.y).toBeGreaterThan(app.layout(editor)!.y);
+  const dialogLayout = app.layout(panel)!;
+  expect(dialogLayout.y).toBe(52);
+  expect(dialogLayout.width).toBeGreaterThan(1400);
+  expect(dialogLayout.height).toBeGreaterThan(800);
   expect(app.shows("label:Workspace Terminal")).toBe(true);
-  expect(app.accessibility(toggle)?.selected).toBe(true);
-
-  await app.drag(divider, { x: 0, y: -100 });
-  const resized = app.layout(panel)!.height;
-  expect(resized).toBeGreaterThan(initial.height);
-  expect(app.shows(editor)).toBe(true);
+  expect(app.shows("label:Resize terminal")).toBe(false);
 
   await app.press("label:Close terminal");
-  expect(app.shows(panel)).toBe(false);
-  expect(app.shows(divider)).toBe(false);
+  await app.waitUntil(() => !app.shows(panel));
   await app.press(toggle);
   await app.waitFor(apiPath);
-  expect(app.layout(panel)!.height).toBe(resized);
+  await app.press("label:Close terminal");
+  await app.waitUntil(() => !app.shows(panel));
 
   await app.press("label:Select repository");
   await app.press("label:web");
+  await app.press(toggle);
   await app.waitFor(webPath);
   expect(app.shows(apiPath)).toBe(false);
+  await app.press("label:Close terminal");
+  await app.waitUntil(() => !app.shows(panel));
+
   await app.press("label:Select repository");
   await app.press("label:api");
-  await app.waitFor(apiPath);
   await app.press(toggle);
-  expect(app.shows(panel)).toBe(false);
+  await app.waitFor(apiPath);
+  await app.press("label:Close terminal");
+  await app.waitUntil(() => !app.shows(panel));
 
   await app.press("label:Open terminal");
   await app.waitFor("label:Workspace terminal tab api-1");
@@ -8279,6 +8280,8 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
 
   await app.keyboard.press("mod+escape");
   await app.waitFor("label:Navigation mode: NORMAL");
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
 
   // Finding 3 (P2): Inside PR #99 review with Changed files sidebar open, Ctrl-h -> j -> Enter stays on PR #99 (does NOT invoke hidden dashboard pr-list).
   await app.keyboard.press("ctrl+h");
@@ -11409,7 +11412,7 @@ test("Wiki retains pending edits and manual slugs across navigation before autos
   expect(app.value("label:Wiki slug")).toBe("team-notes/first-draft-custom");
 });
 
-test("terminal drawer restores tabs when switching sessions and hiding the drawer", async () => {
+test("terminal dialog restores tabs when switching sessions and closing the dialog", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos",
@@ -11420,15 +11423,36 @@ test("terminal drawer restores tabs when switching sessions and hiding the drawe
   await app.waitFor("label:Workspace terminal tab api-1");
   await app.keyboard.press("mod+t");
   await app.waitFor("label:Workspace terminal tab api-2");
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.press("label:Architecture exploration");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab ws-1");
+  await app.keyboard.press("mod+/");
+  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.press("label:Add rate limiting");
+  await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-2");
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-2");
   expect(state.terminals.length).toBe(3);
+});
+
+test("left sidebar session row navigates on a single click across the full row", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft-next/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Implement per-account rate limiting in api.");
+  const rowLayout = app.layout("label:Architecture exploration")!;
+  expect(rowLayout.width).toBeGreaterThan(200);
+  expect(rowLayout.height).toBeGreaterThanOrEqual(30);
+  await app.press("label:Architecture exploration");
+  await app.waitFor("Where should rate limiting live?");
+  expect(app.accessibility("label:Architecture exploration")?.selected).toBe(true);
 });
 
 function inboxEventJson(payload: { item: object; unreadCount: number }) {

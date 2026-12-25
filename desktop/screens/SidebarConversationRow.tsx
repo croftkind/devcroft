@@ -127,7 +127,7 @@ export function SidebarConversationRow(props: {
           { label: "Delete", onSelect: props.onDelete },
         ], pagePosition);
       }}
-      class={`group relative min-w-0 gap-0.5 rounded-[10px] border px-[9px] py-1.5 ${
+      class={`group relative min-w-0 rounded-[10px] border ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
@@ -138,19 +138,19 @@ export function SidebarConversationRow(props: {
       {!props.selected && !props.cursor && props.unread && (
         <View
           accessibilityElementsHidden
-          class="absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-[#34d399aa]"
+          class="pointer-events-none absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-[#34d399aa]"
         />
       )}
-      <View class="relative min-h-5 flex-row items-start gap-1.5">
-        <Button
-          accessibilityLabel={props.entry.title}
-          accessibilityHint={props.hasUncommittedChanges
-            ? `${sidebarSessionStatusLabels[props.status]}. Uncommitted changes.`
-            : sidebarSessionStatusLabels[props.status]}
-          selected={props.selected}
-          onPress={props.onPress}
-          class="min-w-0 flex-1 flex-row items-start gap-1.5"
-        >
+      <Button
+        accessibilityLabel={props.entry.title}
+        accessibilityHint={props.hasUncommittedChanges
+          ? `${sidebarSessionStatusLabels[props.status]}. Uncommitted changes.`
+          : sidebarSessionStatusLabels[props.status]}
+        selected={props.selected}
+        onPress={props.onPress}
+        class="min-w-0 w-full gap-0.5 rounded-[10px] px-[9px] py-1.5"
+      >
+        <View class="min-h-5 w-full flex-row items-start gap-1.5">
           <Text
             class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
               emphasized() ? "font-medium text-[#f4f4f8]"
@@ -176,76 +176,70 @@ export function SidebarConversationRow(props: {
               )}
             </View>
           )}
-        </Button>
+          <Text class={`shrink-0 font-mono text-[10px] tabular-nums ${
+            emphasized() ? "text-dev-muted" : "text-dev-caption"
+          } ${hasHoverActions() ? "group-hover:opacity-0" : ""}`}>
+            {props.timestamp}
+          </Text>
+        </View>
 
-        <Text class={`shrink-0 font-mono text-[10px] tabular-nums ${
-          emphasized() ? "text-dev-muted" : "text-dev-caption"
-        } ${hasHoverActions() ? "group-hover:opacity-0" : ""}`}>
-          {props.timestamp}
-        </Text>
-
-        {hasHoverActions() && (
-          <View class="pointer-events-none absolute right-0 top-0 flex-row items-center gap-0.5 rounded-md bg-[#18181de6] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
-            {props.onToggleRead && (
-              <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
-                onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]">
-                <Icon name={props.unread ? "eye" : "mail"} size={12} color="#9ba5b5" />
-              </Button>
-            )}
-            {props.onRename && session().cleanupPhase === "active" && (
-              <Button
-                accessibilityLabel={`Rename ${props.entry.title}`}
-                onPress={props.onRename}
-                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
-              >
-                <Icon name="edit" size={11} color="#8e8e9c" />
-              </Button>
-            )}
-            {props.onArchive && session().cleanupPhase === "active" && (
-              <Button
-                accessibilityLabel={`Archive ${props.entry.title}`}
-                onPress={props.onArchive}
-                class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
-              >
-                <Icon name="archive" size={11} color="#8e8e9c" />
-              </Button>
-            )}
-            {props.onDelete && (
-              <Button
-                accessibilityLabel={`Delete ${props.entry.title}`}
-                onPress={props.onDelete}
-                class="h-5 w-5 items-center justify-center rounded hover:bg-[#2d1a1d]"
-              >
-                <Icon name="trash" size={11} color="#9a8286" />
-              </Button>
+        {(secondaryNote() || props.hasUncommittedChanges) && (
+          <View class="min-w-0 w-full flex-row items-center gap-1.5">
+            {(() => {
+              const secondary = secondaryNote();
+              return secondary && (
+                <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
+                  {secondary.text}
+                </Text>
+              );
+            })()}
+            {secondaryNote() && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
+            {props.hasUncommittedChanges && (
+              <View class="min-w-0 flex-row items-center gap-1">
+                <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">uncommitted changes</Text>
+              </View>
             )}
           </View>
         )}
-      </View>
+      </Button>
 
-      {(secondaryNote() || props.hasUncommittedChanges) && (
-        <Button
-          accessibilityLabel={`Open ${props.entry.title}`}
-          selected={props.selected}
-          onPress={props.onPress}
-          class="min-w-0 flex-row items-center gap-1.5"
-        >
-          {(() => {
-            const secondary = secondaryNote();
-            return secondary && (
-              <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
-                {secondary.text}
-              </Text>
-            );
-          })()}
-          {secondaryNote() && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
-          {props.hasUncommittedChanges && (
-            <View class="min-w-0 flex-row items-center gap-1">
-              <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">uncommitted changes</Text>
-            </View>
+      {hasHoverActions() && (
+        <View class="pointer-events-none absolute right-[9px] top-1.5 z-10 flex-row items-center gap-0.5 rounded-md bg-[#18181de6] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+          {props.onToggleRead && (
+            <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
+              onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]">
+              <Icon name={props.unread ? "eye" : "mail"} size={12} color="#9ba5b5" />
+            </Button>
           )}
-        </Button>
+          {props.onRename && session().cleanupPhase === "active" && (
+            <Button
+              accessibilityLabel={`Rename ${props.entry.title}`}
+              onPress={props.onRename}
+              class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+            >
+              <Icon name="edit" size={11} color="#8e8e9c" />
+            </Button>
+          )}
+          {props.onArchive && session().cleanupPhase === "active" && (
+            <Button
+              accessibilityLabel={`Archive ${props.entry.title}`}
+              onPress={props.onArchive}
+              class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+            >
+              <Icon name="archive" size={11} color="#8e8e9c" />
+            </Button>
+          )}
+          {props.onDelete && (
+            <Button
+              accessibilityLabel={`Delete ${props.entry.title}`}
+              onPress={props.onDelete}
+              class="h-5 w-5 items-center justify-center rounded hover:bg-[#2d1a1d]"
+            >
+              <Icon name="trash" size={11} color="#9a8286" />
+            </Button>
+          )}
+        </View>
       )}
     </View>
   );

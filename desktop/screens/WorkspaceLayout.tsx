@@ -394,8 +394,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (workspaceId) cleanupDialog.set({ workspaceId, id: session.sessionId, title: session.title, mode });
   };
   const terminalOpen = signal(false);
-  const terminalHeight = signal<number | undefined>();
-  const defaultTerminalHeight = computed(() => Math.min(460, Math.round(windowSize().height * 0.38)));
   const sidebarDocked = computed(() => windowSize().width >= 1024);
   const inspectorDocked = sidebarDocked;
   const sidebarOverride = signal<boolean | undefined>();
@@ -1398,6 +1396,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       inboxFocus.set(undefined);
       sessionDraft.set(null);
       selectedEntryId.set(entry.id);
+      sidebarCursorId.set(entry.id);
       activeSnapshot.set(null);
       activeSession.set(null);
       activeSessionThreadId.set("");
@@ -2254,7 +2253,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
   const toggleTerminal = () => {
     if (!modalOpen()) {
-      animateLayout("pane");
       terminalOpen.update((open) => !open);
     }
   };
@@ -3790,7 +3788,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const headerDialogBlur = () =>
-    (!desktopAvailable && settingsPage()) || headerDialog() === "switcher" || headerDialog() === "keybindingsHelp"
+    (!desktopAvailable && settingsPage()) || headerDialog() === "switcher" || headerDialog() === "keybindingsHelp" || terminalOpen()
       ? "blur(3px)"
       : undefined;
 
@@ -5782,14 +5780,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>
                       {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
                       {columnTitleBar() && !sessionSurfaceOpen() && <CenterPaneHeader />}
-                      <ResizablePanelGroup
-                        axis="vertical"
-                        class="min-h-0 flex-1"
-                        handleAccessibilityLabel="Resize terminal"
-                        handleClass="bg-[#28282e] group-hover:bg-[#50505c] group-active:bg-[#62a78b]"
-                        handleThumbClass="h-9 w-[3px] rounded-full bg-[#494953] group-hover:bg-[#848490] group-active:bg-[#79b79e]"
-                      >
-                    <ResizablePanel minSize={160} class="relative min-h-0 flex-row">
+                      <View class="relative min-h-0 flex-1 flex-row">
                       {keepSessionChat() && (
                         <View class={page() === "sessions" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
                           <PaneErrorBoundary name="Conversation">
@@ -5906,21 +5897,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
                         return null;
                       }}
-                    </ResizablePanel>
-
-                    <ResizablePanel
-                      minSize={112}
-                      visible={terminalOpen()}
-                      size={terminalHeight() ?? defaultTerminalHeight()}
-                      onResize={({ size }) => terminalHeight.set(Math.round(size))}
-                    >
-                      <PaneErrorBoundary name="Terminal">
-                        <TerminalDrawer open={terminalOpen()} selection={terminalSelection()}
-                          onSelect={selectTerminal} repos={activeRepos()} workspace={activeWorkspace()}
-                          onClose={() => terminalOpen.set(false)} />
-                      </PaneErrorBoundary>
-                    </ResizablePanel>
-                      </ResizablePanelGroup>
+                      </View>
                       <NavigationStatusBar
                         paneShortcuts={paneShortcuts}
                         branch={page() === "editor" ? editorBranch() : activeSession()?.repos[0]?.branchName}
@@ -6000,6 +5977,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       )}
 
       {!desktopAvailable && settingsPage() && <SettingsDialog />}
+      <PaneErrorBoundary name="Terminal">
+        <TerminalDrawer open={terminalOpen()} selection={terminalSelection()}
+          onSelect={selectTerminal} repos={activeRepos()} workspace={activeWorkspace()}
+          onClose={() => terminalOpen.set(false)} />
+      </PaneErrorBoundary>
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
       {() => headerDialog() === "switcher" && (
         <CommandPalette
