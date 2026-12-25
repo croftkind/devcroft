@@ -1,5 +1,6 @@
 import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
+import { ProviderIcon } from "./BrandIcons";
 import { Button, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
@@ -291,7 +292,7 @@ export function WorkspaceModelPicker(props: {
                   onPress={() => setFilter(provider)}
                   class="h-5 flex-row items-center gap-1 rounded-md px-2 hover:bg-dev-hover selected:bg-[#393a40]"
                 >
-                  {!!provider && <ProviderMark provider={provider} />}
+                  {!!provider && <ProviderIcon provider={provider} size={12} />}
                   <Text class={`text-[11px] ${filter() === provider ? "text-[#f1f1f5]" : "text-[#989baa]"}`}>{name}</Text>
                 </Button>
               );
@@ -309,7 +310,7 @@ export function WorkspaceModelPicker(props: {
             return (
               <View class={index ? "mt-1.5 border-t border-[#24252c]" : ""}>
                 <View class="h-[27px] flex-row items-center gap-1.5 px-2">
-                  <ProviderMark provider={inst.provider} />
+                  <ProviderIcon provider={inst.provider} size={12} />
                   <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-medium text-dev-subtle">{name}</Text>
                   {cache?.status === "loading" && <Text class="text-[10px] text-dev-subtle">Loading…</Text>}
                   {canRefreshModels(inst) && (
