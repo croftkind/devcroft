@@ -4211,8 +4211,19 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   expect(state.calls.some((call) => call.name === "WorkspaceHost.createSession")).toBe(false);
 
   await app.press("label:Model");
-  await app.press("label:Choose provider");
-  await app.press("label:Antigravity Personal");
+  await app.waitFor("label:Gemini 4 Neon");
+  await app.waitFor("label:GPT-6.2-Sol");
+  expect(app.accessibility("label:Filter models: All")?.selected).toBe(true);
+  await app.type("label:Search models", "GOOGLE carbon");
+  await app.waitFor("label:Gemini 4 Carbon");
+  expect(app.shows("label:Gemini 4 Neon")).toBe(false);
+  await app.press("label:Filter models: Codex");
+  await app.waitFor("No matching models");
+  await app.press("label:Filter models: All");
+  await app.waitFor("label:Gemini 4 Carbon");
+  await app.clear("label:Search models");
+  await app.press("label:Filter models: Antigravity");
+  expect(app.shows("label:GPT-6.2-Sol")).toBe(false);
   await app.waitFor("label:Gemini 4 Neon");
   await app.waitFor("label:Gemini 4 Carbon");
   await app.waitFor("label:Refresh Antigravity Personal models");
@@ -4363,8 +4374,7 @@ test("new workspace chat can send a selected live Claude model", async () => {
   expect(state.calls.some((call) => call.name === "WorkspaceHost.createSession")).toBe(false);
 
   await app.press("label:Model");
-  await app.press("label:Choose provider");
-  await app.press("label:Claude Personal");
+  await app.press("label:Filter models: Claude");
   await app.waitFor("label:Sonnet 5.5");
   await app.waitFor("label:Refresh Claude Personal models");
   await app.press("label:Sonnet 5.5");
@@ -7755,7 +7765,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.keyboard.press("escape");
   await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("shift+m");
-  await app.waitFor("PROVIDER");
+  await app.waitFor("label:Search models");
   await app.keyboard.press("escape");
   await app.keyboard.press("ctrl+l");
   await app.waitFor("label:Shortcut p: PRs");
@@ -8756,10 +8766,10 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
 
   // 7. Model picker ('M'): shows model/effort/close shortcuts on the bottom bar.
   await app.keyboard.press("shift+m");
-  await app.waitFor("PROVIDER");
+  await app.waitFor("label:Search models");
   await app.waitFor("label:Shortcut esc: Close");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("PROVIDER"));
+  await app.waitUntil(() => !app.shows("label:Search models"));
 });
 
 test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live <Editor> Vim engine", async () => {

@@ -1,11 +1,10 @@
-import { Scroll, View, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
+import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft-next/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 import { popupMotionProps } from "../ui/motion";
-import { ProviderIcon } from "./BrandIcons";
 import {
   ensureModelsLoadedForInstance,
   findModelOption,
@@ -16,6 +15,14 @@ import {
   reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
+
+function modelKey(instanceId: string, slug: string) {
+  return JSON.stringify([instanceId, slug]);
+}
+
+function ProviderMark(props: { provider: string }) {
+  return <View class="h-[5px] w-[5px] shrink-0 rounded-[1px]" style={{ backgroundColor: providerMeta(props.provider).color }} />;
+}
 
 export function WorkspaceModelPicker(props: {
   openState?: ReturnType<typeof signal<boolean>>;
@@ -31,42 +38,41 @@ export function WorkspaceModelPicker(props: {
   onChange: (selection: ThreadModelSelection) => void;
 }) {
   const open = props.openState ?? signal(false);
-  const providerListOpen = signal(false);
+  const filter = signal("");
+  const instances = computed(() => props.instances.filter((inst) =>
+    !props.fixedProviderInstanceId || inst.providerInstanceId === props.fixedProviderInstanceId));
+  const providers = computed(() => [...new Set(instances().map((inst) => inst.provider))]);
 
   const isLockedProvider = () => !!props.fixedProviderInstanceId;
-  const effectiveValue = () =>
-    reconcileSelectionForInstances(props.instances, props.value, props.fixedProviderInstanceId);
-  const activeInstance = () =>
+  const effectiveValue = computed(() =>
+    reconcileSelectionForInstances(props.instances, props.value, props.fixedProviderInstanceId));
+  const activeInstance = computed(() =>
     props.instances.find((inst) => inst.providerInstanceId === effectiveValue().providerInstanceId)
-    ?? props.instances[0];
+    ?? props.instances[0]);
 
   effect(() => {
-    const fixed = props.fixedProviderInstanceId;
-    const base = fixed
-      ? props.instances.filter((inst) => inst.providerInstanceId === fixed)
-      : props.instances;
-    for (const inst of base) {
+    for (const inst of instances()) {
       void ensureModelsLoadedForInstance(inst);
     }
   });
 
   const activeProvider = () => providerMeta(activeInstance()?.provider ?? "codex");
-  const activeModels = () => {
-    const inst = activeInstance();
-    if (!inst) return [];
+  const options = (inst: ProviderInstanceDto) => {
     const candidates = modelsForInstance(inst);
     return inst.defaultModel && !candidates.some((c) => c.slug === inst.defaultModel)
       ? [findModelOption(inst.defaultModel, inst.provider, candidates), ...candidates]
       : candidates;
   };
-  const activeModel = () => findModelOption(effectiveValue().model, activeInstance()?.provider, activeModels());
+  const activeModel = computed(() => {
+    const inst = activeInstance();
+    return findModelOption(effectiveValue().model, inst?.provider, inst && options(inst));
+  });
   const activeEffortLabel = () => effectiveValue().effort;
   const activeEffortOption = () =>
     activeModel().efforts.find((e) => e.label === activeEffortLabel()) ?? activeModel().efforts[0];
   const isComposer = () => props.variant === "composer";
 
-  const canRefreshModels = () => {
-    const inst = activeInstance();
+  const canRefreshModels = (inst = activeInstance()) => {
     if (!inst) return false;
     const supported = inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity";
     return supported && getCachedModelsForInstance(inst)?.status !== "loading";
@@ -75,43 +81,65 @@ export function WorkspaceModelPicker(props: {
   const search = signal("");
   const highlight = signal("");
   const rows = new Map<string, ViewRef>();
-  const visibleModels = () => {
-    const query = search().trim().toLowerCase();
-    return activeModels().filter((model) => !query || (model.slug + " " + model.label).toLowerCase().includes(query));
-  };
-  const highlighted = () => {
+  const groups = computed(() => {
+    const terms = search().trim().toLowerCase().split(/\s+/);
+    return instances().filter((inst) => !filter() || filter() === inst.provider).map((inst) => {
+      const meta = providerMeta(inst.provider);
+      const name = inst.displayName || meta.label;
+      const models = options(inst).filter((model) => {
+        const text = [meta.label, name, model.slug, model.label].join(" ").toLowerCase();
+        return terms.every((term) => text.includes(term));
+      }).map((model) => ({ key: modelKey(inst.providerInstanceId, model.slug), inst, model }));
+      return { inst, name, models };
+    }).filter((group) => group.models.length);
+  });
+  const visibleModels = computed(() => groups().flatMap((group) => group.models));
+  const selectedKey = computed(() => modelKey(effectiveValue().providerInstanceId, activeModel().slug));
+  const highlighted = computed(() => {
     const models = visibleModels();
-    return models.find((m) => m.slug === (highlight() || activeModel().slug)) ?? models[0];
+    const key = highlight() || selectedKey();
+    return models.find((row) => row.key === key) ?? models[0];
+  });
+  const setFilter = (provider: string) => {
+    filter.set(provider);
+    highlight.set(visibleModels()[0]?.key ?? "");
   };
   const selectModel = (candidate = highlighted()) => {
-    const inst = activeInstance();
-    if (!candidate || !inst) return;
-    highlight.set("");
+    if (!candidate) return;
+    const { inst, model } = candidate;
+    const effort = inst.providerInstanceId === activeInstance()?.providerInstanceId
+      ? effectiveValue().effort
+      : inst.defaultEffort || model.defaultEffort || "";
+    highlight.set(candidate.key);
     props.onChange({
       providerInstanceId: inst.providerInstanceId,
-      model: candidate.slug,
-      effort: normalizeEffort(effectiveValue().effort || candidate.defaultEffort || "", candidate.efforts),
+      model: model.slug,
+      effort: normalizeEffort(effort, model.efforts),
     });
+  };
+  const setOpen = (next: boolean) => {
+    open.set(next);
+    if (!next) {
+      search.set("");
+      filter.set("");
+      highlight.set("");
+    }
   };
   const submit = () => {
     if (!highlighted()) return;
     selectModel();
-    open.set(false);
+    setOpen(false);
   };
 
   effect(() => {
-    if (!open()) {
-      search.set("");
-      highlight.set("");
-      return;
-    }
+    if (!open()) return;
     const stepModel = (delta: 1 | -1) => {
       const models = visibleModels();
       if (!models.length) return;
-      const idx = models.findIndex((m) => m.slug === highlighted()?.slug);
+      const idx = models.findIndex((m) => m.key === highlighted()?.key);
       const next = models[(idx + delta + models.length) % models.length];
-      highlight.set(next.slug);
-      rows.get(next.slug)?.reveal({ vertical: "nearest", animated: false });
+      highlight.set(next.key);
+      rows.get(next.key)?.reveal({ vertical: "nearest", animated: false });
     };
     const stepEffort = (delta: 1 | -1) => {
       const inst = activeInstance();
@@ -127,25 +155,9 @@ export function WorkspaceModelPicker(props: {
       });
     };
     const cycleProvider = () => {
-      if (isLockedProvider() || props.instances.length <= 1) return;
-      const curIdx = Math.max(0, props.instances.findIndex((i) => i.providerInstanceId === activeInstance()?.providerInstanceId));
-      const nextInst = props.instances[(curIdx + 1) % props.instances.length];
-      if (!nextInst) return;
-      const instModels = modelsForInstance(nextInst);
-      const preferred =
-        instModels.find((m) => m.slug === nextInst.defaultModel)
-        ?? instModels.find((m) => m.isDefault)
-        ?? instModels[0];
-      if (preferred) {
-        props.onChange({
-          providerInstanceId: nextInst.providerInstanceId,
-          model: preferred.slug,
-          effort: normalizeEffort(
-            nextInst.defaultEffort || preferred.defaultEffort || effectiveValue().effort,
-            preferred.efforts,
-          ),
-        });
-      }
+      if (providers().length <= 1) return;
+      const choices = ["", ...providers()];
+      setFilter(choices[(choices.indexOf(filter()) + 1) % choices.length]);
     };
     const unbindArrows = keymap.bind(
       { down: () => stepModel(1), up: () => stepModel(-1) },
@@ -175,7 +187,7 @@ export function WorkspaceModelPicker(props: {
         if (visibleModels().length > 1) left.push({ key: "↑/↓", label: "Move" });
         if (visibleModels().length) left.push({ key: "↵", label: "Select" });
         if (activeModel().efforts.length > 1) left.push({ key: "h/l", label: "Effort" });
-        if (!isLockedProvider() && props.instances.length > 1) left.push({ key: "p", label: "Provider" });
+        if (providers().length > 1) left.push({ key: "p", label: "Provider" });
         if (canRefreshModels()) left.push({ key: "r", label: "Refresh" });
         return { left, right: [{ key: "esc", label: "Close" }] };
       },
@@ -204,15 +216,12 @@ export function WorkspaceModelPicker(props: {
   return (
     <Popover
       open={open()}
-      onOpenChange={({ open: next }) => {
-        open.set(next);
-        if (!next) providerListOpen.set(false);
-      }}
+      onOpenChange={({ open: next }) => setOpen(next)}
       placement="top"
       align={props.align ?? (isComposer() ? "end" : "start")}
       offset={8}
       popupClass={glassPopupClass}
-      popupStyle={{ ...glassStyle, width: Math.min(340, windowSize().width - 24) }}
+      popupStyle={{ ...glassStyle, width: Math.min(348, windowSize().width - 24) }}
       popupMacos={popoverMacosProps}
       {...popupMotionProps("top")}
       trigger={
@@ -223,7 +232,7 @@ export function WorkspaceModelPicker(props: {
           selected={open()}
           class={providerTriggerClass()}
         >
-          <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={13} />
+          <ProviderMark provider={activeInstance()?.provider ?? "codex"} />
           {!isComposer() && !props.compact && (
             <>
               <Text class="shrink-0 text-[12px] text-[#8d8d9b]">
@@ -242,173 +251,104 @@ export function WorkspaceModelPicker(props: {
       }
     >
       <View>
-        {/* PROVIDER */}
-        <View class="gap-2 border-b border-[#24242d] p-3">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Provider</Text>
-            {isLockedProvider() ? (
-              <View class="flex-row items-center gap-1.5">
-                <Icon name="lock" size={10} color="#7c7c8a" />
-                <Text class="font-mono text-[10.5px] text-dev-subtle">Locked to thread</Text>
-                {props.onNewChildThread && (
-                  <>
-                    <Text class="text-[10px] text-[#4e4e5c]">·</Text>
-                    <Button
-                      accessibilityLabel="New Child Thread"
-                      onPress={() => {
-                        open.set(false);
-                        props.onNewChildThread?.();
-                      }}
-                      class="rounded px-0.5 hover:bg-[#1d2840]"
-                    >
-                      <Text class="text-[11px] font-medium text-[#7aa2f7]">New Child</Text>
-                    </Button>
-                  </>
-                )}
-              </View>
-            ) : (
-              <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
-                {props.instances.length} configured
-              </Text>
-            )}
-          </View>
-          <Button
-            accessibilityLabel="Choose provider"
-            disabled={isLockedProvider() || props.instances.length <= 1}
-            onPress={() => providerListOpen.update((v) => !v)}
-            class="h-8 flex-row items-center gap-2 rounded-lg border border-dev-field-outline bg-[#18181f] px-2.5 hover:bg-[#1f1f28] disabled:opacity-95"
-          >
-            <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={13} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-dev-foreground">
-              {activeInstance()?.displayName || activeProvider().label}
-            </Text>
-            <Text class="font-mono text-[10.5px] text-dev-caption">
-              {activeModels().length} {activeModels().length === 1 ? "model" : "models"}
-            </Text>
-            {isLockedProvider() ? (
-              <Icon name="lock" size={11} color="#757584" />
-            ) : props.instances.length > 1 ? (
-              <Icon name={providerListOpen() ? "chevronUp" : "chevron"} size={11} color="#858594" />
-            ) : null}
-          </Button>
-          {!isLockedProvider() && providerListOpen() && props.instances.length > 1 && (
-            <View class="gap-0.5 rounded-lg border border-[#262630] bg-[#101014] p-1">
-              {props.instances.map((inst) => {
-                const meta = providerMeta(inst.provider);
-                const instModels = modelsForInstance(inst);
-                const selected = inst.providerInstanceId === activeInstance()?.providerInstanceId;
-                return (
-                  <Button
-                    accessibilityLabel={inst.displayName || meta.label}
-                    selected={selected}
-                    onPress={() => {
-                      providerListOpen.set(false);
-                      const preferred =
-                        instModels.find((m) => m.slug === inst.defaultModel)
-                        ?? instModels.find((m) => m.isDefault)
-                        ?? instModels[0];
-                      if (preferred) {
-                        props.onChange({
-                          providerInstanceId: inst.providerInstanceId,
-                          model: preferred.slug,
-                          effort: normalizeEffort(
-                            inst.defaultEffort || preferred.defaultEffort || effectiveValue().effort,
-                            preferred.efforts,
-                          ),
-                        });
-                      }
-                    }}
-                    class="h-7 flex-row items-center gap-2 rounded-md border border-transparent px-2 hover:bg-[#1c1c24] selected:border-[#343440] selected:bg-[#22222b]"
-                  >
-                    <ProviderIcon provider={inst.provider} size={12} />
-                    <Text class={`min-w-0 flex-1 line-clamp-1 text-[11.5px] ${selected ? "font-medium text-[#f0f0f5]" : "text-[#b0b0bc]"}`}>
-                      {inst.displayName || meta.label}
-                    </Text>
-                    <Text class="font-mono text-[10px] text-[#757584]">{instModels.length}</Text>
-                    {selected && <Icon name="check" size={11} color="#44c797" />}
-                  </Button>
-                );
-              })}
-            </View>
-          )}
-        </View>
-
-        {/* MODEL */}
-        <View class="gap-1.5 border-b border-[#24242d] p-3">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Model</Text>
-            <View class="flex-row items-center gap-2">
-              <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
-                {getCachedModelsForInstance(activeInstance()!)?.status === "loading"
-                  ? "Loading…"
-                  : `${activeModels().length} available`}
-              </Text>
-              {activeInstance() && (
-                activeInstance()!.provider === "codex"
-                || activeInstance()!.provider === "claude"
-                || activeInstance()!.provider === "antigravity"
-              ) && getCachedModelsForInstance(activeInstance()!)?.status !== "loading" && (
-                <Button
-                  accessibilityLabel={`Refresh ${activeInstance()!.displayName || activeProvider().label} models`}
-                  onPress={() => void ensureModelsLoadedForInstance(activeInstance()!, true)}
-                  class="h-5 w-5 items-center justify-center rounded hover:bg-[#22222c]"
-                >
-                  <Icon name="refresh" size={10} color="#7c7c8a" />
-                </Button>
-              )}
-            </View>
-          </View>
-          {activeInstance() && getCachedModelsForInstance(activeInstance()!)?.note ? (
-            <Text class="text-[10.5px] leading-[15px] text-[#d9b26f]">
-              {getCachedModelsForInstance(activeInstance()!)?.note}
-            </Text>
-          ) : null}
+        <View class="h-[30px] flex-row items-center gap-1.5 border-b border-[#292a32] bg-[#17181e] px-3">
+          <Icon name="search" size={11} color="#777987" />
           <Input
             accessibilityLabel="Search models"
-            autoFocus={!isComposer()}
-            class="h-7 rounded-lg border border-dev-field-outline px-2 text-[12px] text-[#ededf1]"
-            placeholder="Search models..."
+            autoFocus
+            class="h-7 min-w-0 flex-1 text-[12px] text-[#ededf1]"
+            placeholder="Filter models or providers..."
             value={search()}
             onChange={({ value }) => {
               search.set(value);
-              highlight.set(visibleModels()[0]?.slug ?? "");
+              highlight.set(visibleModels()[0]?.key ?? "");
             }}
             submitBehavior="submit"
             onSubmit={submit}
           />
-          <Scroll
-            accessibilityLabel="Available models"
-            class="min-h-0 shrink"
-            contentClass="gap-1"
-            style={{ maxHeight: 200 }}
-          >
-            {() => visibleModels().map((candidate) => {
-              const efforts = candidate.efforts;
-              const range = efforts.length <= 1
-                ? (efforts[0]?.label ?? "Fixed")
-                : `${efforts[0].label}-${efforts[efforts.length - 1].label}`;
-              const selected = candidate.slug === highlighted()?.slug;
+        </View>
+        {isLockedProvider() ? (
+          <View class="h-[30px] flex-row items-center gap-1.5 border-b border-[#292a32] px-3">
+            <Icon name="lock" size={10} color="#7c7c8a" />
+            <Text class="flex-1 text-[11px] text-dev-subtle">Locked to thread</Text>
+            {props.onNewChildThread && (
+              <Button accessibilityLabel="New Child Thread" onPress={() => {
+                setOpen(false);
+                props.onNewChildThread?.();
+              }}>
+                <Text class="text-[11px] text-[#7aa2f7]">New Child</Text>
+              </Button>
+            )}
+          </View>
+        ) : (
+          <View class="flex-row flex-wrap items-center gap-0.5 border-b border-[#292a32] bg-[#17181e] px-2 py-[5px]">
+            {() => ["", ...providers()].map((provider) => {
+              const name = provider ? providerMeta(provider).name : "All";
               return (
                 <Button
-                  accessibilityLabel={candidate.label}
-                  selected={selected}
-                  ref={(node) => { if (node) rows.set(candidate.slug, node); else rows.delete(candidate.slug); }}
-                  onPress={() => selectModel(candidate)}
-                  class="h-9 flex-row items-center gap-2 rounded-lg border border-transparent px-2.5 hover:bg-dev-hover selected:border-[#3a3a46] selected:bg-[#22222b] focus-visible:border-dev-focus"
+                  accessibilityLabel={`Filter models: ${name}`}
+                  selected={filter() === provider}
+                  onPress={() => setFilter(provider)}
+                  class="h-5 flex-row items-center gap-1 rounded-md px-2 hover:bg-dev-hover selected:bg-[#393a40]"
                 >
-                  <Text class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${selected ? "font-semibold text-[#f1f1f5]" : "text-[#c0c0cc]"}`}>
-                    {candidate.label}
-                  </Text>
-                  <Text class="font-mono text-[11px] text-dev-subtle">{range}</Text>
-                  {selected && <Icon name="check" size={12} color="#44c797" />}
+                  {!!provider && <ProviderMark provider={provider} />}
+                  <Text class={`text-[11px] ${filter() === provider ? "text-[#f1f1f5]" : "text-[#989baa]"}`}>{name}</Text>
                 </Button>
               );
             })}
-          </Scroll>
-        </View>
+          </View>
+        )}
+        <Scroll
+          accessibilityLabel="Available models"
+          class="min-h-0 shrink bg-[#101115]"
+          contentClass="px-1.5 pb-1.5"
+          style={{ maxHeight: 264 }}
+        >
+          {() => groups().map(({ inst, name, models }, index) => {
+            const cache = getCachedModelsForInstance(inst);
+            return (
+              <View class={index ? "mt-1.5 border-t border-[#24252c]" : ""}>
+                <View class="h-[27px] flex-row items-center gap-1.5 px-2">
+                  <ProviderMark provider={inst.provider} />
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-medium text-dev-subtle">{name}</Text>
+                  {cache?.status === "loading" && <Text class="text-[10px] text-dev-subtle">Loading…</Text>}
+                  {canRefreshModels(inst) && (
+                    <Button
+                      accessibilityLabel={`Refresh ${name} models`}
+                      onPress={() => void ensureModelsLoadedForInstance(inst, true)}
+                      class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
+                    >
+                      <Icon name="refresh" size={10} color="#777987" />
+                    </Button>
+                  )}
+                </View>
+                {!!cache?.note && <Text class="px-2 pb-1 text-[10.5px] text-[#d9b26f]">{cache.note}</Text>}
+                {models.map((row) => {
+                  const context = row.model.description?.match(/\b(\d+(?:\.\d+)?[km])(?:[- ]tokens?)? context\b/i)?.[1];
+                  return (
+                    <Button
+                      accessibilityLabel={row.model.label}
+                      accessibilityHint={name}
+                      selected={row.key === highlighted()?.key}
+                      ref={(node) => { if (node) rows.set(row.key, node); else rows.delete(row.key); }}
+                      onPress={() => selectModel(row)}
+                      class="h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-[#404146] selected:bg-[#2c2d31] focus-visible:border-dev-focus"
+                    >
+                      <Text class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${row.key === highlighted()?.key ? "font-medium text-[#f1f1f5]" : "text-[#afb1bf]"}`}>
+                        {row.model.label}
+                      </Text>
+                      {!!context && <Text class="font-mono text-[10px] text-dev-subtle">{context}</Text>}
+                      <View class="w-3">{row.key === selectedKey() && <Icon name="check" size={11} color="#44c797" />}</View>
+                    </Button>
+                  );
+                })}
+              </View>
+            );
+          })}
+          {!visibleModels().length && <Text class="p-3 text-[12px] text-dev-subtle">No matching models</Text>}
+        </Scroll>
 
-        {/* EFFORT */}
-        <View class="gap-2 p-3">
+        <View class="gap-1.5 border-t border-[#303139] bg-[#17181e] px-2.5 py-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Effort</Text>
             <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-caption">
@@ -432,9 +372,9 @@ export function WorkspaceModelPicker(props: {
                     model: activeModel().slug,
                     effort: effort.label,
                   })}
-                  class="h-7 flex-1 items-center justify-center rounded-md border border-transparent px-1.5 hover:bg-[#181820] selected:border-[#3c3c48] selected:bg-[#24242f] focus-visible:border-dev-focus disabled:opacity-75"
+                  class="h-6 flex-1 items-center justify-center rounded-md border border-transparent px-1.5 hover:bg-[#181820] selected:border-[#3c3c48] selected:bg-[#24242f] focus-visible:border-dev-focus disabled:opacity-75"
                 >
-                  <Text class={`text-[11.5px] ${active ? "font-semibold text-[#f1f1f5]" : "text-[#8a8a98]"}`}>
+                  <Text class={`text-[11px] ${active ? "font-semibold text-[#f1f1f5]" : "text-[#8a8a98]"}`}>
                     {shortLabel}
                   </Text>
                 </Button>
