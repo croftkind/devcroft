@@ -37,7 +37,7 @@ export type SessionInspectorSection = "repositories" | "threads" | "artifacts" |
 export type SessionTool = "diff" | "editor" | "terminal";
 
 const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-[#e6e6ee]";
-const mono = "font-mono text-[10px]";
+const mono = "font-mono text-[10px] tabular-nums";
 const rowFocus = "focus-visible:border-dev-focus hover:bg-[#17171e]";
 
 function ArtifactInspectorRow(props: {
@@ -837,6 +837,7 @@ export function SessionInspector(props: {
           scrollY = offset.y;
         }}
         class="min-h-0 flex-1 overflow-hidden"
+        fadingEdgeLength={{ start: 12 }}
         scrollbar={false} contentClass={inspectorBodyClass}
       >
         <Collapsible

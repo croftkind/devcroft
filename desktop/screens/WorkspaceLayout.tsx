@@ -4325,7 +4325,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               class="flex-row items-center gap-1.5 rounded-md px-2.5 py-1 hover:bg-[#ffffff0c]"
             >
               <Text class="text-[10px] font-semibold tracking-[0.8px] text-dev-subtle">{label.toUpperCase()}</Text>
-              <Text class="font-mono text-[10px] text-dev-placeholder">{count}</Text>
+              <Text class="font-mono text-[10px] tabular-nums text-dev-placeholder">{count}</Text>
               <View class="flex-1" />
               <Icon name={items.length ? "chevron" : "chevronRight"} size={12} color="rgba(255, 255, 255, 0.52)" />
             </Button>
@@ -4889,7 +4889,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         () => (
           <View
             accessibilityLabel={settingsPage() === "settings" ? "Global Settings window" : "Workspace Settings window"}
-            class={`min-h-0 flex-1 ${rootWindowSurfaceClass()}`}
+            class={`min-h-0 flex-1 antialiased ${rootWindowSurfaceClass()}`}
           >
             <SettingsPanelContent inWindow />
           </View>
@@ -5466,7 +5466,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderSessionsSidebar = () => (
     <View ref={(node) => { sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-[68px]"
+      <Scroll class="min-h-0 flex-1" fadingEdgeLength={{ start: 12, end: 12 }} scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-[68px]"
         style={{ maskImage: "linear-gradient(to top, transparent 6px, black 42px)" }}>
         {() => renderThreadsSidebarList()}
       </Scroll>
@@ -5748,7 +5748,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <View
       ref={(node) => registerNormalFocusSink(node)}
       focusable
-      class={`min-h-0 flex-1 ${rootWindowSurfaceClass()}`}
+      class={`min-h-0 flex-1 antialiased ${rootWindowSurfaceClass()}`}
     >
       {!columnTitleBar() && (
         <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-2">

@@ -1,6 +1,7 @@
 export { Button, IconButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { UiGallery } from "./Gallery";
+export { Icon, type IconName } from "./Icon";
 export { Input, type InputProps, type InputSize } from "./Input";
 export { Dialog, Menu, MenuItem, MenuSeparator, Popover, Toast, Tooltip, confirmAlert, type ToastTone, type UiToastProps } from "./Overlay";
 export { Select, type SelectProps } from "./Select";

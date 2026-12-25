@@ -71,7 +71,7 @@ export function AppearanceSettings() {
         <View class="flex-row items-start justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
             <Text class="text-[13px] font-semibold text-foreground">App Font Size</Text>
-            <Text class="text-xs leading-[18px] text-muted-foreground">
+            <Text class="text-xs leading-[18px] text-pretty text-muted-foreground">
               Scale text across the interface, chats, code editors, diffs, and terminals. You can also use ⌘+, ⌘-, and ⌘0 anytime.
             </Text>
           </View>

@@ -1203,7 +1203,7 @@ export function WorkspaceConversation(props: {
         ref={(node) => { timeline = node; }}
         accessibilityLabel="Conversation messages"
         class="min-h-0 flex-1"
-        scrollbar={false}
+        fadingEdgeLength={12}
         contentClass={showEmptyState() ? "grow items-center justify-center p-3" : undefined}
         onScroll={({ offset, contentSize, size }) => {
           viewportRevision.update(n => n + 1);

@@ -81,7 +81,7 @@ export function DataDirectorySettings(props: { dataDir: DataDirectoryInfoDto | n
                   <Text class="text-[12px] font-medium text-[#f5d28c]">
                     Overridden by DEVCROFT_NEXT_DATA_DIR
                   </Text>
-                  <Text class="text-[11.5px] leading-[17px] text-[#dfc28a]">
+                  <Text class="text-[11.5px] leading-[17px] text-pretty text-[#dfc28a]" style={{ textOverflow: "ellipsis-middle" }}>
                     The running host is currently using {props.dataDir.activeDir}. Any folder you choose below is saved for when that environment variable is unset.
                   </Text>
                 </View>

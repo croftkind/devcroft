@@ -176,7 +176,7 @@ export function SidebarConversationRow(props: {
           )}
         </Button>
 
-        <Text class={`shrink-0 font-mono text-[10px] ${
+        <Text class={`shrink-0 font-mono text-[10px] tabular-nums ${
           emphasized ? "text-dev-muted" : "text-dev-caption"
         } ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
           {props.timestamp}

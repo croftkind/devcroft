@@ -1,6 +1,6 @@
 import { split } from "nsh";
 import { Checkbox as BaseCheckbox, type CheckboxProps as BaseCheckboxProps } from "nsh/base";
-import { Icon } from "../screens/workspaceUI";
+import { Icon } from "./Icon";
 
 export interface CheckboxProps extends Omit<BaseCheckboxProps, "indicatorClass" | "indicator" | "class"> {
   class?: string;

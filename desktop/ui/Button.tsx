@@ -1,6 +1,6 @@
 import { View, split, type JSX, type ViewRef } from "nsh";
 import { Button as BaseButton, type ButtonProps as BaseButtonProps } from "nsh/base";
-import { Icon, type IconName } from "../screens/workspaceUI";
+import { Icon, type IconName } from "./Icon";
 
 export type ButtonVariant = "default" | "primary" | "secondary" | "outline" | "ghost" | "danger";
 export type ButtonSize = "xs" | "sm" | "md" | "lg";
@@ -74,7 +74,7 @@ export function IconButton(props: IconButtonProps) {
       {props.badgeColor && (
         <View
           accessibilityElementsHidden
-          class="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full"
+          class="pointer-events-none absolute end-1 top-1 size-1.5 rounded-full"
           style={{ backgroundColor: props.badgeColor }}
         />
       )}

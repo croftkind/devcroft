@@ -98,7 +98,7 @@ export function ConversationCleanupDialog(props: {
 
         <Scroll class="min-h-0 shrink">
           <View class="gap-3 p-4">
-            <Text class="text-[13px] leading-[20px] text-secondary-foreground">{description}</Text>
+            <Text class="text-[13px] leading-[20px] text-pretty text-secondary-foreground">{description}</Text>
 
             {loading() ? (
               <Text class="text-xs text-muted-foreground">

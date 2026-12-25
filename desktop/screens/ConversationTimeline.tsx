@@ -273,8 +273,8 @@ function CoordinationCard(props: {
               >
                 {hasStats ? (
                   <>
-                    <Text class="font-mono text-[11px] font-medium text-[#58b78f]">+{card.totalAdded}</Text>
-                    <Text class="font-mono text-[11px] font-medium text-[#e16764]">-{card.totalDeleted}</Text>
+                    <Text class="font-mono text-[11px] font-medium tabular-nums text-[#58b78f]">+{card.totalAdded}</Text>
+                    <Text class="font-mono text-[11px] font-medium tabular-nums text-[#e16764]">-{card.totalDeleted}</Text>
                   </>
                 ) : (
                   <Text class="font-mono text-[10.5px] text-[#84b8a1]">diff</Text>
@@ -282,8 +282,8 @@ function CoordinationCard(props: {
               </Button>
             ) : hasStats ? (
               <View class="shrink-0 flex-row items-center gap-1">
-                <Text class="font-mono text-[11px] font-medium text-[#58b78f]">+{card.totalAdded}</Text>
-                <Text class="font-mono text-[11px] font-medium text-[#e16764]">-{card.totalDeleted}</Text>
+                <Text class="font-mono text-[11px] font-medium tabular-nums text-[#58b78f]">+{card.totalAdded}</Text>
+                <Text class="font-mono text-[11px] font-medium tabular-nums text-[#e16764]">-{card.totalDeleted}</Text>
               </View>
             ) : null}
             <View class="flex-1" />
