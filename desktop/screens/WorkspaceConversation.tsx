@@ -60,7 +60,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import { Icon, StatusDot, runningColor, glassPopupClass, glassStyle, popoverMacosProps, workspaceSurfaceClass, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, runningColor, composerGlassClass, composerGlassStyle, glassPopupClass, glassStyle, popoverMacosProps, workspaceSurfaceClass, type IconName } from "./workspaceUI";
 import {
   getPaneCursor,
   paneBorderStyle,
@@ -1562,10 +1562,10 @@ export function WorkspaceConversation(props: {
         )}
         <View
           testID="conversation-composer"
-          class={`gap-0.5 border border-[#ffffff16] px-3.5 pb-2 pt-2.5 ${props.sidePane
-            ? "rounded-[14px] bg-[#ffffff0f]"
-            : "rounded-[22px] bg-[linear-gradient(to_bottom,#30323bd9,#191b22eb)] shadow-xl"}`}
-          style={props.sidePane ? { borderCurve: "continuous" } : { ...glassStyle, borderTopColor: "#ffffff2a" }}
+          class={`gap-0.5 px-3.5 pb-2 pt-2.5 ${props.sidePane
+            ? "rounded-[14px] corner-squircle border border-[#ffffff16] bg-[#ffffff0f]"
+            : composerGlassClass}`}
+          style={props.sidePane ? { borderCurve: "continuous" } : composerGlassStyle}
         >
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips

@@ -145,7 +145,7 @@ export function AddPullRequestDialog(props: {
       onOpenChange={({ open }) => { if (!open) dismiss(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
+        class="overflow-hidden rounded-2xl corner-squircle border border-[#2f2f38] bg-dev-panel shadow-2xl"
         style={{ width: Math.min(540, windowSize().width - 24), maxHeight: windowSize().height - 24 }}
       >
         {/* Header */}

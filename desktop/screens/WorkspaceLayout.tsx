@@ -156,6 +156,7 @@ import {
   runningColor,
   appSidebarWidth,
   centerPaneSurfaceClass,
+  chromePaneSurfaceClass,
   continuousCornerStyle,
   glassControlClass,
   glassControlStyle,
@@ -164,11 +165,14 @@ import {
   glassStyle,
   headerIconButtonClass,
   headerPillButtonClass,
+  isWindowInactive,
+  overlayPaneGlassStyle,
   popupMacosProps,
   rightPaneSurfaceClass,
+  rootWindowSurfaceClass,
   segmentedToolbarClass,
   setAppSidebarWidth,
-  sidebarFilterClass, paneSurfaceClass, paneGlassStyle, paneMacosProps,
+  sidebarFilterClass, paneGlassStyle, paneMacosProps,
   sidebarIconColor,
   sidebarResizeHandleClass,
 
@@ -653,7 +657,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   // space on either side to keep navigation centered without obscuring actions.
   const utilityWidth = signal(150);
   const windowControlInset = () => Math.max(titleBar().left,
-    platform.os === "macos" && windowState()?.mode !== "fullScreen" ? 76 : 0);
+    platform.os === "macos" && windowState()?.mode !== "fullScreen" ? 84 : 0);
   const headerSpace = computed(() => {
     const windowControls = sidebarOpen() && sidebarDocked() ? 0 : windowControlInset();
     return canvasWidth() - windowControls - titleBar().right - 36 - 2 * Math.max(154, utilityWidth());
@@ -4107,9 +4111,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         focusable
         onFocusIn={() => setActivePane("inspector")}
         accessibilityLabel="Artifact chat"
-        style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
+        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: windowSize().width >= 1280 ? 340 : 320 }}
         macos={paneMacosProps}
-        class={`relative min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+        class={`relative min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
       >
         <PaneFocusRing pane="inspector" />
         {inspectorDocked() && columnTitleBar() ? (
@@ -4213,9 +4217,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return (
       <View
         accessibilityLabel="Artifact session thread"
-        style={{ ...paneGlassStyle, width: windowSize().width >= 1280 ? 340 : 320 }}
+        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: windowSize().width >= 1280 ? 340 : 320 }}
         macos={paneMacosProps}
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
       >
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center border-b border-[#24242a] px-2.5">
@@ -4653,8 +4657,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const session = () => activeSession()!;
     return (
       <View accessibilityLabel="Session chat pane"
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-        style={{ ...paneGlassStyle, width: Math.min(424, windowSize().width * (inspectorDocked() ? 0.3 : 0.9)) }}
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: Math.min(424, windowSize().width * (inspectorDocked() ? 0.3 : 0.9)) }}
         macos={paneMacosProps}>
         <View class="h-[42px] shrink-0 flex-row items-center gap-1 border-b border-dev-divider px-2">
           <ToolThreadPicker />
@@ -4681,7 +4685,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       closeOnEscape={navigationPreset() !== "neovim"}
       onOpenChange={({ open }) => { if (!open) settingsPage.set(undefined); }}
     >
-      <View class="overflow-hidden rounded-xl border border-[#303034] bg-dev-field shadow-2xl"
+      <View class="overflow-hidden rounded-xl corner-squircle border border-[#303034] bg-dev-field shadow-2xl"
         style={{ width: Math.min(980, windowSize().width - 32), height: Math.min(680, windowSize().height - 32) }}>
         <View class="min-h-0 min-w-0 flex-1 flex-row">
           <View ref={(node) => { settingsNavigationRef = node; }} focusable onFocusIn={() => setActivePane("settings-nav")}
@@ -5561,7 +5565,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <View
       ref={(node) => registerNormalFocusSink(node)}
       focusable
-      class="min-h-0 flex-1 bg-dev-canvas"
+      class={`min-h-0 flex-1 ${rootWindowSurfaceClass()}`}
     >
       {!columnTitleBar() && (
         <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-2">
@@ -5575,7 +5579,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
       {() => connectionError() ? (
         <View class="min-h-0 flex-1 items-center justify-center p-6">
-          <View class="w-full max-w-[460px] gap-3 rounded-2xl border border-[#3a2a2d] bg-dev-panel p-5">
+          <View class="w-full max-w-[460px] gap-3 rounded-2xl corner-squircle border border-[#3a2a2d] bg-dev-panel p-5">
             <Text class="text-[15px] font-semibold text-[#f3f3f7]">Unable to connect to Devcroft Next Host</Text>
             <Text role="alert" class="text-[12px] leading-[18px] text-dev-error">{connectionError()}</Text>
             <View class="flex-row flex-wrap items-center gap-2">
@@ -5605,7 +5609,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           <Text class="text-xs text-dev-muted">Connecting to Devcroft Next Host…</Text>
         </View>
       ) : (
-        <View class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? "m-3 overflow-hidden rounded-[18px] border border-[#ffffff20] bg-dev-canvas shadow-2xl" : ""}`}
+        <View class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? "m-3 overflow-hidden rounded-[18px] corner-squircle border border-[#ffffff20] bg-dev-canvas shadow-2xl" : ""}`}
           style={{ filter: headerDialogBlur(), marginTop: sessionSurfaceOpen() && platform.os === "macos" ? Math.max(52, titleBar().height) : undefined }}>
           {() => sessionSurfaceOpen() && sidebarSlot()?.surfaceToolbar?.()}
           {sessionSurfaceOpen() && workspaceMenuOpen() && (sidebarDocked() || !sidebarOpen()) && (
@@ -5623,8 +5627,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 const pane = activeSidebarPane();
                 if (pane) setActivePane(pane);
               }}
-              class={`absolute bottom-0 left-0 top-0 z-30 shrink-0 border-r border-dev-divider shadow-2xl ${paneSurfaceClass}`}
-              style={{ ...paneGlassStyle, width: Math.min(appSidebarWidth(), windowSize().width - 32) }}
+              class={`absolute bottom-0 left-0 top-0 z-30 shrink-0 border-r border-dev-divider shadow-2xl ${chromePaneSurfaceClass()}`}
+              style={{ ...(isWindowInactive() ? paneGlassStyle : overlayPaneGlassStyle), width: Math.min(appSidebarWidth(), windowSize().width - 32) }}
               macos={paneMacosProps}
             >
               {() => {
@@ -5659,7 +5663,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   style={paneGlassStyle}
                   macos={paneMacosProps}
                   focusable
-                  class={`relative min-h-0 flex-1 ${paneSurfaceClass}`}
+                  class={`relative min-h-0 flex-1 ${chromePaneSurfaceClass()}`}
                   onFocusIn={() => {
                     const pane = activeSidebarPane();
                     if (pane) setActivePane(pane);
@@ -5865,7 +5869,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       const slot = resizableRightPane();
                       if (!slot) return null;
                       return (
-                        <View accessibilityLabel={slot.label()} class={`min-h-0 flex-1 ${paneSurfaceClass}`} style={paneGlassStyle} macos={paneMacosProps}>
+                        <View accessibilityLabel={slot.label()} class={`min-h-0 flex-1 ${chromePaneSurfaceClass()}`} style={paneGlassStyle} macos={paneMacosProps}>
                           {renderRightPaneSlotContent(slot, true)}
                         </View>
                       );
@@ -5880,8 +5884,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   return (
                     <View
                       accessibilityLabel={slot.label()}
-                      class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass} ${docked ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-                      style={{ ...paneGlassStyle, width: slot.width?.() ?? 320 }}
+                      class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${docked ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+                      style={{ ...(!docked && !isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: slot.width?.() ?? 320 }}
                       macos={paneMacosProps}
                     >
                       {renderRightPaneSlotContent(slot, docked)}

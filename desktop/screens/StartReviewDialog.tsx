@@ -130,7 +130,7 @@ export function StartReviewDialog(props: {
       onOpenChange={({ open }) => { if (!open && !submitting()) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl border border-[#2f2f38] bg-dev-panel shadow-2xl"
+        class="overflow-hidden rounded-2xl corner-squircle border border-[#2f2f38] bg-dev-panel shadow-2xl"
         style={{ width: Math.min(624, windowSize().width - 24), maxHeight: windowSize().height - 24 }}
       >
         <View class="h-[52px] shrink-0 flex-row items-center gap-2.5 border-b border-[#26262e] px-4">

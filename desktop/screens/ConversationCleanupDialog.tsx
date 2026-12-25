@@ -87,7 +87,7 @@ export function ConversationCleanupDialog(props: {
       onOpenChange={({ open }) => { if (!open) void cancelAndClose(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl border border-[#37373e] bg-dev-panel shadow-2xl"
+        class="overflow-hidden rounded-2xl corner-squircle border border-[#37373e] bg-dev-panel shadow-2xl"
         style={{ width: Math.min(478, windowSize().width - 24), maxHeight: windowSize().height - 32 }}
       >
         <View class="h-[44px] shrink-0 flex-row items-center gap-2 border-b border-[#26262b] bg-[#111115] px-4">

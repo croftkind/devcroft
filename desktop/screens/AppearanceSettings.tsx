@@ -5,7 +5,7 @@ import { EXTERNAL_EDITOR_PRESETS, externalEditorCustomTarget, externalEditorPres
 import { Button } from "nsh/base";
 import { EditorIcon } from "./BrandIcons";
 
-const cardClass = "gap-4 rounded-xl border border-[#24242b] bg-[#111115] p-4";
+const cardClass = "gap-4 rounded-xl corner-squircle border border-[#24242b] bg-[#111115] p-4";
 const monoInputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
 const secondaryBtnClass = "h-8 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
 export function AppearanceSettings() {

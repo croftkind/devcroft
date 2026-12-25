@@ -213,7 +213,7 @@ export function CodeSearchDialog(props: {
         if (!open) props.onClose();
       }}
       backdropClass="bg-black/50"
-      class="w-[620px] max-w-[92%] overflow-hidden rounded-2xl border border-[#2e2e37] bg-[#131318] shadow-2xl"
+      class="w-[620px] max-w-[92%] overflow-hidden rounded-2xl corner-squircle border border-[#2e2e37] bg-[#131318] shadow-2xl"
       style={{ marginTop: top() }}
       accessibilityLabel={props.mode === "quick-open" ? "Quick Open File" : "Search in Files"}
     >

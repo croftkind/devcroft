@@ -15,7 +15,7 @@ import { buildReviewRepoPills, parseCoordinationCard, parseMetadataObject, provi
 import { formatEffortLabel } from "./workspaceModels";
 import { Icon, StatusDot } from "./workspaceUI";
 
-const threadCardClass = "gap-1.5 rounded-[10px] border border-dev-event-outline bg-dev-event px-3 py-2.5";
+const threadCardClass = "gap-1.5 rounded-[10px] corner-squircle border border-dev-event-outline bg-dev-event px-3 py-2.5";
 const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-[#34343b] bg-[#18181d] px-2 hover:bg-[#24242b] focus-visible:border-dev-focus";
 export const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;

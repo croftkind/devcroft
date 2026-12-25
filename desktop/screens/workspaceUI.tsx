@@ -1,7 +1,8 @@
-import { Canvas, Path2D, Storage, View, createMotion, platform, signal, type ViewRef, type ViewStyle } from "nsh";
+import { Canvas, Path2D, Storage, View, createMotion, platform, signal, type MacOsBackdrop, type ViewRef, type ViewStyle } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
+import { isAvailable as desktopAvailable, windowState } from "nsh/desktop";
 import type { PaneId } from "./navigation/navigationStore";
 
 export interface WorkspaceScreen {
@@ -73,40 +74,48 @@ export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = "#71a9fe";
-const isMacos = platform.os === "macos";
+export const isMacos = platform.os === "macos";
+const macosMajorVersion = isMacos ? parseInt(platform.version, 10) : 0;
+/** macOS 26+ renders native Liquid Glass (`glassEffect`); earlier macOS uses `NSVisualEffectView` backdrops. */
+export const isPreLiquidMacos = isMacos && (Number.isNaN(macosMajorVersion) || macosMajorVersion < 26);
+
+/** True when the desktop window is unfocused so glass chrome can paint calmly opaque. */
+export const isWindowInactive = () => desktopAvailable && windowState()?.focused === false;
 
 export const paneSurfaceClass = isMacos ? "bg-transparent" : "bg-[#1c1d21d8]";
-export const paneGlassStyle = {
-  backdropFilter: "blur(40px)",
-} satisfies ViewStyle;
-export const paneMacosProps = {
-  backdrop: {
-    material: "sidebar",
-    blending: "behindWindow",
-    state: "followsWindowActiveState",
-  },
-} as const;
-export const popupMacosProps = {
-  backdrop: {
-    material: "menu",
-    blending: "behindWindow",
-    state: "followsWindowActiveState",
-  },
-} as const;
-export const popoverMacosProps = {
-  backdrop: {
-    material: "popover",
-    blending: "behindWindow",
-    state: "followsWindowActiveState",
-  },
-} as const;
+/** Surface class for sidebars and inspector panes; paints calm opaque chrome when unfocused. */
+export const chromePaneSurfaceClass = () =>
+  !isMacos ? "bg-[#1c1d21d8]" : isWindowInactive() ? "bg-dev-sidebar" : "bg-transparent";
+export const rootWindowSurfaceClass = () =>
+  !isMacos ? "bg-dev-canvas" : isWindowInactive() ? "bg-dev-sidebar" : "bg-transparent";
+
+export const paneGlassStyle: ViewStyle = isMacos ? {} : { backdropFilter: "blur(40px)" };
+export const overlayPaneGlassStyle: ViewStyle = isMacos
+  ? {
+      glassEffect: "regular",
+      glassTintColor: "rgba(22, 23, 28, 0.58)",
+      backdropFilter: "blur(24px) saturate(1.4)",
+      borderCurve: "continuous",
+    }
+  : { backdropFilter: "blur(40px)" };
+
+const preLiquidBackdrop = (material: MacOsBackdrop["material"]): { backdrop: MacOsBackdrop } | undefined =>
+  isPreLiquidMacos
+    ? { backdrop: { material, blending: "behindWindow", state: "followsWindowActiveState" } }
+    : undefined;
+
+/** Explicit `NSVisualEffectView` backdrops are only set on macOS < 26 so they never override Liquid Glass on macOS 26+. */
+export const paneMacosProps = preLiquidBackdrop("sidebar");
+export const popupMacosProps = preLiquidBackdrop("menu");
+export const popoverMacosProps = preLiquidBackdrop("popover");
+
 export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;
-export const rightPaneSurfaceClass = `border-l border-dev-divider ${paneSurfaceClass}`;
+export const rightPaneSurfaceClass = () => `border-l border-dev-divider ${chromePaneSurfaceClass()}`;
 export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
-export const inspectorCardClass = "overflow-hidden rounded-[12px] border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
+export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircle border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
-export const sidebarFilterClass = "h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] bg-[#ffffff10] px-2.5";
-export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel";
+export const sidebarFilterClass = "h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] corner-squircle bg-[#ffffff10] px-2.5";
+export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel corner-squircle";
 export const toolbarButtonClass = "h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6]";
 export const glassControlClass = isMacos
   ? toolbarButtonClass
@@ -125,10 +134,33 @@ export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center ju
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] selected:bg-[#ffffff20] focus-visible:border-dev-focus`;
 export const sidebarIconColor = "rgba(255, 255, 255, 0.56)";
 export const glassPopupClass = isMacos
-  ? "overflow-hidden rounded-2xl bg-[#18191e28]"
-  : "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";
-export const glassStyle = { glassEffect: "regular", backdropFilter: "blur(36px)", borderCurve: "continuous" } satisfies ViewStyle;
-export const glassControlStyle = { ...glassStyle, glassEffect: "regular interactive" } satisfies ViewStyle;
+  ? "overflow-hidden rounded-2xl corner-squircle bg-[#18191e48]"
+  : "overflow-hidden rounded-2xl corner-squircle border border-[#ffffff26] bg-[#22242dea] shadow-xl";
+export const glassStyle: ViewStyle = {
+  glassEffect: "regular",
+  glassTintColor: "rgba(24, 25, 32, 0.55)",
+  backdropFilter: "blur(24px) saturate(1.4)",
+  borderCurve: "continuous",
+  boxShadow: "0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 10px 28px rgba(0, 0, 0, 0.26)",
+};
+export const glassControlStyle: ViewStyle = {
+  glassEffect: "regular interactive",
+  glassTintColor: "rgba(255, 255, 255, 0.06)",
+  backdropFilter: "blur(24px)",
+  borderCurve: "circular",
+};
+export const composerGlassClass = isMacos
+  ? "rounded-[22px] corner-squircle bg-[#16171d73]"
+  : "rounded-[22px] corner-squircle border border-[#ffffff16] bg-dev-panel shadow-xl";
+export const composerGlassStyle: ViewStyle = isMacos
+  ? {
+      glassEffect: "regular",
+      glassTintColor: "rgba(22, 23, 30, 0.56)",
+      backdropFilter: "blur(24px) saturate(1.4)",
+      borderCurve: "continuous",
+      boxShadow: "0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.24)",
+    }
+  : { borderCurve: "continuous" };
 export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
 
 export const SIDEBAR_MIN_WIDTH = 200;

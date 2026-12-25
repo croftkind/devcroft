@@ -165,7 +165,7 @@ export function CreateWorkspaceDialog(props: {
       class="absolute inset-0 items-center justify-center"
     >
       <View
-        class="overflow-hidden rounded-2xl border border-dev-outline bg-dev-panel shadow-2xl"
+        class="overflow-hidden rounded-2xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl"
         style={{ width: Math.min(540, windowSize().width - 20), maxHeight: windowSize().height - 24 }}
       >
         <View class="h-[52px] shrink-0 flex-row items-center gap-2.5 border-b border-[#25252d] px-4">

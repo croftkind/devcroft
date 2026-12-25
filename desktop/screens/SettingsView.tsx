@@ -79,7 +79,7 @@ export const settingsSectionMeta = [
 export type SettingsSectionId = (typeof settingsSectionMeta)[number]["id"];
 export const settingsSections = settingsSectionMeta.map(({ id }) => id);
 
-const cardClass = "gap-4 rounded-xl border border-[#24242b] bg-[#111115] p-4";
+const cardClass = "gap-4 rounded-xl corner-squircle border border-[#24242b] bg-[#111115] p-4";
 const inputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
 const monoInputClass = "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
 const labelClass = "text-[11.5px] font-medium text-[#b5b5c2]";

@@ -371,7 +371,7 @@ export function CommandPalette(props: {
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-xl border border-[#36363c] bg-[#151518] shadow-xl"
+        class="overflow-hidden rounded-xl corner-squircle border border-[#36363c] bg-[#151518] shadow-xl"
         style={{
           width: Math.min(600, windowSize().width - 32),
           height: Math.min(540, windowSize().height - top() - 18),
