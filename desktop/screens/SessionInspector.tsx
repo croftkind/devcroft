@@ -61,10 +61,10 @@ function ArtifactInspectorRow(props: {
       onPress={props.onOpen}
     >
       <View class="flex-row items-center gap-1.5">
-        <Icon name={props.detail === "HTML" ? "code" : "layers"} size={12} color={props.detail === "HTML" ? "#a890f8" : "#858591"} />
+        <Icon name={props.detail === "HTML" ? "code" : "layers"} size={12} color={props.detail === "HTML" ? "#a890f8" : "rgba(255, 255, 255, 0.58)"} />
         <View class="min-w-0 flex-1 gap-0.5">
           <Text class="line-clamp-1 text-[12px] text-[#d4d4dc]">{props.artifact.title}</Text>
-          <Text class="text-[10.5px] text-[#747483]">{props.detail === "HTML" ? "Interactive HTML" : props.detail}</Text>
+          <Text class="text-[10.5px] text-dev-subtle">{props.detail === "HTML" ? "Interactive HTML" : props.detail}</Text>
         </View>
         <Text class={`${mono} shrink-0 text-dev-placeholder`}>v{props.artifact.latestRev}</Text>
       </View>
@@ -222,7 +222,7 @@ function RepoCard(props: {
       </View>
 
       <View class="min-w-0 flex-row flex-wrap items-center gap-1">
-        <Icon name="branch" size={10} color="#6f6f7f" />
+        <Icon name="branch" size={10} color="rgba(255, 255, 255, 0.54)" />
         <Button
           accessibilityLabel={`Base branch: ${props.repo.repoName}`}
           accessibilityHint={props.editable && !failed() ? `Base branch ${baseLabel()}. Press to change base branch.` : `Base branch ${baseLabel()}`}
@@ -230,9 +230,9 @@ function RepoCard(props: {
           onPress={openBaseEditor}
           class="max-w-[115px] flex-row items-center gap-0.5 rounded px-1 py-0.5 hover:border-[#3c3c4c] hover:bg-[#22222c] disabled:opacity-75"
         >
-          <Text class="line-clamp-1 font-mono text-[10px] text-[#9b9bac]">{baseLabel()}</Text>
+          <Text class="line-clamp-1 font-mono text-[10px] text-dev-muted">{baseLabel()}</Text>
         </Button>
-        <Text class="font-mono text-[10px] text-[#5e5e6d]">→</Text>
+        <Text class="font-mono text-[10px] text-dev-placeholder">→</Text>
         <View class="min-w-0 flex-1 rounded px-1 py-0.5">
           <Text class="line-clamp-1 font-mono text-[10px] text-dev-subtle">{currentBranch()}</Text>
         </View>
@@ -402,11 +402,11 @@ function ThreadRow(props: {
           {props.provider && (
             <>
               <StatusDot color={props.provider.color} />
-              <Text class="font-mono text-[10px] text-[#9595a4]">{props.provider.name}</Text>
+              <Text class="font-mono text-[10px] text-dev-caption">{props.provider.name}</Text>
             </>
           )}
           {!!props.reviewSubtitle && (
-            <Text class={`min-w-0 shrink line-clamp-1 ${mono} ${props.reviewStale ? "text-[#d9a441]" : "text-[#78788a]"}`}>
+            <Text class={`min-w-0 shrink line-clamp-1 ${mono} ${props.reviewStale ? "text-[#d9a441]" : "text-dev-subtle"}`}>
               {props.reviewSubtitle}
             </Text>
           )}
@@ -901,11 +901,11 @@ export function SessionInspector(props: {
               class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
               onPress={() => toggleSection("threads")}
             >
-              <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="#686876" />
+              <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
               <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                 Threads
               </Text>
-              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{totalThreads()}</Text>
+              <Text class={`${mono} shrink-0 text-dev-placeholder`}>{totalThreads()}</Text>
             </View>
             {editable() && props.onNewChild && (
               <Button
@@ -913,8 +913,8 @@ export function SessionInspector(props: {
                 onPress={props.onNewChild}
                 class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
               >
-                <Icon name="plus" size={10} color="#7e7e8e" />
-                <Text class="text-[10.5px] font-medium text-[#8a8a9a]">Child</Text>
+                <Icon name="plus" size={10} color="rgba(255, 255, 255, 0.58)" />
+                <Text class="text-[10.5px] font-medium text-dev-caption">Child</Text>
               </Button>
             )}
             {inspectorActions().length > 0 && (
@@ -957,11 +957,11 @@ export function SessionInspector(props: {
                 class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
                 onPress={() => toggleSection("repositories")}
               >
-                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
                 <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                   Repositories
                 </Text>
-                <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>
+                <Text class={`${mono} shrink-0 text-dev-placeholder`}>
                   {checkedOutRepos().length}
                 </Text>
               </View>
@@ -974,7 +974,7 @@ export function SessionInspector(props: {
                   onSelect={({ id }) => void checkout(id)}
                 >
                   <Icon name="plus" size={10} />
-                  <Text class="text-[11px] text-[#9494a0]">{checkoutBusy() ? "Checking out…" : "Check out"}</Text>
+                  <Text class="text-[11px] text-dev-caption">{checkoutBusy() ? "Checking out…" : "Check out"}</Text>
                 </MenuButton>
               )}
             </View>
@@ -1024,11 +1024,11 @@ export function SessionInspector(props: {
               class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
               onPress={() => toggleSection("artifacts")}
             >
-              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="#686876" />
+              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
               <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                 Artifacts
               </Text>
-              <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{artifacts().length}</Text>
+              <Text class={`${mono} shrink-0 text-dev-placeholder`}>{artifacts().length}</Text>
             </View>
           </Collapsible>
         )}
@@ -1090,19 +1090,19 @@ export function SessionInspector(props: {
                 class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
                 onPress={() => toggleSection("tasks")}
               >
-                <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color="#686876" />
+                <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
                 <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                   Tasks
                 </Text>
-                <Text class={`${mono} shrink-0 text-[#5e5e6c]`}>{linkedTasks().length}</Text>
+                <Text class={`${mono} shrink-0 text-dev-placeholder`}>{linkedTasks().length}</Text>
               </View>
               {editable() && (
                 <>
                   <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={openTaskLinker} class="rounded px-1.5 py-1 hover:bg-dev-card">
-                    <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-[#9393a0]">Link</Text></View>
+                    <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-dev-caption">Link</Text></View>
                   </Button>
                   <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={openTaskCreator} class="rounded px-1.5 py-1 hover:bg-dev-card">
-                    <Text class="text-[10.5px] text-[#9393a0]">+ New</Text>
+                    <Text class="text-[10.5px] text-dev-caption">+ New</Text>
                   </Button>
                 </>
               )}

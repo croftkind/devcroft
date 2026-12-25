@@ -6,8 +6,8 @@ import { nextCommandId } from "./hostUtils";
 import { Icon, sessionSectionClass } from "./workspaceUI";
 
 const actionClass = "h-5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus";
-const actionText = "text-[11px] text-[#7c7c8c]";
-const detailText = "text-[11px] text-[#6d6d7c]";
+const actionText = "text-[11px] text-dev-caption";
+const detailText = "text-[11px] text-dev-subtle";
 const checkLabels = { pending: "Pending", passed: "Passed", failed: "Failed" };
 const checkColors = { pending: "#d9a441", passed: "#58b78f", failed: "#e16764" };
 
@@ -76,7 +76,7 @@ function PullRequestCard(props: {
         onPress={props.onOpenReview ?? openOnGitHub}
       >
         <Icon name="branch" size={11} color={stateColor()} />
-        <Text class="font-mono text-[11px] text-[#90909c]">#{props.pr.prNumber}</Text>
+        <Text class="font-mono text-[11px] text-dev-caption">#{props.pr.prNumber}</Text>
         <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-[#e4e4ec]">{props.pr.title}</Text>
       </Button>
       <View class="ml-[17px] flex-row items-center gap-1.5">
@@ -91,12 +91,12 @@ function PullRequestCard(props: {
             <Icon name={rollup() === "passed" ? "check" : rollup() === "failed" ? "alert" : "clock"}
               size={10} color={checkColors[rollup()!]} />
           )}
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-[#80808e]">{props.pr.repoName}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10px] text-dev-subtle">{props.pr.repoName}</Text>
         </Button>
         <Text class="font-mono text-[10px]" style={{ color: stateColor() }}>{state()}</Text>
         {!!props.pr.url && (
           <Button class="h-4 w-4 items-center justify-center rounded hover:bg-[#25252c]" accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
-            <Icon name="externalLink" size={10} color="#818190" />
+            <Icon name="externalLink" size={10} color="rgba(255, 255, 255, 0.56)" />
           </Button>
         )}
       </View>
@@ -383,18 +383,18 @@ export function SessionPullRequests(props: {
           }`}
           onPress={props.onToggle}
         >
-          <Icon name={props.open ? "chevron" : "right"} size={10} color="#686876" />
-          <Text class="shrink line-clamp-1 text-[10.5px] font-medium tracking-[0.5px] text-[#6d6d7c]">Pull Requests</Text>
-          <Text class="shrink-0 font-mono text-[10.5px] text-[#5e5e6c]">{props.session.pullRequests.length}</Text>
+          <Icon name={props.open ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
+          <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">Pull Requests</Text>
+          <Text class="shrink-0 font-mono text-[10.5px] text-dev-placeholder">{props.session.pullRequests.length}</Text>
         </View>
         {props.open && canCreate() && !creating() && (
           <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
-            <Icon name="plus" size={11} color="#9292a0" />
+            <Icon name="plus" size={11} color="rgba(255, 255, 255, 0.62)" />
           </Button>
         )}
         {props.open && (hasLinks() || canCreate()) && (
           <Button class="h-5 w-5 items-center justify-center rounded hover:bg-dev-card disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
-            <Icon name="refresh" size={11} color="#9292a0" />
+            <Icon name="refresh" size={11} color="rgba(255, 255, 255, 0.62)" />
           </Button>
         )}
       </View>

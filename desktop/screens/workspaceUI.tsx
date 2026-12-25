@@ -116,7 +116,7 @@ export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolba
 export const sidebarTabsClass = `${sidebarControlSurfaceClass} h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-[3px]`;
 export const sidebarTabClass = "relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] selected:bg-[#ffffff20] focus-visible:border-dev-focus";
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] selected:bg-[#ffffff20] focus-visible:border-dev-focus`;
-export const sidebarIconColor = "#7e7e8c";
+export const sidebarIconColor = "rgba(255, 255, 255, 0.56)";
 export const glassPopupClass = isMacos
   ? "overflow-hidden rounded-2xl bg-[#18191e28]"
   : "overflow-hidden rounded-2xl border border-[#ffffff26] bg-[#22242dea] shadow-xl";

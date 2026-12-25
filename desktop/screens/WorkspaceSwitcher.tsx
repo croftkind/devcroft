@@ -8,7 +8,7 @@ import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glas
 
 const newWorkspaceShortcut = "shift+w";
 const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-[#2b6ef2] hover:bg-[#2b6ef2]";
-const sectionTitle = "text-[10px] font-semibold uppercase tracking-[0.8px] text-[#81818f]";
+const sectionTitle = "text-[10px] font-semibold uppercase tracking-[0.8px] text-dev-subtle";
 
 export function WorkspaceSwitcher(props: {
   openState: ReturnType<typeof signal<boolean>>;
@@ -87,16 +87,16 @@ export function WorkspaceSwitcher(props: {
             {!props.inToolbar && (() => {
               const profile = props.workspace && profileLabel(props.workspace.profileId);
               return profile && (
-                <Text class="min-w-0 max-w-[72px] shrink line-clamp-1 text-[10px] text-[#858591]">{profile}</Text>
+                <Text class="min-w-0 max-w-[72px] shrink line-clamp-1 text-[10px] text-dev-subtle">{profile}</Text>
               );
             })}
-            <Icon name={open() ? "chevronUp" : "chevron"} size={10} color={open() ? "#b9b9c6" : "#858591"} />
+            <Icon name={open() ? "chevronUp" : "chevron"} size={10} color={open() ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.54)"} />
           </View>
         )}
       >
         <View class="flex-row items-center justify-between px-1.5 pb-1 pt-1">
           <Text class={sectionTitle}>Workspaces</Text>
-          <Text class="font-mono text-[10px] text-[#81818f]">{props.workspaces.length}</Text>
+          <Text class="font-mono text-[10px] text-dev-placeholder">{props.workspaces.length}</Text>
         </View>
         {props.workspaces.map((ws) => {
           const profile = profileLabel(ws.profileId) ?? "Profile";
@@ -121,7 +121,7 @@ export function WorkspaceSwitcher(props: {
                   <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-[#ededf3]">{ws.name}</Text>
                   {needsAttention && <StatusDot color="#eaa745" />}
                 </View>
-                <Text class="line-clamp-1 font-mono text-[10px] text-[#858591]">{repos}</Text>
+                <Text class="line-clamp-1 font-mono text-[10px] text-dev-subtle">{repos}</Text>
               </View>
               <WorkspaceBadge compact label={profile} />
               {selected && <Icon name="check" size={15} color="#83e1b2" />}
@@ -135,7 +135,7 @@ export function WorkspaceSwitcher(props: {
             class={`${actionRow} min-h-7`}
             onSelect={() => { open.set(false); props.onSettings(); }}
           >
-            <View class="w-4 shrink-0 items-start"><Icon name="sliders" size={12} color="#858591" /></View>
+            <View class="w-4 shrink-0 items-start"><Icon name="sliders" size={12} color="rgba(255, 255, 255, 0.58)" /></View>
             <Text class="text-[12px] text-[#d4d4dd]">Workspace Settings</Text>
           </MenuItem>
         )}
@@ -145,7 +145,7 @@ export function WorkspaceSwitcher(props: {
           class={`${actionRow} min-h-7`}
           onSelect={createWorkspace}
         >
-          <View class="w-4 shrink-0 items-start"><Icon name="plus" size={12} color="#858591" /></View>
+          <View class="w-4 shrink-0 items-start"><Icon name="plus" size={12} color="rgba(255, 255, 255, 0.58)" /></View>
           <Text class="text-[12px] text-[#d4d4dd]">New Workspace</Text>
         </MenuItem>
         <MenuSeparator class="my-1 h-px bg-[#ffffff19]" />
@@ -162,7 +162,7 @@ export function WorkspaceSwitcher(props: {
             </View>
             <View class="min-w-0 flex-1 gap-0.5">
               <Text class="text-[13px] font-medium text-[#ededf3]">{label}</Text>
-              <Text class="text-[10.5px] text-[#858591]">{description}</Text>
+              <Text class="text-[10.5px] text-dev-subtle">{description}</Text>
             </View>
           </MenuItem>
         ))}

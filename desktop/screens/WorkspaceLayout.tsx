@@ -381,7 +381,7 @@ function SidebarConversationRow(props: {
         </Button>
 
         <Text class={`shrink-0 font-mono text-[10px] ${
-          emphasized ? "text-[#9292a2]" : "text-[#868894]"
+          emphasized ? "text-dev-muted" : "text-dev-caption"
         } ${hasHoverActions ? "group-hover:opacity-0" : ""}`}>
           {props.timestamp}
         </Text>
@@ -433,15 +433,15 @@ function SidebarConversationRow(props: {
           class="min-w-0 flex-row items-center gap-1.5"
         >
           {secondary && (
-            <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-[#898999]"}`}>
+            <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
               {secondary.text}
             </Text>
           )}
-          {secondary && props.hasUncommittedChanges && <Text class="text-[10px] text-[#555561]">·</Text>}
+          {secondary && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
           {props.hasUncommittedChanges && (
             <View class="min-w-0 flex-row items-center gap-1">
               <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-[#898999]">uncommitted changes</Text>
+              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">uncommitted changes</Text>
             </View>
           )}
         </Button>
@@ -4557,14 +4557,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <Text class="text-[10px] font-semibold tracking-[0.8px] text-dev-subtle">{label.toUpperCase()}</Text>
               <Text class="font-mono text-[10px] text-dev-placeholder">{count}</Text>
               <View class="flex-1" />
-              <Icon name={items.length ? "chevron" : "chevronRight"} size={12} color="#878798" />
+              <Icon name={items.length ? "chevron" : "chevronRight"} size={12} color="rgba(255, 255, 255, 0.52)" />
             </Button>
             {items.map((entry) => renderSidebarRow(entry, label))}
           </View>
         ))}
       </View>
     ) : (
-      <Text class="px-2 py-2 text-xs text-[#9696a1]">
+      <Text class="px-2 py-2 text-xs text-dev-caption">
         {query() ? "No matching sessions." : "No sessions yet."}
       </Text>
     );
@@ -5369,8 +5369,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           <>
             <View class="shrink-0 flex-row items-center justify-between px-3 pb-1 pt-2">
               <View class="flex-row items-center gap-1.5">
-                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-[#6d6d7b]">Files</Text>
-                <Text class="font-mono text-[10px] text-[#5e5e6c]">
+                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-dev-subtle">Files</Text>
+                <Text class="font-mono text-[10px] text-dev-placeholder">
                   {fileListState?.loading ? "…" : fileCount}
                 </Text>
               </View>
@@ -5439,7 +5439,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           </>
         ) : (
           <View class="px-3 py-4">
-            <Text class="text-[11.5px] leading-[17px] text-[#757584]">
+            <Text class="text-[11.5px] leading-[17px] text-dev-caption">
               Select a repository from the list or dropdown above to browse its files.
             </Text>
           </View>
@@ -5489,12 +5489,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     <Icon name={artifact.mimeType === "text/markdown" ? "fileCode" : "code"} size={13}
                       color={artifact.mimeType === "text/markdown" ? "#34d399" : "#38bdf8"} />
                     <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] text-dev-body">{artifact.title}</Text>
-                    <Text class="font-mono text-[10.5px] text-[#848491]">{formatRelativeTime(artifact.updatedAtMs)}</Text>
+                    <Text class="font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(artifact.updatedAtMs)}</Text>
                   </Button>
                 );
               })}
               {!entries.length && !artifactListError() && (
-                <Text class="px-2.5 py-3 text-[12px] text-[#9696a3]">
+                <Text class="px-2.5 py-3 text-[12px] text-dev-caption">
                   {!list ? "Loading artifacts…" : activeArtifacts().length ? "No matching artifacts" : "No artifacts in this workspace"}
                 </Text>
               )}
