@@ -19,6 +19,15 @@ mkdir "$HOME" "$tmp/assets"
 cp "$assets"/{SHA256SUMS,install.sh} "$assets/$archive" "$tmp/assets/"
 cd "$tmp/assets"
 shasum -a 256 -c SHA256SUMS
+mkdir -p "$app/Contents/MacOS"
+touch "$app/Contents/MacOS/devcroft-host"
+chmod +x "$app/Contents/MacOS/devcroft-host"
+plutil -create xml1 "$app/Contents/Info.plist"
+plutil -insert CFBundleIdentifier -string org.example.other "$app/Contents/Info.plist"
+if bash install.sh >failure.log 2>&1; then exit 1; fi
+grep -F "Unexpected bundle" failure.log
+[[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == org.example.other ]]
+mv "$app" "$tmp/foreign"
 bash install.sh
 for exe in Devcroft devcroft-host; do
   lipo -verify_arch arm64 "$app/Contents/MacOS/$exe"

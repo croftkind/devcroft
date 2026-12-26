@@ -12,10 +12,10 @@ for manifest in Cargo.toml desktop/Cargo.toml; do
   }
 done
 [[ $(plutil -extract version raw desktop/nsh.json) == "$version" ]]
-git diff --exit-code HEAD
+[[ -z $(git status --porcelain) ]] || { echo "Release checkout is dirty" >&2; exit 1; }
 cargo metadata --manifest-path desktop/Cargo.toml --locked --no-deps --format-version 1 >/dev/null
 ./scripts/build.sh package
-git diff --exit-code HEAD
+[[ -z $(git status --porcelain) ]] || { echo "Release checkout is dirty" >&2; exit 1; }
 archive="devcroft-$tag-aarch64-apple-darwin.zip"
 out="$PWD/dist/$tag"
 mkdir -p "$out"
