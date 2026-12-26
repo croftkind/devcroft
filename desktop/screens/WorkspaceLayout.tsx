@@ -1852,7 +1852,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ?? (workspace ? defaultSessionSelection(workspace) : defaultSelectionForInstances([]));
   };
 
-  const openSessionDraft = (task?: TaskSummaryDto) => {
+  const openSessionDraft = (task?: TaskSummaryDto, initialPrompt?: string) => {
     const workspace = activeWorkspace();
     if (!workspace || actionBusy()) return;
     const workspaceId = workspace.summary.workspaceId;
@@ -1870,7 +1870,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       inboxFocus.set(undefined);
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
-      drafts.update((all) => ({ ...all, [draftComposerId]: "" }));
+      drafts.update((all) => ({ ...all, [draftComposerId]: initialPrompt ?? "" }));
       draftAnchors.update((all) => ({ ...all, [draftComposerId]: [] }));
       modelSelections.update((all) => ({ ...all, [draftComposerId]: defaultSessionSelection(workspace) }));
       executionOptionsByConv.update((all) => {
@@ -1896,6 +1896,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const createSessionFromPrompt = async (
     commandId: string, text: string, selection: ThreadModelSelection, taskIds: string[],
     anchors: MessageAnchor[], options: TurnExecutionOptions, stillSelected: () => boolean,
+    onError?: (error: string) => void,
   ) => {
     const workspaceId = activeWorkspaceIdRef;
     actionBusy.set(true);
@@ -1938,7 +1939,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       }
       void refreshWorkspace(workspaceId);
     } catch (error) {
-      if (!disposed && stillSelected()) actionError.set(String(error));
+      const message = String(error);
+      if (!disposed && stillSelected()) actionError.set(message);
+      if (!disposed) onError?.(message);
     } finally {
       if (!disposed) actionBusy.set(false);
     }
@@ -1965,6 +1968,38 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     }
     return createSessionFromPrompt(receipt.commandId, text, selection, taskIds, anchors, options,
       () => sessionDraft()?.focus === draft.focus && page() === "sessions");
+  };
+
+  const startTaskSession = async (
+    task: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
+    prompt: string,
+    draftTask?: TaskSummaryDto,
+  ): Promise<string | undefined> => {
+    const workspace = activeWorkspace();
+    if (!workspace || actionBusy()) return undefined;
+    const workspaceId = workspace.summary.workspaceId;
+    const selection = defaultSessionSelection(workspace);
+    if (!selection.providerInstanceId) {
+      openSessionDraft(draftTask, prompt);
+      return undefined;
+    }
+    const options = newSessionOptions(selection);
+    const commandId = nextCommandId("start-task-session");
+    if (task.status === "todo") {
+      void TaskHost.update({ workspaceId, taskId: task.taskId, changes: { status: "in_progress" } }).catch(() => {});
+    }
+    let startError: string | undefined;
+    await createSessionFromPrompt(
+      commandId,
+      prompt,
+      selection,
+      [task.taskId],
+      [],
+      options,
+      () => activeWorkspaceIdRef === workspaceId && page() === "tasks",
+      (error) => { startError = error; },
+    );
+    return startError;
   };
 
   const sendArtifactSession = (draft: ArtifactChatDraft) => {
@@ -5503,6 +5538,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             onInspectorOpen: setInspectorOpen,
             onSelect: (taskId) => selectedTaskId.set(taskId),
             onNewSession: openSessionDraft,
+            onStartTask: startTaskSession,
             onOpenSession: openTaskSession,
             onOpenArtifact: (id, rev) => openArtifact(workspaceId, id, rev),
             onOpenPullRequest: (id) => void openPullRequest(workspaceId, id),

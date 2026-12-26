@@ -48,6 +48,7 @@ import editSvg from "../assets/icons/ui/edit.svg";
 import closeSvg from "../assets/icons/ui/close.svg";
 import checkSvg from "../assets/icons/ui/check.svg";
 import pauseSvg from "../assets/icons/ui/pause.svg";
+import playSvg from "../assets/icons/ui/play.svg";
 import failedSvg from "../assets/icons/ui/failed.svg";
 import handSvg from "../assets/icons/ui/hand.svg";
 import checkCircleSvg from "../assets/icons/ui/check-circle.svg";
@@ -109,6 +110,7 @@ const ICON_ASSETS = {
   close: closeSvg,
   check: checkSvg,
   pause: pauseSvg,
+  play: playSvg,
   failed: failedSvg,
   hand: handSvg,
   checkCircle: checkCircleSvg,
