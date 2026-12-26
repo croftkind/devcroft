@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "devcroft-agent-runtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -176,14 +176,14 @@ dependencies = [
 
 [[package]]
 name = "devcroft-checklist"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "devcroft-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "devcroft-protocol",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "devcroft-host"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -234,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "devcroft-protocol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "prost",
  "prost-types",

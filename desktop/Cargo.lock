@@ -458,14 +458,14 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "devcroft-checklist"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "devcroft-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "devcroft-protocol",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "devcroft-protocol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "prost",
  "prost-types",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-devcroft"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
