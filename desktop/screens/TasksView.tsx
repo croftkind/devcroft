@@ -2,8 +2,9 @@ import { isPaneFocused, registerPane } from "./navigation/paneRegistry";
 import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { TaskForm } from "./CreateTaskDialog";
-import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { Canvas, keymap, Scroll, View, batch, cleanup, computed, effect, signal, token, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Checkbox, Collapsible, Dialog, MenuButton } from "nsh/base";
+import { Button as UIButton } from "../ui/Button";
 import type { JSX } from "nsh/jsx-runtime";
 import {
   ContentHost, TaskHost, type ArtifactSummaryDto, type PullRequestDto, type TaskDetailDto, type SubtaskDto,
@@ -44,6 +45,19 @@ const cardClass = "group min-w-0 flex-row items-center gap-1 rounded-md hover:bg
 const rowMeta = "line-clamp-1 font-mono text-[10px] text-[#82828f]";
 const unlinkClass = "h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
 const rowLabel = (task: Pick<TaskSummaryDto, "taskNumber" | "title">) => `#${task.taskNumber} ${task.title}`;
+
+export function taskImplementationPrompt(
+  taskNumber: number,
+  options?: { isSubtask?: boolean; parentTaskNumber?: number },
+): string {
+  if (options?.parentTaskNumber) {
+    return `Implement subtask #${taskNumber} of task #${options.parentTaskNumber}. Verify the changes. Create a PR once finished.`;
+  }
+  if (options?.isSubtask) {
+    return `Implement subtask #${taskNumber}. Verify the changes. Create a PR once finished.`;
+  }
+  return `Implement task #${taskNumber}. Verify the changes. Create a PR once finished.`;
+}
 
 function TaskProgress(props: { task: TaskSummaryDto }) {
   const progress = () => props.task.progress;
@@ -125,6 +139,11 @@ export function createTasksView(props: {
   onSidebarOpen: (open: boolean) => void;
   onSelect: (taskId: string) => void;
   onNewSession: (task: TaskSummaryDto) => void;
+  onStartTask: (
+    task: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
+    prompt: string,
+    draftTask?: TaskSummaryDto,
+  ) => Promise<string | undefined>;
   onOpenSession: (sessionId: string, conversationId?: string) => void;
   onOpenArtifact: (artifactId: string, rev: number) => void;
   onOpenPullRequest: (pullRequestId: string) => void;
@@ -142,6 +161,7 @@ export function createTasksView(props: {
   const linkOptionsError = signal("");
   const mutationError = signal("");
   const busy = signal(false);
+  const startingTaskId = signal<string | null>(null);
   const refresh = signal(0);
   const confirmDelete = signal(false);
   const workspaceId = () => props.workspace.summary.workspaceId;
@@ -801,6 +821,23 @@ export function createTasksView(props: {
     creating.set("subtask");
   };
 
+  const startTask = async (
+    target: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
+    options?: { isSubtask?: boolean; parentTaskNumber?: number },
+  ) => {
+    if (busy() || startingTaskId()) return;
+    startingTaskId.set(target.taskId);
+    mutationError.set("");
+    try {
+      const prompt = taskImplementationPrompt(target.taskNumber, options);
+      const draftTask = tasks().find((entry) => entry.taskId === target.taskId);
+      const error = await props.onStartTask(target, prompt, draftTask);
+      if (!disposed && error) mutationError.set(error);
+    } finally {
+      if (!disposed) startingTaskId.set(null);
+    }
+  };
+
   effect(() => registerPane({
     id: "center",
     focusTarget: () => taskPane,
@@ -1126,6 +1163,25 @@ export function createTasksView(props: {
                   </MenuButton>
                   {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
                   <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#727281]">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
+                  {editable() && (
+                    <UIButton
+                      accessibilityLabel={`Start task #${summary().taskNumber}`}
+                      variant="primary"
+                      size="xs"
+                      disabled={busy() || !!startingTaskId()}
+                      onPress={() => {
+                        const parentTaskId = summary().parentTaskId;
+                        const parent = parentTaskId ? tasks().find((entry) => entry.taskId === parentTaskId) : undefined;
+                        void startTask(summary(), {
+                          isSubtask: !!parentTaskId,
+                          parentTaskNumber: parent?.taskNumber,
+                        });
+                      }}
+                    >
+                      <Icon name="play" size={10} color={token("primary-foreground")} />
+                      <Text class="text-[11px] font-medium text-primary-foreground">Start</Text>
+                    </UIButton>
+                  )}
                   {editable() && descriptionDraft() === null && (
                     <Button accessibilityLabel="Edit description" class="h-5 flex-row items-center gap-1 rounded hover:bg-[#19191e]" onPress={() => descriptionDraft.set(task().description)}>
                       <Icon name="edit" size={11} /><Text class={mutedClass}>Edit</Text>
@@ -1200,6 +1256,18 @@ export function createTasksView(props: {
                             {!open() && linkedPrs(id).length > 0 && <Text class={mutedClass}>PR #{linkedPrs(id)[0].prNumber}</Text>}
                             <Icon name={open() ? "chevron" : "right"} size={11} color="#808090" />
                           </Button>
+                          {editable() && !done && (
+                            <UIButton
+                              accessibilityLabel={`Start subtask #${subtask.taskNumber}`}
+                              variant="secondary"
+                              size="xs"
+                              disabled={busy() || !!startingTaskId()}
+                              onPress={() => void startTask(subtask, { isSubtask: true, parentTaskNumber: summary().taskNumber })}
+                            >
+                              <Icon name="play" size={9} />
+                              <Text class="text-[11px] font-medium text-foreground">Start</Text>
+                            </UIButton>
+                          )}
                         </View>
                         {open() && <SubtaskBody subtask={subtask} />}
                       </View>
