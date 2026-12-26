@@ -1,7 +1,7 @@
 import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
-import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft-next/native";
+import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft/native";
 import { formatRelativeTime, nextCommandId } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";

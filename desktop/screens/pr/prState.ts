@@ -6,7 +6,7 @@ import type {
   ProviderInstanceDto,
   PullRequestDiffDto,
   PullRequestDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import type { CheckStatus } from "../ReviewChecks";
 import type { createPrDiffLineMap, PrFileLineRange } from "../prDiffLines";
 import type { ThreadModelSelection } from "../workspaceModels";

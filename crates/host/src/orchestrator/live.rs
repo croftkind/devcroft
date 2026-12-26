@@ -1,7 +1,7 @@
 //! One session reader serializes visible turn boundaries. Only the final
 //! process-group confirmation reaches the checkpoint/lock settlement path.
 use super::*;
-use devcroft_next_agent_runtime::{
+use devcroft_agent_runtime::{
     ProviderSession, ProviderSessionHandle, SendTurnRequest, StartSessionRequest,
 };
 use rusqlite::Transaction;

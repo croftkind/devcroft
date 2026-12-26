@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_client::{HostClient, Paths, stop_async};
-use devcroft_next_protocol::{
+use devcroft_client::{HostClient, Paths, stop_async};
+use devcroft_protocol::{
     CHANNEL, PROTOCOL_MAJOR, ProtocolVersion,
     v1::{
         AnswerRequestRequest, ArchiveArtifactRequest, ArtifactAsset, ArtifactRevisionSummary,
@@ -31,11 +31,11 @@ use devcroft_next_protocol::{
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
-const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
+const HOST: &str = env!("CARGO_BIN_EXE_devcroft-host");
 
 #[tokio::test]
 async fn provider_sign_in_and_model_discovery_use_the_same_managed_home() {
-    use devcroft_next_protocol::v1::OpenProviderLoginRequest;
+    use devcroft_protocol::v1::OpenProviderLoginRequest;
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -68,7 +68,7 @@ exit 0
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
     let (child, client) = fixture
         .start_and_connect_with_env(&[
-            ("DEVCROFT_NEXT_CODEX_BIN", codex.to_str().unwrap()),
+            ("DEVCROFT_CODEX_BIN", codex.to_str().unwrap()),
             ("CODEX_HOME", global_dir.to_str().unwrap()),
             ("OPENAI_API_KEY", "placeholder"),
         ])
@@ -225,7 +225,7 @@ async fn profile_names_must_be_unique_after_normalization() {
 #[tokio::test]
 #[ignore = "requires DEVCROFT_TEST_AGY_HOME signed in to Antigravity"]
 async fn antigravity_live_subset_turn() {
-    use devcroft_next_protocol::v1::ConversationSnapshot;
+    use devcroft_protocol::v1::ConversationSnapshot;
 
     let account = std::env::var("DEVCROFT_TEST_AGY_HOME").expect("signed-in Antigravity HOME");
     let fixture = GrpcFixture::new(None);
@@ -455,7 +455,6 @@ struct GrpcFixture {
     _temp: tempfile::TempDir,
     home: PathBuf,
     root: PathBuf,
-    stable: PathBuf,
     config_dir: PathBuf,
     ring_size: Option<usize>,
 }
@@ -467,7 +466,7 @@ impl GrpcFixture {
         workspace_id: String,
         session_id: String,
         title: String,
-    ) -> devcroft_next_protocol::v1::Session {
+    ) -> devcroft_protocol::v1::Session {
         let repos = support::seed_idle_session(
             &self.root.join("workspaces").join(&workspace_id),
             &workspace_id,
@@ -476,7 +475,7 @@ impl GrpcFixture {
         );
         client
             .workspace_service()
-            .checkout_session_repos(devcroft_next_protocol::v1::CheckoutSessionReposRequest {
+            .checkout_session_repos(devcroft_protocol::v1::CheckoutSessionReposRequest {
                 workspace_id,
                 session_id,
                 repos,
@@ -489,37 +488,33 @@ impl GrpcFixture {
     fn new(ring_size: Option<usize>) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");
-        let root = temp.path().join("preview-next");
-        let stable = temp.path().join("stable-devcroft");
-        let config_dir = temp.path().join("next-config");
+        let root = temp.path().join("sandbox");
+        let config_dir = temp.path().join("config");
         fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&stable).unwrap();
         Self {
             _temp: temp,
             home,
             root,
-            stable,
             config_dir,
             ring_size,
         }
     }
 
     fn paths(&self) -> Paths {
-        Paths::resolve(&self.root, &self.stable, None).unwrap()
+        Paths::resolve(&self.root).unwrap()
     }
 
     fn spawn_host_with_env(&self, extra_env: &[(&str, &str)]) -> Child {
         let mut cmd = Command::new(HOST);
         cmd.arg("serve")
             .env("HOME", &self.home)
-            .env("DEVCROFT_NEXT_DATA_DIR", &self.root)
-            .env("DEVCROFT_NEXT_CONFIG_DIR", &self.config_dir)
-            .env("DEVCROFT_DATA_DIR", &self.stable)
+            .env("DEVCROFT_DATA_DIR", &self.root)
+            .env("DEVCROFT_CONFIG_DIR", &self.config_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Some(ring_size) = self.ring_size {
-            cmd.env("DEVCROFT_NEXT_EVENT_RING_SIZE", ring_size.to_string());
+            cmd.env("DEVCROFT_EVENT_RING_SIZE", ring_size.to_string());
         }
         for (k, v) in extra_env {
             cmd.env(k, v);
@@ -682,19 +677,15 @@ async fn host_service_health_and_custom_data_directory_settings() {
     assert!(dir_info.overridden_by_env);
     assert!(dir_info.saved_dir.is_empty());
 
-    // Reject stable-overlapping path without creating settings file.
-    let overlap_err = client
+    // Reject relative path without creating settings file.
+    let relative_err = client
         .host_service()
         .set_data_directory(SetDataDirectoryRequest {
-            data_dir: fixture
-                .stable
-                .join("inside-stable")
-                .to_string_lossy()
-                .into_owned(),
+            data_dir: "relative".to_owned(),
         })
         .await
         .unwrap_err();
-    assert_eq!(overlap_err.code(), tonic::Code::InvalidArgument);
+    assert_eq!(relative_err.code(), tonic::Code::InvalidArgument);
     assert!(!fixture.config_dir.join("settings.json").exists());
 
     // Persist valid custom data directory outside the active data dir.
@@ -980,7 +971,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
     // (simulating a crash after workspace.db committed but before host.db.inbox_items was updated).
     let ws_db_path = fixture.root.join("host.db");
     let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
-    devcroft_next_host::db::configure_scope(&conn, Some(&ws_id)).unwrap();
+    devcroft_host::db::configure_scope(&conn, Some(&ws_id)).unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     conn.execute(
         "INSERT INTO main.work_requests (
@@ -1508,7 +1499,7 @@ async fn wait_grpc_attempt_status(
     conv_id: &str,
     attempt_id: &str,
     expected: AttemptStatus,
-) -> devcroft_next_protocol::v1::ConversationSnapshot {
+) -> devcroft_protocol::v1::ConversationSnapshot {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let snap = client
@@ -1545,7 +1536,7 @@ async fn wait_grpc_request_status(
     conv_id: &str,
     request_id: &str,
     expected_status: WorkRequestStatus,
-) -> devcroft_next_protocol::v1::ConversationSnapshot {
+) -> devcroft_protocol::v1::ConversationSnapshot {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let snap = client
@@ -2023,7 +2014,7 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
 #[cfg(unix)]
 #[tokio::test]
 async fn grpc_orchestrator_codex_adapter_subset_cwd_and_surviving_process_recovery() {
-    use devcroft_next_protocol::v1::OpenProviderLoginRequest;
+    use devcroft_protocol::v1::OpenProviderLoginRequest;
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -2109,7 +2100,7 @@ for raw in sys.stdin:
     fs::set_permissions(&fake_codex, perms).unwrap();
 
     let fake_bin_str = fake_codex.to_string_lossy().into_owned();
-    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin_str.as_str())];
+    let env_vars = [("DEVCROFT_CODEX_BIN", fake_bin_str.as_str())];
     let (mut child, client) = fixture.start_and_connect_with_env(&env_vars).await;
 
     let (profile_id, _, codex_pi) =
@@ -2701,7 +2692,7 @@ async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_bl
 
 #[tokio::test]
 async fn grpc_usage_summary_persists_only_for_the_reporting_instance() {
-    use devcroft_next_protocol::v1::GetUsageSummaryRequest;
+    use devcroft_protocol::v1::GetUsageSummaryRequest;
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -2742,7 +2733,7 @@ for line in sys.stdin:
     )
     .unwrap();
     fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o700)).unwrap();
-    let env = [("DEVCROFT_NEXT_CODEX_BIN", fake_codex.to_str().unwrap())];
+    let env = [("DEVCROFT_CODEX_BIN", fake_codex.to_str().unwrap())];
     let (child, client) = fixture.start_and_connect_with_env(&env).await;
     let _child = ChildGuard(Some(child));
     let mut profiles = client.profile_service();
@@ -2966,7 +2957,7 @@ for raw in sys.stdin:
     fs::set_permissions(&fake_codex, perms).unwrap();
 
     let fake_bin_str = fake_codex.to_string_lossy().into_owned();
-    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin_str.as_str())];
+    let env_vars = [("DEVCROFT_CODEX_BIN", fake_bin_str.as_str())];
     let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
     let _guard = ChildGuard(Some(child));
 
@@ -4035,7 +4026,7 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
     let dirty_sessions = || async {
         client
             .workspace_service()
-            .list_dirty_sessions(devcroft_next_protocol::v1::GetWorkspaceRequest {
+            .list_dirty_sessions(devcroft_protocol::v1::GetWorkspaceRequest {
                 workspace_id: ws_id.clone(),
             })
             .await
@@ -4753,7 +4744,7 @@ for line in sys.stdin:
     fs::set_permissions(&fake_codex, perms).unwrap();
 
     let (child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex.to_str().unwrap())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex.to_str().unwrap())])
         .await;
     let _child = ChildGuard(Some(child));
 
@@ -4901,7 +4892,7 @@ for line in sys.stdin:
     fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
 
     let (child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex.to_str().unwrap())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex.to_str().unwrap())])
         .await;
     let _child = ChildGuard(Some(child));
 
@@ -4974,7 +4965,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn grpc_m2_8_codex_parallel_child_delegation_subset_cwd_and_same_repo_serialization() {
-    use devcroft_next_protocol::v1::WorkRequestSource;
+    use devcroft_protocol::v1::WorkRequestSource;
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -5168,7 +5159,7 @@ for line in sys.stdin:
 
     let fake_codex_str = fake_codex.to_string_lossy().into_owned();
     let (child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
         .await;
     let _guard = ChildGuard(Some(child));
 
@@ -5392,7 +5383,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn grpc_m2_9_codex_full_layout_disposable_review_with_sibling_path_dep_and_followup() {
-    use devcroft_next_protocol::v1::StartReviewRequest;
+    use devcroft_protocol::v1::StartReviewRequest;
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -5536,7 +5527,7 @@ for line in sys.stdin:
 
     let fake_codex_str = fake_codex.to_string_lossy().into_owned();
     let (child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
         .await;
     let _guard = ChildGuard(Some(child));
 
@@ -5795,7 +5786,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn grpc_m2_10_three_repo_end_to_end_acceptance_matrix() {
-    use devcroft_next_protocol::v1::{
+    use devcroft_protocol::v1::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, FileScope, ReadFileRequest,
         ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, SessionDiffMode,
         StartReviewRequest, WorkspaceFileRef,
@@ -5981,7 +5972,7 @@ for line in sys.stdin:
 
     let fake_codex_str = fake_codex.to_string_lossy().into_owned();
     let (mut child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
         .await;
 
     let profile = client
@@ -6483,10 +6474,10 @@ for line in sys.stdin:
 
     let session = client
         .workspace_service()
-        .checkout_session_repos(devcroft_next_protocol::v1::CheckoutSessionReposRequest {
+        .checkout_session_repos(devcroft_protocol::v1::CheckoutSessionReposRequest {
             workspace_id: ws_id.clone(),
             session_id: task2_id.clone(),
-            repos: vec![devcroft_next_protocol::v1::CheckoutRepoSpec {
+            repos: vec![devcroft_protocol::v1::CheckoutRepoSpec {
                 workspace_repo_id: extra_repo_id,
                 ..Default::default()
             }],
@@ -6601,7 +6592,7 @@ for line in sys.stdin:
     let _ = child.wait();
     drop(client);
     let (child2, client2) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
         .await;
     let _guard2 = ChildGuard(Some(child2));
 
@@ -6775,7 +6766,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn grpc_m2_10_review_fixes_ui_delegate_child_and_review_baseline_staleness() {
-    use devcroft_next_protocol::v1::{
+    use devcroft_protocol::v1::{
         AnswerRequestRequest, DelegateChildRequest, DelegationStatus, StartReviewRequest,
         WorkRequestSource,
     };
@@ -6854,7 +6845,7 @@ for line in sys.stdin:
 
     let fake_codex_str = fake_codex.to_string_lossy().into_owned();
     let (child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_NEXT_CODEX_BIN", fake_codex_str.as_str())])
+        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
         .await;
     let _guard = ChildGuard(Some(child));
 
@@ -7300,7 +7291,7 @@ for line in sys.stdin:
 
 #[tokio::test]
 async fn github_sign_in_uses_a_private_profile_config_and_keeps_the_default_account() {
-    use devcroft_next_protocol::v1::{GetGitHubAccountRequest, OpenGitHubLoginRequest};
+    use devcroft_protocol::v1::{GetGitHubAccountRequest, OpenGitHubLoginRequest};
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
@@ -7425,7 +7416,7 @@ esac
 async fn task_pull_requests_use_profile_github_config_and_keep_the_last_successful_head() {
     use std::os::unix::fs::PermissionsExt;
 
-    use devcroft_next_protocol::v1::{
+    use devcroft_protocol::v1::{
         AddPullRequestRequest, GetTaskRequest, LinkTaskPullRequestRequest, ListPullRequestsRequest,
         SyncPullRequestsRequest, UnlinkTaskPullRequestRequest,
     };
@@ -7703,9 +7694,9 @@ fi
     let session_id = "pr-source-session";
     let workspace_dir = fixture.root.join("workspaces").join(workspace_id);
     support::seed_idle_session(&workspace_dir, workspace_id, session_id, "PR source");
-    devcroft_next_host::db::WorkspaceDb::new(
+    devcroft_host::db::WorkspaceDb::new(
         std::sync::Arc::new(
-            devcroft_next_host::db::HostDb::open(workspace_dir.parent().unwrap().parent().unwrap())
+            devcroft_host::db::HostDb::open(workspace_dir.parent().unwrap().parent().unwrap())
                 .unwrap(),
         ),
         workspace_id.into(),
@@ -7877,7 +7868,7 @@ fi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn grpc_wiki_versions_conflicts_events_and_index_rebuild() {
-    use devcroft_next_protocol::v1::*;
+    use devcroft_protocol::v1::*;
     use prost::Message;
 
     let fixture = GrpcFixture::new(None);
@@ -8090,7 +8081,7 @@ async fn grpc_wiki_versions_conflicts_events_and_index_rebuild() {
 
 #[tokio::test]
 async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
-    use devcroft_next_protocol::v1::{DeleteGeneralChatRequest, ProviderInstanceInput};
+    use devcroft_protocol::v1::{DeleteGeneralChatRequest, ProviderInstanceInput};
     let fixture = GrpcFixture::new(None);
     let (child, client) = fixture.start_and_connect().await;
     let _guard = ChildGuard(Some(child));
@@ -8231,7 +8222,7 @@ async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
     })
     .await
     .unwrap();
-    let stop = devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+    let stop = devcroft_protocol::v1::StopBackgroundWorkRequest {
         profile_id: profile_id.clone(),
         owner_attempt_id: owner,
         ..Default::default()
@@ -8262,7 +8253,7 @@ async fn general_chat_grpc_enqueue_stream_delete_and_profile_unblock() {
 
     // Rename general chat via RenameConversation RPC.
     let renamed = threads
-        .rename_conversation(devcroft_next_protocol::v1::RenameConversationRequest {
+        .rename_conversation(devcroft_protocol::v1::RenameConversationRequest {
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
             conversation_id: conv_id.clone(),
@@ -8372,7 +8363,7 @@ for raw in sys.stdin:
     fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
 
     let fake_bin = fake_codex.to_string_lossy().into_owned();
-    let env_vars = [("DEVCROFT_NEXT_CODEX_BIN", fake_bin.as_str())];
+    let env_vars = [("DEVCROFT_CODEX_BIN", fake_bin.as_str())];
     let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
     let mut host_guard = ChildGuard(Some(child));
 
@@ -8479,7 +8470,7 @@ for raw in sys.stdin:
 
     // StopBackgroundWork cleanly stops the session via thread/backgroundTerminals/clean.
     client
-        .stop_background_work(devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+        .stop_background_work(devcroft_protocol::v1::StopBackgroundWorkRequest {
             workspace_id: ws.clone(),
             owner_attempt_id: owner.clone(),
             ..Default::default()
@@ -8614,7 +8605,7 @@ for raw in sys.stdin:
     fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o755)).unwrap();
 
     let fake_bin = fake_agy.to_string_lossy().into_owned();
-    let env_vars = [("DEVCROFT_NEXT_AGY_BIN", fake_bin.as_str())];
+    let env_vars = [("DEVCROFT_AGY_BIN", fake_bin.as_str())];
     let (child, client) = fixture.start_and_connect_with_env(&env_vars).await;
     let mut host_guard = ChildGuard(Some(child));
 
@@ -8730,7 +8721,7 @@ for raw in sys.stdin:
 
     // Clean stop acknowledges session/close and settles as Cancelled.
     client
-        .stop_background_work(devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+        .stop_background_work(devcroft_protocol::v1::StopBackgroundWorkRequest {
             workspace_id: ws.clone(),
             owner_attempt_id: owner.clone(),
             ..Default::default()
@@ -8767,7 +8758,7 @@ for raw in sys.stdin:
     )
     .await;
     client
-        .stop_background_work(devcroft_next_protocol::v1::StopBackgroundWorkRequest {
+        .stop_background_work(devcroft_protocol::v1::StopBackgroundWorkRequest {
             workspace_id: ws.clone(),
             owner_attempt_id: drop_owner.clone(),
             ..Default::default()

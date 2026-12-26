@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
-use devcroft_next_host::db::WorkspaceDb;
-use devcroft_next_protocol::v1::CheckoutRepoSpec;
+use devcroft_host::db::WorkspaceDb;
+use devcroft_protocol::v1::CheckoutRepoSpec;
 
 /// Earlier turns are irrelevant to these recovery, editor, and provider tests.
 /// Start with an idle main conversation and use the checkout API for its repos.
@@ -12,8 +12,7 @@ pub fn seed_idle_session(
     title: &str,
 ) -> Vec<CheckoutRepoSpec> {
     let host =
-        devcroft_next_host::db::HostDb::open(workspace_dir.parent().unwrap().parent().unwrap())
-            .unwrap();
+        devcroft_host::db::HostDb::open(workspace_dir.parent().unwrap().parent().unwrap()).unwrap();
     let db = WorkspaceDb::new(
         std::sync::Arc::new(host),
         workspace_id.into(),

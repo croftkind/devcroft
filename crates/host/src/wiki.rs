@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     DeleteWikiEntryRequest, EventEnvelope, InspectWikiDraftRequest, RevertWikiEntryRequest,
     UpsertWikiEntryRequest, WikiEntry, WikiEntryDiff, WikiEntrySummary, WikiEntryVersion,
     WikiImage, WikiMutationResponse,
@@ -769,7 +769,7 @@ fn image_format(bytes: &[u8]) -> Result<(&'static str, &'static str), HostError>
 mod tests {
     use std::os::unix::fs::symlink;
 
-    use devcroft_next_protocol::v1::WikiDraft;
+    use devcroft_protocol::v1::WikiDraft;
 
     use super::*;
 

@@ -44,7 +44,7 @@ impl ThreadService for ThreadServiceImpl {
     async fn rename_conversation(
         &self,
         request: Request<RenameConversationRequest>,
-    ) -> Result<Response<devcroft_next_protocol::v1::ConversationSummary>, Status> {
+    ) -> Result<Response<devcroft_protocol::v1::ConversationSummary>, Status> {
         let manager = Arc::clone(&self.manager);
         let req = request.into_inner();
         run_blocking("Thread worker", move || manager.rename_conversation(req)).await
@@ -63,8 +63,8 @@ impl ThreadService for ThreadServiceImpl {
 
     async fn stop_background_work(
         &self,
-        request: Request<devcroft_next_protocol::v1::StopBackgroundWorkRequest>,
-    ) -> Result<Response<devcroft_next_protocol::v1::StopBackgroundWorkResponse>, Status> {
+        request: Request<devcroft_protocol::v1::StopBackgroundWorkRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::StopBackgroundWorkResponse>, Status> {
         let req = request.into_inner();
         let result = self
             .manager
@@ -76,7 +76,7 @@ impl ThreadService for ThreadServiceImpl {
             .await
             .map_err(Status::from)?;
         Ok(Response::new(
-            devcroft_next_protocol::v1::StopBackgroundWorkResponse {
+            devcroft_protocol::v1::StopBackgroundWorkResponse {
                 attempt: result.attempt,
                 deduplicated: result.deduplicated,
             },
@@ -96,8 +96,8 @@ impl ThreadService for ThreadServiceImpl {
 
     async fn cancel_queued_work(
         &self,
-        request: Request<devcroft_next_protocol::v1::CancelQueuedWorkRequest>,
-    ) -> Result<Response<devcroft_next_protocol::v1::CancelQueuedWorkResponse>, Status> {
+        request: Request<devcroft_protocol::v1::CancelQueuedWorkRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::CancelQueuedWorkResponse>, Status> {
         self.manager
             .cancel_queued_work(request.into_inner())
             .await

@@ -1,6 +1,6 @@
 import { View, batch, signal } from "nsh";
 import { Button, Menu, MenuItem } from "nsh/base";
-import { HostBridge } from "devcroft-next/native";
+import { HostBridge } from "devcroft/native";
 import { preferredExternalEditor } from "./editorPreference";
 import { EditorIcon } from "./BrandIcons";
 import { Text } from "./fontScale";

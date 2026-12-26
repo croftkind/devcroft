@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::{CheckoutIoLocks, repo_head_oid},
     content::ContentManager,
     db::{EventBus, HostDb, WorkspaceRegistry},
@@ -19,7 +19,7 @@ use devcroft_next_host::{
     wiki::WikiManager,
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     CheckoutRepoSpec, CheckoutSessionReposRequest, CreatePullRequestRequest, CreateSessionRequest,
     CreateWorkspaceRequest, GetSessionDiffRequest, GetSessionRequest, ProviderInstanceInput,
     ProviderKind, SessionDiffMode, StartReviewRequest, UpdateSessionRepoBaseRequest,
@@ -126,7 +126,7 @@ impl StackedHostHarness {
             Arc::clone(&content),
             WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
             Arc::clone(&pull_requests),
-            Arc::new(devcroft_next_host::tasks::TaskManager::new(
+            Arc::new(devcroft_host::tasks::TaskManager::new(
                 Arc::clone(&registry),
                 Arc::clone(&events),
             )),

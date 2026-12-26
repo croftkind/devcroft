@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use devcroft_next_agent_runtime::{
+use devcroft_agent_runtime::{
     ApprovalPolicy, CodexAdapter, ConversationKindContext, DispatchTurnRequest, LaunchContextInput,
     LaunchContextMaterializer, MaterializedLaunchContext, McpServerSpec, NativeSessionRecord,
     ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, RuntimeRequestKind,
@@ -217,7 +217,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
         current_model: Some("claude-opus-4-6".to_owned()),
         current_effort: Some("high".to_owned()),
         profile_providers: vec![
-            devcroft_next_agent_runtime::ProviderRoutingSummary {
+            devcroft_agent_runtime::ProviderRoutingSummary {
                 provider_instance_id: "pi-claude".to_owned(),
                 provider: "claude".to_owned(),
                 display_name: "Claude".to_owned(),
@@ -225,7 +225,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
                 default_effort: "medium".to_owned(),
                 models: vec!["claude-sonnet-4-6 (low, medium)".into()],
             },
-            devcroft_next_agent_runtime::ProviderRoutingSummary {
+            devcroft_agent_runtime::ProviderRoutingSummary {
                 provider_instance_id: "pi-codex".to_owned(),
                 provider: "codex".to_owned(),
                 display_name: "Codex".to_owned(),
@@ -813,7 +813,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     assert!(force_cancelled);
     assert!(stuck_pid > 0);
     assert!(
-        !devcroft_next_agent_runtime::is_process_alive(stuck_pid, None),
+        !devcroft_agent_runtime::is_process_alive(stuck_pid, None),
         "force-killed codex subprocess must be reaped"
     );
 }
@@ -898,11 +898,11 @@ async fn codex_adapter_reaps_surviving_descendant_holding_stderr_before_settling
         .expect("parse descendant pid");
     assert!(descendant_pid > 0);
     assert!(
-        !devcroft_next_agent_runtime::is_process_alive(descendant_pid, None),
+        !devcroft_agent_runtime::is_process_alive(descendant_pid, None),
         "surviving descendant in provider process group must be terminated before Completed"
     );
     assert!(
-        !devcroft_next_agent_runtime::is_process_group_alive(leader_pid),
+        !devcroft_agent_runtime::is_process_group_alive(leader_pid),
         "provider process group must be empty before Completed"
     );
     assert_eq!(handle.process_pid(), None);
@@ -1455,7 +1455,7 @@ async fn claude_adapter_supports_models_approvals_questions_resume_and_cancel() 
 
     let log_path = tmp.path().join("claude-log.json");
     let mock_bin = write_mock_claude_script(tmp.path(), &log_path);
-    let adapter = devcroft_next_agent_runtime::ClaudeAdapter::with_binary(&mock_bin);
+    let adapter = devcroft_agent_runtime::ClaudeAdapter::with_binary(&mock_bin);
 
     let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Claude);
     account.home_dir = Some(claude_home.clone());
@@ -1467,7 +1467,7 @@ async fn claude_adapter_supports_models_approvals_questions_resume_and_cancel() 
         .expect("discover models");
     assert_eq!(
         state,
-        devcroft_next_agent_runtime::ProviderAvailabilityState::Authenticated
+        devcroft_agent_runtime::ProviderAvailabilityState::Authenticated
     );
     assert_eq!(models.len(), 2);
     assert_eq!(models[0].slug, "default");
@@ -1715,9 +1715,9 @@ async fn wait_for_pid_pair(path: &Path) -> (u32, u32) {
 async fn assert_process_group_dead_within_1s(parent_pid: u32, grandchild_pid: u32) {
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if !devcroft_next_agent_runtime::is_process_group_alive(parent_pid)
-                && !devcroft_next_agent_runtime::is_process_alive(parent_pid, None)
-                && !devcroft_next_agent_runtime::is_process_alive(grandchild_pid, None)
+            if !devcroft_agent_runtime::is_process_group_alive(parent_pid)
+                && !devcroft_agent_runtime::is_process_alive(parent_pid, None)
+                && !devcroft_agent_runtime::is_process_alive(grandchild_pid, None)
             {
                 return;
             }
@@ -1738,7 +1738,7 @@ async fn claude_force_kill_terminates_child_and_grandchild_process_group() {
     fs::create_dir_all(&claude_home).unwrap();
 
     let mock_bin = write_wedged_grandchild_script(tmp.path(), "mock-wedged-claude");
-    let adapter = devcroft_next_agent_runtime::ClaudeAdapter::with_binary(&mock_bin);
+    let adapter = devcroft_agent_runtime::ClaudeAdapter::with_binary(&mock_bin);
 
     let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Claude);
     account.home_dir = Some(claude_home);
@@ -1784,10 +1784,8 @@ async fn claude_force_kill_terminates_child_and_grandchild_process_group() {
 
     let (parent_pid, grandchild_pid) = wait_for_pid_pair(&pids_path).await;
     assert_eq!(parent_pid, started_pid);
-    assert!(devcroft_next_agent_runtime::is_process_group_alive(
-        parent_pid
-    ));
-    assert!(devcroft_next_agent_runtime::is_process_alive(
+    assert!(devcroft_agent_runtime::is_process_group_alive(parent_pid));
+    assert!(devcroft_agent_runtime::is_process_alive(
         grandchild_pid,
         None
     ));
@@ -1823,7 +1821,7 @@ cat "$HOME/quota.json"
     )
     .unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let adapter = devcroft_next_agent_runtime::AntigravityAdapter::with_binary(root, binary);
+    let adapter = devcroft_agent_runtime::AntigravityAdapter::with_binary(root, binary);
     let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Antigravity);
     account.home_dir = Some(home.clone());
     account.managed_home = Some(home.clone());
@@ -1851,8 +1849,7 @@ async fn antigravity_force_kill_terminates_child_and_grandchild_process_group() 
     fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
 
     let mock_bin = write_wedged_grandchild_script(tmp.path(), "mock-wedged-agy");
-    let adapter =
-        devcroft_next_agent_runtime::AntigravityAdapter::with_binary(data_root, &mock_bin);
+    let adapter = devcroft_agent_runtime::AntigravityAdapter::with_binary(data_root, &mock_bin);
 
     let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Antigravity);
     account.home_dir = Some(agy_home);
@@ -1898,10 +1895,8 @@ async fn antigravity_force_kill_terminates_child_and_grandchild_process_group() 
 
     let (parent_pid, grandchild_pid) = wait_for_pid_pair(&pids_path).await;
     assert_eq!(parent_pid, started_pid);
-    assert!(devcroft_next_agent_runtime::is_process_group_alive(
-        parent_pid
-    ));
-    assert!(devcroft_next_agent_runtime::is_process_alive(
+    assert!(devcroft_agent_runtime::is_process_group_alive(parent_pid));
+    assert!(devcroft_agent_runtime::is_process_alive(
         grandchild_pid,
         None
     ));

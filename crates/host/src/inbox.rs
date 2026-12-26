@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AgentSession, EventEnvelope, InboxItem, InboxPageCursor, ListAgentSessionsResponse,
     ListInboxRequest, ListInboxResponse, MarkInboxReadRequest, SubscribeInboxRequest,
 };

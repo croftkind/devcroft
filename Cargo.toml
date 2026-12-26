@@ -34,9 +34,9 @@ tonic-prost = "0.14"
 tonic-prost-build = "0.14"
 tower = "0.5"
 uuid = { version = "1", features = ["v4"] }
-devcroft-next-protocol = { path = "crates/protocol" }
-devcroft-next-client = { path = "crates/client" }
-devcroft-next-agent-runtime = { path = "crates/agent-runtime" }
+devcroft-protocol = { path = "crates/protocol" }
+devcroft-client = { path = "crates/client" }
+devcroft-agent-runtime = { path = "crates/agent-runtime" }
 
 [profile.dev.package.libghostty-vt]
 opt-level = 3

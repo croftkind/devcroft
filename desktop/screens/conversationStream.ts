@@ -1,5 +1,5 @@
 import { batch, host, signal, type Signal } from "nsh";
-import { ThreadHost, type EventEnvelopeDto } from "devcroft-next/native";
+import { ThreadHost, type EventEnvelopeDto } from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 
 export const CONVERSATION_LIFECYCLE_EVENTS = new Set<string>([

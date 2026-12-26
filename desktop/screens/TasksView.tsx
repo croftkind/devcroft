@@ -8,7 +8,7 @@ import type { JSX } from "nsh/jsx-runtime";
 import {
   ContentHost, TaskHost, type ArtifactSummaryDto, type PullRequestDto, type TaskDetailDto, type SubtaskDto,
   type TaskSummaryDto, type TaskUpdateDto, type WorkspaceDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { Input, Text, TextView } from "./fontScale";
 import { formatRelativeTime, nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { messageMarkdownClasses } from "./RichMessage";

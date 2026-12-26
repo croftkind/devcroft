@@ -1,4 +1,4 @@
-# Devcroft Next Backend Architecture
+# Devcroft Backend Architecture
 
 This document covers the host, persistence, and execution invariants. The [Session and Task redesign](session-and-task-redesign.md) specifies their domain model, checkouts, and RPCs. See the [UX specification](devcroft-ux.md) for product behavior.
 
@@ -6,10 +6,10 @@ This document covers the host, persistence, and execution invariants. The [Sessi
 
 ## 1. Architectural Overview
 
-Devcroft Next uses a **self-contained Host (Environment) architecture**: one local Rust daemon (`devcroft-next-host`) per execution machine, exposing typed **gRPC (`tonic` + `prost` + `protox`)** services over a private Unix domain socket locally—and over SSH/Tailscale/TLS when connecting to future remote hosts—paired with a native **NSH** desktop client (`desktop/`).
+Devcroft uses a **self-contained Host (Environment) architecture**: one local Rust daemon (`devcroft-host`) per execution machine, exposing typed **gRPC (`tonic` + `prost` + `protox`)** services over a private Unix domain socket locally—and over SSH/Tailscale/TLS when connecting to future remote hosts—paired with a native **NSH** desktop client (`desktop/`).
 
-- **Local default (one clean daemon, zero distributed ceremony):** `devcroft-next-host serve` runs as a single local daemon behind one private Unix domain socket, organizing domains behind clean internal Rust modules and one SQLite database (`host.db`) alongside a Git-backed Markdown Wiki with a derived FTS5 index.
-- **Remote-ready without premature microservices:** Because the desktop client speaks strictly over typed gRPC (never touching workspace files directly via `std::fs`) and every workspace is self-contained on disk, adding remote workspaces later simply means running `devcroft-next-host serve` on a remote Linux machine or container and pointing the desktop's existing `crates/client` at an additional host endpoint—no separate `main-service` control plane, cross-host attention-cursor replication, or distributed workspace cache required today.
+- **Local default (one clean daemon, zero distributed ceremony):** `devcroft-host serve` runs as a single local daemon behind one private Unix domain socket, organizing domains behind clean internal Rust modules and one SQLite database (`host.db`) alongside a Git-backed Markdown Wiki with a derived FTS5 index.
+- **Remote-ready without premature microservices:** Because the desktop client speaks strictly over typed gRPC (never touching workspace files directly via `std::fs`) and every workspace is self-contained on disk, adding remote workspaces later simply means running `devcroft-host serve` on a remote Linux machine or container and pointing the desktop's existing `crates/client` at an additional host endpoint—no separate `main-service` control plane, cross-host attention-cursor replication, or distributed workspace cache required today.
 
 ```mermaid
 flowchart TB
@@ -19,7 +19,7 @@ flowchart TB
         TSX <--> Bridge
     end
 
-    subgraph LocalHost["Local Host Daemon: devcroft-next-host serve (1 process · 1 private UDS)"]
+    subgraph LocalHost["Local Host Daemon: devcroft-host serve (1 process · 1 private UDS)"]
         GRPC["gRPC Server (Host, Profile, Inbox, Workspace, Task, Thread, Terminal, File, Artifact, PullRequest, Wiki)"]
         Core["Internal Modules: profiles · workspaces · tasks · checkouts · orchestrator · mcp · terminals · artifacts · prs · wiki · inbox"]
         Runtime["crates/agent-runtime (Codex · Claude · Antigravity)"]
@@ -33,7 +33,7 @@ flowchart TB
         Runtime -. "Embedded local MCP" .-> Core
     end
 
-    RemoteHost["(Future) Remote Host: devcroft-next-host serve\n(Same binary, same gRPC contracts, machine-local credentials)\nhost.db"]
+    RemoteHost["(Future) Remote Host: devcroft-host serve\n(Same binary, same gRPC contracts, machine-local credentials)\nhost.db"]
 
     Bridge -->|"Typed gRPC + PTY streams (UDS)"| GRPC
     Bridge -. "(Future) Direct gRPC + PTY streams\n(SSH / Tailscale / mTLS)" .-> RemoteHost
@@ -45,7 +45,7 @@ flowchart TB
 
 ### 2.1 Self-Contained Host (Environment) Over Premature Microservices
 Remote workspaces and remote Wiki are future capabilities, not Milestone 2 requirements. Instead of splitting the local daemon into separate networked `main-service`, `workspace-service`, and `wiki-service` control planes with discovery directories, distributed caches, and cross-host attention-cursor replication:
-- **Every execution machine runs one self-contained `devcroft-next-host`.** It owns its local workspaces, provider processes, PTYs, credentials, and SQLite databases.
+- **Every execution machine runs one self-contained `devcroft-host`.** It owns its local workspaces, provider processes, PTYs, credentials, and SQLite databases.
 - **The desktop client is the natural multi-host UI aggregator.** Locally it connects to 1 UDS channel; in the future it connects to `1 local + N remote` hosts using the exact same `crates/client` gRPC client and merges workspaces, agent activity, and global notifications in its client projection.
 - **No circular cross-service dependencies.** Provider launch config, profiles, workspace orchestration, embedded MCP, and Wiki all live behind clean Rust module traits in-process locally, while every client boundary remains pure protobuf/gRPC.
 
@@ -75,14 +75,14 @@ The workspace keeps a clean mirror of each repository. A session materializes it
 ## 3. Component & Crate Layout
 
 ```text
-devcroft-next/
+devcroft/
   Cargo.toml, Cargo.lock
   crates/
     protocol/             # Versioned .proto contracts + tonic-prost-build / protox generated types
-    client/               # Paths, coexistence guards, UDS + future TCP/TLS gRPC client, auto-start
+    client/               # Paths, UDS + future TCP/TLS gRPC client, auto-start
     agent-runtime/        # ProviderAdapter trait (Codex, Claude, Antigravity, Scripted),
                           #   credential scrubbing, Launch Context Materializer
-    host/                 # Unified `devcroft-next-host` daemon & CLI:
+    host/                 # Unified `devcroft-host` daemon & CLI:
                           #   serve | status --json | stop (future: --listen for remote)
                           #   Internal modules:
                           #     profiles, workspaces, tasks, checkouts, orchestrator, mcp,
@@ -96,12 +96,12 @@ Keep wire types in `crates/protocol` free of NSH, GPUI, SQLite, and provider SDK
 
 ---
 
-## 4. Startup, Lifecycle & Coexistence
+## 4. Startup and lifecycle
 
-1. **Data directory resolution & coexistence:** Honor `DEVCROFT_NEXT_DATA_DIR` > saved user setting (stored in OS config dir outside the data dir) > default (`$HOME/devcroft-next`, avoiding spaces in repo/checkout paths while staying isolated from stable `Devcroft`). Reject any path overlapping stable `Devcroft` (`~/Library/Application Support/devcroft` on macOS, `${XDG_DATA_HOME:-$HOME/.local/share}/devcroft` on Linux, or `DEVCROFT_DATA_DIR`, including symlinks) before creating files.
-2. **Single local daemon & private socket:** `devcroft-next-host serve` acquires `<data-root>/host.lock` and listens on `/tmp/devcroft-next-<uid>/<sha256-of-root>.sock` (directory mode `0o700`).
-3. **Connect or auto-start:** Launching the desktop connects to or spawns `devcroft-next-host serve` and validates `channel` and `protocol_major` via `HostService.Hello`.
-4. **Survive UI exit:** Quitting the desktop leaves `devcroft-next-host` running so active agent runs, terminals, and inbox monitoring survive reconnects. `devcroft-next-host stop` cleanly shuts down the daemon; `status --json` probes without starting.
+1. **Data directory resolution** — Use `DEVCROFT_DATA_DIR`, then the saved setting in the OS configuration directory, then `$HOME/devcroft`. Development runs use a separate configuration directory and sandbox under `.dev-data/` by default.
+2. **Single local daemon & private socket:** `devcroft-host serve` acquires `<data-root>/host.lock` and listens on `/tmp/devcroft-<uid>/<sha256-of-root>.sock` (directory mode `0o700`).
+3. **Connect or auto-start:** Launching the desktop connects to or spawns `devcroft-host serve` and validates `channel` and `protocol_major` via `HostService.Hello`.
+4. **Survive UI exit:** Quitting the desktop leaves `devcroft-host` running so active agent runs, terminals, and inbox monitoring survive reconnects. `devcroft-host stop` cleanly shuts down the daemon; `status --json` probes without starting.
 
 ---
 
@@ -147,6 +147,6 @@ The host validates both the conversation scope and the calling attempt before ex
 
 ### 7.4 Future Remote Workspaces & Remote Wiki (Milestone 5)
 When remote execution is prioritized later, the existing architecture extends without core rewrites:
-1. Run `devcroft-next-host serve --listen ...` on a remote Linux devbox or container (using machine-local provider and Git credentials—OS keychain secrets never cross the network).
+1. Run `devcroft-host serve --listen ...` on a remote Linux devbox or container (using machine-local provider and Git credentials—OS keychain secrets never cross the network).
 2. Register the remote endpoint in the desktop client (`crates/client` connects over SSH forwarding, Tailscale, or mTLS using the exact same gRPC contracts) and push portable text profile config (`AGENTS.md`, skills, routing defaults) on connect.
 3. Sync the Git-backed `wiki/` directory across hosts (offline-first reads/writes everywhere) or point remote hosts at a reachable `WikiService` gRPC endpoint.

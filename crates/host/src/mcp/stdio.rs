@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use devcroft_next_agent_runtime::McpServerSpec;
+use devcroft_agent_runtime::McpServerSpec;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Request, Uri,
@@ -19,7 +19,7 @@ use tokio::net::TcpStream;
 
 use super::MAX_HTTP_BODY_BYTES;
 
-const ENDPOINT_ENV: &str = "DEVCROFT_NEXT_MCP_BRIDGE_ENDPOINT";
+const ENDPOINT_ENV: &str = "DEVCROFT_MCP_BRIDGE_ENDPOINT";
 
 pub fn stdio_bridge(spec: McpServerSpec, tools: &[&str]) -> Result<McpServerSpec> {
     let endpoint = spec.url.context("attempt MCP endpoint missing")?;

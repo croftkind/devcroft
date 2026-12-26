@@ -14,7 +14,7 @@ import {
 import {
   WikiHost, type EventSubscription, type WikiDiffDto, type WikiEntryDto,
   type WikiMutationDto, type WikiSummaryDto, type WikiVersionDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 import {
   Icon,

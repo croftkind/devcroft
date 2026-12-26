@@ -1,7 +1,6 @@
-# Devcroft Next
+# Devcroft
 
-Native NSH desktop client and local Rust host (`devcroft-next-host`) that runs
-side-by-side with stable **Devcroft.app** without replacing it.
+Devcroft pairs a native NSH desktop client with a local Rust host (`devcroft-host`) for agent sessions, repository workspaces, tasks and code review.
 
 ## Run an isolated dev sandbox (safe for self-hosting)
 
@@ -21,8 +20,14 @@ Previous dev data at the top level of `.dev-data/` stays on disk.
 
 Use `mise run dev -- --fresh` for a new set of examples, including unanswered
 approvals and questions. Each fresh run uses a separate `.dev-data/fixtures.*`
-directory. Use `DEVCROFT_NEXT_SEED=0 mise run dev -- --fresh` to check onboarding.
-Set `DEVCROFT_NEXT_DATA_DIR=/abs/path` to reuse a specific sandbox.
+directory. Use `DEVCROFT_SEED=0 mise run dev -- --fresh` to check onboarding.
+Set `DEVCROFT_DEV_DATA_DIR=/abs/path` to reuse a specific sandbox. Both dev
+commands use `.dev-data/config` for settings. Before restarting or seeding,
+they check that the sandbox cannot replace the daily data directory.
+
+For the installed app, `DEVCROFT_DATA_DIR` overrides the saved storage folder.
+Without either setting, the host uses `~/devcroft`. Set `DEVCROFT_CONFIG_DIR`
+to override the location of `settings.json`.
 
 ### Sample data by feature
 
@@ -46,29 +51,30 @@ test account. The bundled PR and Scripted providers are local fixtures.
 ## Install or upgrade on macOS
 
 ```sh
-# Build, package, and install /Applications/Devcroft Next.app
+# Build, package, and install /Applications/Devcroft.app
 mise run install
 
 # Same, and immediately restart the background host and reopen the app
-# (run from an external terminal if you have active runs in Devcroft Next)
+# (run from an external terminal if you have active runs in Devcroft)
 mise run install -- --restart
 
-# Uninstall /Applications/Devcroft Next.app (preserves data & stable Devcroft.app)
+# Uninstall /Applications/Devcroft.app (preserves data)
 mise run uninstall
 ```
 
-On macOS, **Devcroft Next.app** (`com.devcroft.desktop.next`) installs alongside
-**Devcroft.app** (`com.devcroft.desktop`) and defaults its storage to
-`~/devcroft-next` with host logs at `~/devcroft-next/logs/host.log`. When you
+On macOS, **Devcroft.app** (`com.croftkind.devcroft`) uses `~/devcroft` by default.
+If a different app occupies `/Applications/Devcroft.app`, move it aside before installing.
+The installer only replaces an existing bundle with the expected ID and host.
+Host logs are stored in `~/devcroft/logs/host.log`. When you
 upgrade while a background host is already running, the app shows a **Restart
 Host** banner when you're ready to switch to the updated daemon.
 
-`mise run package-preview` stages a preview in `dist/`. On macOS it produces
-`Devcroft Next.zip` so Notification Center won't open a staged copy. Move older
-extracted previews out of `dist/` to the Trash if macOS opens the wrong app.
+`mise run package` stages the application in `dist/`. On macOS it produces
+`Devcroft.zip` so Notification Center won't open a staged copy. Move older
+extracted builds out of `dist/` to the Trash if macOS opens the wrong app.
 To install to a custom absolute directory, run
-`./scripts/preview.sh install /abs/path`. For stable macOS notification
-permissions across reinstalls, set `DEVCROFT_NEXT_CODESIGN_IDENTITY` to a local
+`./scripts/build.sh install /abs/path`. For stable macOS notification
+permissions across reinstalls, set `DEVCROFT_CODESIGN_IDENTITY` to a local
 code-signing certificate.
 
 ## Verify
@@ -76,7 +82,7 @@ code-signing certificate.
 ```sh
 cargo fmt --all -- --check
 cargo test --workspace --locked
-mise run test-coexistence
+mise run test-isolation
 cd desktop
 mise exec -- nsh check App.tsx
 mise exec -- nsh test App.test.tsx

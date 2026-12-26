@@ -34,7 +34,7 @@ export function editorIconAsset(editor: string | undefined): ImageAsset | undefi
   }
   if (base === "zed") return zedIcon;
   if (base === "neovim" || base === "nvim") return neovimIcon;
-  if (base === "devcroft" || base === "devcroft next" || base === "built-in") return devcroftIcon;
+  if (base === "devcroft" || base === "built-in") return devcroftIcon;
   return undefined;
 }
 

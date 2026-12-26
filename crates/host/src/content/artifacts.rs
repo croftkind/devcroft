@@ -4,7 +4,7 @@ use std::{
     io::{Read, Write},
 };
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionAuthor, ArtifactRevisionRecord,
     ArtifactRevisionSummary, CleanupArtifact, GetArtifactRequest, GetArtifactResponse,
     ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,

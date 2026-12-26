@@ -13,7 +13,7 @@ import {
   type SessionDto,
   type SessionRepoDto,
   type WorkspaceRepoDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { artifactFormat } from "./ArtifactView";
 import { nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import {

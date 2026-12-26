@@ -1,6 +1,6 @@
 use std::{pin::Pin, sync::Arc};
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     DeleteWikiEntryRequest, DiffWikiEntryVersionRequest, EventEnvelope, GetWikiEntryRequest,
     GetWikiImageRequest, InspectWikiDraftRequest, ListWikiEntriesRequest,
     ListWikiEntryHistoryRequest, PutWikiImageRequest, RevertWikiEntryRequest, SearchWikiRequest,

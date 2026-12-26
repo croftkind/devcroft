@@ -11,7 +11,7 @@ import {
   type TextViewImage,
   type TextViewInline,
 } from "nsh/base";
-import { ContentHost, DiagramRenderer } from "devcroft-next/native";
+import { ContentHost, DiagramRenderer } from "devcroft/native";
 import { ImagePreview } from "./ImagePreview";
 import { showToast } from "./navigation/navigationStore";
 

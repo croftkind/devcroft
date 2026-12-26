@@ -228,7 +228,7 @@ The desktop check and all 82 desktop tests passed. The macOS preview was verifie
 ### Phase 4: Dedicated Tasks View & Full Verification
 - [x] Build the [dedicated Tasks view](../desktop/screens/TasksView.tsx) with search, status filters, hierarchy, task and subtask editing, Markdown checklists, derived progress, comments, and links to sessions, artifacts, and pull requests.
 - [x] Open a prelinked session draft from a task. Carry selected tasks into PR creation and link existing PRs and artifacts from their viewers or the task detail.
-- [x] Cover task management, draft preservation during workspace refresh, and PR task selection in `desktop/App.test.tsx`. Verify the native Tasks and artifact-link flows with isolated preview data.
-- [x] Pass Rust formatting, `cargo test --workspace --locked`, `mise run test-coexistence`, the desktop type check, and the desktop test suite.
+- [x] Cover task management, draft preservation during workspace refresh, and PR task selection in `desktop/App.test.tsx`. Verify the native Tasks and artifact-link flows with isolated data.
+- [x] Pass Rust formatting, `cargo test --workspace --locked`, `mise run test-isolation`, the desktop type check, and the desktop test suite.
 
 Verification passed 172 Rust workspace tests, 84 desktop tests, two desktop bridge checklist tests, and all coexistence and packaging checks. The live Antigravity test was skipped because it requires a signed-in account.

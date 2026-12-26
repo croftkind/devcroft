@@ -1,6 +1,6 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, sync::Arc};
 
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::CheckoutIoLocks,
     db::{EventBus, HostDb, WorkspaceRegistry},
     inbox::InboxManager,
@@ -9,7 +9,7 @@ use devcroft_next_host::{
     terminal::TerminalManager,
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddPullRequestRequest, CreateWorkspaceRequest, DeletePrWatchRuleRequest,
     DiscoverOpenPullRequestsRequest, ListPrWatchRulesRequest, ListPullRequestsRequest,
     ProviderInstanceInput, ProviderKind, SyncPrWatchRulesRequest, UpsertPrWatchRuleRequest,
@@ -497,7 +497,7 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     )
     .unwrap();
     let linked = pull_requests
-        .sync(devcroft_next_protocol::v1::SyncPullRequestsRequest {
+        .sync(devcroft_protocol::v1::SyncPullRequestsRequest {
             workspace_id: ws_id,
             session_id: "chat".into(),
         })

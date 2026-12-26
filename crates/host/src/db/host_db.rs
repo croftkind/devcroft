@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use devcroft_next_protocol::v1::EventEnvelope;
+use devcroft_protocol::v1::EventEnvelope;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::{

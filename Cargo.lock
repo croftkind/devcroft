@@ -158,12 +158,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "devcroft-next-agent-runtime"
+name = "devcroft-agent-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
- "devcroft-next-agent-runtime",
+ "devcroft-agent-runtime",
  "libc",
  "prost-types",
  "serde",
@@ -175,18 +175,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "devcroft-next-checklist"
+name = "devcroft-checklist"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
-name = "devcroft-next-client"
+name = "devcroft-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "devcroft-next-protocol",
+ "devcroft-protocol",
  "hyper-util",
  "libc",
  "serde",
@@ -199,17 +199,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "devcroft-next-host"
+name = "devcroft-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
  "bytes",
- "devcroft-next-agent-runtime",
- "devcroft-next-checklist",
- "devcroft-next-client",
- "devcroft-next-host",
- "devcroft-next-protocol",
+ "devcroft-agent-runtime",
+ "devcroft-checklist",
+ "devcroft-client",
+ "devcroft-host",
+ "devcroft-protocol",
  "futures-core",
  "futures-util",
  "http-body-util",
@@ -233,7 +233,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "devcroft-next-protocol"
+name = "devcroft-protocol"
 version = "0.1.0"
 dependencies = [
  "prost",

@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     TerminalAttachInit, TerminalInput, TerminalResize, terminal_input::Payload as InputPayload,
     terminal_output::Payload as OutputPayload,
 };
@@ -26,7 +26,7 @@ use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
 /// Host-local `libghostty-vt` adapter implementing NSH's `TerminalEmulator`.
 ///
 /// The desktop owns its own `libghostty-vt` state driven by raw PTY snapshots and byte
-/// deltas from `devcroft-next-host`, keeping scrollback, cursor state, and ANSI styling
+/// deltas from `devcroft-host`, keeping scrollback, cursor state, and ANSI styling
 /// responsive locally.
 pub struct GhosttyEmulator {
     term: GhosttyVt<'static, 'static>,

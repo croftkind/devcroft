@@ -8,16 +8,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_client::{HostClient, Paths};
-use devcroft_next_protocol::{CHANNEL, PROTOCOL_MAJOR, ProtocolVersion};
+use devcroft_client::{HostClient, Paths};
+use devcroft_protocol::{CHANNEL, PROTOCOL_MAJOR, ProtocolVersion};
 
-const HOST: &str = env!("CARGO_BIN_EXE_devcroft-next-host");
+const HOST: &str = env!("CARGO_BIN_EXE_devcroft-host");
 
 struct Fixture {
     temporary: tempfile::TempDir,
     home: PathBuf,
-    preview: PathBuf,
-    stable: PathBuf,
+    sandbox: PathBuf,
     config_dir: PathBuf,
 }
 
@@ -25,16 +24,12 @@ impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
         let home = temporary.path().join("home");
-        let stable = temporary.path().join("stable");
         let config_dir = temporary.path().join("config");
         fs::create_dir_all(&home).unwrap();
-        fs::create_dir(&stable).unwrap();
-        fs::write(stable.join("device.json"), "stable settings").unwrap();
         Self {
-            preview: temporary.path().join("p".repeat(140)),
+            sandbox: temporary.path().join("p".repeat(140)),
             temporary,
             home,
-            stable,
             config_dir,
         }
     }
@@ -43,9 +38,8 @@ impl Fixture {
         let mut command = Command::new(HOST);
         command
             .env("HOME", &self.home)
-            .env("DEVCROFT_NEXT_DATA_DIR", root)
-            .env("DEVCROFT_NEXT_CONFIG_DIR", &self.config_dir)
-            .env("DEVCROFT_DATA_DIR", &self.stable);
+            .env("DEVCROFT_DATA_DIR", root)
+            .env("DEVCROFT_CONFIG_DIR", &self.config_dir);
         command
     }
 
@@ -79,7 +73,7 @@ impl Fixture {
             if let Some(id) = self.status(root)["host_id"].as_str() {
                 return id.to_owned();
             }
-            assert!(Instant::now() < cutoff, "preview host never became ready");
+            assert!(Instant::now() < cutoff, "host never became ready");
             thread::sleep(Duration::from_millis(25));
         }
     }
@@ -106,9 +100,9 @@ impl Drop for RunningHost {
 }
 
 #[test]
-fn independent_roots_and_stale_socket_recovery_leave_stable_data_intact() {
+fn independent_roots_and_stale_socket_recovery_leave_default_root_untouched() {
     let fixture = Fixture::new();
-    let root = &fixture.preview;
+    let root = &fixture.sandbox;
     assert_eq!(fixture.status(root)["connected"], false);
     assert!(!root.exists(), "status created a data root");
 
@@ -116,7 +110,7 @@ fn independent_roots_and_stale_socket_recovery_leave_stable_data_intact() {
     let host_id = fixture.wait_until_online(root);
     assert_eq!(fixture.status(root)["host_id"], host_id);
 
-    let other = fixture.temporary.path().join("next-second");
+    let other = fixture.temporary.path().join("second");
     let mut second = fixture.start(&other);
     assert_ne!(fixture.wait_until_online(&other), host_id);
     fixture.stop(&other);
@@ -130,20 +124,16 @@ fn independent_roots_and_stale_socket_recovery_leave_stable_data_intact() {
     fixture.stop(root);
     assert!(replacement.0.wait().unwrap().success());
     assert_eq!(fixture.status(root)["connected"], false);
-    assert_eq!(
-        fs::read_to_string(fixture.stable.join("device.json")).unwrap(),
-        "stable settings"
-    );
-    assert_eq!(fixture.stable.read_dir().unwrap().count(), 1);
+    assert!(!fixture.home.join("devcroft").exists());
 }
 
 #[test]
-fn restart_replaces_the_host_for_the_selected_preview_root() {
+fn restart_replaces_the_host_for_the_selected_sandbox_root() {
     let fixture = Fixture::new();
-    let root = &fixture.preview;
+    let root = &fixture.sandbox;
     let mut previous = fixture.start(root);
     let host_id = fixture.wait_until_online(root);
-    let other_root = fixture.temporary.path().join("another-preview");
+    let other_root = fixture.temporary.path().join("another-sandbox");
     let mut other = fixture.start(&other_root);
     let other_id = fixture.wait_until_online(&other_root);
 
@@ -161,12 +151,12 @@ fn restart_replaces_the_host_for_the_selected_preview_root() {
 }
 
 #[tokio::test]
-async fn preview_shutdown_checks_the_channel_without_requiring_a_matching_major() {
+async fn sandbox_shutdown_checks_the_channel_without_requiring_a_matching_major() {
     let fixture = Fixture::new();
-    let root = &fixture.preview;
+    let root = &fixture.sandbox;
     let mut host = fixture.start(root);
     let host_id = fixture.wait_until_online(root);
-    let paths = Paths::resolve(root, &fixture.stable, None).unwrap();
+    let paths = Paths::resolve(root).unwrap();
     let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
     let mut service = client.host_service();
 
@@ -175,7 +165,7 @@ async fn preview_shutdown_checks_the_channel_without_requiring_a_matching_major(
         channel: CHANNEL.to_owned(),
     };
     let wrong_channel = ProtocolVersion {
-        channel: "stable".to_owned(),
+        channel: "foreign".to_owned(),
         ..ProtocolVersion::current()
     };
     let err = service.stop(wrong_channel).await.unwrap_err();
@@ -191,9 +181,9 @@ async fn preview_shutdown_checks_the_channel_without_requiring_a_matching_major(
 }
 
 #[test]
-fn concurrent_launch_and_overlapping_alias() {
+fn concurrent_launch_and_canonical_alias() {
     let fixture = Fixture::new();
-    let root = &fixture.preview;
+    let root = &fixture.sandbox;
     let mut candidates = [fixture.start(root), fixture.start(root)];
     fixture.wait_until_online(root);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -211,27 +201,22 @@ fn concurrent_launch_and_overlapping_alias() {
         assert!(Instant::now() < deadline, "both hosts remained live");
         thread::sleep(Duration::from_millis(25));
     }
-    fixture.stop(root);
-
     let alias = fixture.temporary.path().join("alias");
-    symlink(&fixture.stable, &alias).unwrap();
-    let attempted = fixture
-        .command(&alias.join("preview"))
-        .arg("serve")
-        .output()
-        .unwrap();
-    assert!(!attempted.status.success());
-    assert!(String::from_utf8_lossy(&attempted.stderr).contains("overlaps"));
-    assert!(!fixture.stable.join("preview").exists());
+    symlink(root, &alias).unwrap();
+    assert_eq!(
+        fixture.status(&alias)["host_id"],
+        fixture.status(root)["host_id"]
+    );
+    fixture.stop(root);
 }
 
 #[test]
 fn a_partial_client_does_not_block_other_requests() {
     let fixture = Fixture::new();
-    let root = &fixture.preview;
+    let root = &fixture.sandbox;
     let mut host = fixture.start(root);
     let host_id = fixture.wait_until_online(root);
-    let paths = Paths::resolve(root, &fixture.stable, None).unwrap();
+    let paths = Paths::resolve(root).unwrap();
 
     // Open a raw partial HTTP/2 client that writes incomplete preface bytes and stalls.
     let mut stalled = UnixStream::connect(&paths.socket).unwrap();
@@ -265,25 +250,18 @@ fn a_partial_client_does_not_block_other_requests() {
 #[test]
 fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
     let fixture = Fixture::new();
-    let saved_root = fixture.temporary.path().join("custom-devcroft-next");
+    let saved_root = fixture.temporary.path().join("custom-devcroft");
     let config_file = fixture.config_dir.join("settings.json");
 
-    devcroft_next_client::save_data_dir_selection_at(
-        &config_file,
-        Some(&saved_root),
-        &fixture.stable,
-        None,
-    )
-    .unwrap();
+    devcroft_client::save_data_dir_selection_at(&config_file, Some(&saved_root)).unwrap();
 
-    // Launch host WITHOUT DEVCROFT_NEXT_DATA_DIR — must resolve the saved custom root.
+    // Launch host WITHOUT DEVCROFT_DATA_DIR — must resolve the saved custom root.
     let mut host = RunningHost(
         Command::new(HOST)
             .arg("serve")
             .env("HOME", &fixture.home)
-            .env_remove("DEVCROFT_NEXT_DATA_DIR")
-            .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-            .env("DEVCROFT_DATA_DIR", &fixture.stable)
+            .env_remove("DEVCROFT_DATA_DIR")
+            .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
             .stdin(Stdio::null())
             .spawn()
             .unwrap(),
@@ -294,9 +272,8 @@ fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
         let out = Command::new(HOST)
             .args(["status", "--json"])
             .env("HOME", &fixture.home)
-            .env_remove("DEVCROFT_NEXT_DATA_DIR")
-            .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-            .env("DEVCROFT_DATA_DIR", &fixture.stable)
+            .env_remove("DEVCROFT_DATA_DIR")
+            .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
             .output()
             .unwrap();
         assert!(
@@ -320,8 +297,8 @@ fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
         thread::sleep(Duration::from_millis(25));
     };
 
-    // DEVCROFT_NEXT_DATA_DIR takes precedence over saved selection.
-    let env_status = fixture.status(&fixture.preview);
+    // DEVCROFT_DATA_DIR takes precedence over saved selection.
+    let env_status = fixture.status(&fixture.sandbox);
     assert_eq!(env_status["connected"], false);
     assert_eq!(env_status["data_dir_overridden_by_env"], true);
     assert_ne!(env_status["host_id"], host_id);
@@ -330,9 +307,8 @@ fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
     let stop_out = Command::new(HOST)
         .arg("stop")
         .env("HOME", &fixture.home)
-        .env_remove("DEVCROFT_NEXT_DATA_DIR")
-        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .env_remove("DEVCROFT_DATA_DIR")
+        .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
         .output()
         .unwrap();
     assert!(stop_out.status.success());
@@ -343,25 +319,18 @@ fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
 #[test]
 fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_override() {
     let fixture = Fixture::new();
-    let saved_root = fixture.temporary.path().join("autostart-devcroft-next");
+    let saved_root = fixture.temporary.path().join("autostart-devcroft");
     let config_file = fixture.config_dir.join("settings.json");
 
-    devcroft_next_client::save_data_dir_selection_at(
-        &config_file,
-        Some(&saved_root),
-        &fixture.stable,
-        None,
-    )
-    .unwrap();
+    devcroft_client::save_data_dir_selection_at(&config_file, Some(&saved_root)).unwrap();
 
-    // `restart` uses `connect_or_start_async` internally without `DEVCROFT_NEXT_DATA_DIR`.
+    // `restart` uses `connect_or_start_async` internally without `DEVCROFT_DATA_DIR`.
     let out = Command::new(HOST)
         .arg("restart")
         .env("HOME", &fixture.home)
-        .env_remove("DEVCROFT_NEXT_DATA_DIR")
-        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-        .env("DEVCROFT_DATA_DIR", &fixture.stable)
-        .env("DEVCROFT_NEXT_HOST", HOST)
+        .env_remove("DEVCROFT_DATA_DIR")
+        .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_HOST", HOST)
         .output()
         .unwrap();
     assert!(
@@ -373,16 +342,15 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
     let status_out = Command::new(HOST)
         .args(["status", "--json"])
         .env("HOME", &fixture.home)
-        .env_remove("DEVCROFT_NEXT_DATA_DIR")
-        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .env_remove("DEVCROFT_DATA_DIR")
+        .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
         .output()
         .unwrap();
     assert!(status_out.status.success());
     let json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
     assert_eq!(json["connected"], true);
     assert_eq!(json["data_dir_overridden_by_env"], false);
-    let expected_sha = devcroft_next_client::file_sha256_hex(Path::new(HOST)).unwrap();
+    let expected_sha = devcroft_client::file_sha256_hex(Path::new(HOST)).unwrap();
     assert_eq!(json["host_binary_sha256"], expected_sha);
 
     let log_file = saved_root.join("logs").join("host.log");
@@ -393,24 +361,50 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
     );
     let log_contents = fs::read_to_string(&log_file).unwrap();
     assert!(
-        log_contents.contains("Starting devcroft-next-host"),
+        log_contents.contains("Starting devcroft-host"),
         "unexpected host log contents: {log_contents}"
     );
 
     let stop_out = Command::new(HOST)
         .arg("stop")
         .env("HOME", &fixture.home)
-        .env_remove("DEVCROFT_NEXT_DATA_DIR")
-        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-        .env("DEVCROFT_DATA_DIR", &fixture.stable)
+        .env_remove("DEVCROFT_DATA_DIR")
+        .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
         .output()
         .unwrap();
     assert!(stop_out.status.success());
 }
 
 #[test]
+fn sandbox_preflight_protects_daily_roots_before_restart_or_reset() {
+    let fixture = Fixture::new();
+    let default = fixture.home.join("devcroft");
+    let saved = fixture.home.join("custom");
+    devcroft_client::save_data_dir_selection_at(
+        &fixture.config_dir.join("settings.json"),
+        Some(&saved),
+    )
+    .unwrap();
+    let check = |dir: &Path| {
+        fixture
+            .command(&fixture.sandbox)
+            .arg("check-dev-dir")
+            .arg(dir)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    for root in [&default, &saved, &fixture.sandbox, &fixture.home] {
+        assert!(!check(root));
+    }
+    assert!(check(&saved.join("checkout/.dev-data/fixtures-v1")));
+    assert!(!saved.exists());
+}
+
+#[test]
 fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
-    use devcroft_next_protocol::v1::{
+    use devcroft_protocol::v1::{
         ConversationKind, GetPullRequestDiffRequest, ListConversationsRequest, ListInboxRequest,
         ListPrDraftCommentsRequest, ListPullRequestCommentsRequest, ListPullRequestsRequest,
         MaterializePrCheckoutRequest, SyncPullRequestsRequest,
@@ -418,27 +412,26 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
 
     let fixture = Fixture::new();
 
-    // Must refuse to seed without explicit DEVCROFT_NEXT_DATA_DIR.
+    // Must refuse to seed without explicit DEVCROFT_DATA_DIR.
     let refused = Command::new(HOST)
         .arg("seed")
         .env("HOME", &fixture.home)
-        .env_remove("DEVCROFT_NEXT_DATA_DIR")
-        .env("DEVCROFT_NEXT_CONFIG_DIR", &fixture.config_dir)
-        .env("DEVCROFT_DATA_DIR", &fixture.stable)
-        .env("DEVCROFT_NEXT_HOST", HOST)
+        .env_remove("DEVCROFT_DATA_DIR")
+        .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
+        .env("DEVCROFT_HOST", HOST)
         .output()
         .unwrap();
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("DEVCROFT_NEXT_DATA_DIR"),
-        "expected DEVCROFT_NEXT_DATA_DIR guard, got: {}",
+        String::from_utf8_lossy(&refused.stderr).contains("DEVCROFT_DATA_DIR"),
+        "expected DEVCROFT_DATA_DIR guard, got: {}",
         String::from_utf8_lossy(&refused.stderr)
     );
 
     let dev_root = fixture.temporary.path().join("dev-seed");
     let first = fixture
         .command(&dev_root)
-        .env("DEVCROFT_NEXT_HOST", HOST)
+        .env("DEVCROFT_HOST", HOST)
         .arg("seed")
         .output()
         .unwrap();
@@ -452,7 +445,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
     // Second run without --reset is an idempotent no-op.
     let second = fixture
         .command(&dev_root)
-        .env("DEVCROFT_NEXT_HOST", HOST)
+        .env("DEVCROFT_HOST", HOST)
         .arg("seed")
         .output()
         .unwrap();
@@ -460,7 +453,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
     assert!(String::from_utf8_lossy(&second.stdout).contains("already seeded"));
 
     // Verify populated data through gRPC.
-    let paths = Paths::resolve(&dev_root, &fixture.stable, None).unwrap();
+    let paths = Paths::resolve(&dev_root).unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -469,7 +462,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
         let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
         let profiles = client
             .profile_service()
-            .list_profiles(devcroft_next_protocol::v1::ListProfilesRequest {})
+            .list_profiles(devcroft_protocol::v1::ListProfilesRequest {})
             .await
             .unwrap()
             .into_inner()
@@ -493,7 +486,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
 
             let usage = client
                 .profile_service()
-                .get_usage_summary(devcroft_next_protocol::v1::GetUsageSummaryRequest {
+                .get_usage_summary(devcroft_protocol::v1::GetUsageSummaryRequest {
                     profile_id: profile.profile_id.clone(),
                     refresh_codex: false,
                 })
@@ -515,7 +508,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
 
         let workspaces = client
             .workspace_service()
-            .list_workspaces(devcroft_next_protocol::v1::ListWorkspacesRequest::default())
+            .list_workspaces(devcroft_protocol::v1::ListWorkspacesRequest::default())
             .await
             .unwrap()
             .into_inner()
@@ -531,7 +524,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
             .clone();
         let convs = client
             .thread_service()
-            .list_conversations(devcroft_next_protocol::v1::ListConversationsRequest {
+            .list_conversations(devcroft_protocol::v1::ListConversationsRequest {
                 workspace_id: work_ws_id.clone(),
                 ..Default::default()
             })
@@ -545,7 +538,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
             .unwrap();
         let snap = client
             .thread_service()
-            .get_conversation(devcroft_next_protocol::v1::GetConversationRequest {
+            .get_conversation(devcroft_protocol::v1::GetConversationRequest {
                 workspace_id: work_ws_id.clone(),
                 conversation_id: arch.conversation_id.clone(),
                 ..Default::default()
@@ -647,7 +640,7 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
 
         let wiki = client
             .wiki_service()
-            .list_entries(devcroft_next_protocol::v1::ListWikiEntriesRequest::default())
+            .list_entries(devcroft_protocol::v1::ListWikiEntriesRequest::default())
             .await
             .unwrap()
             .into_inner()
@@ -660,15 +653,13 @@ fn seed_refuses_default_dir_and_populates_isolated_dev_data_idempotently() {
 
 #[test]
 fn seed_creates_a_workspace_for_an_existing_profile() {
-    use devcroft_next_protocol::v1::{
-        ListProfilesRequest, ListWorkspacesRequest, UpsertProfileRequest,
-    };
+    use devcroft_protocol::v1::{ListProfilesRequest, ListWorkspacesRequest, UpsertProfileRequest};
 
     let fixture = Fixture::new();
     let dev_root = fixture.temporary.path().join("profile-only");
     let _host = fixture.start(&dev_root);
     fixture.wait_until_online(&dev_root);
-    let paths = Paths::resolve(&dev_root, &fixture.stable, None).unwrap();
+    let paths = Paths::resolve(&dev_root).unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

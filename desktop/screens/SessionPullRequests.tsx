@@ -1,7 +1,7 @@
 import { View, cleanup, computed, effect, openUrl, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Collapsible, MenuButton, Select } from "nsh/base";
-import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft-next/native";
+import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon, sessionSectionClass } from "./workspaceUI";
 

@@ -46,7 +46,7 @@ import {
   type WorkspaceDto,
   type WorkspaceRepoDto,
   type WorkspaceSummaryDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { AddPullRequestDialog } from "./AddPullRequestDialog";
 import { createArtifactView, artifactFormat, type ArtifactLocation } from "./ArtifactView";
 import { maxArtifactAnchors, type ArtifactAnchor, type MessageAnchor } from "./artifactAnchors";
@@ -5070,12 +5070,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           <View class="min-w-0 flex-1 flex-row items-center gap-2">
             <Icon name="alert" size={13} color="#f0b649" />
             <Text class="truncate text-[11.5px] text-[#f5d28c]">
-              A newer Devcroft Next host is installed. Restart the host to apply backend updates (running agents and terminals will stop).
+              A newer Devcroft host is installed. Restart the host to apply backend updates (running agents and terminals will stop).
             </Text>
           </View>
           <View class="shrink-0 flex-row items-center gap-1.5">
             <Button
-              accessibilityLabel="Restart Devcroft Next host"
+              accessibilityLabel="Restart Devcroft host"
               disabled={hostRestartPending()}
               onPress={() => void restartHost()}
               class="h-6 items-center justify-center rounded border border-[#755722] bg-[#362710] px-2.5 hover:bg-[#473416]"
@@ -5682,7 +5682,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {() => connectionError() ? (
         <View class="min-h-0 flex-1 items-center justify-center p-6">
           <View class="w-full max-w-[460px] gap-3 rounded-2xl corner-squircle border border-[#3a2a2d] bg-dev-panel p-5">
-            <Text class="text-[15px] font-semibold text-[#f3f3f7]">Unable to connect to Devcroft Next Host</Text>
+            <Text class="text-[15px] font-semibold text-[#f3f3f7]">Unable to connect to Devcroft Host</Text>
             <Text role="alert" class="text-[12px] leading-[18px] text-dev-error">{connectionError()}</Text>
             <View class="flex-row flex-wrap items-center gap-2">
               <Button
@@ -5708,7 +5708,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       ) : connecting() ? (
         <View class="min-h-0 flex-1 items-center justify-center">
-          <Text class="text-xs text-dev-muted">Connecting to Devcroft Next Host…</Text>
+          <Text class="text-xs text-dev-muted">Connecting to Devcroft Host…</Text>
         </View>
       ) : (
         <View class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? "m-3 overflow-hidden rounded-[18px] corner-squircle border border-[#ffffff20] bg-dev-canvas shadow-2xl" : ""}`}

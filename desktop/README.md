@@ -1,4 +1,4 @@
-# Devcroft Next desktop
+# Devcroft desktop
 
 Native macOS desktop client built with NSH 0.11.0.
 
@@ -6,7 +6,7 @@ Native macOS desktop client built with NSH 0.11.0.
 
 - **`App.tsx` & `screens/`** — TypeScript/React UI for workspaces, sessions, tasks, pull requests, diffs, artifacts, and terminals.
 - **`src/`** — Rust native bridge (excluded from the root Cargo workspace) embedding:
-  - `devcroft-next-client` gRPC client connected to the local host daemon
+  - `devcroft-client` gRPC client connected to the local host daemon
   - Local `libghostty-vt` terminal renderer
   - Mermaid/resvg diagram renderer
   - Native sandboxed `WKWebView` HTML artifact preview

@@ -123,13 +123,13 @@ const GITHUB_CREDENTIAL_UNSET: &[&str] = &[
 ];
 
 /// Host-routing environment variables scrubbed from child agent and terminal subprocesses so
-/// self-hosting commands and nested dev/test runs inside Devcroft Next never accidentally target
+/// self-hosting commands and nested dev/test runs inside Devcroft never accidentally target
 /// the running daily-driver host.
 pub const DEVCROFT_HOST_ENV_VARS: &[&str] = &[
-    "DEVCROFT_NEXT_DATA_DIR",
-    "DEVCROFT_NEXT_CONFIG_DIR",
-    "DEVCROFT_NEXT_HOST",
-    "DEVCROFT_NEXT_DEV",
+    "DEVCROFT_DATA_DIR",
+    "DEVCROFT_CONFIG_DIR",
+    "DEVCROFT_HOST",
+    "DEVCROFT_DEV",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

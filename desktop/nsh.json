@@ -1,6 +1,6 @@
 {
-  "name": "Devcroft Next",
-  "id": "com.devcroft.desktop.next",
+  "name": "Devcroft",
+  "id": "com.croftkind.devcroft",
   "icon": "assets/icons/devcroft.png",
   "version": "0.1.0",
   "build": 1,

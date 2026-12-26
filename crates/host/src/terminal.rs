@@ -1,4 +1,4 @@
-use devcroft_next_agent_runtime::{DEVCROFT_HOST_ENV_VARS, ScrubbedEnv};
+use devcroft_agent_runtime::{DEVCROFT_HOST_ENV_VARS, ScrubbedEnv};
 use std::{
     collections::HashMap,
     fs::File,
@@ -14,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     OpenTerminalRequest, TerminalExit, TerminalInfo, TerminalOutput, TerminalScope,
     TerminalSnapshot, terminal_output::Payload as OutputPayload,
 };

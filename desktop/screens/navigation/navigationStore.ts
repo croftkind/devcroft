@@ -1,5 +1,5 @@
 import { Storage, batch, computed, keymap, signal, type InputRef, type KeyEvent, type ViewRef } from "nsh";
-import type { GhosttyTerminalRef } from "devcroft-next/native";
+import type { GhosttyTerminalRef } from "devcroft/native";
 
 export type KeybindingPreset = "default" | "neovim";
 

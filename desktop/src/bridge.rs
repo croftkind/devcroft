@@ -7,9 +7,9 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use devcroft_next_client::{HostClient, Paths};
-use devcroft_next_protocol::v1::GetUsageSummaryRequest;
-use devcroft_next_protocol::{
+use devcroft_client::{HostClient, Paths};
+use devcroft_protocol::v1::GetUsageSummaryRequest;
+use devcroft_protocol::{
     HostInfo,
     v1::{
         AnswerRequestRequest, ArtifactRecord, AttemptRecord, AttemptStatus, CancelAttemptRequest,
@@ -34,7 +34,7 @@ use devcroft_next_protocol::{
 use nsh_core::prelude::*;
 use tokio_stream::StreamExt;
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddPullRequestRequest, CreatePullRequestRequest, DeletePrWatchRuleRequest,
     DiscardPrDraftCommentRequest, DiscoverOpenPullRequestsRequest, DiscoveredPullRequest,
     GetPullRequestDiffRequest, GetPullRequestRequest, InboxItem, InboxPageCursor,
@@ -159,7 +159,7 @@ fn is_transport_error(err: &str) -> bool {
 pub async fn connect_client_async() -> Result<(HostClient, HostInfo), String> {
     let paths = cached_paths()?;
     let _flight = connect_flight_lock().lock().await;
-    let (client, info) = devcroft_next_client::connect_or_start_async(&paths)
+    let (client, info) = devcroft_client::connect_or_start_async(&paths)
         .await
         .map_err(|error| format!("{error:#}"))?;
     shared_client_slot()
@@ -216,7 +216,7 @@ pub async fn client_with_generation_async() -> Result<(HostClient, u64), String>
     {
         return Ok(cached);
     }
-    let (client, _) = devcroft_next_client::connect_or_start_async(&paths)
+    let (client, _) = devcroft_client::connect_or_start_async(&paths)
         .await
         .map_err(|error| format!("{error:#}"))?;
     let generation = shared_client_slot()
@@ -242,7 +242,7 @@ where
     background(async move {
         let (client, generation) = client_with_generation_async().await?;
         let result =
-            match tokio::time::timeout(devcroft_next_client::DEFAULT_RPC_TIMEOUT, request(client))
+            match tokio::time::timeout(devcroft_client::DEFAULT_RPC_TIMEOUT, request(client))
                 .await
             {
                 Ok(res) => res,
@@ -273,7 +273,7 @@ where
         for attempt in 0..2 {
             let (client, generation) = client_with_generation_async().await?;
             let result = match tokio::time::timeout(
-                devcroft_next_client::DEFAULT_RPC_TIMEOUT,
+                devcroft_client::DEFAULT_RPC_TIMEOUT,
                 request(client),
             )
             .await
@@ -1160,7 +1160,7 @@ pub struct AgentSessionsDto {
 
 fn inbox_rpc_error(error: tonic::Status) -> String {
     if error.code() == tonic::Code::Unimplemented {
-        return "This Devcroft Next host is out of date. Restart the host and reopen the app."
+        return "This Devcroft host is out of date. Restart the host and reopen the app."
             .to_owned();
     }
     if error.message().is_empty() {

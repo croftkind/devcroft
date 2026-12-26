@@ -207,7 +207,7 @@ pub(crate) const MAX_FILE_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
 /// Reserve 256 KiB from Antigravity's 4 MiB ACP frame limit for JSON-RPC framing,
 /// launch instructions, and JSON string escaping overhead.
 pub(crate) const MAX_ANTIGRAVITY_PROMPT_PAYLOAD_BYTES: u64 =
-    (devcroft_next_agent_runtime::ANTIGRAVITY_MAX_ACP_FRAME_BYTES - 256 * 1024) as u64;
+    (devcroft_agent_runtime::ANTIGRAVITY_MAX_ACP_FRAME_BYTES - 256 * 1024) as u64;
 
 fn is_image_attachment(path: &str, mime_type: &str) -> bool {
     let lower_mime = mime_type.trim().to_ascii_lowercase();
@@ -247,11 +247,11 @@ impl Drop for StagedAttachments {
 
 /// Validates that attached files fit within provider-specific transport limits before enqueue.
 pub(crate) fn validate_provider_attachments(
-    driver: devcroft_next_agent_runtime::ProviderDriver,
+    driver: devcroft_agent_runtime::ProviderDriver,
     prompt: &str,
     anchors: &[MessageAnchor],
 ) -> Result<(), HostError> {
-    if driver != devcroft_next_agent_runtime::ProviderDriver::Antigravity {
+    if driver != devcroft_agent_runtime::ProviderDriver::Antigravity {
         return Ok(());
     }
     let has_files = anchors
@@ -260,14 +260,14 @@ pub(crate) fn validate_provider_attachments(
     if !has_files {
         return Ok(());
     }
-    let prompt_attachments: Vec<devcroft_next_agent_runtime::PromptAttachment> = anchors
+    let prompt_attachments: Vec<devcroft_agent_runtime::PromptAttachment> = anchors
         .iter()
         .filter_map(|anchor| match anchor {
             MessageAnchor::FileAttachment {
                 path,
                 name,
                 mime_type,
-            } => Some(devcroft_next_agent_runtime::PromptAttachment {
+            } => Some(devcroft_agent_runtime::PromptAttachment {
                 path: std::path::PathBuf::from(path.trim()),
                 name: name.trim().to_owned(),
                 mime_type: mime_type.trim().to_owned(),
@@ -277,7 +277,7 @@ pub(crate) fn validate_provider_attachments(
         .collect();
     // Measure exact JSON-serialized size of the text block (including prompt, inlined UTF-8
     // text attachments, and JSON string escaping such as `\n` -> `\\n`).
-    let formatted_text = devcroft_next_agent_runtime::format_non_image_attachments_for_prompt(
+    let formatted_text = devcroft_agent_runtime::format_non_image_attachments_for_prompt(
         prompt,
         &prompt_attachments,
     );
@@ -391,7 +391,7 @@ pub(crate) fn materialize_file_attachments(
 
 pub(crate) fn extract_prompt_attachments(
     anchors_json: &str,
-) -> Vec<devcroft_next_agent_runtime::PromptAttachment> {
+) -> Vec<devcroft_agent_runtime::PromptAttachment> {
     let Ok(anchors) = parse_message_anchors(anchors_json) else {
         return Vec::new();
     };
@@ -402,7 +402,7 @@ pub(crate) fn extract_prompt_attachments(
                 path,
                 name,
                 mime_type,
-            } => Some(devcroft_next_agent_runtime::PromptAttachment {
+            } => Some(devcroft_agent_runtime::PromptAttachment {
                 path: std::path::PathBuf::from(path),
                 name,
                 mime_type,
@@ -490,7 +490,7 @@ mod tests {
         .unwrap();
         assert!(
             validate_provider_attachments(
-                devcroft_next_agent_runtime::ProviderDriver::Antigravity,
+                devcroft_agent_runtime::ProviderDriver::Antigravity,
                 "check image",
                 &single_large,
             )
@@ -498,7 +498,7 @@ mod tests {
         );
         assert!(
             validate_provider_attachments(
-                devcroft_next_agent_runtime::ProviderDriver::Codex,
+                devcroft_agent_runtime::ProviderDriver::Codex,
                 "check image",
                 &single_large,
             )
@@ -525,7 +525,7 @@ mod tests {
         .unwrap();
         assert!(
             validate_provider_attachments(
-                devcroft_next_agent_runtime::ProviderDriver::Antigravity,
+                devcroft_agent_runtime::ProviderDriver::Antigravity,
                 "check both",
                 &two_medium,
             )
@@ -534,7 +534,7 @@ mod tests {
 
         assert!(
             validate_provider_attachments(
-                devcroft_next_agent_runtime::ProviderDriver::Antigravity,
+                devcroft_agent_runtime::ProviderDriver::Antigravity,
                 "check one",
                 &two_medium[..1],
             )
@@ -565,7 +565,7 @@ mod tests {
             parse_message_anchors(&serde_json::Value::Array(combo_json).to_string()).unwrap();
         assert!(
             validate_provider_attachments(
-                devcroft_next_agent_runtime::ProviderDriver::Antigravity,
+                devcroft_agent_runtime::ProviderDriver::Antigravity,
                 "check json escaping",
                 &combo_anchors,
             )

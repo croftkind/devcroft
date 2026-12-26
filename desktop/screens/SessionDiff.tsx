@@ -6,7 +6,7 @@ import {
   type AttemptDto,
   type RepoDiffDto,
   type SessionDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
 import { Icon, IconButton, type SidebarSlot } from "./workspaceUI";
 import { ExternalEditorButton } from "./ExternalEditorButton";

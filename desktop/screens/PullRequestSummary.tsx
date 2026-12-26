@@ -1,6 +1,6 @@
 import { View } from "nsh";
 import { Text } from "./fontScale";
-import { type PrDiffFileDto } from "devcroft-next/native";
+import { type PrDiffFileDto } from "devcroft/native";
 
 export function groupByFile<T extends { filePath: string }>(items: readonly T[]) {
   const byFile = new Map<string, T[]>();

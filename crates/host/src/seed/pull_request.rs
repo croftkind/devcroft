@@ -1,8 +1,8 @@
 use std::{fs, path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
-use devcroft_next_client::{HostClient, Paths};
-use devcroft_next_protocol::v1::{
+use devcroft_client::{HostClient, Paths};
+use devcroft_protocol::v1::{
     LinkTaskPullRequestRequest, PrGitHubComment, PullRequestRecord, UpsertPrDraftCommentRequest,
     UpsertPrWatchRuleRequest,
 };

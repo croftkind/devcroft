@@ -1,5 +1,5 @@
 import { computed, effect, signal, untracked } from "nsh";
-import { WorkspaceHost, type SessionDto, type WorkspaceDto } from "devcroft-next/native";
+import { WorkspaceHost, type SessionDto, type WorkspaceDto } from "devcroft/native";
 
 export function checkoutOptions(workspace: () => WorkspaceDto | null, enabled: () => boolean) {
   const sessions = signal<SessionDto[]>([]);

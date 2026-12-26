@@ -12,7 +12,7 @@ import {
   type TerminalInfoDto,
   type WorkspaceDto,
   type WorkspaceRepoDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { Icon, StatusDot, glassStyle, popupMacosProps } from "./workspaceUI";
 import {
   activePane,

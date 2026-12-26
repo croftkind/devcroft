@@ -375,7 +375,7 @@ impl TaskHost {
             index,
             checked,
         } = input;
-        let marker = devcroft_next_checklist::checklist_items(&description)
+        let marker = devcroft_checklist::checklist_items(&description)
             .into_iter()
             .nth(index as usize)
             .map(|(range, _)| range);

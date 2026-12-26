@@ -7,7 +7,7 @@ import {
   type ProfileDto,
   type SessionDto,
   type WorkspaceRepoDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {

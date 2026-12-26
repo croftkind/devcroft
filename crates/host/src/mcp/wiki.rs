@@ -1,4 +1,4 @@
-use devcroft_next_protocol::v1::{WikiEntry, WikiEntrySummary};
+use devcroft_protocol::v1::{WikiEntry, WikiEntrySummary};
 use serde_json::{Value, json};
 
 use super::McpAttemptContext;

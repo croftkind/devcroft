@@ -6,7 +6,7 @@ import {
   type DiscoveredPullRequestDto,
   type PullRequestDto,
   type WorkspaceDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon, IconButton, Spinner, workspaceSurfaceClass } from "./workspaceUI";
 import { registerShortcutScope } from "./navigation/navigationStore";

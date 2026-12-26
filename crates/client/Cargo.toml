@@ -1,5 +1,5 @@
 [package]
-name = "devcroft-next-client"
+name = "devcroft-client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-devcroft-next-protocol.workspace = true
+devcroft-protocol.workspace = true
 hyper-util.workspace = true
 libc.workspace = true
 serde.workspace = true

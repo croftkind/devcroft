@@ -2,7 +2,7 @@ import { Clipboard, View, cleanup, computed, effect, signal, token, untracked, w
 import { Text, Input } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
-import { type ArtifactPublicationDto, type AttemptDto, type ConversationSummaryDto, type InboxItemDto, type ProviderInstanceDto, type RuntimeRequestDto, type SessionRepoDto, type TimelineItemDto, type WorkRequestDto } from "devcroft-next/native";
+import { type ArtifactPublicationDto, type AttemptDto, type ConversationSummaryDto, type InboxItemDto, type ProviderInstanceDto, type RuntimeRequestDto, type SessionRepoDto, type TimelineItemDto, type WorkRequestDto } from "devcroft/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";

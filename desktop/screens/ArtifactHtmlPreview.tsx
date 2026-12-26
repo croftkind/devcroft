@@ -1,6 +1,6 @@
 import { View, effect, nativeComponent, signal } from "nsh";
 import { Text } from "./fontScale";
-import { ContentHost, type ArtifactBodyDto, type ArtifactPreviewAssetDto } from "devcroft-next/native";
+import { ContentHost, type ArtifactBodyDto, type ArtifactPreviewAssetDto } from "devcroft/native";
 import { isHtmlLocator, type HtmlLocator } from "./artifactAnchors";
 import { nextCommandId } from "./hostUtils";
 

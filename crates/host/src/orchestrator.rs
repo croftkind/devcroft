@@ -10,14 +10,14 @@ use std::{
     time::Duration,
 };
 
-use devcroft_next_agent_runtime::{
+use devcroft_agent_runtime::{
     AntigravityAdapter, ApprovalPolicy, ClaudeAdapter, CodexAdapter, ConversationKindContext,
     DispatchTurnRequest, LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord,
     ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderRoutingSummary,
     ProviderTurnHandle, RuntimeRequestKind as AgentRuntimeRequestKind, is_process_group_alive,
     match_native_session, process_start_time_ms, terminate_process_group,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
     CancelAttemptResponse, CancelQueuedWorkRequest, CancelQueuedWorkResponse, CreateSessionRequest,
     DelegateChildRequest, DelegateChildResponse, EnqueueWorkRequest, EnqueueWorkResponse,
@@ -265,14 +265,14 @@ struct PreparedDispatch {
     profile_instructions_md: String,
     profile_skills_dir: Option<PathBuf>,
     profile_providers: Vec<ProviderRoutingSummary>,
-    profile_mcp_servers: Vec<devcroft_next_agent_runtime::McpServerSpec>,
+    profile_mcp_servers: Vec<devcroft_agent_runtime::McpServerSpec>,
     workspace_dir: PathBuf,
     repo_index_md: String,
     model: String,
     effort: String,
     options_json: String,
     prompt: String,
-    attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
+    attachments: Vec<devcroft_agent_runtime::PromptAttachment>,
     cwd: PathBuf,
     approval_policy: ApprovalPolicy,
     session_repos_root: Option<PathBuf>,
@@ -401,7 +401,7 @@ pub struct Orchestrator {
     checkout_io_locks: Arc<CheckoutIoLocks>,
     pub(crate) mcp: Arc<McpServer>,
     #[cfg(any(test, feature = "dev-seed"))]
-    pub(crate) scripted: devcroft_next_agent_runtime::ScriptedProvider,
+    pub(crate) scripted: devcroft_agent_runtime::ScriptedProvider,
     pub(crate) codex: CodexAdapter,
     pub(crate) claude: ClaudeAdapter,
     pub(crate) antigravity: AntigravityAdapter,
@@ -468,7 +468,7 @@ impl Orchestrator {
             checkout_io_locks,
             mcp: Arc::clone(&mcp),
             #[cfg(any(test, feature = "dev-seed"))]
-            scripted: devcroft_next_agent_runtime::ScriptedProvider,
+            scripted: devcroft_agent_runtime::ScriptedProvider,
             codex: CodexAdapter::new(),
             claude: ClaudeAdapter::new(),
             antigravity,
@@ -621,7 +621,7 @@ struct SettledResult {
 }
 
 pub(crate) fn mcp_drain_timeout() -> Duration {
-    std::env::var("DEVCROFT_NEXT_MCP_DRAIN_TIMEOUT_MS")
+    std::env::var("DEVCROFT_MCP_DRAIN_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -678,7 +678,7 @@ struct AdmissionCandidate {
     options_json: String,
     target_repos: Vec<String>,
     prompt: String,
-    attachments: Vec<devcroft_next_agent_runtime::PromptAttachment>,
+    attachments: Vec<devcroft_agent_runtime::PromptAttachment>,
 }
 
 struct InFlightAttemptRow {
@@ -1111,7 +1111,7 @@ pub(crate) fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver
     {
         return ms;
     }
-    if let Ok(raw) = std::env::var("DEVCROFT_NEXT_CANCEL_GRACE_MS")
+    if let Ok(raw) = std::env::var("DEVCROFT_CANCEL_GRACE_MS")
         && let Ok(ms) = raw.parse::<u64>()
         && ms > 0
     {
@@ -1295,7 +1295,7 @@ mod delegation_tests {
 
     #[test]
     fn delegation_resolves_catalog_and_inheritance() {
-        use devcroft_next_protocol::v1::{ProviderEffortOption, ProviderModelInfo};
+        use devcroft_protocol::v1::{ProviderEffortOption, ProviderModelInfo};
         let mut profile = sample_profile();
         profile.provider_instances[0].cached_models = vec![
             ProviderModelInfo {

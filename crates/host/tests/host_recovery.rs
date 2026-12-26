@@ -9,10 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_agent_runtime::{
+use devcroft_agent_runtime::{
     ScriptChunk, ScriptFileWrite, ScriptRequest, ScriptSpec, process_start_time_ms,
 };
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::{
         CheckoutIoLocks, FinalizedCheckpoint, capture_baseline_checkpoint,
         finalize_checkpoint_on_disk,
@@ -28,7 +28,7 @@ use devcroft_next_host::{
     threads::ThreadManager,
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddWorkspaceRepoRequest, AnswerRequestRequest, AttemptStatus, CancelAttemptRequest,
     CleanupSessionRequest, ConversationKind, CreateConversationRequest, CreateTaskRequest,
     CreateWorkspaceRequest, DeleteProfileRequest, DeleteWorkspaceRequest, EnqueueWorkRequest,
@@ -45,8 +45,8 @@ use tokio_stream::StreamExt;
 
 #[tokio::test]
 async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
-    use devcroft_next_host::tasks::TaskManager;
-    use devcroft_next_protocol::v1::{
+    use devcroft_host::tasks::TaskManager;
+    use devcroft_protocol::v1::{
         ArchiveTaskRequest, DeleteTaskRequest, GetTaskRequest, LinkSessionTaskRequest,
         ListTasksRequest, UnlinkSessionTaskRequest, UpdateTaskRequest,
     };
@@ -253,7 +253,7 @@ impl HostHarness {
         workspace_id: String,
         session_id: String,
         title: String,
-    ) -> devcroft_next_protocol::v1::Session {
+    ) -> devcroft_protocol::v1::Session {
         let repos = support::seed_idle_session(
             &self.registry.workspace_dir(&workspace_id).unwrap(),
             &workspace_id,
@@ -261,7 +261,7 @@ impl HostHarness {
             &title,
         );
         self.workspaces
-            .checkout_session_repos(devcroft_next_protocol::v1::CheckoutSessionReposRequest {
+            .checkout_session_repos(devcroft_protocol::v1::CheckoutSessionReposRequest {
                 workspace_id,
                 session_id,
                 repos,
@@ -309,7 +309,7 @@ impl HostHarness {
             Arc::clone(&events),
             Arc::clone(&checkout_io_locks),
         );
-        let pull_requests = Arc::new(devcroft_next_host::pull_requests::PullRequestManager::new(
+        let pull_requests = Arc::new(devcroft_host::pull_requests::PullRequestManager::new(
             Arc::clone(&registry),
             Arc::clone(&profiles),
             Arc::clone(&inbox),
@@ -318,9 +318,9 @@ impl HostHarness {
         let mcp = McpServer::new(
             Arc::clone(&workspaces),
             Arc::clone(&content),
-            devcroft_next_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
+            devcroft_host::wiki::WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
             Arc::clone(&pull_requests),
-            Arc::new(devcroft_next_host::tasks::TaskManager::new(
+            Arc::new(devcroft_host::tasks::TaskManager::new(
                 Arc::clone(&registry),
                 Arc::clone(&events),
             )),
@@ -792,12 +792,12 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         })
         .unwrap();
 
-    let tasks = devcroft_next_host::tasks::TaskManager::new(
+    let tasks = devcroft_host::tasks::TaskManager::new(
         Arc::clone(&harness.registry),
         Arc::clone(&harness.events),
     );
     let task_id = tasks
-        .create_task(devcroft_next_protocol::v1::CreateTaskRequest {
+        .create_task(devcroft_protocol::v1::CreateTaskRequest {
             workspace_id: ws_id.clone(),
             title: "Track events".into(),
             ..Default::default()
@@ -807,7 +807,7 @@ async fn p2_live_subscribe_events_receives_workspace_and_profile_crud_events_in_
         .unwrap()
         .task_id;
     tasks
-        .update_task(devcroft_next_protocol::v1::UpdateTaskRequest {
+        .update_task(devcroft_protocol::v1::UpdateTaskRequest {
             workspace_id: ws_id.clone(),
             task_id,
             status: Some("in_progress".into()),
@@ -1238,10 +1238,8 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
         .unwrap()
         .artifact
         .unwrap();
-    let task_manager = devcroft_next_host::tasks::TaskManager::new(
-        harness.registry.clone(),
-        harness.events.clone(),
-    );
+    let task_manager =
+        devcroft_host::tasks::TaskManager::new(harness.registry.clone(), harness.events.clone());
     let linked_task = task_manager
         .create_task(CreateTaskRequest {
             workspace_id: ws_id.clone(),
@@ -1334,12 +1332,10 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
             .iter()
             .any(|a| a.artifact_id == generated.artifact_id)
     );
-    let task_manager = devcroft_next_host::tasks::TaskManager::new(
-        harness.registry.clone(),
-        harness.events.clone(),
-    );
+    let task_manager =
+        devcroft_host::tasks::TaskManager::new(harness.registry.clone(), harness.events.clone());
     let task = task_manager
-        .get_task(devcroft_next_protocol::v1::GetTaskRequest {
+        .get_task(devcroft_protocol::v1::GetTaskRequest {
             workspace_id: ws_id.clone(),
             task_id: linked_task.task_id,
         })
@@ -2025,7 +2021,7 @@ async fn wait_for_attempt_status_in_harness(
     conv_id: &str,
     attempt_id: &str,
     expected: &[AttemptStatus],
-) -> devcroft_next_protocol::v1::ConversationSnapshot {
+) -> devcroft_protocol::v1::ConversationSnapshot {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let snap = harness
@@ -2058,7 +2054,7 @@ async fn wait_for_request_status_in_harness(
     conv_id: &str,
     request_id: &str,
     expected: &[WorkRequestStatus],
-) -> devcroft_next_protocol::v1::ConversationSnapshot {
+) -> devcroft_protocol::v1::ConversationSnapshot {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let snap = harness
@@ -5309,13 +5305,11 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     .await;
     assert_eq!(delayed_status, 403);
     assert_eq!(delayed_body["error"]["code"], -32001);
-    let tasks = devcroft_next_host::tasks::TaskManager::new(
-        harness.registry.clone(),
-        harness.events.clone(),
-    );
+    let tasks =
+        devcroft_host::tasks::TaskManager::new(harness.registry.clone(), harness.events.clone());
     assert!(
         tasks
-            .list_tasks(devcroft_next_protocol::v1::ListTasksRequest {
+            .list_tasks(devcroft_protocol::v1::ListTasksRequest {
                 workspace_id: ws_id.clone(),
                 ..Default::default()
             })
@@ -7824,7 +7818,7 @@ fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_resto
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_isolation() {
-    use devcroft_next_protocol::v1::{DelegationStatus, WorkRequestSource};
+    use devcroft_protocol::v1::{DelegationStatus, WorkRequestSource};
 
     let harness = HostHarness::new();
     let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
@@ -8687,7 +8681,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
-    use devcroft_next_protocol::v1::DelegationStatus;
+    use devcroft_protocol::v1::DelegationStatus;
 
     let harness = HostHarness::new();
     let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
@@ -9575,7 +9569,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_cleanup_pause() {
-    use devcroft_next_protocol::v1::WorkRequestSource;
+    use devcroft_protocol::v1::WorkRequestSource;
 
     let harness = HostHarness::new();
     let mcp_addr = harness.mcp.start().await.expect("start MCP loopback");
@@ -12367,7 +12361,7 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
         "general",
         "pr_review",
     ] {
-        let names = devcroft_next_host::mcp::allowed_tool_names(kind);
+        let names = devcroft_host::mcp::allowed_tool_names(kind);
         for tool in [
             "search_wiki",
             "read_wiki_entry",
@@ -12391,7 +12385,7 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
 
 #[tokio::test]
 async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
-    use devcroft_next_protocol::v1::DeleteGeneralChatRequest;
+    use devcroft_protocol::v1::DeleteGeneralChatRequest;
     let harness = HostHarness::new();
     let (profile_id, pi_id) = harness.create_scripted_profile("MachineOps");
 
@@ -12839,7 +12833,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_linked_tasks() {
-    use devcroft_next_protocol::v1::{CreateSessionRequest, CreateTaskRequest, GetTaskRequest};
+    use devcroft_protocol::v1::{CreateSessionRequest, CreateTaskRequest, GetTaskRequest};
 
     let harness = HostHarness::new();
     let addr = harness.mcp.start().await.unwrap();
@@ -12855,7 +12849,7 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
         })
         .unwrap();
     let workspace_id = workspace.summary.unwrap().workspace_id;
-    let tasks = devcroft_next_host::tasks::TaskManager::new(
+    let tasks = devcroft_host::tasks::TaskManager::new(
         Arc::clone(&harness.registry),
         Arc::clone(&harness.events),
     );
@@ -13138,7 +13132,7 @@ async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write
     assert_eq!(snap.work_requests.len(), 2);
     assert_eq!(
         snap.work_requests[1].source_kind,
-        devcroft_next_protocol::v1::WorkRequestSource::ProviderProactive as i32
+        devcroft_protocol::v1::WorkRequestSource::ProviderProactive as i32
     );
     let options: serde_json::Value =
         serde_json::from_str(&snap.work_requests[1].options_json).unwrap();
@@ -13325,7 +13319,7 @@ async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
 
 #[tokio::test]
 async fn background_general_chat_has_visible_update_and_delete_fence() {
-    use devcroft_next_protocol::v1::DeleteGeneralChatRequest;
+    use devcroft_protocol::v1::DeleteGeneralChatRequest;
     let h = HostHarness::new();
     let (profile_id, provider_instance_id) = create_scripted_profile(&h);
     let c = h
@@ -13625,7 +13619,7 @@ async fn background_incompatible_policy_waits_for_a_new_execution_owner() {
 
 #[test]
 fn unified_database_scopes_reads_writes_and_cascades_workspace_deletion() {
-    use devcroft_next_host::tasks::TaskManager;
+    use devcroft_host::tasks::TaskManager;
     let harness = HostHarness::new();
     let profile = harness.create_profile("Isolation");
     let urls = harness.seed_repos(&["api"]);

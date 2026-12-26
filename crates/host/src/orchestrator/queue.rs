@@ -942,7 +942,7 @@ impl Orchestrator {
         let mut live_pid_from_rt: Option<(u32, i64)> = None;
         if let Some(rt) = live_rt {
             rt.request_force_kill();
-            let wait_ms = std::env::var("DEVCROFT_NEXT_RESOLVE_WAIT_MS")
+            let wait_ms = std::env::var("DEVCROFT_RESOLVE_WAIT_MS")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|&v| v > 0)

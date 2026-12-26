@@ -1,4 +1,4 @@
-use devcroft_next_agent_runtime::{ToolCallKind, ToolCallStatus};
+use devcroft_agent_runtime::{ToolCallKind, ToolCallStatus};
 use serde::{Deserialize, Serialize};
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 4000;

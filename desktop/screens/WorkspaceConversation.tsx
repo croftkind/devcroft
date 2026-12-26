@@ -21,7 +21,7 @@ import {
   type SessionRepoDto,
   type TimelineItemDto,
   type WorkRequestDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";

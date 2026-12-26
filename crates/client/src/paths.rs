@@ -40,35 +40,22 @@ impl Paths {
         Ok(Self::resolve_from_environment()?.paths)
     }
 
-    pub fn resolve_explicit_root(root: &Path) -> Result<Self> {
-        let env_roots = EnvRoots::from_environment()?;
-        Self::resolve(
-            root,
-            &env_roots.stable_default,
-            env_roots.stable_override.as_deref(),
-        )
-    }
-
     pub fn resolve_from_environment() -> Result<DataDirResolution> {
         let env_roots = EnvRoots::from_environment()?;
-        let env_override = env::var_os("DEVCROFT_NEXT_DATA_DIR")
+        let env_override = env::var_os("DEVCROFT_DATA_DIR")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
         Self::resolve_with_config(
             &env_roots.config_file,
             env_override.as_deref(),
-            &env_roots.default_preview,
-            &env_roots.stable_default,
-            env_roots.stable_override.as_deref(),
+            &env_roots.default_root,
         )
     }
 
     pub fn resolve_with_config(
         config_file: &Path,
         env_override: Option<&Path>,
-        default_preview: &Path,
-        stable_default: &Path,
-        stable_override: Option<&Path>,
+        default_root: &Path,
     ) -> Result<DataDirResolution> {
         let saved_dir = load_saved_data_dir(config_file)?;
         let (effective, overridden_by_env) = if let Some(override_path) = env_override {
@@ -76,11 +63,11 @@ impl Paths {
         } else if let Some(saved) = &saved_dir {
             (saved.clone(), false)
         } else {
-            (default_preview.to_path_buf(), false)
+            (default_root.to_path_buf(), false)
         };
 
-        let paths = Self::resolve(&effective, stable_default, stable_override)?;
-        let default_dir = canonical_destination(default_preview)?;
+        let paths = Self::resolve(&effective)?;
+        let default_dir = canonical_destination(default_root)?;
         Ok(DataDirResolution {
             paths,
             saved_dir,
@@ -90,33 +77,17 @@ impl Paths {
         })
     }
 
-    pub fn resolve(
-        preview: &Path,
-        stable_default: &Path,
-        stable_override: Option<&Path>,
-    ) -> Result<Self> {
+    pub fn resolve(root: &Path) -> Result<Self> {
         ensure!(
-            preview.is_absolute(),
-            "DEVCROFT_NEXT_DATA_DIR must be an absolute path"
+            root.is_absolute(),
+            "DEVCROFT_DATA_DIR must be an absolute path"
         );
-        let root = canonical_destination(preview)?;
-        for stable in [Some(stable_default), stable_override]
-            .into_iter()
-            .flatten()
-        {
-            let stable = canonical_destination(stable)?;
-            ensure!(
-                !path_prefix(&root, &stable) && !path_prefix(&stable, &root),
-                "preview data directory overlaps the stable Devcroft data directory: {}",
-                stable.display()
-            );
-        }
-
+        let root = canonical_destination(root)?;
         // The effective UID is the owner of both the host and its local client.
         let uid = unsafe { libc::geteuid() };
         let digest = Sha256::digest(root.as_os_str().as_bytes());
         let key = format!("{digest:x}");
-        let runtime = PathBuf::from(format!("/tmp/devcroft-next-{uid}"));
+        let runtime = PathBuf::from(format!("/tmp/devcroft-{uid}"));
         let paths = Self {
             root,
             socket: runtime.join(format!("{}.sock", &key[..32])),
@@ -162,7 +133,7 @@ impl Paths {
             metadata.is_dir()
                 && metadata.uid() == unsafe { libc::geteuid() }
                 && metadata.permissions().mode() & 0o777 == 0o700,
-            "preview socket directory must be private and owned by the current user: {}",
+            "socket directory must be private and owned by the current user: {}",
             runtime.display()
         );
         Ok(())
@@ -171,26 +142,16 @@ impl Paths {
 
 pub fn save_data_dir_selection(selected: Option<&Path>) -> Result<DataDirResolution> {
     let env_roots = EnvRoots::from_environment()?;
-    save_data_dir_selection_at(
-        &env_roots.config_file,
-        selected,
-        &env_roots.stable_default,
-        env_roots.stable_override.as_deref(),
-    )?;
+    save_data_dir_selection_at(&env_roots.config_file, selected)?;
     Paths::resolve_from_environment()
 }
 
 pub fn save_data_dir_selection_at(
     config_file: &Path,
     selected: Option<&Path>,
-    stable_default: &Path,
-    stable_override: Option<&Path>,
 ) -> Result<Option<PathBuf>> {
     let canonical_selected = match selected {
-        Some(path) => {
-            let resolved = Paths::resolve(path, stable_default, stable_override)?;
-            Some(resolved.root)
-        }
+        Some(path) => Some(Paths::resolve(path)?.root),
         None => None,
     };
 
@@ -265,31 +226,21 @@ fn load_saved_data_dir(config_file: &Path) -> Result<Option<PathBuf>> {
 }
 
 struct EnvRoots {
-    default_preview: PathBuf,
-    stable_default: PathBuf,
-    stable_override: Option<PathBuf>,
+    default_root: PathBuf,
     config_file: PathBuf,
 }
 
 impl EnvRoots {
     fn from_environment() -> Result<Self> {
         let home = env::home_dir().context("cannot determine the user home directory")?;
-        #[cfg(target_os = "macos")]
-        let data_home = home.join("Library/Application Support");
-        #[cfg(not(target_os = "macos"))]
-        let data_home = env::var_os("XDG_DATA_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"));
-
         let config_dir = if let Some(explicit) =
-            env::var_os("DEVCROFT_NEXT_CONFIG_DIR").filter(|value| !value.is_empty())
+            env::var_os("DEVCROFT_CONFIG_DIR").filter(|value| !value.is_empty())
         {
             PathBuf::from(explicit)
         } else {
             #[cfg(target_os = "macos")]
             {
-                home.join("Library/Application Support/devcroft-next-config")
+                home.join("Library/Application Support/devcroft-config")
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -297,36 +248,15 @@ impl EnvRoots {
                     .filter(|value| !value.is_empty())
                     .map(PathBuf::from)
                     .unwrap_or_else(|| home.join(".config"))
-                    .join("devcroft-next")
+                    .join("devcroft")
             }
         };
 
-        let stable_override = env::var_os("DEVCROFT_DATA_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-
         Ok(Self {
-            default_preview: home.join("devcroft-next"),
-            stable_default: data_home.join("devcroft"),
-            stable_override,
+            default_root: home.join("devcroft"),
             config_file: config_dir.join(SETTINGS_FILE_NAME),
         })
     }
-}
-
-fn path_prefix(path: &Path, prefix: &Path) -> bool {
-    let mut path = path.components();
-    prefix.components().all(|component| {
-        path.next().is_some_and(|part| {
-            #[cfg(target_os = "macos")]
-            return part
-                .as_os_str()
-                .as_bytes()
-                .eq_ignore_ascii_case(component.as_os_str().as_bytes());
-            #[cfg(not(target_os = "macos"))]
-            return part == component;
-        })
-    })
 }
 
 fn canonical_destination(path: &Path) -> Result<PathBuf> {
@@ -364,34 +294,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_both_stable_roots_and_their_aliases() -> Result<()> {
+    fn aliases_share_a_socket() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stable = dir.path().join("stable");
-        let override_root = dir.path().join("work-store");
         let alias = dir.path().join("alias");
-        fs::create_dir(&stable)?;
-        fs::create_dir(&override_root)?;
-        symlink(&override_root, &alias)?;
-        for candidate in [
-            &stable,
-            &stable.join("nested"),
-            &alias.join("nested"),
-            &dir.path().into(),
-        ] {
-            assert!(Paths::resolve(candidate, &stable, Some(&override_root)).is_err());
-        }
-        assert!(!stable.join("nested").exists());
-        assert!(!override_root.join("nested").exists());
+        symlink(dir.path(), &alias)?;
+        assert_eq!(
+            Paths::resolve(&alias)?.socket,
+            Paths::resolve(dir.path())?.socket
+        );
         Ok(())
     }
 
     #[test]
     fn paths_are_canonical_and_socket_length_is_bounded() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stable = dir.path().join("stable");
         let deep = dir.path().join("long".repeat(45));
-        let paths = Paths::resolve(&deep, &stable, None)?;
-        let alternate = Paths::resolve(&deep.join("../other"), &stable, None)?;
+        let paths = Paths::resolve(&deep)?;
+        let alternate = Paths::resolve(&deep.join("../other"))?;
         assert!(paths.socket.as_os_str().as_bytes().len() < 100);
         assert_ne!(paths.socket, alternate.socket);
         assert_eq!(
@@ -403,75 +322,56 @@ mod tests {
     }
 
     #[test]
-    fn saved_data_dir_precedence_and_overlap_guards() -> Result<()> {
+    fn saved_data_dir_precedence() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let stable = dir.path().join("stable");
-        let default_preview = dir.path().join("default-next");
+        let default_root = dir.path().join("default");
         let custom = dir.path().join("Documents/Devcroft");
-        let env_root = dir.path().join("env-next");
+        let env_root = dir.path().join("env");
         let config_file = dir.path().join("config/settings.json");
-        fs::create_dir(&stable)?;
 
         // Default when neither env nor saved config exists.
-        let initial =
-            Paths::resolve_with_config(&config_file, None, &default_preview, &stable, None)?;
-        assert_eq!(initial.paths.root, canonical_destination(&default_preview)?);
+        let initial = Paths::resolve_with_config(&config_file, None, &default_root)?;
+        assert_eq!(initial.paths.root, canonical_destination(&default_root)?);
         assert!(initial.saved_dir.is_none());
         assert!(!initial.overridden_by_env);
         assert!(!config_file.exists());
 
-        // Reject saving a stable-overlapping or relative path.
-        assert!(
-            save_data_dir_selection_at(&config_file, Some(&stable.join("child")), &stable, None)
-                .is_err()
-        );
-        assert!(
-            save_data_dir_selection_at(&config_file, Some(Path::new("relative")), &stable, None)
-                .is_err()
-        );
+        // Reject a relative path before writing.
+        assert!(save_data_dir_selection_at(&config_file, Some(Path::new("relative"))).is_err());
         assert!(!config_file.exists());
 
         // Save custom selection outside the data directory.
-        let saved = save_data_dir_selection_at(&config_file, Some(&custom), &stable, None)?;
+        let saved = save_data_dir_selection_at(&config_file, Some(&custom))?;
         assert_eq!(
             saved.as_deref(),
             Some(canonical_destination(&custom)?.as_path())
         );
 
-        let from_saved =
-            Paths::resolve_with_config(&config_file, None, &default_preview, &stable, None)?;
+        let from_saved = Paths::resolve_with_config(&config_file, None, &default_root)?;
         assert_eq!(from_saved.paths.root, canonical_destination(&custom)?);
         assert_eq!(from_saved.saved_dir, Some(canonical_destination(&custom)?));
         assert!(!from_saved.overridden_by_env);
 
         // Env override takes precedence over saved selection.
-        let from_env = Paths::resolve_with_config(
-            &config_file,
-            Some(&env_root),
-            &default_preview,
-            &stable,
-            None,
-        )?;
+        let from_env = Paths::resolve_with_config(&config_file, Some(&env_root), &default_root)?;
         assert_eq!(from_env.paths.root, canonical_destination(&env_root)?);
         assert_eq!(from_env.saved_dir, Some(canonical_destination(&custom)?));
         assert!(from_env.overridden_by_env);
 
         // Resetting saved selection falls back to platform default.
-        let cleared = save_data_dir_selection_at(&config_file, None, &stable, None)?;
+        let cleared = save_data_dir_selection_at(&config_file, None)?;
         assert!(cleared.is_none());
-        let reset =
-            Paths::resolve_with_config(&config_file, None, &default_preview, &stable, None)?;
-        assert_eq!(reset.paths.root, canonical_destination(&default_preview)?);
+        let reset = Paths::resolve_with_config(&config_file, None, &default_root)?;
+        assert_eq!(reset.paths.root, canonical_destination(&default_root)?);
         assert!(reset.saved_dir.is_none());
         Ok(())
     }
 
     #[test]
-    fn default_preview_dir_is_home_devcroft_next_and_distinct_from_stable() -> Result<()> {
+    fn default_root_dir_is_home_devcroft() -> Result<()> {
         let roots = EnvRoots::from_environment()?;
         let home = env::home_dir().context("home dir")?;
-        assert_eq!(roots.default_preview, home.join("devcroft-next"));
-        assert_ne!(roots.default_preview, roots.stable_default);
+        assert_eq!(roots.default_root, home.join("devcroft"));
         Ok(())
     }
 }

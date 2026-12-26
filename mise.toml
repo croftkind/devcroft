@@ -15,28 +15,28 @@ linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:c2b
 linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287" }
 
 [tasks.dev]
-description = "Run the seeded Devcroft Next sandbox (pass --fresh for a new fixture copy)"
-run = "./scripts/preview.sh dev"
+description = "Run the seeded Devcroft sandbox (pass --fresh for a new fixture copy)"
+run = "./scripts/build.sh dev"
 
 [tasks.seed-dev]
-description = "Seed the Devcroft Next fixture sandbox (pass --reset to recreate it)"
-run = "./scripts/preview.sh seed-dev"
+description = "Seed the Devcroft fixture sandbox (pass --reset to recreate it)"
+run = "./scripts/build.sh seed-dev"
 
-[tasks.package-preview]
-description = "Stage a self-contained Devcroft Next desktop preview in dist/"
-run = "./scripts/preview.sh package"
+[tasks.package]
+description = "Stage a self-contained Devcroft desktop package in dist/"
+run = "./scripts/build.sh package"
 
 [tasks.install]
-description = "Build, package, and install Devcroft Next into /Applications (pass --restart to relaunch)"
-run = "./scripts/preview.sh install"
+description = "Build, package, and install Devcroft into /Applications (pass --restart to relaunch)"
+run = "./scripts/build.sh install"
 
 [tasks.uninstall]
-description = "Uninstall Devcroft Next without touching its data directory or stable Devcroft"
-run = "./scripts/preview.sh uninstall"
+description = "Uninstall Devcroft without touching its data directory"
+run = "./scripts/build.sh uninstall"
 
-[tasks.test-coexistence]
-description = "Test preview host and installation isolation"
+[tasks.test-isolation]
+description = "Test host and installation isolation"
 run = [
-  "cargo test --locked -p devcroft-next-host --test coexistence",
-  "python3 scripts/test_preview_install.py",
+  "cargo test --locked -p devcroft-host --test isolation",
+  "python3 scripts/test_install.py",
 ]

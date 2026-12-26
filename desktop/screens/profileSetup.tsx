@@ -1,5 +1,5 @@
 import { signal, type Signal } from "nsh";
-import { type ProfileDto } from "devcroft-next/native";
+import { type ProfileDto } from "devcroft/native";
 import { defaultNetworkAccessForProvider, defaultProviderConfig, formatMcpArgsText, parseMcpArgsText, type ApprovalPolicyId, type ProviderKindId } from "./workspaceModels";
 
 export type EditableMcpServer = {

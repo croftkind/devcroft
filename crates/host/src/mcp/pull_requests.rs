@@ -1,4 +1,4 @@
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     GetPullRequestDiffRequest, ListPrDraftCommentsRequest, ListPullRequestCommentsRequest,
     MaterializePrCheckoutRequest, UpsertPrDraftCommentRequest,
 };

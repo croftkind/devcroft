@@ -1,8 +1,8 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use devcroft_next_checklist::checklist_items;
-use devcroft_next_protocol::v1::{
+use devcroft_checklist::checklist_items;
+use devcroft_protocol::v1::{
     AddTaskCommentRequest, ArchiveTaskRequest, CreateTaskRequest, DeleteTaskCommentRequest,
     DeleteTaskCommentResponse, DeleteTaskRequest, DeleteTaskResponse, GetTaskRequest,
     LinkSessionTaskRequest, LinkSessionTaskResponse, LinkTaskArtifactRequest,

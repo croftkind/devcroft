@@ -3,7 +3,7 @@ import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
 import { Text, TextView, scaleFont } from "./fontScale";
 import { Button, Editor, MenuButton, Popover, type EditorRef } from "nsh/base";
-import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft-next/native";
+import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft/native";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";

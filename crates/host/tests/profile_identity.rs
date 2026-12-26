@@ -10,9 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_agent_runtime::{ProviderDriver, ScrubbedEnv};
-use devcroft_next_client::{HostClient, Paths};
-use devcroft_next_host::{
+use devcroft_agent_runtime::{ProviderDriver, ScrubbedEnv};
+use devcroft_client::{HostClient, Paths};
+use devcroft_host::{
     checkouts::CheckoutIoLocks,
     db::{EventBus, HostDb, WorkspaceRegistry},
     inbox::InboxManager,
@@ -21,7 +21,7 @@ use devcroft_next_host::{
     terminal::TerminalManager,
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     CheckoutSessionReposRequest, CreateWorkspaceRequest, GetSessionRequest,
     MaterializePrCheckoutRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
     TerminalScope, UpsertProfileRequest,
@@ -310,7 +310,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     let new_work_oid = push_commit_to_bare(&work_bare, &push_scratch, "feature.txt", "main");
     fs::write(&ssh_log, "").unwrap();
     workspaces
-        .refresh_repo_index(devcroft_next_protocol::v1::RefreshRepoIndexRequest {
+        .refresh_repo_index(devcroft_protocol::v1::RefreshRepoIndexRequest {
             workspace_id: work_ws_id.clone(),
         })
         .unwrap();
@@ -580,24 +580,21 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     // 7. Verify integrated terminals receive workspace profile env over gRPC TerminalService,
     //    and that a conflicting ambient GH_HOST is overridden to github.com for Personal.
     let config_dir = temp.path().join("config");
-    let stable_dir = temp.path().join("stable");
     let host_home = temp.path().join("host-home");
     fs::create_dir_all(&config_dir).unwrap();
-    fs::create_dir_all(&stable_dir).unwrap();
     fs::create_dir_all(&host_home).unwrap();
-    let paths = Paths::resolve(&data_root, &stable_dir, None).unwrap();
-    let mut host_child = Command::new(env!("CARGO_BIN_EXE_devcroft-next-host"))
+    let paths = Paths::resolve(&data_root).unwrap();
+    let mut host_child = Command::new(env!("CARGO_BIN_EXE_devcroft-host"))
         .arg("serve")
         .env("HOME", &host_home)
         .env("GH_HOST", "github.corp.example")
-        .env("DEVCROFT_NEXT_DATA_DIR", &data_root)
-        .env("DEVCROFT_NEXT_CONFIG_DIR", &config_dir)
-        .env("DEVCROFT_DATA_DIR", &stable_dir)
+        .env("DEVCROFT_DATA_DIR", &data_root)
+        .env("DEVCROFT_CONFIG_DIR", &config_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("spawn devcroft-next-host");
+        .expect("spawn devcroft-host");
     let deadline = Instant::now() + Duration::from_secs(5);
     let client = loop {
         if let Ok(Some(client)) = HostClient::connect_existing(&paths).await
@@ -714,7 +711,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
     // 8. Verify agent-turn ScrubbedEnv expands `~` in GIT_SSH_COMMAND against real HOME
     //    and propagates managed GH_CONFIG_DIR + GH_HOST.
     let mut account =
-        devcroft_next_agent_runtime::ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        devcroft_agent_runtime::ProfileAccountConfig::for_driver(ProviderDriver::Codex);
     account.managed_home = Some(data_root.join("profiles/work/pi-1/codex"));
     account.gh_config_dir = Some(data_root.join("profiles/work/gh"));
     account.github_host = Some("github.corp.example".into());

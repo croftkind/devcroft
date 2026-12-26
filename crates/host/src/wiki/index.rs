@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs, path::Path};
 
-use devcroft_next_protocol::v1::{WikiEntry, WikiEntrySummary};
+use devcroft_protocol::v1::{WikiEntry, WikiEntrySummary};
 use rusqlite::{Connection, ErrorCode, params};
 
 use crate::error::HostError;

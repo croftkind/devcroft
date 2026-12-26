@@ -218,7 +218,7 @@ fn acp_command(
 }
 
 fn resolve_binary() -> Result<PathBuf> {
-    crate::find_binary("agy", Some("DEVCROFT_NEXT_AGY_BIN"))
+    crate::find_binary("agy", Some("DEVCROFT_AGY_BIN"))
         .context("agy CLI was not found")?
         .canonicalize()
         .context("resolve agy CLI")

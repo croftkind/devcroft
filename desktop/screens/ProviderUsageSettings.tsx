@@ -1,7 +1,7 @@
 import { View } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
-import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
+import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
 import { bankedResetLabels, parseUsage, turnUsageLabels } from "./providerUsage";
 import { toolbarButtonClass } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";

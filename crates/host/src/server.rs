@@ -12,8 +12,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use devcroft_next_client::{Paths, file_sha256_hex, save_data_dir_selection};
-use devcroft_next_protocol::{
+use devcroft_client::{Paths, file_sha256_hex, save_data_dir_selection};
+use devcroft_protocol::{
     CHANNEL, HostInfo, ProtocolVersion,
     v1::{
         AddWorkspaceRepoRequest, AnswerRequestRequest, AnswerRequestResponse,
@@ -95,7 +95,7 @@ use crate::{
     wiki::{WikiManager, service::WikiServiceImpl},
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddPullRequestRequest, DeletePrWatchRuleRequest, DeletePrWatchRuleResponse,
     DiscoverOpenPullRequestsRequest, DiscoverOpenPullRequestsResponse, ListPrWatchRulesRequest,
     ListPrWatchRulesResponse, PrWatchRuleRecord, SyncPrWatchRulesRequest, SyncPrWatchRulesResponse,
@@ -114,7 +114,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             && metadata.is_dir()
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.permissions().mode() & 0o022 == 0,
-        "preview data root must be owned by the current user and writable only by that user"
+        "data root must be owned by the current user and writable only by that user"
     );
     let lock = OpenOptions::new()
         .read(true)
@@ -125,14 +125,14 @@ pub fn serve(paths: &Paths) -> Result<()> {
         .open(paths.root.join("host.lock"))?;
     ensure!(
         lock.metadata()?.is_file(),
-        "preview host lock is not a regular file"
+        "host lock is not a regular file"
     );
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            bail!("a preview host already owns {}", paths.root.display())
+            bail!("a host already owns {}", paths.root.display())
         }
-        Err(error) => return Err(error).context("acquire preview host lock"),
+        Err(error) => return Err(error).context("acquire host lock"),
     }
 
     paths.create_runtime()?;
@@ -224,7 +224,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
     }
 
     let active_data_dir = paths.root.clone();
-    let overridden_by_env = std::env::var_os("DEVCROFT_NEXT_DATA_DIR")
+    let overridden_by_env = std::env::var_os("DEVCROFT_DATA_DIR")
         .filter(|value| !value.is_empty())
         .is_some();
     let host_binary_sha256 = std::env::current_exe()
@@ -232,7 +232,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         .and_then(|exe| file_sha256_hex(&exe))
         .unwrap_or_default();
     eprintln!(
-        "Starting devcroft-next-host (pid={}, host_id={}, data_dir={}, sha256={})",
+        "Starting devcroft-host (pid={}, host_id={}, data_dir={}, sha256={})",
         std::process::id(),
         host_id,
         active_data_dir.display(),
@@ -299,7 +299,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             .add_service(InboxServiceServer::new(inbox_svc))
             .add_service(WorkspaceServiceServer::new(workspace_svc))
             .add_service(
-                devcroft_next_protocol::v1::task_service_server::TaskServiceServer::new(task_svc),
+                devcroft_protocol::v1::task_service_server::TaskServiceServer::new(task_svc),
             )
             .add_service(ThreadServiceServer::new(thread_svc))
             .add_service(TerminalServiceServer::new(terminal_svc))
@@ -318,7 +318,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         };
 
         let result = tokio::select! {
-            res = &mut server_future => res.context("serve preview host gRPC server"),
+            res = &mut server_future => res.context("serve host gRPC server"),
             _ = force_deadline => Ok(()),
         };
         mcp_server.shutdown();
@@ -341,7 +341,7 @@ fn load_host_id(root: &Path) -> Result<String> {
             File::open(root)?.sync_all()?;
             Ok(id)
         }
-        Err(error) => Err(error).context("read persistent preview host ID"),
+        Err(error) => Err(error).context("read persistent host ID"),
     }
 }
 
@@ -367,7 +367,7 @@ fn bind_unix_listener(path: &Path) -> Result<(UnixListener, SocketFile)> {
         Ok(metadata) => {
             ensure!(
                 metadata.file_type().is_socket(),
-                "preview endpoint is not a socket: {}",
+                "endpoint is not a socket: {}",
                 path.display()
             );
             match StdUnixStream::connect(path) {
@@ -376,11 +376,11 @@ fn bind_unix_listener(path: &Path) -> Result<(UnixListener, SocketFile)> {
                     fs::remove_file(path)?
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error).context("inspect existing preview socket"),
+                Err(error) => return Err(error).context("inspect existing socket"),
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context("inspect preview socket path"),
+        Err(error) => return Err(error).context("inspect socket path"),
     }
     let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
     let socket = SocketFile(path.to_path_buf());
@@ -399,7 +399,7 @@ impl Drop for SocketFile {
 fn check_client_version(version: &ProtocolVersion) -> Result<(), Status> {
     if !version.is_compatible() {
         return Err(Status::failed_precondition(
-            "Incompatible preview host. Restart the preview host before reopening Devcroft Next.",
+            "Incompatible host. Restart the host before reopening Devcroft.",
         ));
     }
     Ok(())

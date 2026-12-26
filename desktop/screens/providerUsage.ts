@@ -1,4 +1,4 @@
-import type { ConversationSnapshotDto } from "devcroft-next/native";
+import type { ConversationSnapshotDto } from "devcroft/native";
 
 export type ProviderUsage = {
   plan?: string | null;

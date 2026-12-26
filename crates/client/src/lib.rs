@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use devcroft_next_protocol::{
+use devcroft_protocol::{
     CHANNEL, HostInfo, ProtocolVersion,
     v1::{
         artifact_service_client::ArtifactServiceClient, file_service_client::FileServiceClient,
@@ -74,8 +74,8 @@ impl HostClient {
 
     pub async fn stop_background_work(
         &self,
-        request: devcroft_next_protocol::v1::StopBackgroundWorkRequest,
-    ) -> Result<devcroft_next_protocol::v1::StopBackgroundWorkResponse> {
+        request: devcroft_protocol::v1::StopBackgroundWorkRequest,
+    ) -> Result<devcroft_protocol::v1::StopBackgroundWorkResponse> {
         Ok(self
             .thread_service()
             .stop_background_work(request)
@@ -105,7 +105,7 @@ impl HostClient {
         PullRequestServiceClient::new(self.channel.clone())
     }
 
-    /// Connects to an already-running preview host over the private UDS.
+    /// Connects to an already-running host over the private UDS.
     /// Returns `Ok(None)` if no host socket exists or no live listener owns it.
     pub async fn connect_existing(paths: &Paths) -> Result<Option<Self>> {
         match fs::symlink_metadata(&paths.socket) {
@@ -188,7 +188,7 @@ impl HostClient {
             info.version
                 .as_ref()
                 .is_some_and(|version| version.channel == CHANNEL),
-            "unexpected preview host channel"
+            "unexpected host channel"
         );
         Ok(info)
     }
@@ -201,7 +201,7 @@ fn ensure_compatible(info: &HostInfo) -> Result<()> {
         .is_some_and(ProtocolVersion::is_compatible);
     ensure!(
         compatible,
-        "incompatible preview host; stop it before opening this build"
+        "incompatible host; stop it before opening this build"
     );
     Ok(())
 }
@@ -233,7 +233,7 @@ pub async fn stop_async(paths: &Paths) -> Result<Option<HostInfo>> {
         }
         ensure!(
             Instant::now() < deadline,
-            "preview host did not stop within five seconds"
+            "host did not stop within five seconds"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -262,7 +262,7 @@ pub async fn connect_or_start_async(paths: &Paths) -> Result<(HostClient, HostIn
         .stderr(stderr)
         .process_group(0)
         .spawn()
-        .with_context(|| format!("start preview host at {}", helper.display()))?;
+        .with_context(|| format!("start host at {}", helper.display()))?;
     thread::spawn(move || {
         let _ = child.wait();
     });
@@ -280,7 +280,7 @@ pub async fn connect_or_start_async(paths: &Paths) -> Result<(HostClient, HostIn
         }
         ensure!(
             Instant::now() < deadline,
-            "preview host did not become ready; run devcroft-next-host serve to diagnose startup"
+            "host did not become ready; run devcroft-host serve to diagnose startup"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -320,11 +320,11 @@ where
 }
 
 pub fn host_executable() -> Result<PathBuf> {
-    if let Some(explicit) = std::env::var_os("DEVCROFT_NEXT_HOST") {
+    if let Some(explicit) = std::env::var_os("DEVCROFT_HOST") {
         let path = PathBuf::from(explicit);
         ensure!(
             path.is_absolute(),
-            "DEVCROFT_NEXT_HOST must be an absolute executable path"
+            "DEVCROFT_HOST must be an absolute executable path"
         );
         return Ok(path);
     }
@@ -332,7 +332,7 @@ pub fn host_executable() -> Result<PathBuf> {
     let directory = executable
         .parent()
         .context("desktop executable has no parent directory")?;
-    Ok(Path::join(directory, "devcroft-next-host"))
+    Ok(Path::join(directory, "devcroft-host"))
 }
 
 pub fn file_sha256_hex(path: &Path) -> Option<String> {

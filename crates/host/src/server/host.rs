@@ -20,9 +20,7 @@ impl HostService for HostServiceImpl {
 
     async fn stop(&self, request: Request<ProtocolVersion>) -> Result<Response<HostInfo>, Status> {
         if request.get_ref().channel != CHANNEL {
-            return Err(Status::failed_precondition(
-                "Unexpected preview host channel.",
-            ));
+            return Err(Status::failed_precondition("Unexpected host channel."));
         }
         let info = self.host_info();
         let shutdown = Arc::clone(&self.shutdown);

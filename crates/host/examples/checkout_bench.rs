@@ -1,7 +1,7 @@
 use std::{fs, path::Path, process::Command, time::Instant};
 
 use anyhow::{Result, ensure};
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::{CheckoutManager, RepoSelection},
     db::WorkspaceDb,
 };
@@ -109,7 +109,7 @@ fn main() -> Result<()> {
     fs::create_dir_all(ws_root.join("repos"))?;
 
     let ws_db = WorkspaceDb::new(
-        std::sync::Arc::new(devcroft_next_host::db::HostDb::open(temp.path())?),
+        std::sync::Arc::new(devcroft_host::db::HostDb::open(temp.path())?),
         "ws-bench".into(),
         ws_root.clone(),
     );
@@ -237,10 +237,7 @@ fn main() -> Result<()> {
                 .status()?
                 .success();
             ensure!(ok, "legacy cp failed");
-            git(
-                &dst,
-                &["checkout", "-q", "-B", "devcroft-next/legacy", "HEAD"],
-            )?;
+            git(&dst, &["checkout", "-q", "-B", "devcroft/legacy", "HEAD"])?;
             git(&dst, &["clean", "-fdx", "-q"])?;
         }
         legacy_times.push(start.elapsed().as_millis());

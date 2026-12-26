@@ -393,7 +393,7 @@ impl ThreadHost {
         let resp = call_host(move |client| async move {
             client
                 .thread_service()
-                .cancel_queued_work(devcroft_next_protocol::v1::CancelQueuedWorkRequest {
+                .cancel_queued_work(devcroft_protocol::v1::CancelQueuedWorkRequest {
                     workspace_id,
                     profile_id,
                     request_id,

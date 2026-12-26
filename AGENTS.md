@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidelines for coding agents working in `devcroft-next`.
+Guidelines for coding agents working on Devcroft.
 
 ## Core Rules
 
@@ -24,11 +24,11 @@ Guidelines for coding agents working in `devcroft-next`.
 
 ## Repository Layout
 
-- `crates/protocol` — Protobuf definitions and generated gRPC/prost types (`devcroft-next-protocol`).
-- `crates/client` — Shared Rust client and path helpers (`devcroft-next-client`).
-- `crates/host` — Local Rust host daemon, SQLite store, workspace/checkout/run/terminal services (`devcroft-next-host`).
+- `crates/protocol` — Protobuf definitions and generated gRPC/prost types (`devcroft-protocol`).
+- `crates/client` — Shared Rust client and path helpers (`devcroft-client`).
+- `crates/host` — Local Rust host daemon, SQLite store, workspace/checkout/run/terminal services (`devcroft-host`).
 - `desktop/` — NSH desktop application (TypeScript/React UI + Rust bridge in `desktop/src/`, excluded from the root Cargo workspace).
-- `scripts/` — Preview run, packaging, and installation scripts.
+- `scripts/` — Development, packaging, and installation scripts.
 - `docs/` — Architecture notes and specifications.
 
 Devcroft plan artifacts are the source of truth for delivery and milestone plans.
@@ -42,8 +42,8 @@ Toolchain versions (Rust `1.98.0`, Zig `0.17.0`, NSH `0.11.0`) are pinned in `mi
 cargo fmt --all -- --check
 cargo test --workspace --locked
 
-# Coexistence & packaging script checks
-mise run test-coexistence
+# Isolation & packaging script checks
+mise run test-isolation
 
 # Desktop (from desktop/)
 cd desktop && mise exec -- nsh check App.tsx && mise exec -- nsh test App.test.tsx

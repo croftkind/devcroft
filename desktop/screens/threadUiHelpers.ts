@@ -4,7 +4,7 @@ import type {
   ProviderInstanceDto,
   SessionRepoDto,
   TimelineItemDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { runningColor } from "./workspaceUI";
 import { shortSha } from "./hostUtils";
 import { providerMeta } from "./workspaceModels";

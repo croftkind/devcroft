@@ -6,12 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use devcroft_next_agent_runtime::{
+use devcroft_agent_runtime::{
     AntigravityAdapter, ClaudeAdapter, CodexAdapter, McpServerSpec, ProviderAvailabilityReport,
     ProviderAvailabilityState, ProviderDriver, ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
     usage::{ProviderUsage, RateLimitWindow},
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     DeleteProfileRequest, DeleteProfileResponse, EventEnvelope, ListProviderModelsRequest,
     ListProviderModelsResponse, Profile, ProviderAvailability, ProviderEffortOption,
     ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo, ProviderUsageEntry,
@@ -514,7 +514,7 @@ impl ProfileManager {
             Ok(profiles) => profiles,
             Err(err) => {
                 eprintln!(
-                    "devcroft-next-host: failed to list profiles for startup Git config sync: {err}"
+                    "devcroft-host: failed to list profiles for startup Git config sync: {err}"
                 );
                 return;
             }
@@ -526,7 +526,7 @@ impl ProfileManager {
                     .expect("pending git config sync lock")
                     .insert(profile.profile_id.clone());
                 eprintln!(
-                    "devcroft-next-host: failed to sync Git configs for profile '{}' on startup (will retry on next access): {err}",
+                    "devcroft-host: failed to sync Git configs for profile '{}' on startup (will retry on next access): {err}",
                     profile.profile_id
                 );
             }
@@ -1479,7 +1479,7 @@ fn resolve_mcp_command_path(command: &str) -> Option<PathBuf> {
     if Path::new(command).is_absolute() {
         return Some(command.into());
     }
-    devcroft_next_agent_runtime::find_binary(command, None)
+    devcroft_agent_runtime::find_binary(command, None)
 }
 
 pub(crate) fn parse_profile_mcp_servers(raw: &str) -> Vec<McpServerSpec> {

@@ -107,7 +107,7 @@ impl WorkspaceService for WorkspaceServiceImpl {
 
     async fn checkout_session_repos(
         &self,
-        request: Request<devcroft_next_protocol::v1::CheckoutSessionReposRequest>,
+        request: Request<devcroft_protocol::v1::CheckoutSessionReposRequest>,
     ) -> Result<Response<Session>, Status> {
         self.execute(move |manager| manager.checkout_session_repos(request.into_inner()))
             .await
@@ -115,7 +115,7 @@ impl WorkspaceService for WorkspaceServiceImpl {
 
     async fn update_session_repo_base(
         &self,
-        request: Request<devcroft_next_protocol::v1::UpdateSessionRepoBaseRequest>,
+        request: Request<devcroft_protocol::v1::UpdateSessionRepoBaseRequest>,
     ) -> Result<Response<Session>, Status> {
         let req = request.into_inner();
         self.execute(move |manager| manager.update_session_repo_base(&req))

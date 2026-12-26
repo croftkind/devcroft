@@ -1,7 +1,7 @@
 import { List, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
-import { ContentHost, type FileSearchMatchDto } from "devcroft-next/native";
+import { ContentHost, type FileSearchMatchDto } from "devcroft/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon } from "./workspaceUI";
 

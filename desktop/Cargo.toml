@@ -1,5 +1,5 @@
 [package]
-name = "nsh-app-devcroft-next"
+name = "nsh-app-devcroft"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
@@ -8,13 +8,13 @@ publish = false
 [workspace]
 
 [dependencies]
-devcroft-next-checklist = { path = "../crates/checklist" }
+devcroft-checklist = { path = "../crates/checklist" }
 base64 = "0.22"
 nsh-core = "=0.11.0"
 nsh-base = "=0.11.0"
 prost = "0.14"
-devcroft-next-client = { path = "../crates/client" }
-devcroft-next-protocol = { path = "../crates/protocol" }
+devcroft-client = { path = "../crates/client" }
+devcroft-protocol = { path = "../crates/protocol" }
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 resvg = { version = "0.48.1", default-features = false, features = ["text", "system-fonts"] }

@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use devcroft_next_protocol::v1::EventEnvelope;
+use devcroft_protocol::v1::EventEnvelope;
 use rusqlite::{Connection, Transaction, params};
 use tokio::sync::broadcast;
 

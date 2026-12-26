@@ -5,7 +5,7 @@ import {
   type ProviderInstanceDto,
   type ProviderModelInfoDto,
   type ProviderModelsResultDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 
 export const effortDescriptions: Record<string, string> = {
   Low: "Fast, light reasoning",

@@ -1,7 +1,7 @@
 import { Scroll, View, cleanup, keymap, resource, signal, windowSize } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Checkbox, Dialog } from "nsh/base";
-import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft-next/native";
+import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft/native";
 import { Icon, IconButton } from "./workspaceUI";
 import { registerShortcutScope } from "./navigation/navigationStore";
 

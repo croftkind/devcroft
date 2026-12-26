@@ -1,7 +1,7 @@
 import { List, View, batch, cleanup, computed, effect, keymap, resource, signal, windowSize, type InputRef, type ListRef } from "nsh";
 import { Text, Input } from "../fontScale";
 import { Button, Dialog } from "nsh/base";
-import { ContentHost, TaskHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft-next/native";
+import { ContentHost, TaskHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft/native";
 import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import { Icon, type IconName } from "../workspaceUI";
 import type { ActionRegistry, AppAction } from "./actionRegistry";

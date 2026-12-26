@@ -6,11 +6,11 @@ use std::{
     process::Command,
 };
 
-use devcroft_next_agent_runtime::{
+use devcroft_agent_runtime::{
     ProfileAccountConfig, ProviderDriver, ScrubbedEnv, expand_ssh_command_for_current_home,
     expand_tilde_path_for_current_home,
 };
-use devcroft_next_protocol::v1::{Profile, ProviderInstance};
+use devcroft_protocol::v1::{Profile, ProviderInstance};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -475,7 +475,7 @@ pub(crate) fn configure_agent_gh(
     if account.gh_config_dir.is_none()
         && account.github_host.as_deref() == Some(crate::github::DEFAULT_GITHUB_HOST)
         && let Some(home) = &account.managed_home
-        && let Some(login) = devcroft_next_agent_runtime::accounts::macos_login_home()
+        && let Some(login) = devcroft_agent_runtime::accounts::macos_login_home()
         && let Some(gh) = crate::github::find_gh()
     {
         install_gh_launcher(home, &login, &gh, env)?;

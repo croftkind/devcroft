@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use devcroft_next_agent_runtime::McpServerSpec;
-use devcroft_next_protocol::v1::{
+use devcroft_agent_runtime::McpServerSpec;
+use devcroft_protocol::v1::{
     CheckoutRepoSpec, CheckoutSessionReposRequest, GetSessionRequest, RefreshRepoIndexRequest,
 };
 use serde_json::{Value, json};
@@ -799,7 +799,7 @@ impl McpServer {
                                 "tools": { "listChanged": false }
                             },
                             "serverInfo": {
-                                "name": "devcroft-next-host",
+                                "name": "devcroft-host",
                                 "version": env!("CARGO_PKG_VERSION"),
                             }
                         }

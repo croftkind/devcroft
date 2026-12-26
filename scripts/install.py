@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install a staged preview into an explicit application directory."""
+"""Install a staged Devcroft bundle into an explicit application directory."""
 
 import argparse
 import json
@@ -10,32 +10,32 @@ import sys
 import tempfile
 from pathlib import Path
 
-PREVIEW_ID = "com.devcroft.desktop.next"
+APP_ID = "com.croftkind.devcroft"
 MACOS = sys.platform == "darwin"
-APP_NAME = "Devcroft Next.app" if MACOS else "devcroft-next"
+APP_NAME = "Devcroft.app" if MACOS else "devcroft"
 
 
-def require_preview(app: Path) -> None:
+def require_app(app: Path) -> None:
     if app.is_symlink() or not app.is_dir():
-        raise ValueError(f"Expected a preview directory at {app}")
+        raise ValueError(f"Expected a Devcroft bundle at {app}")
     if MACOS:
         with (app / "Contents/Info.plist").open("rb") as file:
             identity = plistlib.load(file).get("CFBundleIdentifier")
-        helper = app / "Contents/MacOS/devcroft-next-host"
+        helper = app / "Contents/MacOS/devcroft-host"
     else:
         identity = json.loads((app / "nsh/app.json").read_text()).get("id")
-        helper = app / "devcroft-next-host"
-    if identity != PREVIEW_ID or helper.is_symlink() or not helper.is_file():
-        raise ValueError(f"Bundle is missing the preview identity or bundled host: {app}")
+        helper = app / "devcroft-host"
+    if identity != APP_ID or helper.is_symlink() or not helper.is_file():
+        raise ValueError(f"Bundle is missing the Devcroft identity or bundled host: {app}")
 
 
 def install(prefix: Path, source: Path) -> None:
-    require_preview(source)
+    require_app(source)
     target = prefix / APP_NAME
     if os.path.lexists(target):
-        require_preview(target)
+        require_app(target)
     prefix.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".devcroft-next-", dir=prefix) as stage:
+    with tempfile.TemporaryDirectory(prefix=".devcroft-", dir=prefix) as stage:
         replacement = Path(stage) / "replacement"
         previous = Path(stage) / "previous"
         shutil.copytree(source, replacement, symlinks=True)
@@ -52,7 +52,7 @@ def install(prefix: Path, source: Path) -> None:
 def uninstall(prefix: Path) -> None:
     target = prefix / APP_NAME
     if os.path.lexists(target):
-        require_preview(target)
+        require_app(target)
         shutil.rmtree(target)
 
 
@@ -72,7 +72,7 @@ def main() -> None:
         else:
             parser.error("install requires a staged bundle and uninstall takes only the install directory")
     except (OSError, ValueError) as error:
-        parser.exit(1, f"Preview install: {error}\n")
+        parser.exit(1, f"Devcroft install: {error}\n")
 
 
 if __name__ == "__main__":

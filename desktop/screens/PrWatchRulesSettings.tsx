@@ -6,7 +6,7 @@ import {
   type DiscoveredPullRequestDto,
   type PrWatchRuleDto,
   type WorkspaceDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 import { Icon, IconButton, Spinner, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 

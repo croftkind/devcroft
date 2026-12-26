@@ -404,7 +404,7 @@ impl PullRequestManager {
 
     pub fn spawn_watched_pr_poller(self: &Arc<Self>, shutdown: Arc<Notify>) {
         let manager = Arc::clone(self);
-        let interval_secs = std::env::var("DEVCROFT_NEXT_PR_POLL_SECS")
+        let interval_secs = std::env::var("DEVCROFT_PR_POLL_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v >= 5)

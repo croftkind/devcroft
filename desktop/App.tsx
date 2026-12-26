@@ -63,7 +63,7 @@ function App() {
   return (
     <Window
       id="main"
-      title={devMode() ? "Devcroft Next [DEV]" : "Devcroft Next"}
+      title={devMode() ? "Devcroft [DEV]" : "Devcroft"}
       titleBar={{
         style: "hidden", height: 52,
         controlsOffset: platform.os === "macos" ? { x: 19, y: 19 } : undefined,

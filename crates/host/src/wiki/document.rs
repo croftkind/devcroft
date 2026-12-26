@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use devcroft_next_protocol::v1::{WikiDraft, WikiEntry, WikiEntrySummary};
+use devcroft_protocol::v1::{WikiDraft, WikiEntry, WikiEntrySummary};
 use pulldown_cmark::{Event, Parser, Tag};
 use sha2::{Digest, Sha256};
 use yaml_rust::{Yaml, YamlEmitter, YamlLoader};

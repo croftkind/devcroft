@@ -6,8 +6,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use devcroft_next_client::{HostClient, Paths, connect_or_start_async, stop_async};
-use devcroft_next_protocol::v1::{
+use devcroft_client::{HostClient, Paths, connect_or_start_async, stop_async};
+use devcroft_protocol::v1::{
     AddTaskCommentRequest, AnswerRequestRequest, AttemptStatus, CheckoutRepoSpec,
     CheckoutSessionReposRequest, ConversationKind, CreateConversationRequest, CreateSessionRequest,
     CreateTaskRequest, CreateWorkspaceRequest, DelegateChildRequest, EnqueueWorkRequest, FileScope,
@@ -23,11 +23,32 @@ pub(crate) mod pull_request;
 
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 
+pub fn check_dev_dir(dir: &Path) -> Result<()> {
+    let sandbox = Paths::resolve(dir)?.root;
+    let daily = Paths::resolve_from_environment()?;
+    // A checkout may itself be inside the daily root. Never reset that root or its parents.
+    for root in [
+        Some(daily.paths.root),
+        Some(daily.default_dir),
+        daily.saved_dir,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        ensure!(
+            !root.starts_with(&sandbox),
+            "refusing to use {} as a sandbox because it contains daily data",
+            sandbox.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn seed_dev_data(reset: bool) -> Result<()> {
     let resolved = Paths::resolve_from_environment()?;
     ensure!(
         resolved.overridden_by_env,
-        "refusing to seed without DEVCROFT_NEXT_DATA_DIR set (protects your daily-driver data directory)"
+        "refusing to seed without DEVCROFT_DATA_DIR set (protects your daily-driver data directory)"
     );
     ensure!(
         resolved.paths.root != resolved.default_dir,
@@ -742,7 +763,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             slug: "local-dev-workflow".to_owned(),
             source: "---\ntitle: Local Dev Workflow\ntags: [dev, onboarding]\n---\n\n\
                      # Local Dev Workflow\n\n\
-                     Use `mise run dev` to launch an isolated Devcroft Next sandbox backed by `.dev-data/`.\n\
+                     Use `mise run dev` to launch an isolated Devcroft sandbox backed by `.dev-data/`.\n\
                      Run `mise run seed-dev -- --reset` whenever you want a fresh sample dataset.\n\n\
                      Related: [[architecture-overview]].\n"
                 .to_owned(),
@@ -825,10 +846,12 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
             prompt: "Keep a quick list of Neovim + terminal tweaks to try this weekend.".to_owned(),
             options_json: script_response_with_usage(
                 "Saved notes for this weekend:\n\n\
-                 1. Test Devcroft Next's Neovim navigation preset (`Space` leader + `f` Flash hints).\n\
-                 2. Add `~/devcroft-next` to `trusted_config_paths` in `~/.config/mise/config.toml`.",
+                 1. Test Devcroft's Neovim navigation preset (`Space` leader + `f` Flash hints).\n\
+                 2. Add `~/devcroft` to `trusted_config_paths` in `~/.config/mise/config.toml`.",
                 &[],
-                Some(mock_turn_usage(14_650, 520, 9_800, 2_900, 210, 0.0112, 18_100, 200_000, true)),
+                Some(mock_turn_usage(
+                    14_650, 520, 9_800, 2_900, 210, 0.0112, 18_100, 200_000, true,
+                )),
             ),
             ..Default::default()
         },
@@ -1000,7 +1023,7 @@ async fn seed_sidebar_examples(
         .into_inner();
     wait_conversation_idle(client, workspace_id, "", &unread.main_conversation_id).await?;
 
-    // Start last so the preview opens on a running session and leaves the other result unread.
+    // Start last so the sandbox opens on a running session and leaves the other result unread.
     client
         .workspace_service()
         .create_session(CreateSessionRequest {

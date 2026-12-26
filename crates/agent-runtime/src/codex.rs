@@ -207,7 +207,7 @@ impl CodexAdapter {
 }
 
 fn resolve_codex_binary() -> PathBuf {
-    crate::find_binary("codex", Some("DEVCROFT_NEXT_CODEX_BIN")).unwrap_or_else(|| "codex".into())
+    crate::find_binary("codex", Some("DEVCROFT_CODEX_BIN")).unwrap_or_else(|| "codex".into())
 }
 async fn initialize_account_query(rpc: &mut CodexRpcIo, timeout: Duration) -> Result<()> {
     rpc.account_request(
@@ -215,7 +215,7 @@ async fn initialize_account_query(rpc: &mut CodexRpcIo, timeout: Duration) -> Re
         "initialize",
         json!({
             "clientInfo": {
-                "name": "devcroft-next-host",
+                "name": "devcroft-host",
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "capabilities": {
@@ -1136,7 +1136,7 @@ async fn setup_codex_turn(
             "initialize",
             json!({
                 "clientInfo": {
-                    "name": "devcroft-next-host",
+                    "name": "devcroft-host",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
                 "capabilities": {

@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     ArtifactAsset, ArtifactRecord, GetArtifactAssetRequest, GetArtifactRequest,
     GetArtifactResponse, ListArtifactsRequest, UpsertArtifactRequest,
 };

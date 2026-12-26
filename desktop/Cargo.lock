@@ -457,18 +457,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
-name = "devcroft-next-checklist"
+name = "devcroft-checklist"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
-name = "devcroft-next-client"
+name = "devcroft-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "devcroft-next-protocol",
+ "devcroft-protocol",
  "hyper-util",
  "libc",
  "serde",
@@ -480,7 +480,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "devcroft-next-protocol"
+name = "devcroft-protocol"
 version = "0.1.0"
 dependencies = [
  "prost",
@@ -1554,14 +1554,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "nsh-app-devcroft-next"
+name = "nsh-app-devcroft"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
- "devcroft-next-checklist",
- "devcroft-next-client",
- "devcroft-next-protocol",
+ "devcroft-checklist",
+ "devcroft-client",
+ "devcroft-protocol",
  "libghostty-vt",
  "mermaid-rs-renderer",
  "nsh-base",

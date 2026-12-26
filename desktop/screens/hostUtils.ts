@@ -4,7 +4,7 @@ import {
   type EventEnvelopeDto,
   type EventSubscription,
   type RepoDiffDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 
 export type TaskStatusLabel = "To Do" | "In Progress" | "Done";
 

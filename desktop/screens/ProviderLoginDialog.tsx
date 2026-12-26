@@ -1,7 +1,7 @@
 import { View, effect, signal, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog } from "nsh/base";
-import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft-next/native";
+import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { ensureModelsLoadedForInstance } from "./workspaceModels";
 import { ProviderIcon } from "./BrandIcons";

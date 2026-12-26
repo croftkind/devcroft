@@ -5,8 +5,8 @@ use std::{
     time::Duration,
 };
 
-use devcroft_next_agent_runtime::ScrubbedEnv;
-use devcroft_next_protocol::v1::Profile;
+use devcroft_agent_runtime::ScrubbedEnv;
+use devcroft_protocol::v1::Profile;
 use tokio::{process::Command, time::timeout};
 
 use crate::{error::HostError, profiles::managed_github_dir};
@@ -288,7 +288,7 @@ fn github_login_name(output: &[u8]) -> Option<&str> {
 }
 
 pub(crate) fn find_gh() -> Option<PathBuf> {
-    devcroft_next_agent_runtime::find_binary("gh", None)
+    devcroft_agent_runtime::find_binary("gh", None)
 }
 
 #[cfg(test)]

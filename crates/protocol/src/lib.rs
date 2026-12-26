@@ -1,4 +1,4 @@
-pub const CHANNEL: &str = "next";
+pub const CHANNEL: &str = "stable";
 pub const PROTOCOL_MAJOR: u32 = 7;
 
 pub mod v1 {
@@ -39,7 +39,7 @@ mod tests {
 
         let wrong_channel = ProtocolVersion {
             protocol_major: PROTOCOL_MAJOR,
-            channel: "stable".to_owned(),
+            channel: "foreign".to_owned(),
         };
         assert!(!wrong_channel.is_compatible());
     }
@@ -50,7 +50,7 @@ mod tests {
             version: Some(ProtocolVersion::current()),
             host_id: "host-123".to_owned(),
             checkout_strategy: "cow_clone".to_owned(),
-            data_dir: "/tmp/devcroft-next-test".to_owned(),
+            data_dir: "/tmp/devcroft-test".to_owned(),
             data_dir_overridden_by_env: true,
             host_binary_sha256: "deadbeef".to_owned(),
         };
@@ -58,7 +58,7 @@ mod tests {
         let decoded = HostInfo::decode(&bytes[..]).unwrap();
         assert_eq!(decoded.host_id, "host-123");
         assert_eq!(decoded.checkout_strategy, "cow_clone");
-        assert_eq!(decoded.data_dir, "/tmp/devcroft-next-test");
+        assert_eq!(decoded.data_dir, "/tmp/devcroft-test");
         assert!(decoded.data_dir_overridden_by_env);
         assert!(decoded.version.as_ref().unwrap().is_compatible());
 

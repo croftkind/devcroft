@@ -2,7 +2,7 @@ import { View, effect, signal } from "nsh";
 import { Input, Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { Application } from "nsh/desktop";
-import { HostBridge, type DataDirectoryInfoDto } from "devcroft-next/native";
+import { HostBridge, type DataDirectoryInfoDto } from "devcroft/native";
 import { pickFolder } from "./fileDialogs";
 import { Icon } from "./workspaceUI";
 
@@ -51,7 +51,7 @@ export function DataDirectorySettings(props: { dataDir: DataDirectoryInfoDto | n
     dataDirMessage.set("");
     try {
       const initial = dataDirInput().trim() || props.dataDir?.activeDir || props.dataDir?.defaultDir || "";
-      const picked = await pickFolder("Choose Devcroft Next Data Directory", initial);
+      const picked = await pickFolder("Choose Devcroft Data Directory", initial);
       if (!picked) return;
       dataDirInput.set(picked);
       await saveDataDir(picked);
@@ -79,7 +79,7 @@ export function DataDirectorySettings(props: { dataDir: DataDirectoryInfoDto | n
                 <View class="pt-0.5"><Icon name="alert" size={14} color="#f0b649" /></View>
                 <View class="min-w-0 flex-1 gap-0.5">
                   <Text class="text-[12px] font-medium text-[#f5d28c]">
-                    Overridden by DEVCROFT_NEXT_DATA_DIR
+                    Overridden by DEVCROFT_DATA_DIR
                   </Text>
                   <Text class="text-[11.5px] leading-[17px] text-pretty text-[#dfc28a]" style={{ textOverflow: "ellipsis-middle" }}>
                     The running host is currently using {props.dataDir.activeDir}. Any folder you choose below is saved for when that environment variable is unset.
@@ -92,7 +92,7 @@ export function DataDirectorySettings(props: { dataDir: DataDirectoryInfoDto | n
               <View class="gap-1">
                 <Text class="text-[13px] font-semibold text-dev-foreground">Storage Folder</Text>
                 <Text class="text-[12px] leading-[18px] text-dev-muted">
-                  Where Devcroft Next stores your local SQLite databases, cloned workspace repositories, isolated session checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
+                  Where Devcroft stores your local SQLite databases, cloned workspace repositories, isolated session checkouts, and host logs. Changing this folder switches storage after restart without moving existing files.
                 </Text>
               </View>
 
@@ -102,7 +102,7 @@ export function DataDirectorySettings(props: { dataDir: DataDirectoryInfoDto | n
                     accessibilityLabel="Data directory path"
                     value={dataDirInput()}
                     onChange={({ value }) => dataDirInput.set(value)}
-                    placeholder={props.dataDir?.defaultDir || "/Users/you/Documents/DevcroftNext"}
+                    placeholder={props.dataDir?.defaultDir || "/Users/you/Documents/Devcroft"}
                     autoCorrect={false}
                     autoCapitalize="none"
                     class={`${monoInputClass} min-w-0 flex-1`}
@@ -118,7 +118,7 @@ export function DataDirectorySettings(props: { dataDir: DataDirectoryInfoDto | n
                   </Button>
                 </View>
                 <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
-                  Default: {props.dataDir?.defaultDir || "platform default"} · Must stay separate from stable Devcroft's data folder.
+                  Default: {props.dataDir?.defaultDir || "platform default"}
                 </Text>
                 {props.dataDir?.activeDir ? (
                   <Text class="font-mono text-[10.5px] text-[#6d6d7b]">

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddPullRequestRequest, CreatePullRequestRequest, DeletePrWatchRuleRequest,
     DeletePrWatchRuleResponse, DiscardPrDraftCommentRequest, DiscoverOpenPullRequestsRequest,
     DiscoverOpenPullRequestsResponse, DiscoveredPullRequest, EventEnvelope,
@@ -643,7 +643,7 @@ impl PullRequestManager {
     fn workspace_profile(
         &self,
         db: &WorkspaceDb,
-    ) -> Result<devcroft_next_protocol::v1::Profile, HostError> {
+    ) -> Result<devcroft_protocol::v1::Profile, HostError> {
         let profile_id = db
             .profile_id()?
             .ok_or_else(|| HostError::FailedPrecondition("This workspace has no Profile".into()))?;

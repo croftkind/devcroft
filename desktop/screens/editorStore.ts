@@ -1,5 +1,5 @@
 import { batch, signal } from "nsh";
-import { ContentHost, type FileEntryDto } from "devcroft-next/native";
+import { ContentHost, type FileEntryDto } from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 
 export type EditorScopeKind = "session_repo" | "workspace_root";

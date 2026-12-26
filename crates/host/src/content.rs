@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Context;
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     CreateEntryRequest, CreateEntryResponse, DeleteEntryRequest, DeleteEntryResponse, FileEntry,
     FileScope, FileSearchMatch, ListFilesRequest, ListFilesResponse, ReadFileRequest,
     ReadFileResponse, RenameEntryRequest, RenameEntryResponse, SaveFileRequest, SaveFileResponse,

@@ -30,7 +30,7 @@ pub use workspaces::{
     WorkspaceDto, WorkspaceHost, WorkspaceRepoDto, WorkspaceSummaryDto,
 };
 
-#[native_module("devcroft-next/native")]
+#[native_module("devcroft/native")]
 fn native(registry: &mut Registry) {
     registry.module::<HostBridge>();
     registry.module::<InboxHost>();

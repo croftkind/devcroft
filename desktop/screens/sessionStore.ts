@@ -1,6 +1,6 @@
 import { computed, signal } from "nsh";
 import { createStreamingBuffers } from "./conversationStream";
-import { type TaskSummaryDto, type ConversationSnapshotDto, type ConversationSummaryDto, type SessionDto } from "devcroft-next/native";
+import { type TaskSummaryDto, type ConversationSnapshotDto, type ConversationSummaryDto, type SessionDto } from "devcroft/native";
 import { type MessageAnchor } from "./artifactAnchors";
 import { type DiffModeOption } from "./SessionDiff";
 import { type ThreadModelSelection, type TurnExecutionOptions } from "./workspaceModels";

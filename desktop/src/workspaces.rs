@@ -1,4 +1,4 @@
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddTaskCommentRequest, AddWorkspaceRepoRequest, ArchiveTaskRequest, CheckoutRepoSpec,
     CheckoutSessionReposRequest, CleanupArtifact, CleanupDirtyRepoWarning, CleanupSessionRequest,
     CleanupSessionResponse, CreateSessionRequest, CreateTaskRequest, CreateWorkspaceRequest,

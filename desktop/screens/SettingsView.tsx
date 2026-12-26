@@ -26,7 +26,7 @@ import {
 } from "./editorPreference";
 import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
-import { HostBridge, WorkspaceHost, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft-next/native";
+import { HostBridge, WorkspaceHost, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft/native";
 import { pickFolder } from "./fileDialogs";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";

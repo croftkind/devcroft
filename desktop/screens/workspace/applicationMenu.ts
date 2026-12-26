@@ -61,7 +61,7 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
 
     DesktopMenu.setApplicationMenu([
       {
-        label: "Devcroft Next",
+        label: "Devcroft",
         submenu: [
           { role: "about" },
           { type: "separator" },
@@ -167,8 +167,8 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
         submenu: [
           { label: "Keyboard Shortcuts", shortcut: sc(bindings.shortcuts.keybindingsHelp), symbol: "keyboard", onSelect: () => bindings.onToggleDialog("keybindingsHelp") },
           { type: "separator" },
-          { label: "Devcroft Documentation", symbol: "book.closed", onSelect: () => { void openUrl("https://devcroft.dev"); } },
-          { label: "Report an Issue…", symbol: "exclamationmark.bubble", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft-next/issues"); } },
+          { label: "Devcroft Documentation", symbol: "book.closed", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft#readme"); } },
+          { label: "Report an Issue…", symbol: "exclamationmark.bubble", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft/issues"); } },
         ],
       },
     ]);

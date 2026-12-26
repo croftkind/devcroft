@@ -2,7 +2,7 @@ import { View, cleanup, createMotion, reduceMotion, signal, type ViewRef } from 
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { type ConversationSummaryDto, type SessionSummaryDto } from "devcroft-next/native";
+import { type ConversationSummaryDto, type SessionSummaryDto } from "devcroft/native";
 import { colorTransitionClass } from "../ui/motion";
 import { Icon, Spinner, runningColor, glassPopupClass, headerIconButtonClass } from "./workspaceUI";
 

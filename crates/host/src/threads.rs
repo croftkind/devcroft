@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use devcroft_next_agent_runtime::usage::ContextUsage;
-use devcroft_next_protocol::v1::{
+use devcroft_agent_runtime::usage::ContextUsage;
+use devcroft_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, CancelQueuedWorkRequest, CancelQueuedWorkResponse,
     ConversationKind, ConversationSnapshot, ConversationSummary, CreateConversationRequest,
@@ -1360,8 +1360,8 @@ fn _assert_workspace_db_type(_db: &WorkspaceDb) {}
 pub(crate) fn load_background_tasks(
     conn: &Connection,
     id: &str,
-) -> rusqlite::Result<Vec<devcroft_next_protocol::v1::BackgroundTaskRecord>> {
-    conn.prepare("SELECT task_id,kind,title,detail,started_at_ms FROM background_tasks WHERE conversation_id=?1 ORDER BY started_at_ms,task_id")?.query_map([id],|r|Ok(devcroft_next_protocol::v1::BackgroundTaskRecord{
+) -> rusqlite::Result<Vec<devcroft_protocol::v1::BackgroundTaskRecord>> {
+    conn.prepare("SELECT task_id,kind,title,detail,started_at_ms FROM background_tasks WHERE conversation_id=?1 ORDER BY started_at_ms,task_id")?.query_map([id],|r|Ok(devcroft_protocol::v1::BackgroundTaskRecord{
         task_id:r.get(0)?,kind:r.get(1)?,title:r.get(2)?,status:"running".into(),detail:r.get(3)?,started_at_ms:r.get(4)?
     }))?.collect()
 }

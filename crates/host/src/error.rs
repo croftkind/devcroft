@@ -88,7 +88,7 @@ pub fn require_text<'a>(value: &'a str, message: &str) -> Result<&'a str, HostEr
 }
 
 pub fn event_ring_size() -> i64 {
-    std::env::var("DEVCROFT_NEXT_EVENT_RING_SIZE")
+    std::env::var("DEVCROFT_EVENT_RING_SIZE")
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v > 0)

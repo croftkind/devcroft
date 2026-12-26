@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::CheckoutIoLocks,
     content::ContentManager,
     db::{EventBus, HostDb, WorkspaceRegistry},
@@ -22,7 +22,7 @@ use devcroft_next_host::{
     wiki::WikiManager,
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AttemptStatus, ConversationKind, CreateConversationRequest, CreateWorkspaceRequest,
     DeleteWorkspaceRequest, DiscardPrDraftCommentRequest, EnqueueWorkRequest,
     GetConversationRequest, GetPullRequestDiffRequest, ListInboxRequest,
@@ -284,7 +284,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         Arc::clone(&content),
         WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
         Arc::clone(&pull_requests),
-        Arc::new(devcroft_next_host::tasks::TaskManager::new(
+        Arc::new(devcroft_host::tasks::TaskManager::new(
             Arc::clone(&registry),
             Arc::clone(&events),
         )),

@@ -1,5 +1,5 @@
 import { effect, signal } from "nsh";
-import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
+import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
 
 export type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 export type UsageStore = ReturnType<typeof createUsageStore>;

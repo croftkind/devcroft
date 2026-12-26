@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::{
         CheckoutManager, RepoBranchState, RepoSelection, ReviewSnapshotRepoSpec,
         compute_repo_diff_against_base, compute_repo_stat_against_base,
@@ -144,10 +144,9 @@ where
 
 fn verify_checkout_fixture_with_strategy(strategy: bool) {
     let fixture = MultiRepoFixture::create(if strategy { "cow" } else { "hardlink" });
-    let host = devcroft_next_host::db::HostDb::open(
-        fixture.workspace_root.parent().unwrap().parent().unwrap(),
-    )
-    .unwrap();
+    let host =
+        devcroft_host::db::HostDb::open(fixture.workspace_root.parent().unwrap().parent().unwrap())
+            .unwrap();
     let ws_db = WorkspaceDb::new(
         std::sync::Arc::new(host),
         "ws-1".into(),
@@ -401,10 +400,9 @@ fn clean_git_clone_skips_large_ignored_directories_and_staged_discovery_state() 
     fs::write(api_discovery.join("README.md"), "# staged dirty change\n").unwrap();
     run_git(api_discovery, ["add", "README.md"]);
 
-    let host = devcroft_next_host::db::HostDb::open(
-        fixture.workspace_root.parent().unwrap().parent().unwrap(),
-    )
-    .unwrap();
+    let host =
+        devcroft_host::db::HostDb::open(fixture.workspace_root.parent().unwrap().parent().unwrap())
+            .unwrap();
     let ws_db = WorkspaceDb::new(
         std::sync::Arc::new(host),
         "ws-ignored".into(),
@@ -599,10 +597,9 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
     .unwrap();
     fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let host = devcroft_next_host::db::HostDb::open(
-        fixture.workspace_root.parent().unwrap().parent().unwrap(),
-    )
-    .unwrap();
+    let host =
+        devcroft_host::db::HostDb::open(fixture.workspace_root.parent().unwrap().parent().unwrap())
+            .unwrap();
     let ws_db = WorkspaceDb::new(
         std::sync::Arc::new(host),
         "ws-hooks".into(),
@@ -665,7 +662,7 @@ fn post_checkout_hooks_do_not_dirty_materialized_checkouts() {
 
 #[test]
 fn force_added_ignored_files_are_preserved_in_dirty_start_checkpoints() {
-    use devcroft_next_host::checkouts::{
+    use devcroft_host::checkouts::{
         FinalizedCheckpoint, capture_baseline_checkpoint, finalize_checkpoint_on_disk,
     };
 
@@ -774,7 +771,7 @@ fn force_added_ignored_files_are_preserved_in_dirty_start_checkpoints() {
 
 #[test]
 fn assume_unchanged_and_skip_worktree_index_flags_do_not_hide_checkpoint_edits() {
-    use devcroft_next_host::checkouts::{
+    use devcroft_host::checkouts::{
         FinalizedCheckpoint, capture_baseline_checkpoint, finalize_checkpoint_on_disk,
         repo_diff_against_ref,
     };
@@ -1129,7 +1126,7 @@ fn review_snapshot_sanitizes_worktree_config_and_disables_worktree_extension() {
 
 #[test]
 fn review_snapshot_disables_sparse_checkout_and_pins_full_tree() {
-    use devcroft_next_host::checkouts::pin_idle_repo_for_review;
+    use devcroft_host::checkouts::pin_idle_repo_for_review;
 
     let temp = tempfile::tempdir().unwrap();
     let canonical_repo = temp.path().join("canonical/api");
@@ -1300,7 +1297,7 @@ fn review_snapshot_disables_sparse_checkout_and_pins_full_tree() {
 #[test]
 fn review_snapshot_captures_outside_cone_modified_and_untracked_files_in_sparse_and_sparse_index_repos()
  {
-    use devcroft_next_host::checkouts::{compute_repo_diff_uncommitted, pin_idle_repo_for_review};
+    use devcroft_host::checkouts::{compute_repo_diff_uncommitted, pin_idle_repo_for_review};
 
     for (label, sparse_index) in [("sparse", false), ("sparse-index", true)] {
         let temp = tempfile::tempdir().unwrap();

@@ -1,6 +1,6 @@
 # Proactive Agent Messages & Persistent Provider Sessions Proposal
 
-This proposal defines how `devcroft-next` supports **proactive agent messages and provider-native background work**—such as Claude launching background tests, builds, or a background review subagent, finishing the current foreground response, and later reporting results autonomously—across `crates/agent-runtime`, `crates/host`, `crates/protocol`, `crates/client`, and `desktop/`.
+This proposal defines how `devcroft` supports **proactive agent messages and provider-native background work**—such as Claude launching background tests, builds, or a background review subagent, finishing the current foreground response, and later reporting results autonomously—across `crates/agent-runtime`, `crates/host`, `crates/protocol`, `crates/client`, and `desktop/`.
 
 Per [AGENTS.md](../AGENTS.md), this design optimizes for clarity and clean invariants with **no backward-compatibility shims**.
 

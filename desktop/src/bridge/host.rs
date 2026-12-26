@@ -59,7 +59,7 @@ impl HostBridge {
     pub async fn connect() -> Result<ConnectionDto, String> {
         let (info, expected_sha) = background(async {
             let hash_task =
-                tokio::task::spawn_blocking(devcroft_next_client::expected_host_binary_sha256);
+                tokio::task::spawn_blocking(devcroft_client::expected_host_binary_sha256);
             let (_client, info) = connect_client_async().await?;
             let expected_sha = hash_task.await.ok().flatten();
             Ok::<_, String>((info, expected_sha))
@@ -73,7 +73,7 @@ impl HostBridge {
             }
             _ => false,
         };
-        let dev_mode = env::var_os("DEVCROFT_NEXT_DEV")
+        let dev_mode = env::var_os("DEVCROFT_DEV")
             .filter(|v| !v.is_empty())
             .is_some()
             || info.data_dir_overridden_by_env;
@@ -134,7 +134,7 @@ impl HostBridge {
             invalidate_cached_client().await;
             invalidate_cached_paths();
             let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
-            let stopped = devcroft_next_client::stop_async(&paths)
+            let stopped = devcroft_client::stop_async(&paths)
                 .await
                 .map_err(|error| format!("{error:#}"))?;
             Ok::<_, String>(stopped.is_some())
@@ -407,7 +407,7 @@ impl HostBridge {
                 let bytes = STANDARD
                     .decode(data)
                     .map_err(|e| format!("decode image: {e}"))?;
-                let dir = std::env::temp_dir().join("devcroft-next-attachments");
+                let dir = std::env::temp_dir().join("devcroft-attachments");
                 std::fs::create_dir_all(&dir).map_err(|e| format!("create attachment dir: {e}"))?;
                 let path = dir.join(format!("clipboard-{}.{extension}", uuid::Uuid::new_v4()));
                 std::fs::write(&path, bytes).map_err(|e| format!("save pasted image: {e}"))?;
@@ -425,7 +425,7 @@ impl HostBridge {
     pub async fn paste_clipboard_image() -> Result<Option<String>, String> {
         background(async move {
             tokio::task::spawn_blocking(move || {
-                let dir = std::env::temp_dir().join("devcroft-next-attachments");
+                let dir = std::env::temp_dir().join("devcroft-attachments");
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| format!("create attachment dir: {e}"))?;
                 let filename = format!(

@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     ArtifactAsset, ArtifactUploadPart, GetArtifactAssetRequest, GetArtifactAssetResponse,
     UpsertArtifactRequest, artifact_upload_part::Part,
 };

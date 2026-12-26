@@ -1,5 +1,5 @@
 import { Notifications, Storage, cleanup, host, signal, type NotificationPermission } from "nsh";
-import type { EventEnvelopeDto, InboxItemDto } from "devcroft-next/native";
+import type { EventEnvelopeDto, InboxItemDto } from "devcroft/native";
 
 export const NOTIFICATION_ID_PREFIX = "devcroft:inbox:";
 const DELIVERY_STORAGE_KEY = "devcroft.notifications.delivery.v1";

@@ -2,7 +2,7 @@ mod support;
 
 use std::{process::Command, sync::Arc};
 
-use devcroft_next_host::{
+use devcroft_host::{
     checkouts::CheckoutIoLocks,
     content::ContentManager,
     db::{EventBus, HostDb, WorkspaceRegistry},
@@ -10,7 +10,7 @@ use devcroft_next_host::{
     terminal::TerminalManager,
     workspaces::WorkspaceManager,
 };
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     CheckoutSessionReposRequest, CreateEntryRequest, CreateWorkspaceRequest, DeleteEntryRequest,
     FileScope, ListFilesRequest, ProviderInstanceInput, ProviderKind, ReadFileRequest,
     RenameEntryRequest, SearchFilesRequest, UpdateWorkspaceRequest, UpsertProfileRequest,

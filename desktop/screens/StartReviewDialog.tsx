@@ -6,7 +6,7 @@ import {
   type ProfileDto,
   type StartReviewResultDto,
   type SessionDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { nextCommandId, shortSha } from "./hostUtils";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {

@@ -12,7 +12,7 @@ import {
   type EventSubscription,
   type ProfileDto,
   type ProviderInstanceDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
 import {
   TURN_END_EVENTS,

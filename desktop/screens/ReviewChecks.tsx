@@ -1,7 +1,7 @@
 import { Scroll, View } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
-import { type PullRequestDto } from "devcroft-next/native";
+import { type PullRequestDto } from "devcroft/native";
 import { shortSha } from "./hostUtils";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 

@@ -59,7 +59,7 @@ import {
   type PullRequestDiffDto,
   type PullRequestDto,
   type WorkspaceDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import {
   maxArtifactAnchors,
   truncateAnchorQuote,

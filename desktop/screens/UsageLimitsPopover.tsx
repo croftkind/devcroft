@@ -1,6 +1,6 @@
 import { Scroll, View, computed, effect, keymap, signal, untracked, windowSize, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
-import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft-next/native";
+import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
 import { Text } from "./fontScale";
 import { formatRelativeTime } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";

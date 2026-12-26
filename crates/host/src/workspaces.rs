@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, ensure};
-use devcroft_next_protocol::v1::{
+use devcroft_protocol::v1::{
     AddWorkspaceRepoRequest, CheckoutRepoSpec, CheckoutSessionReposRequest,
     CleanupDirtyRepoWarning, CleanupSessionRequest, CleanupSessionResponse, CreateWorkspaceRequest,
     DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardSessionChangesRequest,

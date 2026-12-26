@@ -401,7 +401,7 @@ impl Orchestrator {
                                 .is_some_and(|c| Path::new(c).is_absolute());
                             if !is_abs_stdio {
                                 eprintln!(
-                                    "devcroft-next-host: skipping custom MCP server '{}' for Antigravity (requires a resolved stdio executable)",
+                                    "devcroft-host: skipping custom MCP server '{}' for Antigravity (requires a resolved stdio executable)",
                                     custom.name
                                 );
                                 continue;
@@ -566,7 +566,7 @@ impl Orchestrator {
             }
             runtime.request_force_kill();
 
-            let kill_wait_ms = std::env::var("DEVCROFT_NEXT_FORCE_KILL_WAIT_MS")
+            let kill_wait_ms = std::env::var("DEVCROFT_FORCE_KILL_WAIT_MS")
                 .ok()
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|&v| v > 0)

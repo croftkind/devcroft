@@ -1,7 +1,7 @@
 import { View, computed, effect, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button } from "nsh/base";
-import { WorkspaceHost, type SessionRepoDto } from "devcroft-next/native";
+import { WorkspaceHost, type SessionRepoDto } from "devcroft/native";
 import { bufferKeyFor, type EditorStore } from "./editorStore";
 import { parseUnifiedPatch } from "./hostUtils";
 import { EditorFileList } from "./EditorFileList";

@@ -839,7 +839,7 @@ pub(super) fn effort_key(value: &str) -> String {
     }
 }
 
-pub(super) fn model_summary(m: &devcroft_next_protocol::v1::ProviderModelInfo) -> String {
+pub(super) fn model_summary(m: &devcroft_protocol::v1::ProviderModelInfo) -> String {
     let efforts = m
         .supported_efforts
         .iter()

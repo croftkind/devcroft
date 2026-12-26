@@ -1,7 +1,7 @@
 import { type JSX, signal, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
 import { Button, DiffView, type EditorRef } from "nsh/base";
-import type { SessionDto, WorkspaceRepoDto } from "devcroft-next/native";
+import type { SessionDto, WorkspaceRepoDto } from "devcroft/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
 import { FileEditor, type FileExcerpt } from "./FileEditor";
 import { EditorTabs, editorTabBarClass } from "./EditorTabs";

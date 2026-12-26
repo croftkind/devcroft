@@ -11,7 +11,7 @@ import {
   type ProfileDto,
   type ProviderInstanceInputDto,
   type WorkspaceDto,
-} from "devcroft-next/native";
+} from "devcroft/native";
 import {
   nextCommandId,
   subscribeWorkspaceCloneProgress,
@@ -268,7 +268,7 @@ export function OnboardingView(props: {
     storageMessage.set("");
     try {
       const initial = storagePath().trim() || props.dataDir?.activeDir || props.dataDir?.defaultDir || "";
-      const picked = await pickFolder("Choose Devcroft Next Storage Folder", initial);
+      const picked = await pickFolder("Choose Devcroft Storage Folder", initial);
       if (!picked) return;
       storagePath.set(picked);
       await applyStorageDir(picked);
@@ -459,7 +459,7 @@ export function OnboardingView(props: {
           <View class="flex-row items-center gap-3">
             <AppLogo size={36} />
             <View class="min-w-0 flex-1">
-              <Text class="text-[20px] font-semibold text-[#f3f3f7]">Welcome to Devcroft Next</Text>
+              <Text class="text-[20px] font-semibold text-[#f3f3f7]">Welcome to Devcroft</Text>
               <Text class="text-[12.5px] text-[#8d8d9c]">
                 Set up your profile, storage folder, and first workspace to get started.
               </Text>
@@ -708,7 +708,7 @@ export function OnboardingView(props: {
                     accessibilityLabel="Onboarding storage folder"
                     value={storagePath()}
                     onChange={({ value }) => storagePath.set(value)}
-                    placeholder={props.dataDir?.defaultDir || "$HOME/devcroft-next"}
+                    placeholder={props.dataDir?.defaultDir || "$HOME/devcroft"}
                     autoCorrect={false}
                     autoCapitalize="none"
                     class={`${monoInputClass} min-w-0 flex-1`}
@@ -726,12 +726,12 @@ export function OnboardingView(props: {
 
                 {props.dataDir?.overriddenByEnv ? (
                   <Text class="text-[11px] text-[#f0cf88]">
-                    DEVCROFT_NEXT_DATA_DIR is currently set in your environment ({props.dataDir.activeDir}).
+                    DEVCROFT_DATA_DIR is currently set in your environment ({props.dataDir.activeDir}).
                   </Text>
                 ) : props.dataDir?.restartRequired ? (
                   <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2d4a3c] bg-[#102019] px-3 py-2">
                     <Text class="min-w-0 flex-1 text-[11.5px] text-[#9be3be]">
-                      Restart Devcroft Next to initialize your profile in {props.dataDir.savedDir}.
+                      Restart Devcroft to initialize your profile in {props.dataDir.savedDir}.
                     </Text>
                     <Button
                       accessibilityLabel="Restart for new storage folder"
@@ -745,7 +745,7 @@ export function OnboardingView(props: {
                   </View>
                 ) : (
                   <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
-                    Default: {props.dataDir?.defaultDir || "$HOME/devcroft-next"}
+                    Default: {props.dataDir?.defaultDir || "$HOME/devcroft"}
                   </Text>
                 )}
 

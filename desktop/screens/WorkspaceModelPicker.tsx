@@ -2,7 +2,7 @@ import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRe
 import { Text, Input } from "./fontScale";
 import { ProviderIcon } from "./BrandIcons";
 import { Button, Popover } from "nsh/base";
-import type { ProviderInstanceDto } from "devcroft-next/native";
+import type { ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 import { popupMotionProps } from "../ui/motion";

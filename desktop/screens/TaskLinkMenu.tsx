@@ -1,6 +1,6 @@
 import { View, effect, signal } from "nsh";
 import { MenuButton } from "nsh/base";
-import { TaskHost, type TaskSummaryDto } from "devcroft-next/native";
+import { TaskHost, type TaskSummaryDto } from "devcroft/native";
 import { Text } from "./fontScale";
 import { nextCommandId } from "./hostUtils";
 import { Icon, toolbarButtonClass } from "./workspaceUI";

@@ -1,5 +1,5 @@
 [package]
-name = "devcroft-next-agent-runtime"
+name = "devcroft-agent-runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,4 +21,4 @@ uuid.workspace = true
 dev-seed = []
 
 [dev-dependencies]
-devcroft-next-agent-runtime = { path = ".", features = ["dev-seed"] }
+devcroft-agent-runtime = { path = ".", features = ["dev-seed"] }

@@ -6,7 +6,7 @@ import {
   TaskItem, TaskList, Typography, command, createRichEditor, setSuggestionOpen, setTextSelection, suggestion,
   type RichEditorFile, type RichNodeJSON,
 } from "nsh/base";
-import { WikiHost, type WikiSummaryDto } from "devcroft-next/native";
+import { WikiHost, type WikiSummaryDto } from "devcroft/native";
 import { toolbarButtonClass } from "./workspaceUI";
 import { createRichVimController } from "./navigation/vimRichEditor";
 import { isNeovimPreset, navigationMode } from "./navigation/navigationStore";

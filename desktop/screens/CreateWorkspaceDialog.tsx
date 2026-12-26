@@ -1,7 +1,7 @@
 import { Scroll, View, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Dialog, Select } from "nsh/base";
-import { HostBridge, WorkspaceHost, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft-next/native";
+import { HostBridge, WorkspaceHost, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft/native";
 import { pickFolder } from "./fileDialogs";
 import {
   nextCommandId,

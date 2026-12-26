@@ -1,5 +1,5 @@
 import { batch, cleanup, host, signal } from "nsh";
-import { InboxHost, type AgentSessionsDto, type EventEnvelopeDto, type EventSubscription, type InboxCursorDto, type InboxItemDto } from "devcroft-next/native";
+import { InboxHost, type AgentSessionsDto, type EventEnvelopeDto, type EventSubscription, type InboxCursorDto, type InboxItemDto } from "devcroft/native";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 

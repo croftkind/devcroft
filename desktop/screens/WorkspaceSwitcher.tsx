@@ -1,7 +1,7 @@
 import { View, effect, keymap, signal } from "nsh";
 import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
-import type { ProfileDto, WorkspaceSummaryDto } from "devcroft-next/native";
+import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, popupMacosProps, type IconName } from "./workspaceUI";

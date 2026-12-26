@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import { type ConnectionDto, type DataDirectoryInfoDto, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft-next/native";
+import { type ConnectionDto, type DataDirectoryInfoDto, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft/native";
 import { createUsageStore } from "./usageStore";
 import { type ProviderLoginTarget } from "./ProviderLoginDialog";
 

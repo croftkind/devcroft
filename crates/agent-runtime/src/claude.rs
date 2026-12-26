@@ -360,7 +360,7 @@ fn build_mcp_config(servers: &[McpServerSpec], launch_env: &BTreeMap<String, Str
 }
 
 fn resolve_binary() -> Result<PathBuf> {
-    crate::find_binary("claude", Some("DEVCROFT_NEXT_CLAUDE_BIN"))
+    crate::find_binary("claude", Some("DEVCROFT_CLAUDE_BIN"))
         .context("claude CLI was not found")?
         .canonicalize()
         .context("resolve claude CLI")

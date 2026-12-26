@@ -9,14 +9,14 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use devcroft_next_client::{Paths, probe, restart, stop};
-use devcroft_next_host::server;
+use devcroft_client::{Paths, probe, restart, stop};
+use devcroft_host::server;
 
 const LOGIN_PATH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("devcroft-next-host: {error:#}");
+        eprintln!("devcroft-host: {error:#}");
         std::process::exit(1);
     }
 }
@@ -24,21 +24,21 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [command] if command == "mcp-stdio" => devcroft_next_host::mcp::run_stdio_bridge(),
+        [command] if command == "mcp-stdio" => devcroft_host::mcp::run_stdio_bridge(),
         [command] if command == "serve" => {
             hydrate_gui_path();
             server::serve(&Paths::from_environment()?)
         }
         [command, flag, dir] if command == "serve" && flag == "--data-dir" => {
             hydrate_gui_path();
-            server::serve(&Paths::resolve_explicit_root(Path::new(dir))?)
+            server::serve(&Paths::resolve(Path::new(dir))?)
         }
         [command, flag] if command == "status" && flag == "--json" => {
             let resolved = Paths::resolve_from_environment()?;
             let info = probe(&resolved.paths)?;
             let mut status = serde_json::json!({
-                "channel": devcroft_next_protocol::CHANNEL,
-                "protocol_major": devcroft_next_protocol::PROTOCOL_MAJOR,
+                "channel": devcroft_protocol::CHANNEL,
+                "protocol_major": devcroft_protocol::PROTOCOL_MAJOR,
                 "connected": info.is_some(),
                 "host_id": null,
                 "checkout_strategy": null,
@@ -57,24 +57,28 @@ fn run() -> Result<()> {
         }
         [command] if command == "stop" => {
             if let Some(info) = stop(&Paths::from_environment()?)? {
-                println!("Stopped preview host {}", info.host_id);
+                println!("Stopped host {}", info.host_id);
             }
             Ok(())
         }
         [command] if command == "restart" => {
             let info = restart(&Paths::from_environment()?)?;
-            println!("Started preview host {}", info.host_id);
+            println!("Started host {}", info.host_id);
             Ok(())
         }
         #[cfg(feature = "dev-seed")]
-        [command] if command == "seed" => devcroft_next_host::seed::seed_dev_data(false),
+        [command, dir] if command == "check-dev-dir" => {
+            devcroft_host::seed::check_dev_dir(Path::new(dir))
+        }
+        #[cfg(feature = "dev-seed")]
+        [command] if command == "seed" => devcroft_host::seed::seed_dev_data(false),
         #[cfg(feature = "dev-seed")]
         [command, flag] if command == "seed" && flag == "--reset" => {
-            devcroft_next_host::seed::seed_dev_data(true)
+            devcroft_host::seed::seed_dev_data(true)
         }
         _ => {
             bail!(
-                "usage: devcroft-next-host serve [--data-dir <path>] | status --json | stop | restart | seed [--reset]"
+                "usage: devcroft-host serve [--data-dir <path>] | status --json | stop | restart | seed [--reset]"
             )
         }
     }
@@ -85,7 +89,7 @@ fn run() -> Result<()> {
 /// developer tool directories before any worker threads spawn so `gh`, `mise`, `cargo`, and agent
 /// CLIs work identically to terminal launches.
 fn hydrate_gui_path() {
-    if std::env::var_os("DEVCROFT_NEXT_NO_PATH_HYDRATION").is_some() {
+    if std::env::var_os("DEVCROFT_NO_PATH_HYDRATION").is_some() {
         return;
     }
     let current_path = std::env::var_os("PATH");
