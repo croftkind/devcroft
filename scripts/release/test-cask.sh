@@ -9,7 +9,7 @@ tmp=$(mktemp -d /tmp/devcroft-cask.XXXXXX)
 export XDG_CONFIG_HOME="$tmp/config" HOMEBREW_CACHE="$tmp/cache"
 token="devcroft-rehearsal-$$"
 tap="local/$token"
-export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+export HOMEBREW_NO_AUTOREMOVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
 cleanup() {
   if [[ -d "$(brew --caskroom)/$token" ]]; then
     brew uninstall --cask "$tap/$token"
