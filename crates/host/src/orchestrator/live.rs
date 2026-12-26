@@ -11,7 +11,10 @@ const MAX_PROACTIVE_CHAIN_DEPTH: usize = 5;
 pub(crate) fn enabled(driver: ProviderDriver, options: &str) -> bool {
     matches!(
         driver,
-        ProviderDriver::Claude | ProviderDriver::Codex | ProviderDriver::Antigravity
+        ProviderDriver::Claude
+            | ProviderDriver::Codex
+            | ProviderDriver::Antigravity
+            | ProviderDriver::OpenCode
     ) || (driver == ProviderDriver::Scripted
         && serde_json::from_str::<Value>(options).is_ok_and(|v| {
             v.get("script_spec").unwrap_or(&v)["background_tasks"]
@@ -24,7 +27,9 @@ struct OwnerHandle(Arc<ProviderSessionHandle>, ProviderDriver);
 impl ProviderTurnHandle for OwnerHandle {
     fn cancel(&self) -> anyhow::Result<()> {
         match self.1 {
-            ProviderDriver::Codex | ProviderDriver::Antigravity => self.0.cancel_turn(),
+            ProviderDriver::Codex | ProviderDriver::Antigravity | ProviderDriver::OpenCode => {
+                self.0.cancel_turn()
+            }
             _ => self.0.shutdown(true),
         }
     }
@@ -86,6 +91,7 @@ impl Orchestrator {
             ProviderDriver::Claude => &self.claude,
             ProviderDriver::Codex => &self.codex,
             ProviderDriver::Antigravity => &self.antigravity,
+            ProviderDriver::OpenCode => &self.opencode,
             #[cfg(not(any(test, feature = "dev-seed")))]
             ProviderDriver::Scripted => unreachable!("scripted provider disabled"),
             #[cfg(any(test, feature = "dev-seed"))]

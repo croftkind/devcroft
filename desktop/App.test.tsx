@@ -753,6 +753,7 @@ function buildNativeMocks(state: MockState) {
       codexAvailable: true,
       claudeAvailable: true,
       antigravityAvailable: false,
+      opencodeAvailable: false,
       defaultCodexHome: "/Users/dev/.codex",
       defaultClaudeDir: "/Users/dev/.claude",
       defaultGhConfigDir: "/Users/dev/.config/gh",

@@ -251,7 +251,11 @@ pub(crate) fn validate_provider_attachments(
     prompt: &str,
     anchors: &[MessageAnchor],
 ) -> Result<(), HostError> {
-    if driver != devcroft_agent_runtime::ProviderDriver::Antigravity {
+    if !matches!(
+        driver,
+        devcroft_agent_runtime::ProviderDriver::Antigravity
+            | devcroft_agent_runtime::ProviderDriver::OpenCode
+    ) {
         return Ok(());
     }
     let has_files = anchors

@@ -331,6 +331,7 @@ pub struct EnvironmentInfoDto {
     pub codex_available: bool,
     pub claude_available: bool,
     pub antigravity_available: bool,
+    pub opencode_available: bool,
     pub default_codex_home: String,
     pub default_claude_dir: String,
     pub default_gh_config_dir: String,
@@ -1230,6 +1231,7 @@ fn provider_kind_str(kind: i32) -> String {
         ProviderKind::Codex => "codex".into(),
         ProviderKind::Claude => "claude".into(),
         ProviderKind::Antigravity => "antigravity".into(),
+        ProviderKind::Opencode => "opencode".into(),
         ProviderKind::Scripted => "scripted".into(),
         ProviderKind::Unspecified => "unspecified".into(),
     }
@@ -1240,6 +1242,7 @@ fn parse_provider_kind(kind: &str) -> i32 {
         "codex" => ProviderKind::Codex as i32,
         "claude" => ProviderKind::Claude as i32,
         "antigravity" => ProviderKind::Antigravity as i32,
+        "opencode" => ProviderKind::Opencode as i32,
         "scripted" => ProviderKind::Scripted as i32,
         _ => ProviderKind::Unspecified as i32,
     }

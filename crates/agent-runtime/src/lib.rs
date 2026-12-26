@@ -3,6 +3,7 @@ mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod context;
+mod opencode;
 pub mod process;
 mod rpc_session;
 #[cfg(any(test, feature = "dev-seed"))]
@@ -27,6 +28,7 @@ pub use context::{
     ConversationKindContext, DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer,
     MaterializedLaunchContext, ProviderRoutingSummary,
 };
+pub use opencode::{MAX_ACP_FRAME_BYTES as OPENCODE_MAX_ACP_FRAME_BYTES, OpenCodeAdapter};
 pub use process::{
     is_process_alive, is_process_group_alive, process_start_time_ms, terminate_process_group,
 };

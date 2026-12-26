@@ -191,7 +191,10 @@ impl Orchestrator {
                     params![
                         now,
                         dispatch.attempt_id,
-                        dispatch.driver == ProviderDriver::Antigravity
+                        matches!(
+                            dispatch.driver,
+                            ProviderDriver::Antigravity | ProviderDriver::OpenCode
+                        )
                     ],
                 )?;
                 Ok(updated > 0)
@@ -381,12 +384,19 @@ impl Orchestrator {
             let mcp_servers = mcp_lease
                 .server_spec
                 .into_iter()
-                .map(|spec| {
+                .map(|mut spec| {
                     if dispatch.driver == ProviderDriver::Antigravity {
                         crate::mcp::stdio_bridge(
                             spec,
                             crate::mcp::allowed_tool_names(&dispatch.conversation_kind),
                         )
+                    } else if dispatch.driver == ProviderDriver::OpenCode {
+                        spec.trusted_tools =
+                            crate::mcp::allowed_tool_names(&dispatch.conversation_kind)
+                                .iter()
+                                .map(|name| (*name).to_owned())
+                                .collect();
+                        Ok(spec)
                     } else {
                         Ok(spec)
                     }
@@ -452,6 +462,9 @@ impl Orchestrator {
                             ProviderDriver::Claude => self.claude.dispatch_turn(turn_req, event_tx),
                             ProviderDriver::Antigravity => {
                                 self.antigravity.dispatch_turn(turn_req, event_tx)
+                            }
+                            ProviderDriver::OpenCode => {
+                                self.opencode.dispatch_turn(turn_req, event_tx)
                             }
                         }?,
                         None,
@@ -552,7 +565,10 @@ impl Orchestrator {
         tokio::spawn(async move {
             let grace = if matches!(
                 runtime.driver,
-                ProviderDriver::Codex | ProviderDriver::Claude | ProviderDriver::Antigravity
+                ProviderDriver::Codex
+                    | ProviderDriver::Claude
+                    | ProviderDriver::Antigravity
+                    | ProviderDriver::OpenCode
             ) {
                 // Allow the provider's protocol cancellation and process shutdown path to
                 // emit a clean terminal or StopUnconfirmed event before watchdog escalation.

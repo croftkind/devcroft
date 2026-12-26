@@ -10,6 +10,7 @@ pub enum ProviderDriver {
     Codex,
     Claude,
     Antigravity,
+    OpenCode,
     Scripted,
 }
 
@@ -19,6 +20,7 @@ impl ProviderDriver {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Antigravity => "antigravity",
+            Self::OpenCode => "opencode",
             Self::Scripted => "scripted",
         }
     }
@@ -28,6 +30,7 @@ impl ProviderDriver {
             "codex" => Some(Self::Codex),
             "claude" => Some(Self::Claude),
             "antigravity" => Some(Self::Antigravity),
+            "opencode" => Some(Self::OpenCode),
             "scripted" => Some(Self::Scripted),
             _ => None,
         }
@@ -72,10 +75,28 @@ impl ProviderDriver {
             "GEMINI_HOME",
             "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
         ];
+        const OPENCODE_UNSET: &[&str] = &[
+            "OPENCODE_API_KEY",
+            "OPENCODE_ZEN_API_KEY",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_PERMISSION",
+            "OPENROUTER_API_KEY",
+            "GROQ_API_KEY",
+            "MISTRAL_API_KEY",
+            "XAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "CEREBRAS_API_KEY",
+            "TOGETHER_API_KEY",
+            "PERPLEXITY_API_KEY",
+            "ZHIPU_API_KEY",
+        ];
         match self {
             Self::Codex => CODEX_UNSET,
             Self::Claude => CLAUDE_UNSET,
             Self::Antigravity => ANTIGRAVITY_UNSET,
+            Self::OpenCode => OPENCODE_UNSET,
             Self::Scripted => &[],
         }
     }
@@ -101,6 +122,19 @@ impl ProviderDriver {
                 (
                     "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
                     "1".to_owned(),
+                ),
+            ],
+            Self::OpenCode => vec![
+                ("HOME".to_owned(), home_str.clone()),
+                ("XDG_CONFIG_HOME".to_owned(), format!("{home_str}/.config")),
+                ("XDG_CACHE_HOME".to_owned(), format!("{home_str}/.cache")),
+                (
+                    "XDG_DATA_HOME".to_owned(),
+                    format!("{home_str}/.local/share"),
+                ),
+                (
+                    "XDG_STATE_HOME".to_owned(),
+                    format!("{home_str}/.local/state"),
                 ),
             ],
             Self::Scripted => Vec::new(),
@@ -210,6 +244,7 @@ impl ScrubbedEnv {
             ProviderDriver::Codex,
             ProviderDriver::Claude,
             ProviderDriver::Antigravity,
+            ProviderDriver::OpenCode,
         ] {
             for key in driver.credential_env_unset_list() {
                 unset.insert((*key).to_owned());

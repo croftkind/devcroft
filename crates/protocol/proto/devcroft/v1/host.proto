@@ -52,6 +52,7 @@ enum ProviderKind {
   PROVIDER_KIND_CLAUDE = 2;
   PROVIDER_KIND_ANTIGRAVITY = 3;
   PROVIDER_KIND_SCRIPTED = 4;
+  PROVIDER_KIND_OPENCODE = 5;
 }
 
 message ProviderInstance {

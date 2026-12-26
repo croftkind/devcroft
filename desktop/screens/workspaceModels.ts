@@ -29,6 +29,7 @@ export const providers = {
   codex: { id: "codex", name: "Codex", label: "OpenAI Codex", color: "#44c797" },
   claude: { id: "claude", name: "Claude", label: "Anthropic Claude", color: "#e17c46" },
   antigravity: { id: "antigravity", name: "Antigravity", label: "Google Antigravity", color: "#5c8ef7" },
+  opencode: { id: "opencode", name: "OpenCode", label: "OpenCode", color: "#94a3b8" },
   scripted: { id: "scripted", name: "Scripted", label: "Scripted Test Provider", color: "#a78bfa" },
 } as const;
 
@@ -200,6 +201,17 @@ export function fallbackModelsForProviderKind(kind: string): ModelOption[] {
           label: "Antigravity default",
           provider: "antigravity",
           description: "Uses the active default model configured in Antigravity",
+          isDefault: true,
+          efforts: [FIXED_EFFORT],
+        },
+      ];
+    case "opencode":
+      return [
+        {
+          slug: "",
+          label: "OpenCode default",
+          provider: "opencode",
+          description: "Uses the active default model configured in OpenCode",
           isDefault: true,
           efforts: [FIXED_EFFORT],
         },
@@ -465,7 +477,7 @@ export function findModelOption(
       label: trimmed,
       provider: kind,
       efforts:
-        kind === "scripted" || kind === "antigravity"
+        kind === "scripted" || kind === "antigravity" || kind === "opencode"
           ? [FIXED_EFFORT]
           : kind === "codex"
             ? FALLBACK_CODEX_EFFORTS
@@ -648,7 +660,7 @@ export type TurnExecutionOptions = {
 
 export function defaultNetworkAccessForProvider(provider: string): boolean {
   const normalized = provider.trim().toLowerCase();
-  return normalized === "claude" || normalized === "antigravity";
+  return normalized === "claude" || normalized === "antigravity" || normalized === "opencode";
 }
 
 export function normalizeApprovalPolicy(raw: unknown): ApprovalPolicyId {

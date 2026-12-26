@@ -798,7 +798,10 @@ export function SettingsView(props: {
                   const modelCacheEntry = getCachedModelsForConfig(modelCfg);
                   const availBadge = availabilityBadge(modelCacheEntry);
                   const supportsModelDiscovery =
-                    inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity";
+                    inst.provider === "codex"
+                    || inst.provider === "claude"
+                    || inst.provider === "antigravity"
+                    || inst.provider === "opencode";
                   const liveModels = modelCacheEntry?.models ?? [];
                   const availableModels = modelsForConfig(modelCfg);
                   const matchedModel = availableModels.find((m) => m.slug === inst.defaultModel);
