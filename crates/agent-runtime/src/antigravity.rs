@@ -57,12 +57,20 @@ impl AntigravityAdapter {
     }
 
     fn resolve_binary(&self) -> Result<PathBuf> {
-        if let Some(path) = &self.binary_override {
-            return path
-                .canonicalize()
-                .context("resolve configured Antigravity binary");
-        }
-        resolve_binary()
+        let path = self
+            .binary_override
+            .clone()
+            .or_else(|| crate::find_binary("agy", Some("DEVCROFT_AGY_BIN")))
+            .context("agy CLI was not found")?;
+        // Anchor relative overrides before changing cwd. Shims like mise dispatch
+        // by argv[0], so resolving the symlink would launch mise itself.
+        let path = std::path::absolute(path).context("resolve agy CLI")?;
+        ensure!(
+            crate::binary::is_executable_file(&path),
+            "Antigravity CLI is not executable: {}",
+            path.display()
+        );
+        Ok(path)
     }
 
     fn command(&self, req: &DispatchTurnRequest) -> Result<(Command, String)> {
@@ -215,13 +223,6 @@ fn acp_command(
         .kill_on_drop(true)
         .process_group(0);
     Ok(cmd)
-}
-
-fn resolve_binary() -> Result<PathBuf> {
-    crate::find_binary("agy", Some("DEVCROFT_AGY_BIN"))
-        .context("agy CLI was not found")?
-        .canonicalize()
-        .context("resolve agy CLI")
 }
 
 fn canonical_directory(path: &Path) -> Result<PathBuf> {
@@ -1339,6 +1340,20 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_preserves_shim_name_for_login_and_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("agy");
+        std::os::unix::fs::symlink("/bin/sh", &shim).unwrap();
+        let adapter = AntigravityAdapter::with_binary(dir.path().into(), &shim);
+        assert_eq!(adapter.sign_in_binary().unwrap(), shim);
+        let output = std::process::Command::new(adapter.resolve_binary().unwrap())
+            .args(["-c", r#"printf %s "${0##*/}""#])
+            .output()
+            .unwrap();
+        assert_eq!(output.stdout, b"agy");
+    }
 
     #[test]
     fn only_registered_devcroft_tools_get_automatic_approval() {
