@@ -1,133 +1,45 @@
-[package]
-name = "devcroft"
-version = "0.1.0"
+[workspace]
+members = ["crates/checklist", "crates/protocol", "crates/client", "crates/agent-runtime", "crates/host"]
+exclude = ["desktop"]
+resolver = "3"
+
+[workspace.package]
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "GPUI desktop workspace for agent harnesses with editor, terminal, review, and repository resources"
-repository = "https://github.com/croftkind/devcroft"
-readme = "README.md"
+version = "0.1.0"
 
-[features]
-default = ["gpui-fast"]
-# Switch the facade and native WebView together so they share GPUI types.
-# Use --no-default-features to build with GPUI Pre.
-gpui-fast = ["gpui-kit/gpui-fast", "gpui-webview/gpui-fast"]
-
-[dependencies]
-anyhow = "1.0"
-base64 = "0.22.1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-async-channel = "2.5"
-clap = { version = "4.6.6", features = ["derive"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-gix = { version = "0.87.1", default-features = false, features = ["parallel", "revision", "sha1", "status"] }
-# The diff tool's paste editors highlight with the editor's tree-sitter
-# grammars; the diff pane uses syntect (see `review::syntax`). These are the
-# picker's languages that both engines can color, so a picked language means
-# the same thing on both tabs. SQL is the exception: `tree-sitter-sequel`
-# pins an old `cc`, which conflicts with the rest of the graph.
-gpui-kit = { version = "0.10.0", features = [
-  "tree-sitter",
-  "tree-sitter-bash",
-  "tree-sitter-c",
-  "tree-sitter-cpp",
-  "tree-sitter-csharp",
-  "tree-sitter-css",
-  "tree-sitter-diff",
-  "tree-sitter-go",
-  "tree-sitter-html",
-  "tree-sitter-java",
-  "tree-sitter-javascript",
-  "tree-sitter-lua",
-  "tree-sitter-make",
-  "tree-sitter-markdown",
-  "tree-sitter-php",
-  "tree-sitter-proto",
-  "tree-sitter-python",
-  "tree-sitter-ruby",
-  "tree-sitter-rust",
-  "tree-sitter-scala",
-  "tree-sitter-swift",
-  "tree-sitter-yaml",
-  "tree-sitter-toml",
-  "tree-sitter-typescript",
-  "tree-sitter-tsx",
-] }
-ignore = "0.4.33"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
-libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false, features = ["kitty-graphics"] }
-markdown = "1.0"
-mermaid-rs-renderer = { version = "0.3.1", default-features = false }
-parking_lot = "0.12"
-portable-pty = "0.9"
-resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts"] }
-rusqlite = { version = "0.40.2", features = ["bundled"] }
-similar = "3.2.0"
-syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "regex-onig", "yaml-load"] }
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+futures-core = "0.3"
+futures-util = "0.3"
+hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
-lsp-types = "0.97"
-tempfile = "3.27.0"
-fff-search = { version = "0.11.0", default-features = false, features = ["ripgrep"] }
-fff-grep = "0.11.0"
-regex = "1.12"
-flate2 = "1.1.10"
-sha2 = "0.10.9"
-toml = "0.8.23"
-globset = "0.4.20"
-notify = "7.0.0"
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false }
+portable-pty = "0.9"
+prost = "0.14"
+prost-types = "0.14"
+protox = "0.10"
+rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util", "signal"] }
+tokio-stream = { version = "0.1", features = ["net", "sync"] }
+tonic = { version = "0.14", features = ["transport", "codegen"] }
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+tower = "0.5"
+uuid = { version = "1", features = ["v4"] }
+devcroft-protocol = { path = "crates/protocol" }
+devcroft-client = { path = "crates/client" }
+devcroft-agent-runtime = { path = "crates/agent-runtime" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-gpui-webview = "=0.10.0"
-wry = { version = "=0.53.3", package = "lb-wry" }
-raw-window-handle = { version = "0.6", features = ["std"] }
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+[profile.dev.package.libghostty-vt]
+opt-level = 3
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
-
-[dev-dependencies]
-gpui-kit = { version = "0.10.0", features = ["test-support"] }
-
-# Upstream tab pointer-focus fix (#4002). Remove once a release includes it.
-[patch.crates-io]
-gpui-base = { git = "https://github.com/longbridge/gpui-kit", rev = "453f6d2c3540845de6d7ad5ba731fbd19ef8f435" }
-
-[profile.dev]
-debug = "limited"
-
-[profile.dev.package]
-gpui-pre = { opt-level = 3 }
-gpui-pre-platform = { opt-level = 3 }
-gpui-fast = { opt-level = 3 }
-gpui-fast-platform = { opt-level = 3 }
-libghostty-vt = { opt-level = 3 }
-libghostty-vt-sys = { opt-level = 3 }
-# Per-frame text/render hot path. The terminal reshapes fresh glyph runs on
-# every present (syntax-highlighted redraws), and at dev opt-level 0 the
-# shaping stack alone costs ~10ms per full frame — enough to floor picker
-# navigation at ~20Hz while input arrives at ~30Hz. Optimizing these
-# dependencies costs one-time build minutes and keeps incremental rebuilds
-# fast (the top-level crate stays unoptimized).
-gpui-pre-linux = { opt-level = 3 }
-gpui-pre-wgpu = { opt-level = 3 }
-gpui-fast-linux = { opt-level = 3 }
-gpui-fast-wgpu = { opt-level = 3 }
-cosmic-text = { opt-level = 3 }
-swash = { opt-level = 3 }
-# Diff highlighting: syntect parses every line of a review file or a pasted
-# document. At dev opt-level 0 it is an order of magnitude slower, which the
-# diff tool pays on every comparison and every language switch.
-syntect = { opt-level = 3 }
-# `regex-onig` (see the dependency above) is compiled C; optimize it too.
-onig_sys = { opt-level = 3 }
-skrifa = { opt-level = 3 }
-harfrust = { opt-level = 3 }
-read-fonts = { opt-level = 3 }
-fontdb = { opt-level = 3 }
-unicode-bidi = { opt-level = 3 }
-unicode-linebreak = { opt-level = 3 }
-unicode-script = { opt-level = 3 }
-unicode-segmentation = { opt-level = 3 }
+[profile.dev.package.libghostty-vt-sys]
+opt-level = 3

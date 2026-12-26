@@ -1,0 +1,713 @@
+use super::*;
+
+pub(super) fn update_session_title(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    session_id: &str,
+    title: &str,
+    manual: bool,
+) -> Result<Option<EventEnvelope>, HostError> {
+    let changed = tx.execute(
+        "UPDATE main.sessions SET title = ?1, updated_at_ms = ?2, title_manually_set = ?4
+         WHERE session_id = ?3 AND cleanup_phase = 'active'
+           AND (?4 OR (title_manually_set = 0 AND title <> ?1))",
+        params![title, now_ms(), session_id, manual],
+    )?;
+    if changed == 0 {
+        if !manual {
+            return Ok(None);
+        }
+        load_session_summary(tx, workspace_id, session_id)?;
+        return Err(HostError::FailedPrecondition(
+            "Session title can only be edited while the session is active".to_owned(),
+        ));
+    }
+    append_stream_event(
+        tx,
+        &format!("workspace:{workspace_id}"),
+        "session_title_updated",
+        &json!({ "session_id": session_id, "title": title }),
+    )
+    .map(Some)
+}
+
+pub(super) fn load_session_summary(
+    conn: &Connection,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<SessionSummary, HostError> {
+    let (title, cleanup_op, cleanup_phase, created_at_ms, updated_at_ms): (
+        String,
+        String,
+        String,
+        i64,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT title, COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms
+             FROM sessions
+             WHERE session_id = ?1",
+            params![session_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| HostError::NotFound(format!("session '{session_id}' was not found")))?;
+
+    let (checkout_total_count, checkout_ready_count, checkout_failed_count): (i32, i32, i32) = conn
+        .query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN checkout_phase = 'ready' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN checkout_phase = 'failed' THEN 1 ELSE 0 END), 0)
+             FROM session_repos
+             WHERE session_id = ?1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+
+    let running_thread_count: i32 = conn.query_row(
+        "SELECT COUNT(*)
+         FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE c.session_id = ?1
+           AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    let pending_approval_count: i32 = conn.query_row(
+        "SELECT COUNT(*)
+         FROM runtime_requests rr
+         JOIN conversations c ON c.conversation_id = rr.conversation_id
+         WHERE c.session_id = ?1 AND rr.status = 'pending'",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    let blocker_count: i32 = conn.query_row(
+        "SELECT COUNT(*) FROM delegations WHERE session_id = ?1 AND status = 'blocked'",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    let uncertain_count: i32 = conn.query_row(
+        "SELECT COUNT(*)
+         FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE c.session_id = ?1 AND a.status = 'uncertain'",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+
+    let latest_attempt_status = conn
+        .query_row(
+            "SELECT a.status FROM attempts a
+         JOIN work_requests wr ON wr.request_id = a.request_id
+         JOIN conversations c ON c.conversation_id = wr.conversation_id
+         WHERE c.session_id = ?1 AND c.kind = 'session_main'
+         ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+
+    Ok(SessionSummary {
+        latest_attempt_status,
+        session_id: session_id.to_owned(),
+        workspace_id: workspace_id.to_owned(),
+        title,
+        cleanup_op,
+        cleanup_phase,
+        checkout_ready_count,
+        checkout_total_count,
+        checkout_failed_count,
+        running_thread_count,
+        pending_approval_count,
+        blocker_count,
+        uncertain_count,
+        linked_tasks: crate::tasks::linked_tasks(conn, session_id)?,
+        created_at_ms,
+        updated_at_ms,
+    })
+}
+
+pub(super) fn load_session(
+    conn: &Connection,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<Session, HostError> {
+    let summary = load_session_summary(conn, workspace_id, session_id)?;
+    let session_rel_path = conn.query_row(
+        "SELECT session_rel_path FROM sessions WHERE session_id = ?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    let main_conversation_id: String = conn
+        .query_row(
+            "SELECT conversation_id FROM conversations WHERE session_id = ?1 AND kind = 'session_main'",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+
+    let child_conversations = load_workspace_conversation_summaries(
+        conn,
+        workspace_id,
+        Some(session_id),
+        Some("session_child"),
+    )?;
+    let review_conversations = load_workspace_conversation_summaries(
+        conn,
+        workspace_id,
+        Some(session_id),
+        Some("session_review"),
+    )?;
+
+    let mut repos_stmt = conn.prepare(
+        "SELECT tr.workspace_repo_id, wr.repo_name, tr.strategy, tr.canonical_rel_path,
+                tr.branch_name, tr.base_ref, tr.base_oid, tr.checkout_phase,
+                COALESCE(tr.checkout_error, ''), COALESCE(tr.write_lock_attempt_id, ''),
+                tr.updated_at_ms,
+                COALESCE((
+                    SELECT ac.after_oid
+                    FROM attempt_checkpoints ac
+                    JOIN attempts a ON a.attempt_id = ac.attempt_id
+                    JOIN work_requests req ON req.request_id = a.request_id
+                    JOIN conversations c ON c.conversation_id = req.conversation_id
+                    WHERE c.session_id = tr.session_id
+                      AND ac.workspace_repo_id = tr.workspace_repo_id
+                      AND ac.after_oid IS NOT NULL
+                    ORDER BY ac.created_at_ms DESC, ac.rowid DESC LIMIT 1
+                ), '')
+         FROM session_repos tr
+         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+         WHERE tr.session_id = ?1
+         ORDER BY wr.repo_name ASC",
+    )?;
+    let mut repos = Vec::new();
+    let mut rows = repos_stmt.query(params![session_id])?;
+    while let Some(row) = rows.next()? {
+        let latest_checkpoint_oid: String = row.get(11)?;
+        let modified = !latest_checkpoint_oid.is_empty();
+        repos.push(SessionRepo {
+            workspace_repo_id: row.get(0)?,
+            repo_name: row.get(1)?,
+            strategy: row.get(2)?,
+            canonical_rel_path: row.get(3)?,
+            branch_name: row.get(4)?,
+            base_ref: row.get(5)?,
+            base_oid: row.get(6)?,
+            checkout_phase: row.get(7)?,
+            checkout_error: row.get(8)?,
+            write_lock_attempt_id: row.get(9)?,
+            latest_checkpoint_oid,
+            modified,
+            lines_added: 0,
+            lines_deleted: 0,
+            updated_at_ms: row.get(10)?,
+            local_branches: Vec::new(),
+        });
+    }
+
+    Ok(Session {
+        linked_tasks: summary.linked_tasks.clone(),
+        summary: Some(summary),
+        session_rel_path,
+        main_conversation_id,
+        child_conversations,
+        review_conversations,
+        repos,
+        pull_requests: crate::tasks::session_pull_requests(conn, session_id)?,
+    })
+}
+
+impl WorkspaceManager {
+    pub fn checkout_session_repos(
+        &self,
+        req: CheckoutSessionReposRequest,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        self.materialize_session_repos(workspace_id, session_id, &req.repos)?;
+        self.get_session(&GetSessionRequest {
+            workspace_id: workspace_id.to_owned(),
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    pub fn retry_session_checkouts(&self, req: &GetSessionRequest) -> Result<Session, HostError> {
+        let ws_db = self.registry.open(&req.workspace_id)?;
+        let selections = ws_db
+            .list_session_repos(&req.session_id)?
+            .into_iter()
+            .filter(|repo| repo.checkout_phase != "ready")
+            .map(|repo| CheckoutRepoSpec {
+                workspace_repo_id: repo.workspace_repo_id,
+                base_ref: repo.base_ref,
+                branch_name: repo.branch_name,
+            })
+            .collect::<Vec<_>>();
+        if !selections.is_empty() {
+            self.materialize_session_repos(&req.workspace_id, &req.session_id, &selections)?;
+        }
+        self.get_session(req)
+    }
+
+    pub(crate) fn materialize_delegation_targets(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        targets: &[String],
+    ) -> Result<(), HostError> {
+        let existing = self
+            .registry
+            .open(workspace_id)?
+            .list_session_repos(session_id)?;
+        let mut seen = HashSet::new();
+        let mut requested = Vec::new();
+        for target in targets
+            .iter()
+            .map(|target| target.trim())
+            .filter(|target| !target.is_empty())
+        {
+            if existing.iter().any(|repo| {
+                repo.checkout_phase == "ready"
+                    && (repo.repo_name == target || repo.workspace_repo_id == target)
+            }) {
+                continue;
+            }
+            let repo = self.resolve_active_repo(workspace_id, target)?;
+            if seen.insert(repo.workspace_repo_id.clone()) {
+                requested.push(CheckoutRepoSpec {
+                    workspace_repo_id: repo.workspace_repo_id,
+                    ..Default::default()
+                });
+            }
+        }
+        if !requested.is_empty() {
+            self.materialize_session_repos(workspace_id, session_id, &requested)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn materialize_session_repos(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        requested: &[CheckoutRepoSpec],
+    ) -> Result<(), HostError> {
+        if requested.is_empty() {
+            return Err(invalid("at least one repository is required"));
+        }
+        let ws_db = self.registry.open(workspace_id)?;
+        let identity = self.workspace_git_identity(&ws_db)?;
+        let selections = requested
+            .iter()
+            .map(|req| {
+                let repo = self.resolve_active_repo(workspace_id, &req.workspace_repo_id)?;
+                if let Some(branch) = non_empty(&req.branch_name) {
+                    let is_valid = !branch.starts_with('-')
+                        && Command::new("git")
+                            .args(["check-ref-format", "--branch", branch])
+                            .output()?
+                            .status
+                            .success()
+                        && !branch.starts_with("@{");
+                    if !is_valid {
+                        return Err(invalid(format!("invalid branch name '{branch}'")));
+                    }
+                }
+                Ok(RepoSelection {
+                    workspace_repo_id: repo.workspace_repo_id,
+                    repo_name: repo.repo_name,
+                    discovery_path: ws_db.workspace_dir().join(repo.discovery_rel_path),
+                    default_branch: repo.default_branch,
+                    requested_base_ref: non_empty(&req.base_ref).map(str::to_owned),
+                    requested_branch: non_empty(&req.branch_name).map(str::to_owned),
+                })
+            })
+            .collect::<Result<Vec<_>, HostError>>()?;
+        let ids = selections
+            .iter()
+            .map(|repo| repo.workspace_repo_id.clone())
+            .collect::<Vec<_>>();
+        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+            return Err(invalid(
+                "each repository may only be checked out once per request",
+            ));
+        }
+        self.checkout_io_locks.with_session_layout_lock(workspace_id, session_id, || {
+            self.checkout_io_locks.with_repo_io_locks(workspace_id, session_id, &ids, || {
+                let (phase, rel_path): (String, String) = ws_db.with_conn(|conn| {
+                    conn.query_row("SELECT cleanup_phase, session_rel_path FROM sessions WHERE session_id = ?1",
+                        [session_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                        .optional()?.ok_or_else(|| HostError::NotFound(format!("session '{session_id}' was not found")))
+                })?;
+                if phase != "active" {
+                    return Err(HostError::FailedPrecondition(format!("session '{session_id}' is {phase}")));
+                }
+                let existing = ws_db.list_session_repos(session_id)?;
+                let mut pending = Vec::new();
+                for selection in selections {
+                    if let Some(repo) = existing.iter().find(|repo| repo.repo_name.eq_ignore_ascii_case(&selection.repo_name)) {
+                        if repo.workspace_repo_id != selection.workspace_repo_id {
+                            return Err(HostError::FailedPrecondition(format!("a checkout named '{}' already belongs to this session", repo.repo_name)));
+                        }
+                        if repo.checkout_phase == "ready" {
+                            let branch_matches = selection.requested_branch.as_ref().is_none_or(|branch| *branch == repo.branch_name);
+                            let base_matches = selection.requested_base_ref.as_ref().is_none_or(|base| {
+                                *base == repo.base_ref || *base == repo.base_oid
+                                    || resolve_explicit_base_ref(&selection.discovery_path, base)
+                                        .is_ok_and(|(base_ref, oid)| base_ref == repo.base_ref || oid == repo.base_oid)
+                            });
+                            if !branch_matches || !base_matches {
+                                return Err(HostError::FailedPrecondition(format!("repository '{}' is already checked out on '{}' from '{}'", repo.repo_name, repo.branch_name, repo.base_ref)));
+                            }
+                            continue;
+                        }
+                    }
+                    pending.push(selection);
+                }
+                if pending.is_empty() {
+                    return Ok(());
+                }
+                let checkout = CheckoutManager::new(&ws_db).with_git_identity(identity);
+                let outcome = checkout.prepare_session_checkouts(
+                    session_id, &ws_db.workspace_dir().join(rel_path), &pending,
+                    true, None,
+                )?;
+                ws_db.with_tx_post_commit(
+                    |tx| append_stream_event(tx, &format!("workspace:{workspace_id}"), "session_checkout_changed",
+                        &json!({ "session_id": session_id, "materialized_repos": outcome.materialized_repos, "failed_repos": outcome.failed_repos })),
+                    |event| { self.events.publish_workspace(workspace_id, event.clone()); Ok(()) },
+                )?;
+                if !outcome.ready {
+                    return Err(HostError::FailedPrecondition(format!("checkout failed for {}", outcome.failed_repos.join(", "))));
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// Lightweight DB-only session loader for mutation responses (`rename_session`, etc.) that
+    /// avoids spawning live Git subprocesses per repository.
+    pub fn get_session_db_only(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(workspace_id, "workspace_id is required")?;
+        let session_id = require_text(session_id, "session_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        ws_db.with_conn(|conn| load_session(conn, workspace_id, session_id))
+    }
+
+    pub fn get_session(&self, req: &GetSessionRequest) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        let mut session = ws_db.with_conn(|conn| load_session(conn, workspace_id, session_id))?;
+        let cleanup_phase = session
+            .summary
+            .as_ref()
+            .map(|s| s.cleanup_phase.as_str())
+            .unwrap_or("active");
+        if matches!(cleanup_phase, "active") {
+            let mut branch_updates: Vec<(String, String)> = Vec::new();
+            for repo in &mut session.repos {
+                if repo.checkout_phase != "ready" {
+                    continue;
+                }
+                let repo_id = repo.workspace_repo_id.clone();
+                let repo_path = ws_db.workspace_dir().join(&repo.canonical_rel_path);
+                let base_ref = repo.base_ref.clone();
+                let fallback_base_oid = repo.base_oid.clone();
+                if let Some((branch_state, local_branches, stat_result)) =
+                    self.checkout_io_locks.with_repo_io_locks(
+                        workspace_id,
+                        session_id,
+                        std::slice::from_ref(&repo_id),
+                        || {
+                            if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                                return None;
+                            }
+                            let branch_state = inspect_repo_current_branch(&repo_path).ok();
+                            let local_branches = list_local_branches(&repo_path);
+                            let stat_result = if !fallback_base_oid.is_empty()
+                                || !base_ref.trim().is_empty()
+                            {
+                                let effective_base_oid = resolve_effective_base_oid(
+                                    &repo_path,
+                                    &base_ref,
+                                    &fallback_base_oid,
+                                );
+                                if effective_base_oid.is_empty() {
+                                    None
+                                } else {
+                                    compute_repo_stat_against_base(&repo_path, &effective_base_oid)
+                                        .ok()
+                                        .map(|stat| (effective_base_oid, stat))
+                                }
+                            } else {
+                                None
+                            };
+                            Some((branch_state, local_branches, stat_result))
+                        },
+                    )
+                {
+                    match branch_state {
+                        Some(RepoBranchState::Branch(live)) => {
+                            if live != repo.branch_name {
+                                repo.branch_name = live.clone();
+                                branch_updates.push((repo_id, live));
+                            }
+                        }
+                        Some(RepoBranchState::Detached) => {
+                            if !repo.branch_name.is_empty() {
+                                repo.branch_name.clear();
+                                branch_updates.push((repo_id, String::new()));
+                            }
+                        }
+                        None => {}
+                    }
+                    repo.local_branches = local_branches;
+                    if let Some((effective_base_oid, stat)) = stat_result {
+                        repo.base_oid = effective_base_oid.clone();
+                        repo.lines_added = stat.lines_added;
+                        repo.lines_deleted = stat.lines_deleted;
+                        repo.modified =
+                            stat.has_diff || stat.dirty || stat.head_oid != effective_base_oid;
+                    }
+                }
+            }
+            if !branch_updates.is_empty() {
+                let now = now_ms();
+                let _ = ws_db.with_tx(|conn| {
+                    for (repo_id, live_branch) in &branch_updates {
+                        conn.execute(
+                            "UPDATE main.session_repos SET branch_name = ?1, updated_at_ms = ?2
+                             WHERE session_id = ?3 AND workspace_repo_id = ?4",
+                            params![live_branch, now, session_id, repo_id],
+                        )?;
+                    }
+                    Ok::<_, HostError>(())
+                });
+            }
+        }
+        Ok(session)
+    }
+
+    pub fn update_session_repo_base(
+        &self,
+        req: &UpdateSessionRepoBaseRequest,
+    ) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let repo_id = require_text(&req.workspace_repo_id, "workspace_repo_id is required")?;
+        let requested_base_ref = require_text(&req.base_ref, "base_ref is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        let lock_repo_ids = [repo_id.to_owned()];
+
+        let envelope = self.checkout_io_locks.with_repo_io_locks(
+            workspace_id,
+            session_id,
+            &lock_repo_ids,
+            || -> Result<EventEnvelope, HostError> {
+                let (cleanup_phase, canonical_rel, checkout_phase, discovery_rel) =
+                    ws_db.with_conn(|conn| {
+                        let phase: Option<String> = conn
+                            .query_row(
+                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                                params![session_id],
+                                |row| row.get(0),
+                            )
+                            .optional()?;
+                        let Some(phase) = phase else {
+                            return Err(HostError::NotFound(format!(
+                                "session '{session_id}' was not found"
+                            )));
+                        };
+                        let repo_row: Option<(String, String, String)> = conn
+                            .query_row(
+                                "SELECT tr.canonical_rel_path, tr.checkout_phase, wr.discovery_rel_path
+                                 FROM session_repos tr
+                                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                                 WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
+                                params![session_id, repo_id],
+                                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                            )
+                            .optional()?;
+                        let Some((canonical_rel, checkout_phase, discovery_rel)) = repo_row else {
+                            return Err(HostError::NotFound(format!(
+                                "repository '{repo_id}' was not found in session '{session_id}'"
+                            )));
+                        };
+                        Ok((phase, canonical_rel, checkout_phase, discovery_rel))
+                    })?;
+
+                if cleanup_phase != "active" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot update base branch while session '{session_id}' cleanup_phase is '{cleanup_phase}'"
+                    )));
+                }
+                if checkout_phase != "ready" {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repository '{repo_id}' checkout is not ready"
+                    )));
+                }
+
+                let repo_path = ws_db.workspace_dir().join(&canonical_rel);
+                let discovery_path = ws_db.workspace_dir().join(&discovery_rel);
+                if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "repository checkout directory does not exist: {}",
+                        repo_path.display()
+                    )));
+                }
+
+                let resolved = match resolve_base_branch_ref(&repo_path, requested_base_ref) {
+                    Ok(found) => found,
+                    Err(local_err) => {
+                        if fs::symlink_metadata(&discovery_path).is_ok_and(|m| m.is_dir())
+                            && let Ok(discovery_resolved) =
+                                resolve_base_branch_ref(&discovery_path, requested_base_ref)
+                        {
+                            fetch_branch_ref_from_local_repo(
+                                &repo_path,
+                                &discovery_path,
+                                &discovery_resolved.full_ref,
+                            )?;
+                            resolve_base_branch_ref(&repo_path, &discovery_resolved.full_ref)?
+                        } else {
+                            return Err(local_err);
+                        }
+                    }
+                };
+
+                if let Ok(RepoBranchState::Branch(current_branch)) =
+                    inspect_repo_current_branch(&repo_path)
+                    && resolved.full_ref == format!("refs/heads/{current_branch}")
+                {
+                    return Err(HostError::InvalidArgument(format!(
+                        "base_ref cannot be the currently checked-out branch '{current_branch}'"
+                    )));
+                }
+
+                let effective_oid =
+                    resolve_effective_base_oid(&repo_path, &resolved.base_ref, &resolved.oid);
+                if !repo_has_commit_object(&repo_path, &effective_oid) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "resolved base commit '{effective_oid}' for '{}' does not exist in session checkout",
+                        resolved.base_ref
+                    )));
+                }
+
+                let now = now_ms();
+                ws_db.with_tx(|tx| {
+                    let tx_phase: Option<String> = tx
+                        .query_row(
+                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                            params![session_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if tx_phase.as_deref() != Some("active") {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "cannot update base branch while session '{session_id}' cleanup_phase is '{}'",
+                            tx_phase.as_deref().unwrap_or("missing")
+                        )));
+                    }
+                    let tx_checkout_phase: Option<String> = tx
+                        .query_row(
+                            "SELECT checkout_phase FROM session_repos
+                             WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                            params![session_id, repo_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if tx_checkout_phase.as_deref() != Some("ready") {
+                        return Err(HostError::FailedPrecondition(format!(
+                            "repository '{repo_id}' checkout is not ready"
+                        )));
+                    }
+                    tx.execute(
+                        "UPDATE main.session_repos
+                         SET base_ref = ?1, base_oid = ?2, updated_at_ms = ?3
+                         WHERE session_id = ?4 AND workspace_repo_id = ?5",
+                        params![resolved.base_ref, effective_oid, now, session_id, repo_id],
+                    )?;
+                    let env = append_stream_event(
+                        tx,
+                        &format!("workspace:{workspace_id}"),
+                        "session_updated",
+                        &json!({
+                            "session_id": session_id,
+                            "workspace_repo_id": repo_id,
+                            "base_ref": resolved.base_ref,
+                            "base_oid": effective_oid,
+                        }),
+                    )?;
+                    Ok(env)
+                })
+            },
+        )?;
+
+        self.events.publish_workspace(workspace_id, envelope);
+        self.get_session(&GetSessionRequest {
+            workspace_id: workspace_id.to_owned(),
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    pub(crate) fn apply_provider_title(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+        title: &str,
+    ) -> Result<(), HostError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(());
+        }
+        self.registry.open(workspace_id)?.with_tx_post_commit(
+            |tx| update_session_title(tx, workspace_id, session_id, title, false),
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_session(&self, req: RenameSessionRequest) -> Result<Session, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let title = require_text(&req.title, "Session title is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+
+        ws_db.with_tx_post_commit(
+            |tx| {
+                let evt = update_session_title(tx, workspace_id, session_id, title, true)?;
+
+                Ok(evt)
+            },
+            |evt| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        self.get_session_db_only(workspace_id, session_id)
+    }
+}

@@ -1,169 +1,94 @@
 # Devcroft
 
-> Your personal development workspace
+Devcroft pairs a native NSH desktop client with a local Rust host (`devcroft-host`) for agent sessions, repository workspaces, tasks and code review.
 
-Devcroft is a GPUI based desktop app for personal development workflow. It focuses on keeping development workflow same no matter which harness you use. Vim like keyboard navigation let you fly between projects with ease.
+## Run an isolated dev sandbox (safe for self-hosting)
 
-## Quickstart
-
-Install or update the latest release with the same command (available after the first release is published):
-
-```sh
-curl -fsSL https://github.com/croftkind/devcroft/releases/latest/download/install.sh | bash
-```
-
-macOS users can alternatively install through our Homebrew tap once it is enabled:
+The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0, and
+[NSH 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0). On first
+launch, mise downloads the toolchain for your platform. You can run
+`mise install` separately to set it up ahead of time.
 
 ```sh
-brew install --cask croftkind/tap/devcroft
-brew upgrade --cask devcroft
+mise run dev
 ```
 
-Packages support Linux x86-64 (Ubuntu 24.04 or compatible) and macOS 13+ on Apple Silicon. The installer verifies checksums, installs the desktop app and CLI, and preserves your app data. Add `~/.local/bin` to your PATH for the CLI. Restart Devcroft after updating. Home shows a notice when a newer stable release is available. See [installation, platform requirements, and publishing releases](docs/releases.md).
+`mise run dev` starts in `cluster-platform` on the first launch and stores its
+sample data in `.dev-data/fixtures-v1/`. Later launches reuse that sandbox.
+The window displays `[DEV]`, and the script prints the data and host log paths.
+Previous dev data at the top level of `.dev-data/` stays on disk.
 
-You need Git (`git` on the application PATH) and at least one agent harness (`opencode`, `claude`, `codex`, `omp`, or Antigravity's `agy`) on your default shell's PATH. Optional: `gh` (authenticated) for PR tracking, Neovim if you prefer it as your editor.
+Use `mise run dev -- --fresh` for a new set of examples, including unanswered
+approvals and questions. Each fresh run uses a separate `.dev-data/fixtures.*`
+directory. Use `DEVCROFT_SEED=0 mise run dev -- --fresh` to check onboarding.
+Set `DEVCROFT_DEV_DATA_DIR=/abs/path` to reuse a specific sandbox. Both dev
+commands use `.dev-data/config` for settings. Before restarting or seeding,
+they check that the sandbox cannot replace the daily data directory.
 
-On a fresh installation, setup starts with **Sync & backup**: keep data local,
-connect a new private Git repository, or choose **Existing repository** to connect
-another device. A fresh setup then asks for a space, agent harnesses and account
-isolation, editor and appearance, and an optional first repository. Repository
-details use a collapsible accordion for the key, owner, name, clone URL,
-description, and tags; Git detection fills the defaults.
+For the installed app, `DEVCROFT_DATA_DIR` overrides the saved storage folder.
+Without either setting, the host uses `~/devcroft`. Set `DEVCROFT_CONFIG_DIR`
+to override the location of `settings.json`.
 
-Connecting another device skips space creation and the first repository step.
-Your saved spaces, repositories, and isolation profiles are restored when you
-finish; link their local checkouts from Home. Agent harnesses, default agent,
-editor, and appearance are configured for this device. Restore validates the
-backup before adoption and keeps original setup files locally for recovery.
+### Sample data by feature
 
-Automatic sync can run every 2, 5, 15, or 30 minutes. For a new backup, verify access
-with **Settings → Sync → Sync now** after setup. Setup does not install or
-authenticate agent CLIs. Choices stay in a local draft until you finish, and
-closing the app resumes setup next time. **Use defaults** opens a review of the
-default choices. Existing installations keep their settings.
+| Feature | Sample to open |
+| --- | --- |
+| Workspaces and repo switching | Switch between `cluster-platform` (three repos) and `personal-tools` (one repo). |
+| Sessions, chat, and review | Open **Architecture exploration** or **Add per-account rate limiting**. The latter includes a main thread, a delegated web thread, and a review. |
+| General Chats | Open **Daily scratchpad & release checklist** under Work or **Weekend reading & dotfiles notes** under Personal. |
+| Inbox and error handling | Open **Approve a proposed edit**, **Answer an agent question**, or **Retry a failed turn**. The Inbox also has an update for PR #42. |
+| Tasks | **Add per-account rate limiting** has a completed subtask, a comment, and links to a session, artifacts, and a PR. **Migrate health checks to structured JSON** is a todo. |
+| Editor, search, diffs, and terminal | Use **Add per-account rate limiting** to search for `TokenBucket`, inspect checkpoint and uncommitted changes, or open a shell in a checkout. |
+| Pull requests | Open **Keep health checks out of the rate limiter** (#42) for an offline checkout and diff, check statuses, a review comment, and an editable draft. Workspace settings include a watch rule. |
+| Artifacts | **Rate Limiter Rollout Plan** has two revisions. **Token Bucket Visual Explainer** opens in HTML preview. Select artifact text to try attaching it to a chat. |
+| Wiki | **Architecture Overview**, **Rate Limiting**, and **Local Dev Workflow** link to one another. **Rate Limiting** has revision history. |
+| Profiles, models, and usage | Switch between Work and Personal. The Scripted providers expose local responses and sample token, rate limit, and context data. |
+| Navigation | Use the populated lists and editor to try the command palette and Neovim keys. Toggle the terminal drawer with Cmd+/. |
 
-### Build from source
+GitHub sign-in, remote PR writes, and live provider authentication use a real
+test account. The bundled PR and Scripted providers are local fixtures.
 
-Install [mise](https://mise.jdx.dev/) to manage the pinned Rust 1.98 and Zig toolchains:
+## Install or upgrade on macOS
 
 ```sh
-mise install
-mise run build
-mise run app
+# Build, package, and install /Applications/Devcroft.app
+mise run install
+
+# Same, and immediately restart the background host and reopen the app
+# (run from an external terminal if you have active runs in Devcroft)
+mise run install -- --restart
+
+# Uninstall /Applications/Devcroft.app (preserves data)
+mise run uninstall
 ```
 
-To test onboarding with a clean installation, run `mise run app:fresh`. Each run
-uses a new temporary data directory, which is removed when the app exits. Your
-regular app data stays in its existing directory.
+On macOS, **Devcroft.app** (`com.croftkind.devcroft`) uses `~/devcroft` by default.
+If a different app occupies `/Applications/Devcroft.app`, move it aside before installing.
+The installer only replaces an existing bundle with the expected ID and host.
+Host logs are stored in `~/devcroft/logs/host.log`. When you
+upgrade while a background host is already running, the app shows a **Restart
+Host** banner when you're ready to switch to the updated daemon.
 
-Install as the **Devcroft** desktop app:
+`mise run package` stages the application in `dist/`. On macOS it produces
+`Devcroft.zip` so Notification Center won't open a staged copy. Move older
+extracted builds out of `dist/` to the Trash if macOS opens the wrong app.
+To install to a custom absolute directory, run
+`./scripts/build.sh install /abs/path`. For stable macOS notification
+permissions across reinstalls, set `DEVCROFT_CODESIGN_IDENTITY` to a local
+code-signing certificate.
+
+## Verify
 
 ```sh
-mise run install          # release build; use --debug for a faster debug install
+cargo fmt --all -- --check
+cargo test --workspace --locked
+mise run test-isolation
+cd desktop
+mise exec -- nsh check App.tsx
+mise exec -- nsh test App.test.tsx
 ```
 
-On Linux this installs `~/.local/bin/devcroft` plus a `devcroft.desktop` launcher; on macOS it (re)creates `/Applications/Devcroft.app` (`~/Applications` fallback when `/Applications` is not writable). Your data in `~/.local/share/devcroft` (`device.json`, `portable/`, caches) is kept. If the app ever aborts without a message, the report is written to `logs/panic.log` under the data root and is never synced.
-
-## Features
-
-- **Agent** runs your default harness (`opencode` unless changed in Settings → Agent) in your default login shell, resuming the checkout's most recent session when history exists. The sidebar shows open sessions across repositories, persistent pinned conversations, and the current repository's recent history. Open and pinned sessions follow the selected space; clicking a card restores its session and repository workspace. Use **New session** to pick a harness explicitly.
-- **Git** opens as a full workspace page from **Open Git** in the header's branch menu, `Cmd/Ctrl+J`, then `g`, or **Open Git** in the actions palette. Back returns to the previous view. Changes, History, branch management, remote operations, and conflict editing share this page; dialogs open above it. See [Git workflow](docs/git.md).
-- **Editor** offers Neovim or the built-in editor (Settings → Editor; the default for new installations). The built-in editor covers file tabs, fuzzy finding, project search, syntax highlighting, and find/replace for small edits. See [editor setup and everyday use](docs/editor.md) and [language support](docs/language-support.md).
-- **Terminal** tabs own independent PTY sessions backed by your login shell, with bundled Nerd Font symbols and mouse/link support. See [Terminal](docs/terminal.md).
-- **Home** dashboard for recent projects, repository relationships, PRs, todos, and reading lists, partitioned by spaces. See [Home dashboard](docs/home.md).
-- **Review** tab with rich unified/split diffs, source selection/copy, syntax highlighting, and persistent line/range comments, plus a headless CLI for agents. See [review workflow and CLI](docs/review-comments.md).
-- **Resources** tab for repository plans, RFCs, notes, reviews, and visual tutorials with agent-accessible comments. See [Repository resources](docs/resources.md).
-- **Relationship graph** to connect providers to consumers across the active space. See [relationship graph](docs/relationships.md).
-- **Tools** (action palette → Tools): Format JSON, Diff Checker, Base64 encoder/decoder. See [Developer tools](docs/tools.md).
-- Keyboard-first throughout: `Cmd+J` on macOS (`Ctrl+J` elsewhere) enters navigation mode; `Cmd+K` / `Cmd+P` open the action and project palettes. See the [keyboard reference](docs/keyboard-reference.md).
-
-## CLI
-
-The CLI works without a running desktop. Records use `DEVCROFT_DATA_DIR` or the normal per-OS root.
-
-```sh
-devcroft repository list --json
-devcroft artifact create --repository KEY --title "Implementation plan" --kind plan --content-file plan.md --json
-devcroft review list --open
-```
-
-## Agent skill
-
-In **Settings → Agent → Devcroft skill**, install the bundled CLI skill for Claude Code and/or Codex/shared agents (OpenCode discovers these locations too). The same installer works headless:
-
-```sh
-devcroft skill install
-devcroft skill status
-```
-
-Modified or unmanaged skill folders are preserved. The maintained bundle lives in `assets/skills/devcroft/` and is embedded in the binary, so installation needs neither network access nor a source checkout.
-
-## Development
-
-```sh
-mise run fmt
-mise run check
-mise run test
-```
-
-`mise run ci` runs both `check` and `test`.
-
-Ordinary builds use GPUI Fast. The default feature switches Kit and the macOS
-WebView wrapper together so they share GPUI types.
-
-GPUI Kit and gpui-webview use 0.10.0. GPUI Base is pinned to upstream commit
-`453f6d2` for the [tab pointer-focus fix](https://github.com/longbridge/gpui-kit/pull/4002).
-Remove the Cargo patch once a published release includes that fix.
-Composed tutorial pages stay visible
-behind palettes, menus, dialogs, and navigation hints on GPUI Fast. GPUI Pre
-and hosts where native composition fails keep the hide-while-overlay fallback.
-Sheets hide the tutorial on both backends because Kit does not compose them above
-native content yet.
-
-```sh
-cargo run --locked -- app
-cargo test --locked
-```
-
-To use GPUI Pre, disable the application's default features:
-
-```sh
-cargo run --locked --no-default-features -- app
-cargo test --locked --no-default-features
-```
-
-To compare CPU rendering work, run the ignored reader/review benchmarks with
-each backend, using the same toolchain and an idle machine. Repeat each command
-several times; fixture construction and warmup are excluded from the reported
-median and p95 milliseconds per input/render cycle.
-
-```sh
-# GPUI Pre
-cargo test --locked --no-default-features backend_benchmark_ -- --ignored --nocapture --test-threads=1
-# GPUI Fast
-cargo test --locked backend_benchmark_ -- --ignored --nocapture --test-threads=1
-```
-
-These use GPUI's test platform. They do not measure native GPU presentation,
-display pacing, terminal output, or embedded WebView behavior. Native performance
-and interaction need separate verification.
-
-## Docs
-
-- [Home dashboard](docs/home.md)
-- [Editor setup and everyday use](docs/editor.md)
-- [Language support](docs/language-support.md)
-- [Terminal](docs/terminal.md)
-- [Repository resources](docs/resources.md)
-- [Relationship graph](docs/relationships.md)
-- [Review comments](docs/review-comments.md)
-- [Developer tools](docs/tools.md)
-- [Keyboard reference](docs/keyboard-reference.md)
-
-## Contributing
-
-GitHub Issues are disabled — please use GitHub Discussions for bug reports, feature requests, questions, ideas, and support. PRs are welcome, including AI-assisted ones: they must meet the same quality bar as any other contribution (run `mise run check`, describe what changed and how you verified it), and the author is responsible for everything in the PR. For security reports, see [Security Policy](SECURITY.md) instead of opening a discussion.
-
-## License
-
-MIT — see [LICENSE](LICENSE). Third-party font and icon attributions live in [assets/](assets/) (notably assets/icons/ATTRIBUTION.md).
+See the [backend architecture](docs/devcroft-v2-architecture.md) for host and
+storage details, the [UX specification](docs/devcroft-ux.md) for product
+behavior, and the [Session and Task redesign](docs/session-and-task-redesign.md)
+for the current cutover plan.

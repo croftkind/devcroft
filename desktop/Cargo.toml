@@ -1,0 +1,38 @@
+[package]
+name = "nsh-app-devcroft"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace]
+
+[dependencies]
+devcroft-checklist = { path = "../crates/checklist" }
+base64 = "0.22"
+nsh-core = "=0.11.0"
+nsh-base = "=0.11.0"
+prost = "0.14"
+devcroft-client = { path = "../crates/client" }
+devcroft-protocol = { path = "../crates/protocol" }
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = { version = "0.48.1", default-features = false, features = ["text", "system-fonts"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio-stream = "0.1"
+tonic = { version = "0.14", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+serde = { version = "1", features = ["derive"] }
+nsh-platform-apple = "=0.11.0"
+nsh-platform-macos = { version = "=0.11.0", default-features = false }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+
+[profile.dev.package.libghostty-vt]
+opt-level = 3
+
+[profile.dev.package.libghostty-vt-sys]
+opt-level = 3
