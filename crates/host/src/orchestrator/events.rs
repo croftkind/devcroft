@@ -446,8 +446,10 @@ impl Orchestrator {
                 let still_alive = runtime
                     .process_info()
                     .is_some_and(|(pid, start)| is_attempt_process_still_alive(pid, Some(start)));
-                if dispatch.driver == ProviderDriver::Antigravity
-                    || still_alive
+                if matches!(
+                    dispatch.driver,
+                    ProviderDriver::Antigravity | ProviderDriver::OpenCode
+                ) || still_alive
                     || (dispatch.driver != ProviderDriver::Scripted
                         && runtime.process_info().is_none())
                 {

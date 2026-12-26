@@ -7,8 +7,9 @@ use std::{
 };
 
 use devcroft_agent_runtime::{
-    AntigravityAdapter, ClaudeAdapter, CodexAdapter, McpServerSpec, ProviderAvailabilityReport,
-    ProviderAvailabilityState, ProviderDriver, ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
+    AntigravityAdapter, ClaudeAdapter, CodexAdapter, McpServerSpec, OpenCodeAdapter,
+    ProviderAvailabilityReport, ProviderAvailabilityState, ProviderDriver,
+    ProviderModelInfo as RuntimeModelInfo, ScrubbedEnv,
     usage::{ProviderUsage, RateLimitWindow},
 };
 use devcroft_protocol::v1::{
@@ -214,6 +215,13 @@ impl ProfileManager {
                     "--disable-telemetry",
                     "--include-default-customizations=false",
                 ][..],
+            ),
+            Some(ProviderKind::Opencode) => (
+                ProviderDriver::OpenCode,
+                OpenCodeAdapter::new(data_root.to_path_buf())
+                    .sign_in_binary()
+                    .map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))?,
+                &["auth", "login"][..],
             ),
             _ => {
                 return Err(HostError::InvalidArgument(
@@ -855,7 +863,10 @@ impl ProfileManager {
             .map_or(req.provider, |(_, instance)| instance.provider);
         let provider_kind = ProviderKind::try_from(kind).unwrap_or(ProviderKind::Unspecified);
         match provider_kind {
-            ProviderKind::Codex | ProviderKind::Claude | ProviderKind::Antigravity => {
+            ProviderKind::Codex
+            | ProviderKind::Claude
+            | ProviderKind::Antigravity
+            | ProviderKind::Opencode => {
                 let Some((profile, instance)) = saved else {
                     return Ok(ListProviderModelsResponse {
                         provider: kind,
@@ -1057,11 +1068,59 @@ impl ProfileManager {
     ) -> Result<ListProviderModelsResponse, HostError> {
         let driver = match provider_kind {
             ProviderKind::Antigravity => ProviderDriver::Antigravity,
+            ProviderKind::Opencode => ProviderDriver::OpenCode,
             ProviderKind::Claude => ProviderDriver::Claude,
             _ => ProviderDriver::Codex,
         };
         let account = managed_account(self.workspaces.data_root(), &profile, instance, driver)?;
         let response = match driver {
+            ProviderDriver::OpenCode => {
+                let adapter = OpenCodeAdapter::new(self.workspaces.data_root().to_path_buf());
+                if let Some(precheck) = adapter.precheck_availability(&account) {
+                    ListProviderModelsResponse {
+                        provider: provider_kind as i32,
+                        models: Vec::new(),
+                        live: false,
+                        note: precheck.detail.clone(),
+                        availability: availability_to_proto(precheck.state) as i32,
+                        availability_detail: precheck.detail,
+                    }
+                } else {
+                    match adapter.list_models(&account).await {
+                        Ok(models) => ListProviderModelsResponse {
+                            provider: provider_kind as i32,
+                            models: models.into_iter().map(runtime_model_to_proto).collect(),
+                            live: true,
+                            note: String::new(),
+                            availability: ProviderAvailability::Authenticated as i32,
+                            availability_detail: String::new(),
+                        },
+                        Err(err) => {
+                            let msg = format!("{err:#}");
+                            let lower = msg.to_lowercase();
+                            let is_signed_out = lower.contains("authentication")
+                                || msg.contains("-32000")
+                                || lower.contains("sign in");
+                            ListProviderModelsResponse {
+                                provider: provider_kind as i32,
+                                models: Vec::new(),
+                                live: false,
+                                note: msg.clone(),
+                                availability: if is_signed_out {
+                                    ProviderAvailability::SignedOut as i32
+                                } else {
+                                    ProviderAvailability::Unavailable as i32
+                                },
+                                availability_detail: if is_signed_out {
+                                    "OpenCode account is signed out for this profile.".to_owned()
+                                } else {
+                                    msg
+                                },
+                            }
+                        }
+                    }
+                }
+            }
             ProviderDriver::Antigravity => {
                 let adapter = AntigravityAdapter::new(self.workspaces.data_root().to_path_buf());
                 if let Some(precheck) = adapter.precheck_availability(&account) {
@@ -1288,6 +1347,7 @@ fn validate_provider_instances(
             ProviderKind::Codex => "codex",
             ProviderKind::Claude => "claude",
             ProviderKind::Antigravity => "antigravity",
+            ProviderKind::Opencode => "opencode",
             ProviderKind::Scripted => "scripted",
             ProviderKind::Unspecified => {
                 return Err(HostError::InvalidArgument(
@@ -1606,6 +1666,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
             "codex" => ProviderKind::Codex,
             "claude" => ProviderKind::Claude,
             "antigravity" => ProviderKind::Antigravity,
+            "opencode" => ProviderKind::Opencode,
             "scripted" => ProviderKind::Scripted,
             _ => ProviderKind::Unspecified,
         };

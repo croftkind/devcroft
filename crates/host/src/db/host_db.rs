@@ -34,6 +34,7 @@ impl HostDb {
             tx.execute_batch(SCHEMA)?;
         }
         tx.commit()?;
+        migrate_provider_instances_opencode(&mut conn)?;
         super::configure_scope(&conn, None)?;
         let reader = || -> Result<_> {
             let read =
@@ -171,9 +172,120 @@ impl HostDb {
     }
 }
 
+fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
+    let table_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'provider_instances'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(sql) = table_sql else {
+        return Ok(());
+    };
+    if sql.contains("'opencode'") {
+        return Ok(());
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let migrate_result = (|| -> Result<()> {
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE provider_instances_new (
+                provider_instance_id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL REFERENCES profiles(profile_id) ON DELETE CASCADE,
+                provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'antigravity', 'opencode', 'scripted')),
+                display_name TEXT NOT NULL,
+                default_model TEXT NOT NULL DEFAULT '',
+                default_effort TEXT NOT NULL DEFAULT '',
+                config_json TEXT NOT NULL DEFAULT '{}',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            INSERT INTO provider_instances_new (
+                provider_instance_id, profile_id, provider, display_name,
+                default_model, default_effort, config_json, created_at_ms, updated_at_ms
+            )
+            SELECT
+                provider_instance_id, profile_id, provider, display_name,
+                default_model, default_effort, config_json, created_at_ms, updated_at_ms
+            FROM provider_instances;
+            DROP TABLE provider_instances;
+            ALTER TABLE provider_instances_new RENAME TO provider_instances;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    })();
+    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    migrate_result?;
+    let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let has_fk_violation = fk_stmt.exists([])?;
+    anyhow::ensure!(
+        !has_fk_violation,
+        "foreign_key_check failed after migrating provider_instances for opencode"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_legacy_provider_instances_check_constraint_for_opencode() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("host.db");
+        {
+            let conn = open_sqlite(&db_path).unwrap();
+            let legacy_schema = SCHEMA.replace(
+                "'codex', 'claude', 'antigravity', 'opencode', 'scripted'",
+                "'codex', 'claude', 'antigravity', 'scripted'",
+            );
+            conn.execute_batch(&legacy_schema).unwrap();
+            conn.execute(
+                "INSERT INTO profiles(profile_id, name, created_at_ms, updated_at_ms)
+                 VALUES ('p1', 'Personal', 1, 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO provider_instances(
+                    provider_instance_id, profile_id, provider, display_name,
+                    created_at_ms, updated_at_ms
+                 ) VALUES ('pi-1', 'p1', 'codex', 'Codex', 1, 1)",
+                [],
+            )
+            .unwrap();
+            assert!(
+                conn.execute(
+                    "INSERT INTO provider_instances(
+                        provider_instance_id, profile_id, provider, display_name,
+                        created_at_ms, updated_at_ms
+                     ) VALUES ('pi-oc', 'p1', 'opencode', 'OpenCode', 1, 1)",
+                    [],
+                )
+                .is_err()
+            );
+        }
+
+        let db = HostDb::open(dir.path()).unwrap();
+        db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO provider_instances(
+                    provider_instance_id, profile_id, provider, display_name,
+                    created_at_ms, updated_at_ms
+                 ) VALUES ('pi-oc', 'p1', 'opencode', 'OpenCode', 1, 1)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let count: i64 = db
+            .with_conn(|conn| {
+                Ok(conn.query_row("SELECT COUNT(*) FROM provider_instances", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+    }
 
     #[test]
     fn a_read_snapshot_stays_consistent_across_a_writer_commit() {

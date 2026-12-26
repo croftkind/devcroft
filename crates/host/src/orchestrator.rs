@@ -13,9 +13,9 @@ use std::{
 use devcroft_agent_runtime::{
     AntigravityAdapter, ApprovalPolicy, ClaudeAdapter, CodexAdapter, ConversationKindContext,
     DispatchTurnRequest, LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord,
-    ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent, ProviderRoutingSummary,
-    ProviderTurnHandle, RuntimeRequestKind as AgentRuntimeRequestKind, is_process_group_alive,
-    match_native_session, process_start_time_ms, terminate_process_group,
+    OpenCodeAdapter, ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent,
+    ProviderRoutingSummary, ProviderTurnHandle, RuntimeRequestKind as AgentRuntimeRequestKind,
+    is_process_group_alive, match_native_session, process_start_time_ms, terminate_process_group,
 };
 use devcroft_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
@@ -405,6 +405,7 @@ pub struct Orchestrator {
     pub(crate) codex: CodexAdapter,
     pub(crate) claude: ClaudeAdapter,
     pub(crate) antigravity: AntigravityAdapter,
+    pub(crate) opencode: OpenCodeAdapter,
     pub(crate) active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
     command_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     #[cfg(any(test, feature = "dev-seed"))]
@@ -458,6 +459,7 @@ impl Orchestrator {
         mcp: Arc<McpServer>,
     ) -> Arc<Self> {
         let antigravity = AntigravityAdapter::new(workspaces.data_root().to_path_buf());
+        let opencode = OpenCodeAdapter::new(workspaces.data_root().to_path_buf());
         let orch = Arc::new(Self {
             host_db,
             workspaces,
@@ -472,6 +474,7 @@ impl Orchestrator {
             codex: CodexAdapter::new(),
             claude: ClaudeAdapter::new(),
             antigravity,
+            opencode,
             active_attempts: Mutex::new(HashMap::new()),
             command_locks: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "dev-seed"))]
@@ -1060,6 +1063,7 @@ pub(crate) fn provider_kind_to_driver(raw: i32) -> Result<ProviderDriver, HostEr
         ProviderKind::Codex => Ok(ProviderDriver::Codex),
         ProviderKind::Claude => Ok(ProviderDriver::Claude),
         ProviderKind::Antigravity => Ok(ProviderDriver::Antigravity),
+        ProviderKind::Opencode => Ok(ProviderDriver::OpenCode),
         #[cfg(any(test, feature = "dev-seed"))]
         ProviderKind::Scripted => Ok(ProviderDriver::Scripted),
         #[cfg(not(any(test, feature = "dev-seed")))]
@@ -1099,7 +1103,10 @@ pub(crate) fn resolve_approval_policy(
 
 pub(crate) fn execution_supported(driver: ProviderDriver) -> bool {
     match driver {
-        ProviderDriver::Codex | ProviderDriver::Claude | ProviderDriver::Scripted => true,
+        ProviderDriver::Codex
+        | ProviderDriver::Claude
+        | ProviderDriver::OpenCode
+        | ProviderDriver::Scripted => true,
         ProviderDriver::Antigravity => cfg!(target_os = "macos"),
     }
 }
@@ -1119,7 +1126,9 @@ pub(crate) fn resolve_cancel_grace_ms(options_json: &str, driver: ProviderDriver
     }
     match driver {
         ProviderDriver::Scripted => DEFAULT_SCRIPTED_CANCEL_GRACE_MS,
-        ProviderDriver::Antigravity => DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS,
+        ProviderDriver::Antigravity | ProviderDriver::OpenCode => {
+            DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS
+        }
         _ => DEFAULT_CODEX_CANCEL_GRACE_MS,
     }
 }

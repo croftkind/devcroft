@@ -81,6 +81,7 @@ pub(super) fn provider_home(
         "codex" => &[".codex"],
         "claude" => &[".claude"],
         "antigravity" => &[".gemini", "antigravity-cli"],
+        "opencode" => &[".config", "opencode"],
         _ => return Ok(None),
     };
     let mut root = managed_profile_dir(data_root, profile_directory)?;
@@ -536,6 +537,7 @@ pub(crate) fn managed_account(
         ProviderDriver::Codex => "codex",
         ProviderDriver::Claude => "claude",
         ProviderDriver::Antigravity => "antigravity",
+        ProviderDriver::OpenCode => "opencode",
         ProviderDriver::Scripted => "scripted",
     };
     let mut account = ProfileAccountConfig::for_driver(driver);

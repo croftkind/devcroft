@@ -46,6 +46,7 @@ const providerCards: { kind: ProviderKindId; tagline: string }[] = [
   { kind: "codex", tagline: "OpenAI Codex CLI & App Server" },
   { kind: "claude", tagline: "Anthropic Claude Code CLI" },
   { kind: "antigravity", tagline: "Google Antigravity ACP agent" },
+  { kind: "opencode", tagline: "OpenCode ACP coding agent" },
   { kind: "scripted", tagline: "Local scripted provider for testing" },
 ];
 
@@ -154,6 +155,7 @@ export function OnboardingView(props: {
       if (info.codexAvailable) detected.push(defaultProviderConfig("codex"));
       if (info.claudeAvailable) detected.push(defaultProviderConfig("claude"));
       if (info.antigravityAvailable) detected.push(defaultProviderConfig("antigravity"));
+      if (info.opencodeAvailable) detected.push(defaultProviderConfig("opencode"));
       if (detected.length > 0) {
         selectedProviders.set(detected);
       }
@@ -218,7 +220,9 @@ export function OnboardingView(props: {
         ? env.codexAvailable
         : kind === "claude"
           ? env.claudeAvailable
-          : env.antigravityAvailable;
+          : kind === "opencode"
+            ? env.opencodeAvailable
+            : env.antigravityAvailable;
     return found ? { label: "CLI detected", tone: "green" } : { label: "Not detected", tone: "muted" };
   };
 

@@ -71,7 +71,11 @@ export function WorkspaceModelPicker(props: {
 
   const canRefreshModels = (inst = activeInstance()) => {
     if (!inst) return false;
-    const supported = inst.provider === "codex" || inst.provider === "claude" || inst.provider === "antigravity";
+    const supported =
+      inst.provider === "codex"
+      || inst.provider === "claude"
+      || inst.provider === "antigravity"
+      || inst.provider === "opencode";
     return supported && getCachedModelsForInstance(inst)?.status !== "loading";
   };
 

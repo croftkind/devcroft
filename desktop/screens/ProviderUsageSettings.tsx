@@ -11,7 +11,7 @@ import type { UsageStore } from "./usageStore";
 const detailClass = "text-[12px] text-[#b4b4bf]";
 const subtleClass = "text-[11px] text-[#9292a0]";
 const providerNames: Record<string, string> = {
-  codex: "Codex", claude: "Claude", antigravity: "Antigravity", scripted: "Scripted",
+  codex: "Codex", claude: "Claude", antigravity: "Antigravity", opencode: "OpenCode", scripted: "Scripted",
 };
 
 function UsageDetails(props: { entry: ProviderUsageEntryDto }) {

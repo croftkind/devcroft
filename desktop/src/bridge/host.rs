@@ -543,6 +543,7 @@ impl HostBridge {
                     claude_available: binary_exists("claude", home.as_deref()),
                     antigravity_available: binary_exists("agy", home.as_deref())
                         || binary_exists("antigravity", home.as_deref()),
+                    opencode_available: binary_exists("opencode", home.as_deref()),
                     default_codex_home,
                     default_claude_dir,
                     default_gh_config_dir,

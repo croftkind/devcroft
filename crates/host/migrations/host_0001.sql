@@ -20,7 +20,7 @@ CREATE TABLE profiles (
 CREATE TABLE provider_instances (
     provider_instance_id TEXT PRIMARY KEY,
     profile_id TEXT NOT NULL REFERENCES profiles(profile_id) ON DELETE CASCADE,
-    provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'antigravity', 'scripted')),
+    provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'antigravity', 'opencode', 'scripted')),
     display_name TEXT NOT NULL,
     default_model TEXT NOT NULL DEFAULT '',
     default_effort TEXT NOT NULL DEFAULT '',
