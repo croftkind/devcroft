@@ -24,6 +24,10 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [command] if command == "--version" => {
+            println!("devcroft-host {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         [command] if command == "mcp-stdio" => devcroft_host::mcp::run_stdio_bridge(),
         [command] if command == "serve" => {
             hydrate_gui_path();
@@ -78,7 +82,7 @@ fn run() -> Result<()> {
         }
         _ => {
             bail!(
-                "usage: devcroft-host serve [--data-dir <path>] | status --json | stop | restart | seed [--reset]"
+                "usage: devcroft-host --version | serve [--data-dir <path>] | status --json | stop | restart | mcp-stdio"
             )
         }
     }

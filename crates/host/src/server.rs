@@ -102,7 +102,35 @@ use devcroft_protocol::v1::{
     UpsertPrWatchRuleRequest,
 };
 
+// GUI launches on macOS commonly inherit just 256 descriptors. Leave room
+// for PTYs while repository scans and agent processes have files open.
+#[cfg(target_os = "macos")]
+fn raise_file_limit() -> std::io::Result<()> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls use a valid rlimit and affect only this process.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let target = 4096.min(limit.rlim_max);
+        if limit.rlim_cur < target {
+            limit.rlim_cur = target;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn serve(paths: &Paths) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = raise_file_limit() {
+        eprintln!("Could not raise host file descriptor limit: {error}");
+    }
     let started_at = Instant::now();
     fs::DirBuilder::new()
         .recursive(true)
