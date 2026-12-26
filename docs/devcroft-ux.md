@@ -1,0 +1,125 @@
+# Devcroft User Experience Specification
+
+This document describes the **desired end-user experience** for Devcroft. It intentionally omits storage, wire protocol, and runtime implementation details. Architecture docs, plans, and implementations should be verified against the behaviors described here.
+
+---
+
+## 1. Core Experience Principles
+
+- **One unified interface for every coding agent.** Switching between providers (Codex, Claude, Antigravity, and future agents) never forces the developer to learn a different CLI, command grammar, or UI. Provider, model, and effort level are selectable in one consistent interface, and unsupported controls are reflected honestly.
+- **Rich native GUI, not a constrained terminal.** Conversations support structured Markdown, tables, Mermaid diagrams, image previews, clickable references to files/artifacts/wiki pages, and inline approval/question prompts—going well beyond what a terminal UI can offer.
+- **Keyboard-first yet immediately discoverable.** Fast modal keyboard navigation (`Cmd+J` and command palettes) remains a first-class workflow, while common actions and ongoing agent states are visible on screen without needing to memorize hidden shortcuts.
+- **One preferred way for each job.** Focus on what matters most: built-in quick editor, grouped diff viewer, integrated terminals, rich artifacts, PR review, and built-in Wiki editor—with an easy "Open in external IDE" action whenever heavy editing is needed.
+- **Isolated concurrent work.** Each session has its own checkout of any repository it edits. The built-in Editor respects agent write locks. Terminals show an active lock, and diffs include edits made through external tools.
+
+---
+
+## 2. Information Hierarchy
+
+```text
+Profile (Work / Personal subscriptions, GitHub identity, shared rules & skills)
+ └── Workspace (Group of related repositories, shared rules/skills, repo overview)
+      ├── Sessions (Primary sidebar gateway — instant draft composer, lazy per-repo checkouts)
+      │    ├── Main Thread (starts at sessions/<id>/repos; explores <ws>/repos and checks out repos on demand)
+      │    ├── Optional Child Threads (parallel work, different provider/model, directly interactive)
+      │    └── Optional Review Threads (fresh-context code review in a disposable snapshot)
+      ├── Tasks (Dedicated tab — durable issues/tickets with #numbers, subtasks, progress, comments)
+      ├── Artifacts (Workspace- and task-discoverable versioned Markdown / interactive HTML)
+      └── Pull Requests (Workspace-wide GitHub PR discovery, interactive PR review chats & comments)
+
+Global (Not workspace-scoped)
+ ├── General Chats (Lightweight standalone chats scoped to a profile)
+ ├── Wiki (Versioned personal knowledge base edited by both human and agents)
+ ├── Agents (Cross-workspace agent sessions and attention)
+ └── Inbox (Cross-workspace notifications)
+```
+
+---
+
+## 3. Profiles & Workspaces
+
+### Profiles
+- Settings groups Global and Workspace sections in one sidebar. **Profiles & Providers** includes account and model defaults, instructions, MCP servers, and usage limits. Refreshing limits also updates the Usage popover. Attach, remove, or refresh repositories under **Workspace & Repos**.
+- Developers keep distinct profiles (for example, **Work** and **Personal**) so the same provider can use different subscriptions and credentials without mixing them.
+- Each profile owns its provider accounts, GitHub identity, profile-level agent instructions and skills, and visibility into subscription usage where available.
+
+### Workspaces
+- A workspace groups related repositories that are often changed together (typically 3–10 repositories) and belongs to exactly one profile.
+- Every workspace inherits its profile's instructions and skills and adds workspace-specific instructions, skills, and provider/model routing preferences.
+- A workspace maintains a staleness-aware overview/index of its repositories and how they relate so agents do not have to rediscover the codebase from scratch on every conversation.
+- Workspaces are the home for discovering sessions, tasks, artifacts, and pull requests across those repositories.
+- *(Future)* The same workspace experience extends cleanly to workspaces hosted on remote or cloud machines without changing the core workflow.
+
+---
+
+## 4. Sessions and Tasks
+
+Start a Session from the sidebar or from a Task. The first prompt creates the session and gives it an editable title. Agents can explore workspace repositories immediately and check out repositories as work requires. Tasks keep the issue description, subtasks, comments, progress, and links available across sessions. A session started from a task receives that context.
+
+Archive a session to keep its conversations available after its checkouts are removed. The app warns about uncommitted work and local-only commits before cleanup. Linked tasks, their artifacts, and pull requests survive the session.
+
+See the [Session and Task redesign](session-and-task-redesign.md) for the workspace interaction details.
+
+## 5. Desktop Layout and Navigation
+
+- The Sessions sidebar shows a flat list by activity with linked task numbers. The workspace navigation also opens Tasks, Artifacts, Pull Requests, Editor, and Workspace Settings.
+- The session header lets the developer switch between Main, Child, and Review threads. Each repository card in the inspector offers Diff, Editor, and Terminal. Child threads are interactive and can use any provider configured for the workspace. Coordination cards link to the relevant conversation or diff. Approvals and questions also appear under **Agents**.
+- A review opens with its own conversation and a snapshot pinned to the code state it reviews. The reviewer can run checks while implementation continues, and findings retain links to the reviewed code.
+- The session inspector shows linked tasks, checked-out repositories, threads, artifacts, and PRs. The Tasks sidebar groups tasks by status and supports search and filtering.
+- Task details show the description, acceptance criteria, subtasks, and activity. Unfinished subtasks start expanded. Completed subtasks start collapsed. The inspector shows Sessions, Pull Requests, and Artifacts only when the task has links in that section. Use **Task actions → Link…** to add the first link or **New session** to start a linked session.
+- On wide monitors, the developer can view Main alongside a child thread, diff, or artifact.
+
+## 6. Supporting Product Surfaces
+
+### Built-in Editor and Diff
+- Browse a read-only repository mirror in **Editor** before checkout. **Ask** opens a new session draft with the file path and any selected lines. Review the prompt before sending.
+
+- Opening a repository from a session selects its checkout in the workspace Editor. The branch menu above the file tree switches between the default branch and ready session checkouts. The **Session** button in the header returns to the session that owns the selected checkout.
+- Each checkout keeps its own tabs and drafts. When an agent holds the write lock, the editor shows a read-only notice and links to the owning thread when available.
+- After a repo lock clears, clean buffers reload from disk. Unsaved buffers offer a comparison and let the developer keep their draft.
+- The session diff groups changes by repo and offers changes against the checkout base, uncommitted changes, and per-turn checkpoint diffs. A diff selection can be attached to a prompt as a link back to the selected lines.
+
+### Artifacts
+- Open the origin thread when available or choose **Discuss in new session**. Switching between them preserves the draft and its selection.
+- The sidebar shows each artifact’s last update and supports search and format filters. Choose a revision from the title, switch between Preview and Source, or jump to a Markdown section from On this page. The assistant can summarize the selected revision, explain decisions, and identify open questions and risks.
+- Rich **Markdown** and **sandboxed interactive HTML** outputs (including visual UI prototypes) rendered safely inside the app.
+- Artifacts are workspace-owned and versioned. They are discoverable from the workspace gallery, the producing session, and linked tasks.
+- **Targeted selection feedback:** Selecting a passage of text or a visual HTML element attaches a structured anchor reference directly into the active conversation (clickable back to that exact artifact revision and selection). The developer can also start a new session anchored to the artifact.
+
+### Pull Request Review
+- PR Watch Rules loads saved rules immediately. Choose **Discover open PRs** to preview matches on GitHub.
+- The PR home page groups pull requests by repository. Selecting a row previews the PR and shows available checks, open threads, changed files, and linked work. Linked Work opens tasks, directly linked sessions, and sessions associated with those tasks.
+- Open Review puts the file tree, unresolved threads, and viewing progress on the left, the description and diffs in the center, and the review assistant on the right. All PRs returns to the selected row.
+- Workspace-scoped GitHub PR discovery (covering both task-linked and external PRs) with filters (`created by`, `participating`, `state`), CI check status, and GitHub comments.
+- Developers can mark PRs as **watched** to receive Inbox notifications on approvals, comments, or merges.
+- **First-class interactive PR Review chat:** Each reviewed PR opens alongside its diff, GitHub comments, CI checks, and a dedicated PR review agent thread. Selecting code blocks in the PR diff attaches file/line anchors directly into the chat, and Devcroft lazily materializes a read-only checkout at the PR head commit whenever deeper repository inspection is needed.
+- **Direct & batched GitHub actions:** Developers can post single comments or approve directly, batch inline comments into a GitHub pending review (`Approve` / `Request Changes` / `Comment`), and ask the PR agent to **draft** suggested review comments that the developer explicitly reviews before anything is posted to GitHub.
+
+### General Chats
+- Dedicated space for lightweight, standalone chats not tied to any workspace (scoped to a Profile, starting in a dedicated scratch directory) with inline rename and delete support.
+- Runs **without filesystem sandboxing** (`Host access (unsandboxed)` badge in the header) so agents can inspect and fix issues anywhere on the machine while keeping profile credential isolation, interactive approval prompts (`on-request` by default), and Wiki MCP access.
+- Uses the same rich chat UI (Markdown, tables, Mermaid, Wiki references, local file/image attachments, approvals) without workspace artifacts, task, git, or child-thread machinery.
+
+### Wiki (Versioned Personal Knowledge Base)
+- New entries suggest a slug from the title and optional folder. Edit the slug to override it. Edits autosave after a pause. A conflicting disk change opens a comparison before overwrite.
+- Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with a built-in NSH `RichEditor` UI (formatting bubble menu, `[[wiki-link]]` autocomplete, structured title/tags frontmatter header, optional Raw Markdown view toggle, backlinks panel, and history drawer).
+- **Shared by human and agents with effortless undo:** Both the developer and agents can search, read, and write to the Wiki directly (agents update Wiki entries directly without blocking on approval prompts). Every edit—human, external editor, or agent—is **versioned** with clean attribution (never bundling unrelated external edits into an agent's change), making it easy to inspect history/diffs and undo any change in one click.
+- Developers can reference Wiki entries in conversations, and agents can search the Wiki automatically when relevant.
+- *(Future)* The Wiki extends cleanly to remote workspaces via Git sync or a reachable Wiki endpoint.
+
+### Terminal drawer
+- **Cmd+/** toggles the resizable drawer. In Neovim Normal mode, **t** opens it where the current pane offers Terminal. **Ctrl+\ Ctrl+n** or the configured escape shortcut returns focus to navigation.
+- The drawer opens in the current checkout when available. Use the repository and branch menus to choose a different checkout, the workspace root, or a global shell. Switching contexts or hiding the drawer leaves shell tabs running.
+
+### Header activity
+- The right side of the header shows **Terminal**, **Quick Switcher**, **Agents**, and **Inbox** in that order.
+- **Agents** shows running and completed sessions across workspaces, with blocked and live counts in the header. It surfaces approvals, questions, and blockers and links directly to the conversation that needs attention.
+- **Global Inbox** shows non-agent notifications across workspaces, such as activity on watched PRs. Its unread count covers those notifications.
+
+---
+
+## 7. Reliability Expectations (What the User Must Be Able to Trust)
+
+- **Closing and reopening the app loses nothing:** Reopening Devcroft reconnects seamlessly and restores live progress, running/queued threads, pending approvals/questions, open blockers, terminals, and diffs.
+- **No duplicate or ghost edits:** Cancelling an agent or restarting after an unexpected crash never causes two agents to edit the same repository at once or silently re-run an uncertain write attempt twice.
+- **Responsive under load:** Typing, scrolling long conversations, streaming agent responses, echoing fast terminal output, and switching sessions remain smooth and preserve scroll position and text selections.

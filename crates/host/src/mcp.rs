@@ -1,0 +1,1942 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+
+use anyhow::{Context, Result};
+use devcroft_agent_runtime::McpServerSpec;
+use devcroft_protocol::v1::{
+    CheckoutRepoSpec, CheckoutSessionReposRequest, GetSessionRequest, RefreshRepoIndexRequest,
+};
+use serde_json::{Value, json};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{Notify, watch},
+    task::JoinHandle,
+};
+use uuid::Uuid;
+
+use crate::{
+    content::ContentManager,
+    error::HostError,
+    orchestrator::{DelegateChildInput, Orchestrator, StartReviewInput},
+    pull_requests::PullRequestManager,
+    tasks::TaskManager,
+    wiki::WikiManager,
+    workspaces::WorkspaceManager,
+};
+
+mod artifacts;
+mod pull_requests;
+mod stdio;
+mod tasks;
+mod wiki;
+
+pub use stdio::{run_stdio_bridge, stdio_bridge};
+
+pub const DEVCROFT_MCP_SERVER_NAME: &str = "devcroft";
+pub const DEFAULT_MCP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_HTTP_HEADERS: usize = 128;
+const MAX_HTTP_HEADER_LINE_BYTES: usize = 16 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
+const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_REVOKED_TOKENS_TRACKED: usize = 2048;
+
+#[derive(Debug, Clone, Default)]
+pub struct McpAttemptContext {
+    pub provider: String,
+    pub workspace_id: String,
+    pub profile_id: Option<String>,
+    pub pull_request_id: Option<String>,
+    pub conversation_id: String,
+    pub conversation_kind: String,
+    pub session_id: Option<String>,
+    pub attempt_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpAttemptLease {
+    pub attempt_id: String,
+    pub token: String,
+    pub url: Option<String>,
+    pub server_spec: Option<McpServerSpec>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpSessionLease {
+    pub conversation_id: String,
+    pub token: String,
+    pub url: Option<String>,
+    pub server_spec: Option<McpServerSpec>,
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+#[cfg(any(test, feature = "dev-seed"))]
+pub struct McpTestHooks {
+    /// Invoked inside `tools/call` while the in-flight call guard is held and right before the
+    /// tool handler executes. Arguments: `(attempt_id, tool_name)`.
+    pub before_tool_execute: Option<Arc<dyn Fn(&str, &str) + Send + Sync>>,
+}
+
+struct ConversationFenceState {
+    accepting_turn_calls: bool,
+    active_attempt_id: Option<String>,
+    in_flight: usize,
+    drained_tx: watch::Sender<usize>,
+}
+
+impl ConversationFenceState {
+    fn new() -> Self {
+        let (drained_tx, _) = watch::channel(0);
+        Self {
+            accepting_turn_calls: false,
+            active_attempt_id: None,
+            in_flight: 0,
+            drained_tx,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum TokenScope {
+    /// Preferred per-attempt credential: permanently bound to one `attempt_id`.
+    Attempt(McpAttemptContext),
+    /// Reused long-lived session credential (for persistent provider sessions):
+    /// resolves against the conversation's `active_attempt_id`, rejects calls while
+    /// `active_attempt_id` is `None` (draining/idle), and is revoked when the owner stops.
+    Session {
+        workspace_id: String,
+        conversation_id: String,
+        conversation_kind: String,
+        session_id: Option<String>,
+    },
+}
+
+struct RecentCall {
+    attempt: String,
+    id: String,
+    fingerprint: String,
+    value: Value,
+}
+
+struct McpState {
+    recent_calls: VecDeque<RecentCall>,
+    conversations: HashMap<String, ConversationFenceState>,
+    tokens: HashMap<String, TokenScope>,
+    attempt_tokens: HashMap<String, String>,
+    session_tokens_by_conversation: HashMap<String, Vec<String>>,
+    fenced_attempts: HashSet<String>,
+    fenced_attempts_order: VecDeque<String>,
+    revoked_reasons: HashMap<String, String>,
+    revoked_order: VecDeque<String>,
+}
+
+impl McpState {
+    fn new() -> Self {
+        Self {
+            recent_calls: VecDeque::new(),
+            conversations: HashMap::new(),
+            tokens: HashMap::new(),
+            attempt_tokens: HashMap::new(),
+            session_tokens_by_conversation: HashMap::new(),
+            fenced_attempts: HashSet::new(),
+            fenced_attempts_order: VecDeque::new(),
+            revoked_reasons: HashMap::new(),
+            revoked_order: VecDeque::new(),
+        }
+    }
+
+    fn record_fenced_attempt(&mut self, attempt_id: String) {
+        if self.fenced_attempts.insert(attempt_id.clone()) {
+            self.fenced_attempts_order.push_back(attempt_id);
+            while self.fenced_attempts_order.len() > MAX_REVOKED_TOKENS_TRACKED {
+                if let Some(old) = self.fenced_attempts_order.pop_front() {
+                    self.fenced_attempts.remove(&old);
+                }
+            }
+        }
+    }
+
+    fn record_revoked(&mut self, token: String, reason: String) {
+        if self.revoked_reasons.insert(token.clone(), reason).is_none() {
+            self.revoked_order.push_back(token);
+            while self.revoked_order.len() > MAX_REVOKED_TOKENS_TRACKED {
+                if let Some(old) = self.revoked_order.pop_front() {
+                    self.revoked_reasons.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+struct RunningListener {
+    addr: SocketAddr,
+    shutdown: Arc<Notify>,
+    accept_session: JoinHandle<()>,
+}
+
+#[derive(Debug)]
+enum AuthFailure {
+    Unauthorized(String),
+    Fenced(String),
+}
+
+struct InFlightCallGuard {
+    server: Arc<McpServer>,
+    conversation_id: String,
+    context: McpAttemptContext,
+    attempt_scoped: bool,
+}
+
+impl Drop for InFlightCallGuard {
+    fn drop(&mut self) {
+        let mut state = self.server.state.lock().expect("mcp state lock");
+        if let Some(conv) = state.conversations.get_mut(&self.conversation_id) {
+            conv.in_flight = conv.in_flight.saturating_sub(1);
+            conv.drained_tx.send_replace(conv.in_flight);
+        }
+    }
+}
+
+pub struct McpServer {
+    workspaces: Arc<WorkspaceManager>,
+    content: Arc<ContentManager>,
+    wiki: Arc<WikiManager>,
+    pull_requests: Arc<PullRequestManager>,
+    tasks: Arc<TaskManager>,
+    orchestrator: Mutex<Option<Weak<Orchestrator>>>,
+    state: Mutex<McpState>,
+    local_addr: Mutex<Option<SocketAddr>>,
+    listener: tokio::sync::Mutex<Option<RunningListener>>,
+    #[cfg(any(test, feature = "dev-seed"))]
+    test_hooks: Mutex<Option<Arc<McpTestHooks>>>,
+}
+
+impl McpServer {
+    pub fn new(
+        workspaces: Arc<WorkspaceManager>,
+        content: Arc<ContentManager>,
+        wiki: Arc<WikiManager>,
+        pull_requests: Arc<PullRequestManager>,
+        tasks: Arc<TaskManager>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            workspaces,
+            content,
+            wiki,
+            pull_requests,
+            tasks,
+            orchestrator: Mutex::new(None),
+            state: Mutex::new(McpState::new()),
+            local_addr: Mutex::new(None),
+            listener: tokio::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "dev-seed"))]
+            test_hooks: Mutex::new(None),
+        })
+    }
+
+    pub fn attach_orchestrator(&self, orchestrator: Weak<Orchestrator>) {
+        *self.orchestrator.lock().expect("mcp orchestrator lock") = Some(orchestrator);
+    }
+
+    fn upgrade_orchestrator(&self) -> Option<Arc<Orchestrator>> {
+        self.orchestrator
+            .lock()
+            .expect("mcp orchestrator lock")
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "dev-seed"))]
+    pub fn set_test_hooks(&self, hooks: Option<Arc<McpTestHooks>>) {
+        *self.test_hooks.lock().expect("mcp test_hooks lock") = hooks;
+    }
+
+    #[cfg(any(test, feature = "dev-seed"))]
+    fn test_hooks(&self) -> Option<Arc<McpTestHooks>> {
+        self.test_hooks.lock().expect("mcp test_hooks lock").clone()
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        *self.local_addr.lock().expect("mcp local_addr lock")
+    }
+
+    /// Starts the embedded loopback HTTP MCP server on `127.0.0.1:0` if not already running.
+    pub async fn start(self: &Arc<Self>) -> Result<SocketAddr> {
+        let mut guard = self.listener.lock().await;
+        if let Some(running) = guard.as_ref() {
+            return Ok(running.addr);
+        }
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .context("bind embedded MCP server on 127.0.0.1:0")?;
+        let addr = listener
+            .local_addr()
+            .context("read embedded MCP server local address")?;
+        let shutdown = Arc::new(Notify::new());
+
+        let server = Arc::clone(self);
+        let loop_shutdown = Arc::clone(&shutdown);
+        let accept_session = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = loop_shutdown.notified() => break,
+                    accepted = listener.accept() => {
+                        match accepted {
+                            Ok((stream, _peer)) => {
+                                let conn_server = Arc::clone(&server);
+                                let conn_shutdown = Arc::clone(&loop_shutdown);
+                                tokio::spawn(async move {
+                                    serve_connection(conn_server, stream, conn_shutdown).await;
+                                });
+                            }
+                            Err(err) => {
+                                eprintln!("Embedded MCP server accept error: {err}");
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        *self.local_addr.lock().expect("mcp local_addr lock") = Some(addr);
+        *guard = Some(RunningListener {
+            addr,
+            shutdown,
+            accept_session,
+        });
+        Ok(addr)
+    }
+
+    pub async fn ensure_started(self: &Arc<Self>) -> Result<SocketAddr> {
+        if let Some(addr) = self.local_addr() {
+            return Ok(addr);
+        }
+        self.start().await
+    }
+
+    /// Revokes all active attempt and session tokens and stops the loopback accept loop.
+    pub fn shutdown(&self) {
+        {
+            let mut state = self.state.lock().expect("mcp state lock");
+            let active_tokens: Vec<String> = state.tokens.keys().cloned().collect();
+            for token in active_tokens {
+                state.tokens.remove(&token);
+                state.record_revoked(token, "embedded MCP server shut down".to_owned());
+            }
+            state.attempt_tokens.clear();
+            state.session_tokens_by_conversation.clear();
+            for conv in state.conversations.values_mut() {
+                conv.active_attempt_id = None;
+            }
+        }
+        *self.local_addr.lock().expect("mcp local_addr lock") = None;
+        if let Ok(mut guard) = self.listener.try_lock()
+            && let Some(running) = guard.take()
+        {
+            running.shutdown.notify_waiters();
+            running.accept_session.abort();
+        }
+    }
+
+    /// Registers a per-attempt bound MCP token for `ctx`. Fails if `ctx.attempt_id` was already
+    /// fenced/cancelled, if another attempt is active, or if any prior MCP handler is still in
+    /// flight on `ctx.conversation_id`.
+    pub fn register_attempt(&self, ctx: McpAttemptContext) -> Result<McpAttemptLease, HostError> {
+        let token = generate_token();
+        {
+            let mut state = self.state.lock().expect("mcp state lock");
+            if state.fenced_attempts.contains(&ctx.attempt_id) {
+                return Err(HostError::FailedPrecondition(format!(
+                    "attempt '{}' was already fenced; refusing MCP token registration",
+                    ctx.attempt_id
+                )));
+            }
+            let conv = state
+                .conversations
+                .entry(ctx.conversation_id.clone())
+                .or_insert_with(ConversationFenceState::new);
+            if let Some(existing) = &conv.active_attempt_id {
+                return Err(HostError::FailedPrecondition(format!(
+                    "conversation '{}' already has active MCP attempt '{}'; cannot register '{}'",
+                    ctx.conversation_id, existing, ctx.attempt_id
+                )));
+            }
+            if conv.in_flight > 0 {
+                return Err(HostError::FailedPrecondition(format!(
+                    "conversation '{}' still has {} in-flight MCP call(s); cannot admit '{}'",
+                    ctx.conversation_id, conv.in_flight, ctx.attempt_id
+                )));
+            }
+            conv.accepting_turn_calls = true;
+            conv.active_attempt_id = Some(ctx.attempt_id.clone());
+            state
+                .attempt_tokens
+                .insert(ctx.attempt_id.clone(), token.clone());
+            state
+                .tokens
+                .insert(token.clone(), TokenScope::Attempt(ctx.clone()));
+        }
+
+        let (url, server_spec) = self.build_endpoint(&token);
+        Ok(McpAttemptLease {
+            attempt_id: ctx.attempt_id,
+            token,
+            url,
+            server_spec,
+        })
+    }
+
+    pub fn is_attempt_fenced(&self, attempt_id: &str) -> bool {
+        self.state
+            .lock()
+            .expect("mcp state lock")
+            .fenced_attempts
+            .contains(attempt_id)
+    }
+
+    /// Registers a long-lived session-scoped MCP token for a reused provider session.
+    /// Requests using this token only execute while the conversation has an active bound attempt,
+    /// reject during idle/drain windows, and are permanently revoked when that execution owner stops.
+    pub fn register_session(
+        &self,
+        workspace_id: impl Into<String>,
+        conversation_id: impl Into<String>,
+        conversation_kind: impl Into<String>,
+        session_id: Option<String>,
+    ) -> McpSessionLease {
+        let workspace_id = workspace_id.into();
+        let conversation_id = conversation_id.into();
+        let conversation_kind = conversation_kind.into();
+        let token = generate_token();
+        {
+            let mut state = self.state.lock().expect("mcp state lock");
+            state
+                .conversations
+                .entry(conversation_id.clone())
+                .or_insert_with(ConversationFenceState::new);
+            state
+                .session_tokens_by_conversation
+                .entry(conversation_id.clone())
+                .or_default()
+                .push(token.clone());
+            state.tokens.insert(
+                token.clone(),
+                TokenScope::Session {
+                    workspace_id,
+                    conversation_id: conversation_id.clone(),
+                    conversation_kind,
+                    session_id,
+                },
+            );
+        }
+
+        let (url, server_spec) = self.build_endpoint(&token);
+        McpSessionLease {
+            conversation_id,
+            token,
+            url,
+            server_spec,
+        }
+    }
+
+    /// Immediately fences `attempt_id` by revoking its per-attempt token and clearing
+    /// `active_attempt_id` for `conversation_id`. All session-scoped
+    /// tokens for `conversation_id` are immediately and permanently revoked.
+    pub fn fence_attempt_immediate(
+        &self,
+        conversation_id: &str,
+        attempt_id: &str,
+        clean_stop: bool,
+    ) {
+        let mut state = self.state.lock().expect("mcp state lock");
+        self.fence_attempt_locked(&mut state, conversation_id, attempt_id, clean_stop);
+    }
+
+    pub(crate) fn resume_turn_calls(&self, conversation: &str, owner: &str) -> bool {
+        let mut state = self.state.lock().expect("mcp state lock");
+        let Some(fence) = state.conversations.get_mut(conversation) else {
+            return false;
+        };
+        if fence.active_attempt_id.as_deref() != Some(owner) || fence.in_flight != 0 {
+            return false;
+        }
+        fence.accepting_turn_calls = true;
+        true
+    }
+
+    pub(crate) async fn pause_turn_calls(
+        &self,
+        conversation: &str,
+        owner: &str,
+        timeout: Duration,
+    ) -> bool {
+        let mut rx = {
+            let mut state = self.state.lock().expect("mcp state lock");
+            let Some(fence) = state.conversations.get_mut(conversation) else {
+                return false;
+            };
+            if fence.active_attempt_id.as_deref() != Some(owner) {
+                return false;
+            }
+            fence.accepting_turn_calls = false;
+            if fence.in_flight == 0 {
+                return true;
+            }
+            fence.drained_tx.subscribe()
+        };
+        tokio::time::timeout(timeout, rx.wait_for(|&n| n == 0))
+            .await
+            .is_ok_and(|r| r.is_ok())
+    }
+
+    /// Immediately fences `attempt_id` and awaits all in-flight MCP handlers for `conversation_id`
+    /// to finish draining up to `drain_timeout`. Returns `true` when `in_flight == 0`, or `false`
+    /// if the drain timed out (in which case the caller MUST NOT admit a subsequent attempt).
+    pub async fn fence_and_drain_attempt(
+        &self,
+        conversation_id: &str,
+        attempt_id: &str,
+        clean_stop: bool,
+        drain_timeout: Duration,
+    ) -> bool {
+        let rx_opt = {
+            let mut state = self.state.lock().expect("mcp state lock");
+            self.fence_attempt_locked(&mut state, conversation_id, attempt_id, clean_stop);
+            state.conversations.get(conversation_id).map(|conv| {
+                if conv.in_flight == 0 {
+                    None
+                } else {
+                    conv.drained_tx.send_replace(conv.in_flight);
+                    Some(conv.drained_tx.subscribe())
+                }
+            })
+        };
+
+        let Some(Some(mut rx)) = rx_opt else {
+            return true;
+        };
+        if *rx.borrow_and_update() == 0 {
+            return true;
+        }
+        tokio::time::timeout(drain_timeout, rx.wait_for(|&n| n == 0))
+            .await
+            .is_ok_and(|res| res.is_ok())
+    }
+
+    /// Returns the number of currently executing MCP handlers for `conversation_id`.
+    pub fn in_flight_count(&self, conversation_id: &str) -> usize {
+        self.state
+            .lock()
+            .expect("mcp state lock")
+            .conversations
+            .get(conversation_id)
+            .map(|c| c.in_flight)
+            .unwrap_or(0)
+    }
+
+    /// Returns `(url, token)` for an active registered attempt when the server is listening.
+    pub fn active_endpoint_for_attempt(&self, attempt_id: &str) -> Option<(String, String)> {
+        let token = self
+            .state
+            .lock()
+            .expect("mcp state lock")
+            .attempt_tokens
+            .get(attempt_id)
+            .cloned()?;
+        let (url, _) = self.build_endpoint(&token);
+        Some((url?, token))
+    }
+
+    fn fence_attempt_locked(
+        &self,
+        state: &mut McpState,
+        conversation_id: &str,
+        attempt_id: &str,
+        _clean_stop: bool,
+    ) {
+        state.record_fenced_attempt(attempt_id.to_owned());
+        if let Some(token) = state.attempt_tokens.remove(attempt_id) {
+            state.tokens.remove(&token);
+            state.record_revoked(
+                token,
+                format!("attempt '{attempt_id}' is no longer active (fenced)"),
+            );
+        }
+        if let Some(conv) = state.conversations.get_mut(conversation_id)
+            && conv.active_attempt_id.as_deref() == Some(attempt_id)
+        {
+            conv.active_attempt_id = None;
+        }
+        if let Some(session_tokens) = state.session_tokens_by_conversation.remove(conversation_id) {
+            for token in session_tokens {
+                state.tokens.remove(&token);
+                state.record_revoked(
+                    token,
+                    format!(
+                        "session for conversation '{conversation_id}' revoked at end of attempt '{attempt_id}'"
+                    ),
+                );
+            }
+        }
+    }
+
+    fn build_endpoint(&self, token: &str) -> (Option<String>, Option<McpServerSpec>) {
+        let Some(addr) = self.local_addr() else {
+            return (None, None);
+        };
+        let url = format!("http://{addr}/mcp/{token}");
+        let mut spec = McpServerSpec::http(DEVCROFT_MCP_SERVER_NAME, url.clone());
+        spec.http_headers
+            .insert("Authorization".to_owned(), format!("Bearer {token}"));
+        (Some(url), Some(spec))
+    }
+
+    fn begin_authorized_call(
+        self: &Arc<Self>,
+        token: &str,
+    ) -> Result<InFlightCallGuard, AuthFailure> {
+        let mut state = self.state.lock().expect("mcp state lock");
+        let Some(scope) = state.tokens.get(token).cloned() else {
+            if let Some(reason) = state.revoked_reasons.get(token) {
+                return Err(AuthFailure::Fenced(format!("MCP call rejected: {reason}")));
+            }
+            return Err(AuthFailure::Unauthorized(
+                "unknown or missing MCP bearer token".to_owned(),
+            ));
+        };
+
+        match scope {
+            TokenScope::Attempt(ctx) => {
+                let conv = state
+                    .conversations
+                    .get_mut(&ctx.conversation_id)
+                    .ok_or_else(|| {
+                        AuthFailure::Fenced(format!(
+                            "MCP call rejected: conversation '{}' has no active fence",
+                            ctx.conversation_id
+                        ))
+                    })?;
+                if conv.active_attempt_id.as_deref() != Some(ctx.attempt_id.as_str()) {
+                    return Err(AuthFailure::Fenced(format!(
+                        "MCP call rejected: caller attempt '{}' does not match active attempt",
+                        ctx.attempt_id
+                    )));
+                }
+                if !conv.accepting_turn_calls {
+                    return Err(AuthFailure::Fenced(
+                        "MCP calls require an admitted turn".into(),
+                    ));
+                }
+                conv.in_flight += 1;
+                conv.drained_tx.send_replace(conv.in_flight);
+                Ok(InFlightCallGuard {
+                    server: Arc::clone(self),
+                    conversation_id: ctx.conversation_id.clone(),
+                    context: ctx,
+                    attempt_scoped: true,
+                })
+            }
+            TokenScope::Session {
+                workspace_id,
+                conversation_id,
+                conversation_kind,
+                session_id,
+            } => {
+                let conv = state
+                    .conversations
+                    .get_mut(&conversation_id)
+                    .ok_or_else(|| {
+                        AuthFailure::Fenced(format!(
+                            "MCP call rejected: conversation '{conversation_id}' is not active"
+                        ))
+                    })?;
+                let Some(active_attempt_id) = conv.active_attempt_id.clone() else {
+                    return Err(AuthFailure::Fenced(format!(
+                        "MCP call rejected: conversation '{conversation_id}' has no active attempt"
+                    )));
+                };
+                if !conv.accepting_turn_calls {
+                    return Err(AuthFailure::Fenced(
+                        "MCP calls require an admitted turn".into(),
+                    ));
+                }
+                conv.in_flight += 1;
+                conv.drained_tx.send_replace(conv.in_flight);
+                Ok(InFlightCallGuard {
+                    server: Arc::clone(self),
+                    conversation_id: conversation_id.clone(),
+                    context: McpAttemptContext {
+                        provider: String::new(),
+                        workspace_id,
+                        profile_id: None,
+                        pull_request_id: None,
+                        conversation_id,
+                        conversation_kind,
+                        session_id,
+                        attempt_id: active_attempt_id,
+                    },
+                    attempt_scoped: false,
+                })
+            }
+        }
+    }
+
+    async fn handle_jsonrpc(self: &Arc<Self>, token: &str, body: &[u8]) -> HttpResponse {
+        let parsed: Value = match serde_json::from_slice(body) {
+            Ok(v) => v,
+            Err(err) => {
+                return jsonrpc_http_response(
+                    400,
+                    None,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32700,
+                            "message": format!("Parse error: {err}"),
+                        }
+                    }),
+                );
+            }
+        };
+
+        let Some(obj) = parsed.as_object() else {
+            return jsonrpc_http_response(
+                400,
+                None,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32600,
+                        "message": "Invalid Request: expected JSON-RPC object",
+                    }
+                }),
+            );
+        };
+
+        let req_id = obj.get("id").cloned();
+        let Some(method) = obj.get("method").and_then(Value::as_str) else {
+            return jsonrpc_http_response(
+                400,
+                None,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id.unwrap_or(Value::Null),
+                    "error": {
+                        "code": -32600,
+                        "message": "Invalid Request: missing method",
+                    }
+                }),
+            );
+        };
+        let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+
+        let guard = match self.begin_authorized_call(token) {
+            Ok(guard) => guard,
+            Err(AuthFailure::Unauthorized(msg)) => {
+                return jsonrpc_http_response(
+                    401,
+                    None,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id.unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32001,
+                            "message": msg,
+                        }
+                    }),
+                );
+            }
+            Err(AuthFailure::Fenced(msg)) => {
+                return jsonrpc_http_response(
+                    403,
+                    None,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id.unwrap_or(Value::Null),
+                        "error": {
+                            "code": -32001,
+                            "message": msg,
+                        }
+                    }),
+                );
+            }
+        };
+
+        // Notifications (no `id` or `notifications/*`) receive 202 Accepted per Streamable HTTP spec.
+        if req_id.is_none() || method.starts_with("notifications/") {
+            return response(202, Some(token.to_owned()), Vec::new());
+        }
+        let id = req_id.unwrap_or(Value::Null);
+
+        match method {
+            "initialize" => {
+                let requested_version = params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("2025-03-26");
+                let protocol_version = match requested_version {
+                    "2024-11-05" | "2025-03-26" | "2025-06-18" => requested_version,
+                    _ => "2025-03-26",
+                };
+                jsonrpc_http_response(
+                    200,
+                    Some(token.to_owned()),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": protocol_version,
+                            "capabilities": {
+                                "tools": { "listChanged": false }
+                            },
+                            "serverInfo": {
+                                "name": "devcroft-host",
+                                "version": env!("CARGO_PKG_VERSION"),
+                            }
+                        }
+                    }),
+                )
+            }
+            "ping" => jsonrpc_http_response(
+                200,
+                Some(token.to_owned()),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {}
+                }),
+            ),
+            "tools/list" => {
+                let tools = tools_for_conversation_kind(
+                    &guard.context.conversation_kind,
+                    guard.attempt_scoped,
+                );
+                jsonrpc_http_response(
+                    200,
+                    Some(token.to_owned()),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": tools
+                        }
+                    }),
+                )
+            }
+            "tools/call" => {
+                let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
+                    return jsonrpc_http_response(
+                        200,
+                        Some(token.to_owned()),
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32602,
+                                "message": "Invalid params: missing tool name",
+                            }
+                        }),
+                    );
+                };
+                if !is_tool_allowed(&guard.context.conversation_kind, tool_name) {
+                    return jsonrpc_http_response(
+                        200,
+                        Some(token.to_owned()),
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32601,
+                                "message": format!(
+                                    "tool '{tool_name}' is not permitted for conversation kind '{}'",
+                                    guard.context.conversation_kind
+                                ),
+                            }
+                        }),
+                    );
+                }
+                if requires_attempt(tool_name) && !guard.attempt_scoped {
+                    return jsonrpc_http_response(
+                        200,
+                        Some(token.to_owned()),
+                        json!({"jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32601, "message": format!("{tool_name} requires an attempt-scoped lease")
+                        }}),
+                    );
+                }
+
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                if !arguments.is_object() {
+                    return jsonrpc_http_response(
+                        200,
+                        Some(token.to_owned()),
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32602,
+                                "message": "Invalid params: tool arguments must be a JSON object",
+                            }
+                        }),
+                    );
+                }
+
+                let tool_call_id = extract_tool_call_id(&params, &arguments, &id);
+                let workspaces = Arc::clone(&self.workspaces);
+                let content = Arc::clone(&self.content);
+                let wiki = Arc::clone(&self.wiki);
+                let tasks = Arc::clone(&self.tasks);
+                let pull_requests_mgr = Arc::clone(&self.pull_requests);
+                let orchestrator = self.upgrade_orchestrator();
+                let ctx = guard.context.clone();
+                let tool_name_owned = tool_name.to_owned();
+                #[cfg(any(test, feature = "dev-seed"))]
+                let hook = self
+                    .test_hooks()
+                    .and_then(|h| h.before_tool_execute.clone());
+
+                // A transport disconnect can lose a successful tool response. Only replay
+                // mutations in the same live attempt, never reads or transient errors.
+                let cacheable = !ctx.attempt_id.is_empty()
+                    && matches!(
+                        tool_name,
+                        "delegate_child"
+                            | "start_review"
+                            | "report_progress"
+                            | "report_blocker"
+                            | "acquire_repo_write_lock"
+                            | "create_artifact"
+                            | "update_artifact"
+                            | "create_task"
+                            | "update_task"
+                            | "add_task_comment"
+                            | "update_task_comment"
+                            | "link_session_task"
+                            | "unlink_session_task"
+                            | "link_task_artifact"
+                            | "unlink_task_artifact"
+                            | "link_task_pull_request"
+                            | "unlink_task_pull_request"
+                            | pull_requests::DRAFT_COMMENT
+                    );
+                let key = cacheable.then(|| {
+                    (
+                        ctx.attempt_id.clone(),
+                        tool_call_id.clone(),
+                        crate::error::hash_payload(&json!([tool_name, arguments])),
+                    )
+                });
+                let cached = key.as_ref().and_then(|(attempt, id, fingerprint)| {
+                    let state = self.state.lock().expect("MCP state");
+                    let call = state
+                        .recent_calls
+                        .iter()
+                        .find(|entry| entry.attempt == *attempt && entry.id == *id)?;
+                    if call.fingerprint != *fingerprint {
+                        return Some(Err(HostError::CommandConflict(
+                            "tool_call_id reused with different arguments".into(),
+                        )));
+                    }
+                    let mut value = call.value.clone();
+                    if let Some(flag) = value.get_mut("deduplicated") {
+                        *flag = Value::Bool(true);
+                    }
+                    Some(Ok(value))
+                });
+                let replay = cached.is_some();
+                let call_res = if let Some(result) = cached {
+                    Ok(result)
+                } else if matches!(
+                    tool_name,
+                    pull_requests::READ_DIFF
+                        | pull_requests::READ_COMMENTS
+                        | pull_requests::DRAFT_COMMENT
+                        | pull_requests::MATERIALIZE_CHECKOUT
+                ) {
+                    let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
+                    #[cfg(any(test, feature = "dev-seed"))]
+                    if let Some(hook) = hook {
+                        let att_for_hook = ctx.attempt_id.clone();
+                        let name_for_hook = tool_name_owned.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            hook(&att_for_hook, &name_for_hook);
+                        })
+                        .await;
+                    }
+                    let res = pull_requests::execute(
+                        &pull_requests_mgr,
+                        &ctx,
+                        &tool_name_owned,
+                        &arguments,
+                        shared_command_id,
+                    )
+                    .await;
+                    Ok(res)
+                } else if tool_name == "start_review" {
+                    let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
+                    #[cfg(any(test, feature = "dev-seed"))]
+                    if let Some(hook) = hook {
+                        let att_for_hook = ctx.attempt_id.clone();
+                        let name_for_hook = tool_name_owned.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            hook(&att_for_hook, &name_for_hook);
+                        })
+                        .await;
+                    }
+                    let parsed = parse_start_review_input(&arguments);
+                    let res = match (orchestrator, parsed) {
+                        (None, _) => Err(HostError::FailedPrecondition(
+                            "host orchestrator is not attached or is shutting down".to_owned(),
+                        )),
+                        (_, Err(err)) => Err(err),
+                        (Some(orch), Ok(input)) => {
+                            orch.mcp_start_review_and_admit(ctx, input, shared_command_id)
+                                .await
+                        }
+                    };
+                    Ok(res)
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        #[cfg(any(test, feature = "dev-seed"))]
+                        if let Some(hook) = hook {
+                            hook(&ctx.attempt_id, &tool_name_owned);
+                        }
+                        execute_mcp_tool(
+                            &workspaces,
+                            &content,
+                            &wiki,
+                            &tasks,
+                            orchestrator.as_deref(),
+                            &ctx,
+                            &tool_name_owned,
+                            &arguments,
+                            &tool_call_id,
+                        )
+                    })
+                    .await
+                };
+
+                if !replay
+                    && let Some((attempt, id, fingerprint)) = key
+                    && let Ok(Ok(value)) = &call_res
+                    && value.to_string().len() <= 128 * 1024
+                {
+                    let mut state = self.state.lock().expect("MCP state");
+                    if state.recent_calls.len() >= 64 {
+                        state.recent_calls.pop_front();
+                    }
+                    state.recent_calls.push_back(RecentCall {
+                        attempt,
+                        id,
+                        fingerprint,
+                        value: value.clone(),
+                    });
+                }
+                // Hold `guard` alive through execution completion before dropping.
+                drop(guard);
+
+                let tool_result = match call_res {
+                    Ok(Ok(value)) => {
+                        let text = serde_json::to_string_pretty(&value)
+                            .unwrap_or_else(|_| value.to_string());
+                        json!({
+                            "content": [{ "type": "text", "text": text }],
+                            "structuredContent": value,
+                            "isError": false
+                        })
+                    }
+                    Ok(Err(host_err)) => {
+                        let (code, message) = host_error_code_and_message(&host_err);
+                        let err_payload = json!({
+                            "error": {
+                                "code": code,
+                                "message": message,
+                            }
+                        });
+                        let text = serde_json::to_string_pretty(&err_payload)
+                            .unwrap_or_else(|_| err_payload.to_string());
+                        json!({
+                            "content": [{ "type": "text", "text": text }],
+                            "structuredContent": err_payload,
+                            "isError": true
+                        })
+                    }
+                    Err(join_err) => {
+                        let err_payload = json!({
+                            "error": {
+                                "code": "internal",
+                                "message": format!("MCP tool worker panicked: {join_err}"),
+                            }
+                        });
+                        json!({
+                            "content": [{ "type": "text", "text": err_payload.to_string() }],
+                            "structuredContent": err_payload,
+                            "isError": true
+                        })
+                    }
+                };
+
+                jsonrpc_http_response(
+                    200,
+                    Some(token.to_owned()),
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": tool_result
+                    }),
+                )
+            }
+            _ => jsonrpc_http_response(
+                200,
+                Some(token.to_owned()),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32601,
+                        "message": format!("Method not found: {method}"),
+                    }
+                }),
+            ),
+        }
+    }
+}
+
+fn generate_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn extract_tool_call_id(params: &Value, arguments: &Value, rpc_id: &Value) -> String {
+    if let Some(id) = arguments
+        .get("tool_call_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return id.to_owned();
+    }
+    if let Some(meta) = params.get("_meta").and_then(Value::as_object)
+        && let Some(id) = meta
+            .get("tool_call_id")
+            .or_else(|| meta.get("call_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return id.to_owned();
+    }
+    match rpc_id {
+        Value::String(s) if !s.trim().is_empty() => format!("rpc-{}", s.trim()),
+        Value::Number(n) => format!("rpc-{n}"),
+        _ => format!("ephemeral-{}", Uuid::new_v4()),
+    }
+}
+
+fn host_error_code_and_message(err: &HostError) -> (&'static str, String) {
+    match err {
+        HostError::InvalidArgument(msg) => ("invalid_argument", msg.clone()),
+        HostError::CommandConflict(msg) => ("command_conflict", msg.clone()),
+        HostError::NotFound(msg) => ("not_found", msg.clone()),
+        HostError::FailedPrecondition(msg) => ("failed_precondition", msg.clone()),
+        HostError::Unimplemented(msg) => ("unimplemented", msg.clone()),
+        HostError::Internal(inner) => ("internal", format!("{inner:#}")),
+    }
+}
+
+pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
+    macro_rules! tools {
+        (write_task, $($tool:literal),* $(,)?) => { &[
+            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE,
+            "list_tasks", "get_task", "create_task", "update_task", "add_task_comment", "update_task_comment",
+            "link_session_task", "unlink_session_task", "link_task_artifact", "unlink_task_artifact",
+            "link_task_pull_request", "unlink_task_pull_request", $($tool),*
+        ] };
+        (review_task, $($tool:literal),* $(,)?) => { &[
+            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE,
+            "list_tasks", "get_task", "add_task_comment", $($tool),*
+        ] };
+        () => { &[wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE] };
+    }
+    match conversation_kind {
+        "session_main" => tools![
+            write_task,
+            "query_repo_index",
+            "refresh_repo_index",
+            "checkout_repo",
+            "list_session_repos",
+            "acquire_repo_write_lock",
+            "delegate_child",
+            "start_review",
+            "list_child_threads",
+            "read_child_result",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "create_artifact",
+            "update_artifact",
+        ],
+        "session_child" => tools![
+            write_task,
+            "query_repo_index",
+            "refresh_repo_index",
+            "checkout_repo",
+            "list_session_repos",
+            "acquire_repo_write_lock",
+            "report_progress",
+            "report_blocker",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "create_artifact",
+            "update_artifact",
+        ],
+        "session_review" => tools![
+            review_task,
+            "read_session_diff",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+        ],
+        "pr_review" => tools![
+            review_task,
+            "read_pr_diff",
+            "read_pr_comments",
+            "draft_pr_comment",
+            "materialize_pr_checkout",
+            "list_artifacts",
+            "read_artifact",
+            "read_artifact_asset",
+            "create_artifact",
+            "update_artifact",
+        ],
+        "general" => tools![],
+        _ => &[],
+    }
+}
+
+fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool {
+    allowed_tool_names(conversation_kind).contains(&tool_name)
+}
+
+fn requires_attempt(name: &str) -> bool {
+    matches!(
+        name,
+        "create_artifact"
+            | "update_artifact"
+            | wiki::UPSERT
+            | wiki::DELETE
+            | pull_requests::DRAFT_COMMENT
+            | "checkout_repo"
+            | "acquire_repo_write_lock"
+            | "refresh_repo_index"
+            | "create_task"
+            | "update_task"
+            | "add_task_comment"
+            | "update_task_comment"
+            | "link_session_task"
+            | "unlink_session_task"
+            | "link_task_artifact"
+            | "unlink_task_artifact"
+            | "link_task_pull_request"
+            | "unlink_task_pull_request"
+    )
+}
+
+fn tools_for_conversation_kind(conversation_kind: &str, attempt_scoped: bool) -> Vec<Value> {
+    allowed_tool_names(conversation_kind)
+        .iter()
+        .filter(|&&name| attempt_scoped || !requires_attempt(name))
+        .map(|name| tool_schema(name))
+        .collect()
+}
+
+fn tool_schema(name: &str) -> Value {
+    if let Some(schema) = tasks::schema(name) {
+        return schema;
+    }
+    match name {
+        wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => wiki::tool_schema(name),
+        pull_requests::READ_DIFF
+        | pull_requests::READ_COMMENTS
+        | pull_requests::DRAFT_COMMENT
+        | pull_requests::MATERIALIZE_CHECKOUT => pull_requests::tool_schema(name),
+        "list_artifacts"
+        | "read_artifact"
+        | "read_artifact_asset"
+        | "create_artifact"
+        | "update_artifact" => artifacts::tool_schema(name),
+        "query_repo_index" => json!({
+            "name": "query_repo_index",
+            "description": "Read the workspace Repository Index markdown, staleness status, and live branch/commit head for each active workspace repository.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "refresh_repo_index" => json!({
+            "name": "refresh_repo_index",
+            "description": "Fetch current remote refs and rebuild the Repository Index. Workspace mirror branches and files stay in place.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "checkout_repo" => json!({
+            "name": name,
+            "description": "Check out workspace repositories into this session and acquire write locks with before checkpoints. Use before editing a repository.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repos": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    "base_ref": { "type": "string" },
+                    "branch_name": { "type": "string" }
+                },
+                "required": ["repos"],
+                "additionalProperties": false
+            }
+        }),
+        "list_session_repos" => json!({
+            "name": name,
+            "description": "List checked-out repositories, their branches, and write-lock holders.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        "acquire_repo_write_lock" => json!({
+            "name": "acquire_repo_write_lock",
+            "description": "Strictly non-blocking per-repo write-lock acquisition for the current session attempt. Returns status='acquired' (with baseline before checkpoint) if unlocked or already held, status='locked_by' naming the holding thread if another attempt owns the lock, or status='busy' if checkout I/O is currently in progress.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Session repository name or workspace_repo_id."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["repo"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "delegate_child" => json!({
+            "name": "delegate_child",
+            "description": "Spawn an interactive session_child thread for parallel or cross-provider work within the session. Persists a durable delegation and queues the child until this session_main turn stops (never handing off locks mid-turn); disjoint target_repos execute in parallel once admitted while same-repo writers serialize.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Clear instruction for the delegated child thread."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional concise human-readable title for the child thread."
+                    },
+                    "target_repos": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional list of session repository names or workspace_repo_ids to write-lock exclusively for this child (empty = read-only exploration)."
+                    },
+                    "provider_instance_id": {
+                        "type": "string",
+                        "description": "Optional provider_instance_id within the workspace's Profile. Omit to stay on session_main's current provider."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "description": "Optional instance name or provider kind (codex, claude, antigravity/agy, scripted). Specifying a provider selects its defaults. Omit to stay on session_main's current provider."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional explicit model override for the child thread."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional explicit effort override for the child thread."
+                    },
+                    "options_json": {
+                        "type": "string",
+                        "description": "Optional JSON object string of provider turn options."
+                    },
+                    "batch_id": {
+                        "type": "string",
+                        "description": "Optional batch identifier grouping sibling delegations; defaults to this turn's batch."
+                    },
+                    "wake_parent": {
+                        "type": "boolean",
+                        "description": "Automatically wake session_main once all delegations in batch_id succeed cleanly (default: true; bounded to wake_depth <= 3)."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["prompt"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "start_review" => json!({
+            "name": "start_review",
+            "description": "Start an independent fresh-context code review (`session_review`) in a full-layout disposable CoW snapshot of every session repository (zero implementation chat history). Locked repos pin strictly to their latest completed checkpoint (or base_oid) without reading live working trees; idle repos pin clean HEAD (with a protective review ref) or dirty working trees under refs/devcroft/reviews/<conversation-id>/<repo>. Runs in parallel with implementation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Optional review focus or instructions for the independent reviewer."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional concise title for the review thread."
+                    },
+                    "target_repos": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional subset of session repository names or workspace_repo_ids to focus the review on (all sibling repos remain materialized for cross-repo builds/tests)."
+                    },
+                    "provider_instance_id": {
+                        "type": "string",
+                        "description": "Optional provider_instance_id within the workspace's Profile. Omit to stay on session_main's current provider."
+                    },
+                    "provider": {
+                        "type": "string",
+                        "description": "Optional instance name or provider kind (codex, claude, antigravity/agy, scripted). Specifying a provider selects its defaults. Omit to stay on session_main's current provider."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Optional explicit model override for the review thread."
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "Optional explicit effort override for the review thread."
+                    },
+                    "options_json": {
+                        "type": "string",
+                        "description": "Optional JSON object string of provider turn options."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "read_session_diff" => json!({
+            "name": "read_session_diff",
+            "description": "Read the pinned repository diffs (`base_oid..pinned_oid`) for this `session_review` snapshot without inspecting live canonical working trees.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repo": {
+                        "type": "string",
+                        "description": "Optional session repository name or workspace_repo_id filter."
+                    },
+                    "include_patch": {
+                        "type": "boolean",
+                        "description": "Include unified diff patch text for each repo (default: true)."
+                    },
+                    "include_unchanged": {
+                        "type": "boolean",
+                        "description": "Include unchanged sibling repositories in the response (default: false)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "list_child_threads" => json!({
+            "name": "list_child_threads",
+            "description": "List child threads (session_child) in the current session along with their delegation status, active repo locks, queue counts, blockers, and summaries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_settled": {
+                        "type": "boolean",
+                        "description": "Include completed/failed/cancelled child threads (default: true)."
+                    },
+                    "batch_id": {
+                        "type": "string",
+                        "description": "Optional delegation batch_id filter."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "read_child_result" => json!({
+            "name": "read_child_result",
+            "description": "Read detailed execution state, final assistant output, progress notes, blockers, pending approvals, and checkpoint diff stats for a child thread in this session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "child_conversation_id": {
+                        "type": "string",
+                        "description": "Target session_child conversation_id."
+                    },
+                    "delegation_id": {
+                        "type": "string",
+                        "description": "Target delegation_id."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "report_progress" => json!({
+            "name": "report_progress",
+            "description": "Record an informational progress update for this child thread. Progress reports never end the attempt or settle the delegation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "Concise progress summary."
+                    },
+                    "detail": {
+                        "type": "string",
+                        "description": "Optional additional detail."
+                    },
+                    "percent": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Optional completion percentage (0-100)."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["summary"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        "report_blocker" => json!({
+            "name": "report_blocker",
+            "description": "Report an explicit blocker requiring human input or decision. Surfaces immediately in session_main and the Inbox, marks a delegated child as blocked, and pauses automatic parent wake-up.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "Clear explanation of the blocker and what input is needed."
+                    },
+                    "suggested_options": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional suggested resolutions or choices for the developer."
+                    },
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "Optional deterministic idempotency key within this attempt."
+                    }
+                },
+                "required": ["reason"],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        }),
+        _ => json!({ "name": name }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_mcp_tool(
+    workspaces: &WorkspaceManager,
+    content: &ContentManager,
+    wiki: &WikiManager,
+    tasks: &TaskManager,
+    orchestrator: Option<&Orchestrator>,
+    ctx: &McpAttemptContext,
+    tool_name: &str,
+    args: &Value,
+    tool_call_id: &str,
+) -> Result<Value, HostError> {
+    // Shared `(attempt_id, tool_call_id)` receipt key across all mutating MCP tools so reusing the
+    // same call ID for a different tool or different arguments produces `command_conflict`.
+    let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
+    match tool_name {
+        wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
+            wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
+        }
+        "list_artifacts"
+        | "read_artifact"
+        | "read_artifact_asset"
+        | "create_artifact"
+        | "update_artifact" => artifacts::execute(content, ctx, tool_name, args, shared_command_id),
+        "query_repo_index" => {
+            let result = workspaces.query_repo_index(&ctx.workspace_id)?;
+            serde_json::to_value(result).map_err(|err| HostError::Internal(err.into()))
+        }
+        "refresh_repo_index" => {
+            let (ws, deduplicated) =
+                workspaces.refresh_repo_index_with_meta(RefreshRepoIndexRequest {
+                    workspace_id: ctx.workspace_id.clone(),
+                })?;
+            let repos: Vec<Value> = ws
+                .repos
+                .iter()
+                .filter(|r| r.removed_at_ms == 0)
+                .map(|r| {
+                    json!({
+                        "workspace_repo_id": r.workspace_repo_id,
+                        "repo_name": r.repo_name,
+                        "default_branch": r.default_branch,
+                        "indexed_commit_sha": r.indexed_commit_sha,
+                    })
+                })
+                .collect();
+            // A replayed refresh returns the live workspace without rebuilding the index, and
+            // checkouts/syncs/membership changes may have happened since; report real staleness.
+            let stale = workspaces.is_repo_index_stale(&ctx.workspace_id)?;
+            Ok(json!({
+                "workspace_id": ctx.workspace_id,
+                "repo_index_md": ws.repo_index_md,
+                "repo_index_updated_at_ms": ws.repo_index_updated_at_ms,
+                "stale": stale,
+                "repo_count": repos.len(),
+                "repos": repos,
+                "deduplicated": deduplicated,
+            }))
+        }
+        "checkout_repo" => {
+            let session_id = ctx.session_id.clone().ok_or_else(|| {
+                HostError::FailedPrecondition("checkout_repo requires a session".to_owned())
+            })?;
+            let orchestrator = require_orchestrator(orchestrator)?;
+            let repos = optional_string_array_arg(args, "repos")?;
+            let base_ref = optional_string_arg(args, "base_ref")?.unwrap_or_default();
+            let branch_name = optional_string_arg(args, "branch_name")?.unwrap_or_default();
+            let specs = repos
+                .iter()
+                .map(|repo| {
+                    let resolved = workspaces.resolve_active_repo(&ctx.workspace_id, repo)?;
+                    Ok(CheckoutRepoSpec {
+                        workspace_repo_id: resolved.workspace_repo_id,
+                        base_ref: base_ref.clone(),
+                        branch_name: branch_name.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, HostError>>()?;
+            let session = workspaces.checkout_session_repos(CheckoutSessionReposRequest {
+                workspace_id: ctx.workspace_id.clone(),
+                session_id,
+                repos: specs.clone(),
+            })?;
+            let ws_root = workspaces.workspace_dir(&ctx.workspace_id)?;
+            let mut checked_out = Vec::new();
+            for spec in specs {
+                let repo = session
+                    .repos
+                    .iter()
+                    .find(|r| r.workspace_repo_id == spec.workspace_repo_id)
+                    .ok_or_else(|| {
+                        HostError::FailedPrecondition("checkout is missing".to_owned())
+                    })?;
+                let lock = orchestrator.mcp_acquire_repo_write_lock(
+                    ctx,
+                    &repo.workspace_repo_id,
+                    &format!("{shared_command_id}:lock:{}", repo.workspace_repo_id),
+                )?;
+                checked_out.push(json!({
+                    "workspace_repo_id": repo.workspace_repo_id, "repo_name": repo.repo_name,
+                    "path": ws_root.join(&repo.canonical_rel_path), "branch_name": repo.branch_name,
+                    "base_ref": repo.base_ref, "base_oid": repo.base_oid, "write_lock": lock,
+                }));
+            }
+            Ok(json!({ "repos": checked_out }))
+        }
+        "list_session_repos" => {
+            let session = workspaces.get_session(&GetSessionRequest {
+                workspace_id: ctx.workspace_id.clone(),
+                session_id: ctx.session_id.clone().unwrap_or_default(),
+            })?;
+            let repos: Vec<_> = session.repos.iter().map(|repo| json!({
+                "workspace_repo_id": repo.workspace_repo_id, "repo_name": repo.repo_name,
+                "branch_name": repo.branch_name, "base_ref": repo.base_ref, "base_oid": repo.base_oid,
+                "checkout_phase": repo.checkout_phase, "write_lock_attempt_id": repo.write_lock_attempt_id,
+                "canonical_rel_path": repo.canonical_rel_path,
+            })).collect();
+            Ok(json!({ "repos": repos }))
+        }
+        "acquire_repo_write_lock" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let repo = require_string_arg(args, "repo")?;
+            orch.mcp_acquire_repo_write_lock(ctx, repo, &shared_command_id)
+        }
+        "delegate_child" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let prompt = require_string_arg(args, "prompt")?.to_owned();
+            let title = optional_string_arg(args, "title")?;
+            let target_repos = optional_string_array_arg(args, "target_repos")?;
+            let provider_instance_id = optional_string_arg(args, "provider_instance_id")?;
+            let provider = optional_string_arg(args, "provider")?;
+            let model = optional_string_arg(args, "model")?;
+            let effort = optional_string_arg(args, "effort")?;
+            let options_json = match args.get("options_json") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(obj @ Value::Object(_)) => Some(obj.to_string()),
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "options_json must be a JSON object or JSON object string".to_owned(),
+                    ));
+                }
+            };
+            let batch_id = optional_string_arg(args, "batch_id")?;
+            let wake_parent = match args.get("wake_parent") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "wake_parent must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            orch.mcp_delegate_child(
+                ctx,
+                DelegateChildInput {
+                    prompt,
+                    title,
+                    target_repos,
+                    provider_instance_id,
+                    provider,
+                    model,
+                    effort,
+                    options_json,
+                    batch_id,
+                    wake_parent,
+                },
+                &shared_command_id,
+            )
+        }
+        "read_session_diff" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let repo = optional_string_arg(args, "repo")?;
+            let include_patch = match args.get("include_patch") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "include_patch must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            let include_unchanged = match args.get("include_unchanged") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "include_unchanged must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            orch.mcp_read_session_diff(ctx, repo.as_deref(), include_patch, include_unchanged)
+        }
+        "list_child_threads" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let include_settled = match args.get("include_settled") {
+                None | Some(Value::Null) => true,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "include_settled must be a boolean".to_owned(),
+                    ));
+                }
+            };
+            let batch_id = optional_string_arg(args, "batch_id")?;
+            orch.mcp_list_child_threads(ctx, include_settled, batch_id.as_deref())
+        }
+        "read_child_result" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let child_conversation_id = optional_string_arg(args, "child_conversation_id")?;
+            let delegation_id = optional_string_arg(args, "delegation_id")?;
+            orch.mcp_read_child_result(
+                ctx,
+                child_conversation_id.as_deref(),
+                delegation_id.as_deref(),
+            )
+        }
+        "report_progress" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let summary = require_string_arg(args, "summary")?;
+            let detail = optional_string_arg(args, "detail")?;
+            let percent = match args.get("percent") {
+                None | Some(Value::Null) => None,
+                Some(Value::Number(n)) => Some(n.as_i64().ok_or_else(|| {
+                    HostError::InvalidArgument("percent must be an integer".to_owned())
+                })?),
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "percent must be an integer between 0 and 100".to_owned(),
+                    ));
+                }
+            };
+            orch.mcp_report_progress(ctx, summary, detail.as_deref(), percent, &shared_command_id)
+        }
+        "report_blocker" => {
+            let orch = require_orchestrator(orchestrator)?;
+            let reason = require_string_arg(args, "reason")?;
+            let suggested_options = optional_string_array_arg(args, "suggested_options")?;
+            orch.mcp_report_blocker(ctx, reason, &suggested_options, &shared_command_id)
+        }
+        other if tasks::schema(other).is_some() => {
+            tasks::execute(tasks, ctx, other, args, shared_command_id)
+        }
+        other => Err(HostError::InvalidArgument(format!(
+            "unknown MCP tool '{other}'"
+        ))),
+    }
+}
+
+fn parse_start_review_input(args: &Value) -> Result<StartReviewInput, HostError> {
+    let prompt = optional_string_arg(args, "prompt")?;
+    let title = optional_string_arg(args, "title")?;
+    let target_repos = optional_string_array_arg(args, "target_repos")?;
+    let provider_instance_id = optional_string_arg(args, "provider_instance_id")?;
+    let provider = optional_string_arg(args, "provider")?;
+    let model = optional_string_arg(args, "model")?;
+    let effort = optional_string_arg(args, "effort")?;
+    let options_json = match args.get("options_json") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(obj @ Value::Object(_)) => Some(obj.to_string()),
+        Some(_) => {
+            return Err(HostError::InvalidArgument(
+                "options_json must be a JSON object or JSON object string".to_owned(),
+            ));
+        }
+    };
+    Ok(StartReviewInput {
+        prompt,
+        title,
+        target_repos,
+        provider_instance_id,
+        provider,
+        model,
+        effort,
+        options_json,
+    })
+}
+
+fn require_orchestrator(orchestrator: Option<&Orchestrator>) -> Result<&Orchestrator, HostError> {
+    orchestrator.ok_or_else(|| {
+        HostError::FailedPrecondition(
+            "host orchestrator is not attached or is shutting down".to_owned(),
+        )
+    })
+}
+
+fn optional_string_arg(args: &Value, field: &str) -> Result<Option<String>, HostError> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(HostError::InvalidArgument(format!(
+            "argument '{field}' must be a string"
+        ))),
+    }
+}
+
+fn optional_string_array_arg(args: &Value, field: &str) -> Result<Vec<String>, HostError> {
+    match args.get(field) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_owned).ok_or_else(|| {
+                    HostError::InvalidArgument(format!("{field} entries must be strings"))
+                })
+            })
+            .collect(),
+        Some(_) => Err(HostError::InvalidArgument(format!(
+            "{field} must be an array of strings"
+        ))),
+    }
+}
+
+fn require_string_arg<'a>(args: &'a Value, field: &str) -> Result<&'a str, HostError> {
+    args.get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| HostError::InvalidArgument(format!("argument '{field}' is required")))
+}
+
+mod http;
+use http::{HttpResponse, jsonrpc_http_response, response, serve_connection};

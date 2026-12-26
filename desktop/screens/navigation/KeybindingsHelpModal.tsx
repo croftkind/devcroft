@@ -1,0 +1,317 @@
+import { Scroll, View, cleanup, computed, keymap, signal, windowSize, type InputRef, type ScrollRef } from "nsh";
+import { Button, Dialog } from "nsh/base";
+import { Input, Text } from "../fontScale";
+import { Icon } from "../workspaceUI";
+import type { ActionCategory, ActionRegistry } from "./actionRegistry";
+import {
+  formatShortcutHint,
+  navigationMode,
+  navigationPreset,
+  registerShortcutScope,
+  terminalEscapeKey,
+  type KeybindingPreset,
+} from "./navigationStore";
+
+type ShortcutRow = {
+  title: string;
+  subtitle?: string;
+  binding: string;
+  searchText: string;
+};
+
+type ShortcutSection = {
+  title: string;
+  rows: ShortcutRow[];
+};
+
+const CATEGORY_ORDER: ActionCategory[] = [
+  "Navigation",
+  "Search",
+  "Surface",
+  "Session",
+  "Thread",
+  "View",
+  "Create",
+  "Workspace",
+  "App",
+];
+
+function buildModalModeSections(preset: KeybindingPreset, termEscape: string): ShortcutSection[] {
+  if (preset !== "neovim") return [];
+  const escapeBadge = formatShortcutHint(termEscape);
+
+  const makeRows = (items: Array<[string, string, string?]>): ShortcutRow[] =>
+    items.map(([title, binding, subtitle]) => ({
+      title,
+      binding,
+      subtitle,
+      searchText: `${title} ${binding} ${subtitle ?? ""}`.toLowerCase(),
+    }));
+
+  return [
+    {
+      title: "Neovim Pane & List Motions",
+      rows: makeRows([
+        ["Move cursor / scroll down & up", "j / k", "Supports numeric counts (e.g. 3j, 5k)"],
+        ["Half-page down / up", "⌃D / ⌃U"],
+        ["Jump to top / bottom", "gg / G"],
+        ["Go to tab / surface", "gc · gt · gp · ga · gr · gd · ge", "Sessions · Tasks · PRs · Artifacts · Editor · Diff · Session Editor"],
+        ["Command line", ":", ":sessions :tasks :prs :artifacts :editor :diff :term :focus :ws :settings :wiki :general :q"],
+        ["Workspace switcher / Inbox / Usage", "w / m / u"],
+        ["Spatial pane focus", "⌃H / ⌃J / ⌃K / ⌃L"],
+        ["Collapse / expand or move pane", "h / l"],
+        ["Activate item / open", "Enter / o"],
+        ["Focus primary input (INSERT)", "i"],
+        ["Return to NORMAL from INSERT", "Esc"],
+        ["Filter active pane", "/"],
+        ["Sidebar · Sessions / Tasks / PRs / Artifacts / Editor / Search", "c / t / p / a / r / s"],
+        ["Sidebar · Diff / Rename / Archive session", "d / Shift+R / x"],
+        ["Session · Chat / Diff / Editor / Model / New session", "c / d / e / Shift+M / n"],
+        ["Tasks · New task / New subtask", "n / s"],
+        ["Inspector · Threads / PRs / Artifacts", "c / p / a"],
+        ["Approve once / Allow session / Deny", "y / a / Shift+N", "When an approval card is visible or focused"],
+      ]),
+    },
+    {
+      title: "Dialogs & Popovers",
+      rows: makeRows([
+        ["Inbox · Move / Open", "j/k · Enter"],
+        ["Inbox · Mark read / Mark all read / Stop agent", "r · Shift+R · x"],
+        ["Usage · Refresh / Move / Fold / Manage profiles", "r · j/k · o · p"],
+        ["Model Picker · Model / Effort / Provider / Refresh", "j/k · h/l · p · r"],
+        ["Workspace Switcher · New workspace / Settings", "Shift+W · ,"],
+        ["Close dialog or popover", "Esc"],
+      ]),
+    },
+    {
+      title: "Terminal Mode (Ghostty PTY)",
+      rows: makeRows([
+        ["Switch repository / checkout", `${keymap.label("mod+shift+[")} / ${keymap.label("mod+shift+]")} · ${keymap.label("mod+shift+b")}`],
+        ["New tab / Switch tab / Close tab", `${keymap.label("mod+t")} · ${keymap.label("mod+alt+[")}/${keymap.label("mod+alt+]")} · ${keymap.label("mod+shift+w")}`],
+        ["Clear terminal screen", keymap.label("mod+shift+k")],
+        ["Authentic Neovim terminal escape", "⌃\\ ⌃n", "Also accepts ⌃\\ n; other keys forward \\x1c raw"],
+        ["Fast single-chord terminal escape", escapeBadge, "Customizable in Settings → Keybindings"],
+      ]),
+    },
+    {
+      title: "Editor, Diff & Wiki Vim",
+      rows: makeRows([
+        ["Word & line motions (<Editor>)", "w / b / e · 0 / ^ / $", "Available in <Editor>"],
+        ["Paragraph & bracket jump", "{ / } · %"],
+        ["Character find & repeat", "f / F / t / T · ; / ,"],
+        ["Buffer search & word star", "/ · ? · n / N · *"],
+        ["Visual & Visual-Line modes", "v / V", "In DiffView: j/k/gg/G extend, c attaches, y yanks"],
+        ["Operators & text objects", "d / c / y + motion or iw / i\" / i( / i{ / i["],
+        ["Line shortcuts & put", "dd / cc / yy / D / C · p / P · x / X · r · J"],
+        ["Indent, comment, undo & fold", ">> / << · gcc · u / ⌃R · zc / zo / zM / zR"],
+        ["Diff hunks, files & fold", "]c / [c · ]f / [f · za"],
+        ["Ex commands", ":w · :q · :wq · :<line>"],
+        [
+          "Wiki <RichEditor> Vim",
+          "h / j / k / l · w / b · 0 / ^ / $ · gg / G · ⌃D / ⌃U",
+          "Insert & edits: i / I / a / A / o / O · dd · x · u / ⌃R · Esc",
+        ],
+      ]),
+    },
+  ];
+}
+
+export function KeybindingsHelpModal(props: {
+  registry: ActionRegistry;
+  onOpenSettings: () => void;
+  onClose: () => void;
+}) {
+  const query = signal("");
+  let filterRef: InputRef | undefined;
+  let scrollRef: ScrollRef | undefined;
+  let scrollY = 0;
+
+  cleanup(
+    keymap.bind(
+      {
+        j: () => {
+          scrollY = Math.max(0, scrollY + 72);
+          scrollRef?.scrollTo({ y: scrollY, animated: false });
+        },
+        k: () => {
+          scrollY = Math.max(0, scrollY - 72);
+          scrollRef?.scrollTo({ y: scrollY, animated: false });
+        },
+        "/": () => filterRef?.focus(),
+        s: () => props.onOpenSettings(),
+      },
+      { when: "notEditing", overFocused: true, repeat: true },
+    ),
+  );
+
+  cleanup(
+    registerShortcutScope({
+      id: "keybindings-help",
+      allowGlobalActions: ["help.keybindings"],
+      shortcuts: () => navigationMode() === "insert"
+        ? { left: [], right: [{ key: "esc", label: "Close" }] }
+        : {
+            left: [
+              { key: "/", label: "Filter" },
+              { key: "j/k", label: "Scroll" },
+              { key: "s", label: "Customize" },
+            ],
+            right: [{ key: "esc", label: "Close" }],
+          },
+    }),
+  );
+
+  const sections = computed<ShortcutSection[]>(() => {
+    const preset = navigationPreset();
+    const termEscape = terminalEscapeKey();
+    const actions = props.registry.list({ includeUnavailable: true });
+
+    const byCategory = new Map<ActionCategory, ShortcutRow[]>();
+    for (const action of actions) {
+      const binding = props.registry.shortcutLabel(action, preset);
+      if (!binding) continue;
+      const row: ShortcutRow = {
+        title: action.title,
+        subtitle: action.subtitle,
+        binding,
+        searchText: `${action.category} ${action.title} ${action.subtitle ?? ""} ${binding} ${(action.keywords ?? []).join(" ")}`.toLowerCase(),
+      };
+      const existing = byCategory.get(action.category) ?? [];
+      existing.push(row);
+      byCategory.set(action.category, existing);
+    }
+
+    const out: ShortcutSection[] = [];
+    for (const category of CATEGORY_ORDER) {
+      const rows = byCategory.get(category);
+      if (rows?.length) {
+        out.push({ title: category, rows });
+      }
+    }
+    out.push(...buildModalModeSections(preset, termEscape));
+
+    const q = query().trim().toLowerCase();
+    if (!q) return out;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return out
+      .map((section) => ({
+        title: section.title,
+        rows: section.rows.filter((row) =>
+          tokens.every((tok) => row.searchText.includes(tok) || section.title.toLowerCase().includes(tok)),
+        ),
+      }))
+      .filter((section) => section.rows.length > 0);
+  });
+
+  const top = () => Math.max(24, Math.min(72, Math.round(windowSize().height * 0.08)));
+
+  return (
+    <Dialog
+      accessibilityLabel="Keyboard Shortcuts Help"
+      animation="fade"
+      class="absolute inset-0 items-center justify-start"
+      style={{ paddingTop: top() }}
+      backdropClass="bg-[#000000a6]"
+      onOpenChange={({ open }) => { if (!open) props.onClose(); }}
+    >
+      <View
+        class="overflow-hidden rounded-xl border border-[#36363c] bg-[#151518] shadow-2xl"
+        style={{
+          width: Math.min(720, windowSize().width - 32),
+          height: Math.min(600, windowSize().height - top() - 24),
+        }}
+      >
+        <View class="h-[48px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#27272c] bg-[#121215] px-4">
+          <View class="flex-row items-center gap-2">
+            <Icon name="command" size={14} color="#83abf5" />
+            <Text class="text-[13.5px] font-semibold text-[#f0f0f5]">Keyboard Shortcuts</Text>
+            <View class="rounded-md border border-[#324c7d] bg-[#152036] px-2 py-0.5">
+              <Text class="font-mono text-[10px] font-semibold text-[#9ec0ff]">
+                {navigationPreset() === "neovim" ? "Neovim Preset" : "Default Preset"}
+              </Text>
+            </View>
+          </View>
+          <View class="flex-row items-center gap-1.5">
+            <Button
+              accessibilityLabel="Open Keybindings Settings"
+              class="h-6 items-center justify-center rounded-md border border-[#2b2b34] bg-[#18181f] px-2 hover:bg-[#23232c]"
+              onPress={props.onOpenSettings}
+            >
+              <Text class="text-[11px] font-medium text-[#c8d6f6]">Customize…</Text>
+            </Button>
+            <Button
+              accessibilityLabel="Close Keyboard Shortcuts Help"
+              class="h-6 items-center justify-center rounded border border-[#29292f] px-1.5 hover:bg-[#222229]"
+              onPress={props.onClose}
+            >
+              <Text class="font-mono text-[10px] text-[#9b9bab]">Esc</Text>
+            </Button>
+          </View>
+        </View>
+
+        <View class="h-[40px] shrink-0 flex-row items-center gap-2 border-b border-[#222228] bg-[#111114] px-3.5">
+          <Icon name="search" size={12} color="#7c7c8a" />
+          <Input
+            ref={(node) => { filterRef = node; }}
+            accessibilityLabel="Filter keyboard shortcuts"
+            autoCorrect={false}
+            value={query()}
+            onChange={({ value }) => query.set(value)}
+            placeholder="Filter shortcuts by action, category, or key…"
+            class="h-full min-w-0 flex-1 text-[12px] text-[#ededf2] placeholder:text-[#7c7c8a]"
+          />
+          {query() ? (
+            <Button
+              accessibilityLabel="Clear shortcut filter"
+              class="rounded px-1.5 py-0.5 hover:bg-[#202028]"
+              onPress={() => query.set("")}
+            >
+              <Text class="font-mono text-[10px] text-[#9b9bab]">Clear</Text>
+            </Button>
+          ) : null}
+        </View>
+
+        <Scroll
+          ref={(node) => { scrollRef = node; }}
+          onScroll={({ offset }) => { scrollY = offset.y; }}
+          accessibilityLabel="Keyboard shortcuts list"
+          class="min-h-0 flex-1"
+          contentClass="gap-4 p-4"
+        >
+          {sections().length === 0 ? (
+            <Text class="py-8 text-center text-[12px] text-[#858594]">
+              No shortcuts match "{query()}".
+            </Text>
+          ) : (
+            sections().map((section) => (
+              <View class="gap-1.5">
+                <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#858593]">
+                  {section.title}
+                </Text>
+                <View class="overflow-hidden rounded-lg border border-[#23232b] bg-[#0e0e12]">
+                  {section.rows.map((row, idx) => (
+                    <View
+                      class={`flex-row items-center justify-between gap-3 px-3 py-1.5 ${
+                        idx > 0 ? "border-t border-[#1b1b22]" : ""
+                      }`}
+                    >
+                      <View class="min-w-0 flex-1">
+                        <Text class="text-[12px] text-[#e2e2ea]">{row.title}</Text>
+                        {row.subtitle ? (
+                          <Text class="text-[10.5px] text-[#7c7c8a]">{row.subtitle}</Text>
+                        ) : null}
+                      </View>
+                      <View class="shrink-0 rounded border border-[#2d3242] bg-[#151822] px-2 py-0.5">
+                        <Text class="font-mono text-[11px] font-medium text-[#9ec0ff]">{row.binding}</Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ))
+          )}
+        </Scroll>
+      </View>
+    </Dialog>
+  );
+}

@@ -1,34 +1,5 @@
-# Rust build output
 /target/
-**/*.rs.bk
-*.pdb
-
-# Local design explorations and generated previews
-/output/
 /dist/
-__pycache__/
-
-# macOS
+/.dev-data/
 .DS_Store
-.AppleDouble
-.LSOverride
-
-# Secrets and local environment
-.env
-.env.*
-
-# Editors and IDEs
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
-
-# Tooling local state
-.direnv/
-.mise.local.toml
-
-# Merge and diff leftovers
-*.orig
-*.rej
-*.bak
+__pycache__/

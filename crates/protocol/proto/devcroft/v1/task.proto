@@ -1,0 +1,260 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+message TaskProgress {
+  int32 subtask_done = 1;
+  int32 subtask_total = 2;
+  int32 checklist_done = 3;
+  int32 checklist_total = 4;
+  int32 pr_merged = 5;
+  int32 pr_total = 6;
+  int32 active_session_count = 7;
+  int32 session_count = 8;
+}
+
+message TaskSummary {
+  string task_id = 1;
+  string workspace_id = 2;
+  int64 task_number = 3;
+  string parent_task_id = 4;
+  string title = 5;
+  string status = 6;
+  int32 sort_order = 7;
+  TaskProgress progress = 8;
+  int64 archived_at_ms = 13;
+  int64 created_at_ms = 14;
+  int64 updated_at_ms = 15;
+}
+
+message TaskComment {
+  string comment_id = 1;
+  string task_id = 2;
+  string author_kind = 3;
+  string author_label = 4;
+  string session_id = 5;
+  string conversation_id = 6;
+  string body = 7;
+  int64 created_at_ms = 9;
+  int64 updated_at_ms = 10;
+}
+
+message TaskArtifactLink {
+  string artifact_id = 1;
+  string title = 2;
+  string mime_type = 3;
+  int32 latest_rev = 4;
+  string relation = 5;
+  int64 created_at_ms = 6;
+}
+
+message TaskPullRequestLink {
+  string pull_request_id = 1;
+  string workspace_repo_id = 2;
+  string repo_name = 3;
+  int64 pr_number = 4;
+  string title = 5;
+  string author = 6;
+  string state = 7;
+  string base_ref = 8;
+  string head_ref = 9;
+  bool watched = 10;
+  string checks_json = 11;
+  string url = 12;
+  int64 synced_at_ms = 13;
+  int64 created_at_ms = 14;
+  bool is_draft = 15;
+}
+
+message TaskSessionLink {
+  string session_id = 1;
+  string title = 2;
+  string main_conversation_id = 3;
+  int32 running_thread_count = 4;
+  int32 pending_approval_count = 5;
+  int32 blocker_count = 6;
+  string cleanup_phase = 7;
+  int64 updated_at_ms = 8;
+  int64 linked_at_ms = 9;
+}
+
+message Subtask {
+  string task_id = 1;
+  int64 task_number = 2;
+  string title = 3;
+  string status = 4;
+  string description = 5;
+}
+
+message TaskDetail {
+  TaskSummary summary = 1;
+  string description = 2;
+  repeated Subtask subtasks = 3;
+  repeated TaskComment comments = 4;
+  repeated TaskSessionLink sessions = 5;
+  repeated TaskArtifactLink artifacts = 6;
+  repeated TaskPullRequestLink pull_requests = 7;
+}
+
+message ListTasksRequest {
+  string workspace_id = 1;
+  string status = 2;
+  string parent_task_id = 3;
+  bool top_level_only = 4;
+  bool include_archived = 5;
+  string query = 6;
+}
+
+message ListTasksResponse {
+  repeated TaskSummary tasks = 1;
+}
+
+message GetTaskRequest {
+  string workspace_id = 1;
+  string task_id = 2;
+}
+
+message CreateTaskRequest {
+  string workspace_id = 2;
+  string title = 3;
+  string description = 4;
+  string status = 5;
+  string parent_task_id = 6;
+  int32 sort_order = 7;
+  repeated string session_ids = 8;
+  repeated string artifact_ids = 9;
+}
+
+message UpdateTaskRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  optional string title = 4;
+  optional string description = 5;
+  optional string status = 6;
+  optional string parent_task_id = 7;
+  optional int32 sort_order = 8;
+}
+
+message ArchiveTaskRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  bool archived = 4;
+}
+
+message DeleteTaskRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+}
+
+message DeleteTaskResponse {
+  bool deleted = 1;
+}
+
+message AddTaskCommentRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string author_kind = 4;
+  string author_label = 5;
+  string session_id = 6;
+  string conversation_id = 7;
+  string body = 8;
+}
+
+message UpdateTaskCommentRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string comment_id = 4;
+  string body = 5;
+}
+
+message DeleteTaskCommentRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string comment_id = 4;
+}
+
+message DeleteTaskCommentResponse {
+  bool deleted = 1;
+}
+
+message LinkSessionTaskRequest {
+  string workspace_id = 2;
+  string session_id = 3;
+  string task_id = 4;
+}
+
+message LinkSessionTaskResponse {
+  bool linked = 1;
+}
+
+message UnlinkSessionTaskRequest {
+  string workspace_id = 2;
+  string session_id = 3;
+  string task_id = 4;
+}
+
+message UnlinkSessionTaskResponse {
+  bool unlinked = 1;
+}
+
+message LinkTaskArtifactRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string artifact_id = 4;
+  string relation = 5;
+}
+
+message LinkTaskArtifactResponse {
+  bool linked = 1;
+}
+
+message UnlinkTaskArtifactRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string artifact_id = 4;
+  string relation = 5;
+}
+
+message UnlinkTaskArtifactResponse {
+  bool unlinked = 1;
+}
+
+message LinkTaskPullRequestRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string pull_request_id = 4;
+  string workspace_repo_id = 5;
+  string pull_request = 6;
+}
+
+message LinkTaskPullRequestResponse {
+  string pull_request_id = 1;
+}
+
+message UnlinkTaskPullRequestRequest {
+  string workspace_id = 2;
+  string task_id = 3;
+  string pull_request_id = 4;
+}
+
+message UnlinkTaskPullRequestResponse {
+  bool unlinked = 1;
+}
+
+service TaskService {
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  rpc GetTask(GetTaskRequest) returns (TaskDetail);
+  rpc CreateTask(CreateTaskRequest) returns (TaskDetail);
+  rpc UpdateTask(UpdateTaskRequest) returns (TaskDetail);
+  rpc ArchiveTask(ArchiveTaskRequest) returns (TaskDetail);
+  rpc DeleteTask(DeleteTaskRequest) returns (DeleteTaskResponse);
+  rpc AddTaskComment(AddTaskCommentRequest) returns (TaskComment);
+  rpc UpdateTaskComment(UpdateTaskCommentRequest) returns (TaskComment);
+  rpc DeleteTaskComment(DeleteTaskCommentRequest) returns (DeleteTaskCommentResponse);
+  rpc LinkSessionTask(LinkSessionTaskRequest) returns (LinkSessionTaskResponse);
+  rpc UnlinkSessionTask(UnlinkSessionTaskRequest) returns (UnlinkSessionTaskResponse);
+  rpc LinkTaskArtifact(LinkTaskArtifactRequest) returns (LinkTaskArtifactResponse);
+  rpc UnlinkTaskArtifact(UnlinkTaskArtifactRequest) returns (UnlinkTaskArtifactResponse);
+  rpc LinkTaskPullRequest(LinkTaskPullRequestRequest) returns (LinkTaskPullRequestResponse);
+  rpc UnlinkTaskPullRequest(UnlinkTaskPullRequestRequest) returns (UnlinkTaskPullRequestResponse);
+}

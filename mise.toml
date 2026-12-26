@@ -1,51 +1,42 @@
-min_version = "2026.8.0"
-
 [tools]
 rust = { version = "1.98.0", profile = "default" }
 zig = "0.17.0"
 
-[tasks.build]
-description = "Build Devcroft"
-run = "cargo build"
+[tools."github:longbridge/nsh"]
+version = "0.11.0"
+strip_components = 1
+bin_path = "bin"
 
-[tasks.app]
-description = "Run Devcroft GUI"
-run = "cargo run -- app"
+# Use the native desktop archive, which includes the CLI and its runtime.
+[tools."github:longbridge/nsh".platforms]
+macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c" }
+macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:dea350654299c81bfbaf2bfbad4a9bbc870e565da49b327f8e489cd38c0370b2" }
+linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:c2b75bdb91ee7eb65af74b26f2a74f7e446e73c6675ef7db9666caea1b7040de" }
+linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287" }
 
-[tasks."app:fresh"]
-description = "Run Devcroft with clean temporary state to test onboarding"
-run = '''
-set -eu
-devcroft_fresh_data="$(mktemp -d "${TMPDIR:-/tmp}/devcroft-onboarding.XXXXXX")"
-trap 'rm -rf -- "$devcroft_fresh_data"' EXIT
-printf 'Temporary app data: %s\n' "$devcroft_fresh_data"
-DEVCROFT_DATA_DIR="$devcroft_fresh_data" cargo run -- app
-'''
+[tasks.dev]
+description = "Run the seeded Devcroft sandbox (pass --fresh for a new fixture copy)"
+run = "./scripts/build.sh dev"
+
+[tasks.seed-dev]
+description = "Seed the Devcroft fixture sandbox (pass --reset to recreate it)"
+run = "./scripts/build.sh seed-dev"
+
+[tasks.package]
+description = "Stage a self-contained Devcroft desktop package in dist/"
+run = "./scripts/build.sh package"
 
 [tasks.install]
-description = "Install Devcroft as a desktop app, replacing the old Electron install (Linux + macOS)"
-usage = 'flag "--debug" help="Install a debug build instead of release"'
-run = "./scripts/install-app.sh ${usage_debug:+--debug}"
+description = "Build, package, and install Devcroft into /Applications (pass --restart to relaunch)"
+run = "./scripts/build.sh install"
 
-[tasks.check]
-description = "Run formatting, compilation, and lints"
+[tasks.uninstall]
+description = "Uninstall Devcroft without touching its data directory"
+run = "./scripts/build.sh uninstall"
+
+[tasks.test-isolation]
+description = "Test host and installation isolation"
 run = [
-  "cargo fmt --all -- --check",
-  "cargo check --locked",
-  "cargo clippy --locked --all-targets -- -D warnings",
-]
-
-[tasks.fmt]
-description = "Format Rust sources"
-run = "cargo fmt --all"
-
-[tasks.test]
-description = "Run tests"
-run = "cargo test --locked"
-
-[tasks.ci]
-description = "Run formatting, compilation, lints, and tests"
-run = [
-  "mise run check",
-  "mise run test",
+  "cargo test --locked -p devcroft-host --test isolation",
+  "python3 scripts/test_install.py",
 ]

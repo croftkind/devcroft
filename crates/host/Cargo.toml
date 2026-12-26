@@ -1,0 +1,41 @@
+[package]
+name = "devcroft-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+devcroft-checklist = { path = "../checklist" }
+anyhow.workspace = true
+base64.workspace = true
+bytes.workspace = true
+devcroft-agent-runtime.workspace = true
+devcroft-client.workspace = true
+devcroft-protocol.workspace = true
+futures-core.workspace = true
+futures-util.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util.workspace = true
+libc.workspace = true
+libghostty-vt.workspace = true
+portable-pty.workspace = true
+prost.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+uuid.workspace = true
+yaml-rust = "0.4"
+
+[features]
+dev-seed = ["devcroft-agent-runtime/dev-seed"]
+
+[dev-dependencies]
+devcroft-host = { path = ".", features = ["dev-seed"] }

@@ -1,0 +1,287 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+import "devcroft/v1/task.proto";
+import "devcroft/v1/thread.proto";
+
+message WorkspaceSummary {
+  string workspace_id = 1;
+  string profile_id = 2;
+  string name = 3;
+  int32 repo_count = 4;
+  int32 active_session_count = 5;
+  int32 open_task_count = 6;
+  int32 attention_count = 7;
+  int32 running_thread_count = 8;
+  int64 created_at_ms = 9;
+  int64 updated_at_ms = 10;
+  string accent_color = 11;
+}
+
+message WorkspaceRepo {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string clone_url = 3;
+  string discovery_rel_path = 4;
+  string default_branch = 5;
+  string indexed_commit_sha = 6;
+  int64 removed_at_ms = 7;
+  int64 created_at_ms = 8;
+}
+
+message SessionLinkedTask {
+  string task_id = 1;
+  int64 task_number = 2;
+  string title = 3;
+  string status = 4;
+  string parent_task_id = 5;
+}
+
+message SessionSummary {
+  string session_id = 1;
+  string workspace_id = 2;
+  string title = 3;
+  string cleanup_op = 4;
+  string cleanup_phase = 5;
+  int32 checkout_ready_count = 6;
+  int32 checkout_total_count = 7;
+  int32 checkout_failed_count = 8;
+  int32 running_thread_count = 9;
+  int32 pending_approval_count = 10;
+  int32 blocker_count = 11;
+  int32 uncertain_count = 12;
+  repeated SessionLinkedTask linked_tasks = 13;
+  int64 created_at_ms = 14;
+  int64 updated_at_ms = 15;
+  string latest_attempt_status = 16;
+}
+
+message Workspace {
+  WorkspaceSummary summary = 1;
+  reserved 2;
+  string repo_index_md = 3;
+  int64 repo_index_updated_at_ms = 4;
+  repeated WorkspaceRepo repos = 5;
+  repeated SessionSummary sessions = 6;
+}
+
+message SessionRepo {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string strategy = 3;
+  string canonical_rel_path = 4;
+  string branch_name = 5;
+  string base_ref = 6;
+  string base_oid = 7;
+  string checkout_phase = 8;
+  string checkout_error = 9;
+  string write_lock_attempt_id = 10;
+  string latest_checkpoint_oid = 11;
+  bool modified = 12;
+  int32 lines_added = 13;
+  int32 lines_deleted = 14;
+  int64 updated_at_ms = 15;
+  repeated string local_branches = 16;
+}
+
+message Session {
+  SessionSummary summary = 1;
+  string session_rel_path = 2;
+  string main_conversation_id = 3;
+  repeated ConversationSummary child_conversations = 4;
+  repeated ConversationSummary review_conversations = 5;
+  repeated SessionRepo repos = 6;
+  repeated SessionLinkedTask linked_tasks = 7;
+  repeated TaskPullRequestLink pull_requests = 8;
+}
+
+message CheckoutRepoSpec {
+  string workspace_repo_id = 1;
+  string base_ref = 2;
+  string branch_name = 3;
+}
+
+enum SessionDiffMode {
+  SESSION_DIFF_MODE_UNSPECIFIED = 0;
+  SESSION_DIFF_MODE_AGAINST_BASE = 1;
+  SESSION_DIFF_MODE_UNCOMMITTED = 2;
+  SESSION_DIFF_MODE_ATTEMPT_CHECKPOINT = 3;
+}
+
+message RepoDiff {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  string base_oid = 3;
+  string head_oid = 4;
+  string unified_patch = 5;
+  int32 lines_added = 6;
+  int32 lines_deleted = 7;
+  bool dirty = 8;
+  string base_ref = 9;
+  string branch_name = 10;
+}
+
+message ListWorkspacesRequest {
+  string profile_id = 1;
+}
+
+message ListWorkspacesResponse {
+  repeated WorkspaceSummary workspaces = 1;
+}
+
+message GetWorkspaceRequest {
+  string workspace_id = 1;
+}
+
+message ListDirtySessionsResponse {
+  repeated string session_ids = 1;
+}
+
+message CreateWorkspaceRequest {
+  string command_id = 1;
+  string profile_id = 2;
+  string name = 3;
+  repeated string clone_urls = 4;
+  string accent_color = 5;
+}
+
+message UpdateWorkspaceRequest {
+  string workspace_id = 2;
+  string name = 3;
+  string profile_id = 4;
+  string accent_color = 5;
+}
+
+message DeleteWorkspaceRequest {
+  string workspace_id = 2;
+}
+
+message DeleteWorkspaceResponse {
+  bool deleted = 1;
+}
+
+message AddWorkspaceRepoRequest {
+  string workspace_id = 2;
+  string clone_url = 3;
+}
+
+message RemoveWorkspaceRepoRequest {
+  string workspace_id = 2;
+  string workspace_repo_id = 3;
+}
+
+message RefreshRepoIndexRequest {
+  string workspace_id = 2;
+}
+
+message CreateSessionRequest {
+  string command_id = 1;
+  string workspace_id = 2;
+  // An empty title is derived from the initial prompt.
+  string title = 3;
+  repeated string task_ids = 4;
+  string provider_instance_id = 5;
+  // The host persists the session, its main conversation, and this first turn together.
+  string initial_prompt = 6;
+  string model = 7;
+  string effort = 8;
+  string options_json = 9;
+  string anchors_json = 10;
+}
+
+message GetSessionRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+}
+
+message RenameSessionRequest {
+  string workspace_id = 2;
+  string session_id = 3;
+  string title = 4;
+}
+
+message CheckoutSessionReposRequest {
+  string workspace_id = 2;
+  string session_id = 3;
+  repeated CheckoutRepoSpec repos = 4;
+}
+
+message CleanupDirtyRepoWarning {
+  string workspace_repo_id = 1;
+  string repo_name = 2;
+  int32 uncommitted_file_count = 3;
+  int32 local_only_commit_count = 4;
+}
+
+message CleanupSessionRequest {
+  string workspace_id = 2;
+  string session_id = 3;
+  bool delete_artifacts = 5;
+}
+
+message CleanupSessionResponse {
+  string session_id = 1;
+  string cleanup_op = 2;
+  string cleanup_phase = 3;
+  bool deleted = 4;
+  repeated CleanupDirtyRepoWarning warnings = 5;
+  repeated CleanupArtifact artifacts = 6;
+}
+
+message GetSessionDiffRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  SessionDiffMode mode = 3;
+  string attempt_id = 4;
+  string workspace_repo_id = 5;
+}
+
+message GetSessionDiffResponse {
+  string session_id = 1;
+  SessionDiffMode mode = 2;
+  repeated RepoDiff repos = 3;
+}
+
+message DiscardSessionChangesRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string workspace_repo_id = 3;
+  string file_path = 4;
+  string old_path = 5;
+  string hunk_patch = 6;
+}
+
+message DiscardSessionChangesResponse {
+  bool reverted = 1;
+}
+
+message UpdateSessionRepoBaseRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string workspace_repo_id = 3;
+  string base_ref = 4;
+}
+
+service WorkspaceService {
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
+  rpc ListDirtySessions(GetWorkspaceRequest) returns (ListDirtySessionsResponse);
+  rpc CreateWorkspace(CreateWorkspaceRequest) returns (Workspace);
+  rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);
+  rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);
+  rpc AddWorkspaceRepo(AddWorkspaceRepoRequest) returns (Workspace);
+  rpc RemoveWorkspaceRepo(RemoveWorkspaceRepoRequest) returns (Workspace);
+  rpc RefreshRepoIndex(RefreshRepoIndexRequest) returns (Workspace);
+  rpc CreateSession(CreateSessionRequest) returns (Session);
+  rpc GetSession(GetSessionRequest) returns (Session);
+  rpc RenameSession(RenameSessionRequest) returns (Session);
+  rpc CheckoutSessionRepos(CheckoutSessionReposRequest) returns (Session);
+  rpc UpdateSessionRepoBase(UpdateSessionRepoBaseRequest) returns (Session);
+  rpc RetrySessionCheckouts(GetSessionRequest) returns (Session);
+  rpc ArchiveSession(CleanupSessionRequest) returns (CleanupSessionResponse);
+  rpc DeleteSession(CleanupSessionRequest) returns (CleanupSessionResponse);
+  rpc InspectSessionCleanup(GetSessionRequest) returns (CleanupSessionResponse);
+  rpc GetSessionDiff(GetSessionDiffRequest) returns (GetSessionDiffResponse);
+  rpc DiscardSessionChanges(DiscardSessionChangesRequest) returns (DiscardSessionChangesResponse);
+}

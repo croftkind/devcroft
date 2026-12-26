@@ -1,0 +1,108 @@
+syntax = "proto3";
+
+package devcroft.v1;
+
+enum TerminalScope {
+  TERMINAL_SCOPE_UNSPECIFIED = 0;
+  TERMINAL_SCOPE_SESSION_SCOPED = 1;
+  TERMINAL_SCOPE_WORKSPACE_ROOT = 2;
+}
+
+message OpenTerminalRequest {
+  TerminalScope scope = 1;
+  string workspace_id = 2;
+  string session_id = 3;
+  string repo_name = 4;
+  string cwd = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  repeated string command = 8;
+  string label = 9;
+}
+
+message OpenProviderLoginRequest {
+  string profile_id = 1;
+  string provider_instance_id = 2;
+}
+
+message OpenGitHubLoginRequest {
+  string profile_id = 1;
+}
+
+message TerminalInfo {
+  string terminal_id = 1;
+  TerminalScope scope = 2;
+  string workspace_id = 3;
+  string session_id = 4;
+  string repo_name = 5;
+  string cwd = 6;
+  uint32 cols = 7;
+  uint32 rows = 8;
+  string label = 9;
+  bool alive = 10;
+}
+
+message ListTerminalsRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+}
+
+message ListTerminalsResponse {
+  repeated TerminalInfo terminals = 1;
+}
+
+message CloseTerminalRequest {
+  string terminal_id = 1;
+}
+
+message CloseTerminalResponse {
+  bool closed = 1;
+}
+
+message TerminalAttachInit {
+  string terminal_id = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+message TerminalResize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message TerminalInput {
+  oneof payload {
+    TerminalAttachInit attach = 1;
+    bytes data = 2;
+    TerminalResize resize = 3;
+  }
+}
+
+message TerminalSnapshot {
+  uint32 cols = 1;
+  uint32 rows = 2;
+  bytes vt_bytes = 3;
+  uint64 stream_offset = 4;
+}
+
+message TerminalExit {
+  int32 exit_code = 1;
+  bool has_exit_code = 2;
+}
+
+message TerminalOutput {
+  oneof payload {
+    TerminalSnapshot snapshot = 1;
+    bytes data = 2;
+    TerminalExit exit = 3;
+  }
+}
+
+service TerminalService {
+  rpc OpenTerminal(OpenTerminalRequest) returns (TerminalInfo);
+  rpc OpenProviderLogin(OpenProviderLoginRequest) returns (TerminalInfo);
+  rpc OpenGitHubLogin(OpenGitHubLoginRequest) returns (TerminalInfo);
+  rpc ListTerminals(ListTerminalsRequest) returns (ListTerminalsResponse);
+  rpc CloseTerminal(CloseTerminalRequest) returns (CloseTerminalResponse);
+  rpc AttachTerminal(stream TerminalInput) returns (stream TerminalOutput);
+}

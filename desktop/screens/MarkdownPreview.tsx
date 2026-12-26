@@ -1,0 +1,151 @@
+import { Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
+import { Button, type TextViewDocument } from "nsh/base";
+import { Text, TextView } from "./fontScale";
+import { Icon } from "./workspaceUI";
+
+type Heading = { title: string; level: number };
+type Section = { document: TextViewDocument; heading?: Heading };
+
+const outlineWidth = 224;
+const minimumReadingWidth = 404;
+
+function markdownSections(markdown: string): Section[] {
+  const parsed = TextView.parse(markdown, { html: false, images: false });
+  const sections: Section[] = [];
+  let section: Section = { document: { blocks: [] } };
+  for (const block of parsed.blocks) {
+    if (block.type === "heading") {
+      const title = TextView.plainText({ blocks: [block] }).replace(/\s+/g, " ").trim();
+      if (title) {
+        if (section.document.blocks.length) sections.push(section);
+        section = { heading: { title, level: block.level }, document: { blocks: [] } };
+      }
+    }
+    section.document.blocks.push(block);
+  }
+  section.document.footnotes = parsed.footnotes;
+  sections.push(section);
+  return sections;
+}
+
+interface PreviewProps {
+  markdown: string;
+  artifact?: boolean;
+  scrollRef?: (node: ScrollRef | undefined) => void;
+  onScroll?: (y: number) => void;
+  onSelection?: (text: string, start?: number | null) => void;
+}
+
+export function MarkdownPreview(props: PreviewProps) {
+  return <>{() => {
+    const sections = markdownSections(props.markdown);
+    return <MarkdownDocument sections={sections} preview={props} />;
+  }}</>;
+}
+
+function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps }) {
+  const sections = props.sections;
+  const headings = sections.flatMap(({ heading }, index) => heading ? [{ ...heading, index }] : []);
+  // Selection offsets reported by each TextView are local to its section.
+  const offsets: number[] = [];
+  if (props.preview.onSelection) {
+    const full = TextView.plainText(TextView.parse(props.preview.markdown, { html: false, images: false }));
+    let cursor = 0;
+    for (const { document } of sections) {
+      const text = TextView.plainText(document);
+      const start = full.indexOf(text, cursor);
+      offsets.push(start);
+      if (start >= 0) cursor = start + text.length;
+    }
+  }
+  const artifact = props.preview.artifact;
+  if (artifact && headings[0]?.level === 1 && headings.slice(1).every((heading) => heading.level > 1)) {
+    headings.shift();
+  }
+  const firstHeading = headings[0]?.index;
+  const firstLevel = headings.reduce((level, heading) => Math.min(level, heading.level), 6);
+  const wide = signal(true);
+  const outlineOpen = signal(false);
+  const currentHeading = signal(firstHeading);
+  const targets = new Map<number, ViewRef>();
+  const headingPositions = new Map<number, number>();
+  let jumpedTo: number | undefined;
+
+  const trackScroll = ({ offset, contentSize, size }: ScrollEvent) => {
+    props.preview.onScroll?.(offset.y);
+    const scrollEnd = Math.max(0, contentSize.height - size.height);
+    if (jumpedTo !== undefined) {
+      const start = headingPositions.get(jumpedTo);
+      if (start !== undefined && Math.abs(offset.y - Math.min(start, scrollEnd)) < 2) return;
+      jumpedTo = undefined;
+    }
+    const current = scrollEnd > 0 && offset.y >= scrollEnd - 1
+      ? headings.at(-1)
+      : headings.findLast(({ index }) => (headingPositions.get(index) ?? Infinity) <= offset.y + 32);
+    currentHeading.set(current?.index ?? firstHeading);
+  };
+
+  const jumpTo = (index: number) => {
+    jumpedTo = index;
+    currentHeading.set(index);
+    outlineOpen.set(false);
+    targets.get(index)?.reveal({ animated: false });
+  };
+
+  return (
+    <View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
+      onLayout={({ bounds }) => wide.set(bounds.size.width >= outlineWidth + minimumReadingWidth)}>
+      <Scroll ref={props.preview.scrollRef} accessibilityLabel="Markdown preview" class="min-h-0 min-w-0 flex-1" contentClass="items-center px-5"
+        onScroll={trackScroll}>
+        <View selectable class={artifact ? "w-full max-w-[780px] gap-6 pb-10 pt-8" : "w-full max-w-[740px] gap-5 pb-8 pt-6"}>
+          {sections.map(({ document, heading }, index) => (
+            <View
+              ref={(node) => targets.set(index, node)}
+              onLayout={heading ? ({ bounds }) => headingPositions.set(index, bounds.origin.y) : undefined}
+            >
+              <TextView document={document} selectable links="report"
+                onSelectionChange={props.preview.onSelection ? ({ text, start }) =>
+                  props.preview.onSelection?.(text, start == null || offsets[index] < 0 ? null : offsets[index] + start)
+                  : undefined} />
+            </View>
+          ))}
+        </View>
+      </Scroll>
+      {headings.length > 0 && (
+        <View class={wide()
+          ? "min-h-0 shrink-0 bg-dev-canvas px-1 pt-2"
+          : "shrink-0 border-t border-[#24242a] bg-[#111115]"}
+          style={wide() ? { width: outlineWidth } : undefined}>
+          {wide() ? (
+            <View class="mx-2 mb-2 flex-row items-center gap-1 border-b border-dev-divider pb-2 pt-3">
+              {artifact && <Icon name="listView" size={10} color="#848491" />}
+              <Text class="flex-1 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>
+              {artifact && <Text class="font-mono text-[10px] text-dev-caption">{headings.length}</Text>}
+            </View>
+          ) : (
+            <Button accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
+              class="h-8 items-center justify-center px-3 hover:bg-[#1c1c24]">
+              <Text class="text-[11px] font-semibold text-dev-body">On this page</Text>
+            </Button>
+          )}
+          {(wide() || outlineOpen()) && (
+            <Scroll accessibilityLabel="Markdown outline" class={wide() ? "min-h-0 flex-1" : "max-h-[160px]"}
+              contentClass={artifact ? "px-2 pb-2" : "gap-0.5 px-2 pb-2"}>
+              {headings.map(({ title, level, index }) => (
+                <Button
+                  accessibilityLabel={`Jump to ${title}`}
+                  selected={index === currentHeading()}
+                  onPress={() => jumpTo(index)}
+                  class="min-w-0 shrink-0 justify-center border-l border-dev-divider px-2 py-1 hover:bg-[#ffffff0a] selected:border-[#93c5fd]"
+                  style={{ paddingLeft: artifact ? 12 + (level - firstLevel) * 12 : 8 + (level - firstLevel) * 10 }}
+                >
+                  <Text class={`line-clamp-2 text-[11.5px] leading-4 ${index === currentHeading() ? "text-dev-foreground" : "text-dev-caption"}`}>{title}</Text>
+                </Button>
+              ))}
+            </Scroll>
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
