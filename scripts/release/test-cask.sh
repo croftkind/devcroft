@@ -6,6 +6,7 @@ version=$(awk -F'"' '/^  version / {print $2}' dist/devcroft.rb)
 archive="$PWD/dist/v$version/devcroft-v$version-aarch64-apple-darwin.zip"
 test -f "$archive"
 tmp=$(mktemp -d /tmp/devcroft-cask.XXXXXX)
+export XDG_CONFIG_HOME="$tmp/config" HOMEBREW_CACHE="$tmp/cache"
 token="devcroft-rehearsal-$$"
 tap="local/$token"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
