@@ -2711,7 +2711,15 @@ test("starts an implementation session directly from a task or subtask heading",
     ...parent, taskId: "ticket-9", taskNumber: 9, title: "Document limits",
     status: "done", parentTaskId: "ticket-7", progress: { ...state.tickets[0].progress, subtaskDone: 0, subtaskTotal: 0, checklistDone: 0, checklistTotal: 0 },
   };
-  state.tickets = [parent, openSubtask, doneSubtask];
+  const doneTask: TaskSummaryDto = {
+    ...parent, taskId: "ticket-10", taskNumber: 10, title: "Shipped task",
+    status: "done", parentTaskId: "", progress: { ...state.tickets[0].progress, subtaskDone: 0, subtaskTotal: 0, checklistDone: 0, checklistTotal: 0 },
+  };
+  const linkedInProgressTask: TaskSummaryDto = {
+    ...parent, taskId: "ticket-11", taskNumber: 11, title: "Active session task",
+    status: "in_progress", parentTaskId: "", progress: { ...state.tickets[0].progress, subtaskDone: 0, subtaskTotal: 0, checklistDone: 0, checklistTotal: 0 },
+  };
+  state.tickets = [parent, openSubtask, doneSubtask, doneTask, linkedInProgressTask];
   const updatedStatuses: Array<{ taskId: string; status?: string | null }> = [];
   const detail = (id: string) => {
     const summary = state.tickets.find((t) => t.taskId === id)!;
@@ -2722,7 +2730,14 @@ test("starts an implementation session directly from a task or subtask heading",
         taskId: sub.taskId, taskNumber: sub.taskNumber, title: sub.title, status: sub.status, description: "",
       })),
       comments: [],
-      sessions: [],
+      sessions: id === "ticket-11" ? [{
+        sessionId: state.workspaces[0].sessions[0].sessionId,
+        title: state.workspaces[0].sessions[0].title,
+        runningThreadCount: 1,
+        pendingApprovalCount: 0,
+        blockerCount: 0,
+        cleanupPhase: "active",
+      }] : [],
       artifacts: [],
       pullRequests: [],
     };
@@ -2767,6 +2782,22 @@ test("starts an implementation session directly from a task or subtask heading",
     { taskId: "ticket-8", status: "in_progress" },
     { taskId: "ticket-7", status: "in_progress" },
   ]);
+
+  // Done tasks hide the Start button.
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Open task #10 Shipped task");
+  await app.press("label:Open task #10 Shipped task");
+  await app.waitFor("Shipped task");
+  expect(app.shows("label:Start task #10")).toBe(false);
+  expect(app.shows("label:Open session for task #10")).toBe(false);
+
+  // Tasks with an active linked session show Open session instead of Start.
+  await app.press("label:Open task #11 Active session task");
+  await app.waitFor("label:Open session for task #11");
+  expect(app.shows("label:Start task #11")).toBe(false);
+  await app.press("label:Open session for task #11");
+  await app.waitFor("label:Message");
+  expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession").length).toBe(2);
 });
 
 test("creates a linked task with a description from the session inspector", async () => {

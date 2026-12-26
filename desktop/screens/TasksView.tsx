@@ -48,15 +48,16 @@ const rowLabel = (task: Pick<TaskSummaryDto, "taskNumber" | "title">) => `#${tas
 
 export function taskImplementationPrompt(
   taskNumber: number,
-  options?: { isSubtask?: boolean; parentTaskNumber?: number },
+  options?: { isSubtask?: boolean; parentTaskNumber?: number; inProgress?: boolean },
 ): string {
+  const verb = options?.inProgress ? "Continue implementing" : "Implement";
   if (options?.parentTaskNumber) {
-    return `Implement subtask #${taskNumber} of task #${options.parentTaskNumber}. Verify the changes. Create a PR once finished.`;
+    return `${verb} subtask #${taskNumber} of task #${options.parentTaskNumber}. Verify the changes. Create a PR once finished.`;
   }
   if (options?.isSubtask) {
-    return `Implement subtask #${taskNumber}. Verify the changes. Create a PR once finished.`;
+    return `${verb} subtask #${taskNumber}. Verify the changes. Create a PR once finished.`;
   }
-  return `Implement task #${taskNumber}. Verify the changes. Create a PR once finished.`;
+  return `${verb} task #${taskNumber}. Verify the changes. Create a PR once finished.`;
 }
 
 function TaskProgress(props: { task: TaskSummaryDto }) {
@@ -689,6 +690,11 @@ export function createTasksView(props: {
 
   const linkedSessions = (id: string) => props.workspace.sessions.filter((session) =>
     session.linkedTasks.some((task) => task.taskId === id));
+  const activeLinkedSession = (id: string) => {
+    const detailSessions = current()?.summary.taskId === id ? current()!.sessions : null;
+    const active = (detailSessions ?? linkedSessions(id)).filter((session) => session.cleanupPhase === "active");
+    return active.find((session) => session.runningThreadCount > 0) ?? active[0];
+  };
   const linkedPrs = (id: string) => pullRequests().filter((pr) => pr.taskIds.includes(id));
   const criteria = (id: string) => {
     const progress = tasks().find((item) => item.taskId === id)?.progress;
@@ -829,7 +835,10 @@ export function createTasksView(props: {
     startingTaskId.set(target.taskId);
     mutationError.set("");
     try {
-      const prompt = taskImplementationPrompt(target.taskNumber, options);
+      const prompt = taskImplementationPrompt(target.taskNumber, {
+        ...options,
+        inProgress: target.status === "in_progress",
+      });
       const draftTask = tasks().find((entry) => entry.taskId === target.taskId);
       const error = await props.onStartTask(target, prompt, draftTask);
       if (!disposed && error) mutationError.set(error);
@@ -1163,25 +1172,41 @@ export function createTasksView(props: {
                   </MenuButton>
                   {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
                   <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#727281]">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
-                  {editable() && (
-                    <UIButton
-                      accessibilityLabel={`Start task #${summary().taskNumber}`}
-                      variant="primary"
-                      size="xs"
-                      disabled={busy() || !!startingTaskId()}
-                      onPress={() => {
-                        const parentTaskId = summary().parentTaskId;
-                        const parent = parentTaskId ? tasks().find((entry) => entry.taskId === parentTaskId) : undefined;
-                        void startTask(summary(), {
-                          isSubtask: !!parentTaskId,
-                          parentTaskNumber: parent?.taskNumber,
-                        });
-                      }}
-                    >
-                      <Icon name="play" size={10} color={token("primary-foreground")} />
-                      <Text class="text-[11px] font-medium text-primary-foreground">Start</Text>
-                    </UIButton>
-                  )}
+                  {editable() && summary().status !== "done" && (() => {
+                    const activeSession = activeLinkedSession(summary().taskId);
+                    if (activeSession) {
+                      return (
+                        <UIButton
+                          accessibilityLabel={`Open session for task #${summary().taskNumber}`}
+                          variant="secondary"
+                          size="xs"
+                          onPress={() => props.onOpenSession(activeSession.sessionId)}
+                        >
+                          <Icon name="bubble" size={10} />
+                          <Text class="text-[11px] font-medium text-foreground">Open session</Text>
+                        </UIButton>
+                      );
+                    }
+                    return (
+                      <UIButton
+                        accessibilityLabel={`Start task #${summary().taskNumber}`}
+                        variant="primary"
+                        size="xs"
+                        disabled={busy() || !!startingTaskId()}
+                        onPress={() => {
+                          const parentTaskId = summary().parentTaskId;
+                          const parent = parentTaskId ? tasks().find((entry) => entry.taskId === parentTaskId) : undefined;
+                          void startTask(summary(), {
+                            isSubtask: !!parentTaskId,
+                            parentTaskNumber: parent?.taskNumber,
+                          });
+                        }}
+                      >
+                        <Icon name="play" size={10} color={token("primary-foreground")} />
+                        <Text class="text-[11px] font-medium text-primary-foreground">Start</Text>
+                      </UIButton>
+                    );
+                  })()}
                   {editable() && descriptionDraft() === null && (
                     <Button accessibilityLabel="Edit description" class="h-5 flex-row items-center gap-1 rounded hover:bg-[#19191e]" onPress={() => descriptionDraft.set(task().description)}>
                       <Icon name="edit" size={11} /><Text class={mutedClass}>Edit</Text>
@@ -1256,18 +1281,34 @@ export function createTasksView(props: {
                             {!open() && linkedPrs(id).length > 0 && <Text class={mutedClass}>PR #{linkedPrs(id)[0].prNumber}</Text>}
                             <Icon name={open() ? "chevron" : "right"} size={11} color="#808090" />
                           </Button>
-                          {editable() && !done && (
-                            <UIButton
-                              accessibilityLabel={`Start subtask #${subtask.taskNumber}`}
-                              variant="secondary"
-                              size="xs"
-                              disabled={busy() || !!startingTaskId()}
-                              onPress={() => void startTask(subtask, { isSubtask: true, parentTaskNumber: summary().taskNumber })}
-                            >
-                              <Icon name="play" size={9} />
-                              <Text class="text-[11px] font-medium text-foreground">Start</Text>
-                            </UIButton>
-                          )}
+                          {editable() && !done && (() => {
+                            const activeSession = activeLinkedSession(id);
+                            if (activeSession) {
+                              return (
+                                <UIButton
+                                  accessibilityLabel={`Open session for subtask #${subtask.taskNumber}`}
+                                  variant="secondary"
+                                  size="xs"
+                                  onPress={() => props.onOpenSession(activeSession.sessionId)}
+                                >
+                                  <Icon name="bubble" size={9} />
+                                  <Text class="text-[11px] font-medium text-foreground">Open session</Text>
+                                </UIButton>
+                              );
+                            }
+                            return (
+                              <UIButton
+                                accessibilityLabel={`Start subtask #${subtask.taskNumber}`}
+                                variant="secondary"
+                                size="xs"
+                                disabled={busy() || !!startingTaskId()}
+                                onPress={() => void startTask(subtask, { isSubtask: true, parentTaskNumber: summary().taskNumber })}
+                              >
+                                <Icon name="play" size={9} />
+                                <Text class="text-[11px] font-medium text-foreground">Start</Text>
+                              </UIButton>
+                            );
+                          })()}
                         </View>
                         {open() && <SubtaskBody subtask={subtask} />}
                       </View>
