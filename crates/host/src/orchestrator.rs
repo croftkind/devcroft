@@ -389,6 +389,8 @@ pub struct OrchestratorTestHooks {
     pub before_provider_dispatch: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub after_provider_dispatch_before_handle_install: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     pub simulate_crash_before_pid_persist: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    pub force_kill_wait_ms: Option<u64>,
+    pub resolve_wait_ms: Option<u64>,
 }
 
 pub struct Orchestrator {

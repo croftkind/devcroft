@@ -14,6 +14,7 @@ jobs:
         with:
           version: 0.17.0
       - run: rustup toolchain install 1.98.0 --profile minimal --component rustfmt,clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo +1.98.0 fmt --all -- --check
       - run: cargo +1.98.0 clippy --workspace --locked
       - run: cargo +1.98.0 build --workspace --locked

@@ -71,6 +71,8 @@ pub struct PullRequestTestHooks {
     /// the `'submitting'` drafts to `'submitted'`. Returning `Err(...)` simulates a host crash.
     pub after_github_submit_before_commit:
         Option<Arc<dyn Fn(&str, &str) -> Result<(), HostError> + Send + Sync>>,
+    /// Overrides the `gh` executable path for this manager without mutating process-global `PATH`.
+    pub gh_binary: Option<PathBuf>,
 }
 
 pub struct PullRequestManager {
@@ -658,7 +660,10 @@ impl PullRequestManager {
 
     fn gh_for_workspace(&self, db: &WorkspaceDb) -> Result<GitHubCli, HostError> {
         let profile = self.workspace_profile(db)?;
-        GitHubCli::for_profile(self.registry.data_root(), &profile)
+        let gh = GitHubCli::for_profile(self.registry.data_root(), &profile)?;
+        #[cfg(any(test, feature = "dev-seed"))]
+        let gh = gh.with_gh_binary(self.test_hooks().and_then(|hooks| hooks.gh_binary.clone()));
+        Ok(gh)
     }
 
     async fn viewer_login(&self, db: &WorkspaceDb) -> Result<String, HostError> {

@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     config
-        .build_server(true)
+        .build_server(cfg!(feature = "server"))
         .build_client(true)
         .compile_fds(decoded)?;
 
