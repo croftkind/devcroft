@@ -6077,12 +6077,33 @@ test("usage badge refreshes live quota every minute with the popup closed", asyn
   await app.wait(60_000);
   await app.waitFor("label:Usage & Limits >> text:65%");
   await app.press("label:Usage & Limits");
-  await app.waitFor("65% left");
+  await app.waitFor("id:usage-limits-popover >> text:65%");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
   used = 52;
   await app.wait(60_000);
   await app.waitFor("label:Usage & Limits >> text:48%");
+});
+
+test("usage popover expands only the active profile and supports keyboard disclosure", async () => {
+  const state = createFixtureState();
+  state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos",
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Usage & Limits");
+  await app.waitFor("id:usage-limits-popover >> text:Codex Work");
+  await app.waitFor("label:Toggle Personal profile usage");
+  expect(app.shows("No provider instances configured.")).toBe(false);
+  await app.keyboard.press("j");
+  await app.keyboard.press("l");
+  await app.waitFor("No provider instances configured.");
+  await app.keyboard.press("h");
+  await app.waitUntil(() => !app.shows("No provider instances configured."));
+  await app.press("label:Toggle Personal profile usage");
+  await app.waitFor("No provider instances configured.");
 });
 
 test("composer quota follows the selected provider account and hides unavailable windows", async () => {
@@ -6125,9 +6146,9 @@ test("composer quota follows the selected provider account and hides unavailable
   await app.press("label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
-  await app.waitFor("Preview cap");
-  await app.waitFor("· Current");
-  await app.waitFor("1 profile");
+  await app.waitFor("Remaining");
+  await app.waitFor("id:usage-limits-popover >> text:Current");
+  await app.waitFor("id:usage-limits-popover >> text:Active");
   await app.waitFor("3 banked resets");
   await app.waitFor("No expiration");
   await app.waitFor("Expiration unavailable");
@@ -6136,23 +6157,23 @@ test("composer quota follows the selected provider account and hides unavailable
   const clock = [expiry.getHours(), expiry.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
   await app.waitFor(`Expires ${date} · ${clock}`);
   await app.waitFor("Gemini Models");
-  await app.waitFor("73% left");
+  await app.waitFor("id:usage-limits-popover >> text:73%");
   await app.waitFor("Claude and GPT models");
-  await app.waitFor("19% left");
-  await app.waitFor("58% left");
-  await app.waitFor("70% left");
-  await app.waitFor("No usage observed yet.");
+  await app.waitFor("id:usage-limits-popover >> text:19%");
+  await app.waitFor("id:usage-limits-popover >> text:58%");
+  await app.waitFor("id:usage-limits-popover >> text:70%");
+  await app.waitFor("No usage yet");
 
   fiveHourUsedPercent = 100;
   await app.press("label:Refresh usage and limits");
-  await app.waitFor("0% left");
+  await app.waitFor("id:usage-limits-popover >> text:0%");
   await app.waitFor("label:Usage & Limits >> text:0%");
   await app.wait(60_000);
-  await app.waitUntil(() => !app.shows("0% left"));
+  await app.waitUntil(() => !app.shows("id:usage-limits-popover >> text:0%"));
   await app.waitFor("2 banked resets");
   expect(app.shows("label:Usage & Limits >> text:0%")).toBe(false);
   expect(app.shows("label:Usage & Limits >> text:70%")).toBe(false);
-  expect(app.shows("70% left")).toBe(true);
+  expect(app.shows("id:usage-limits-popover >> text:70%")).toBe(true);
 });
 
 for (const [width, expectedWidth] of [[1500, 740], [1920, 740]]) {
