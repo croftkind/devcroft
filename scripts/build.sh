@@ -22,23 +22,22 @@ case "$(uname -s)" in
   *) echo "Builds are supported on macOS and Linux." >&2; exit 1 ;;
 esac
 
-# Default to a checkout-local target directory while honoring an explicit CARGO_TARGET_DIR
-# (for example, a shared cache across self-hosted task checkouts).
+# Let mbx manage the host's default target. An explicit CARGO_TARGET_DIR
+# opts out of target management, so only export the default to NSH below.
+case "${CARGO_TARGET_DIR:-}" in
+  "") unset CARGO_TARGET_DIR ;;
+  /*) ;;
+  *) export CARGO_TARGET_DIR="$root/$CARGO_TARGET_DIR" ;;
+esac
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
-if [[ "$target_dir" != /* ]]; then
-  target_dir="$root/$target_dir"
-fi
-export CARGO_TARGET_DIR="$target_dir"
 
 staged_out=""
 staged_bundle=""
 
 build_host() {
-  # NSH uses CARGO for its own builds. Use the pinned toolchain's Cargo for
-  # both builds so it writes to the target directory NSH reads from.
-  CARGO=$(rustup which cargo)
-  export CARGO
+  export CARGO="$root/scripts/cargo.sh"
   "$CARGO" build --locked -p devcroft-host "$@"
+  export CARGO_TARGET_DIR="$target_dir"
 }
 
 stage_bundle() {

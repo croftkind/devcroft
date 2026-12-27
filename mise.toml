@@ -1,6 +1,23 @@
 [tools]
 rust = { version = "1.98.0", profile = "default" }
+# Upstream publishes macOS binaries only for Apple Silicon.
+mr-boxington = "{% if os() == 'macos' and arch() == 'x64' %}system{% else %}2.5.1{% endif %}"
 zig = "0.17.0"
+
+[wrappers.cargo]
+command = "{{config_root}}/scripts/cargo.sh"
+
+# Match GHOSTTY_COMMIT in libghostty-vt-sys/build.rs. Otherwise every new
+# Cargo OUT_DIR gets a fresh Git clone, even on a warm Rust cache.
+[tools."http:ghostty-source"]
+version = "0b8b9984ee560456194262d190aa850224edb1f4"
+url = "https://codeload.github.com/ghostty-org/ghostty/tar.gz/{{ version }}"
+format = "tar.gz"
+strip_components = 1
+checksum = "sha256:4f16c4e35bbb5b22f77f767018062fd93c5a6d69dabf270444bf6e21c8c707d7"
+
+[env]
+GHOSTTY_SOURCE_DIR = { value = "{{ env.GHOSTTY_SOURCE_DIR | default(value=tools['http:ghostty-source'].path) }}", tools = true }
 
 [tools."github:longbridge/nsh"]
 version = "0.11.0"
