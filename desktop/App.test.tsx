@@ -945,6 +945,52 @@ function buildNativeMocks(state: MockState) {
       const diff = state.diffs[`${mode}:${attemptId}`];
       return diff?.sessionId === _sessionId ? diff : { sessionId: _sessionId, mode, repos: [] };
     },
+    "WorkspaceHost.inspectWorkspaceStorage": async (workspaceId: string): Promise<import("devcroft/native").WorkspaceStorageReportDto> => {
+      record("WorkspaceHost.inspectWorkspaceStorage", [workspaceId]);
+      return {
+        workspaceId,
+        totalSessionBytes: 0,
+        totalBuildArtifactBytes: 0,
+        prCheckoutsBytes: 0,
+        discoveryReposBytes: 0,
+        prCheckoutCount: 0,
+        orphanedSessionDirCount: 0,
+        sessions: [],
+        policy: {
+          autoArchiveMergedPrs: false,
+          mergedPrGraceHours: 24,
+          autoArchiveIdleEnabled: false,
+          idleDays: 14,
+          pruneStalePrCheckoutsEnabled: true,
+          prCheckoutIdleDays: 14,
+          updatedAtMs: 0,
+        },
+      };
+    },
+    "WorkspaceHost.updateWorkspaceCleanupPolicy": async (input: import("devcroft/native").WorkspaceUpdateCleanupPolicyInput): Promise<import("devcroft/native").WorkspaceCleanupPolicyDto> => {
+      record("WorkspaceHost.updateWorkspaceCleanupPolicy", [input]);
+      return {
+        autoArchiveMergedPrs: input.autoArchiveMergedPrs,
+        mergedPrGraceHours: input.mergedPrGraceHours,
+        autoArchiveIdleEnabled: input.autoArchiveIdleEnabled,
+        idleDays: input.idleDays,
+        pruneStalePrCheckoutsEnabled: input.pruneStalePrCheckoutsEnabled,
+        prCheckoutIdleDays: input.prCheckoutIdleDays,
+        updatedAtMs: Date.now(),
+      };
+    },
+    "WorkspaceHost.bulkCleanupWorkspace": async (input: import("devcroft/native").WorkspaceBulkCleanupInput): Promise<import("devcroft/native").BulkCleanupWorkspaceResultDto> => {
+      record("WorkspaceHost.bulkCleanupWorkspace", [input]);
+      return {
+        archivedSessionCount: 0,
+        cleanedBuildDirCount: 0,
+        prunedPrCheckoutCount: 0,
+        skippedSessionCount: 0,
+        reclaimedBytes: 0,
+        archivedSessionIds: [],
+        skippedReasons: [],
+      };
+    },
     "ThreadHost.deleteGeneralChat": async (request: import("devcroft/native").ThreadDeleteGeneralChatInput) => {
       const args: unknown[] = [undefined, request.profileId, request.conversationId];
       record("ThreadHost.deleteGeneralChat", args);
@@ -11801,4 +11847,185 @@ test("artifact diff compares manifests and restores an older revision after conf
   await app.press("Restore");
   await app.waitFor("v3");
   expect(requests).toEqual(["restore 1 at 2"]);
+});
+
+test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, and saves retention policy", async () => {
+  const state = createFixtureState();
+  const now = Date.now();
+  let storageReport: import("devcroft/native").WorkspaceStorageReportDto = {
+    workspaceId: "ws-payments",
+    totalSessionBytes: 3 * 1024 * 1024 * 1024,
+    totalBuildArtifactBytes: 2 * 1024 * 1024 * 1024,
+    prCheckoutsBytes: 256 * 1024 * 1024,
+    discoveryReposBytes: 512 * 1024 * 1024,
+    prCheckoutCount: 2,
+    orphanedSessionDirCount: 0,
+    sessions: [
+      {
+        sessionId: "task-1",
+        title: "Merged clean session",
+        cleanupPhase: "active",
+        checkoutBytes: 2 * 1024 * 1024 * 1024,
+        buildArtifactBytes: 1536 * 1024 * 1024,
+        checkoutRepoCount: 2,
+        uncommittedFileCount: 0,
+        localOnlyCommitCount: 0,
+        hasActiveAttempts: false,
+        hasOpenTerminals: false,
+        prStatus: "merged",
+        lastActivityMs: now - 5 * 86_400_000,
+        safeToArchive: true,
+        buildArtifactDirs: ["api/target"],
+      },
+      {
+        sessionId: "task-dirty",
+        title: "Dirty local edits",
+        cleanupPhase: "active",
+        checkoutBytes: 1024 * 1024 * 1024,
+        buildArtifactBytes: 512 * 1024 * 1024,
+        checkoutRepoCount: 1,
+        uncommittedFileCount: 2,
+        localOnlyCommitCount: 1,
+        hasActiveAttempts: false,
+        hasOpenTerminals: false,
+        prStatus: "open",
+        lastActivityMs: now - 2 * 86_400_000,
+        safeToArchive: false,
+        buildArtifactDirs: ["web/node_modules"],
+      },
+    ],
+    policy: {
+      autoArchiveMergedPrs: false,
+      mergedPrGraceHours: 24,
+      autoArchiveIdleEnabled: false,
+      idleDays: 14,
+      pruneStalePrCheckoutsEnabled: true,
+      prCheckoutIdleDays: 14,
+      updatedAtMs: 0,
+    },
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    modules: {
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "WorkspaceHost.inspectWorkspaceStorage": async (workspaceId: string) => {
+          state.calls.push({ name: "WorkspaceHost.inspectWorkspaceStorage", args: [workspaceId] });
+          return clone(storageReport);
+        },
+        "WorkspaceHost.updateWorkspaceCleanupPolicy": async (input: import("devcroft/native").WorkspaceUpdateCleanupPolicyInput) => {
+          state.calls.push({ name: "WorkspaceHost.updateWorkspaceCleanupPolicy", args: [input] });
+          storageReport = {
+            ...storageReport,
+            policy: {
+              autoArchiveMergedPrs: input.autoArchiveMergedPrs,
+              mergedPrGraceHours: input.mergedPrGraceHours,
+              autoArchiveIdleEnabled: input.autoArchiveIdleEnabled,
+              idleDays: input.idleDays,
+              pruneStalePrCheckoutsEnabled: input.pruneStalePrCheckoutsEnabled,
+              prCheckoutIdleDays: input.prCheckoutIdleDays,
+              updatedAtMs: now,
+            },
+          };
+          return clone(storageReport.policy);
+        },
+        "WorkspaceHost.bulkCleanupWorkspace": async (input: import("devcroft/native").WorkspaceBulkCleanupInput) => {
+          state.calls.push({ name: "WorkspaceHost.bulkCleanupWorkspace", args: [input] });
+          if (input.action === "archive_merged_pr_sessions") {
+            storageReport = {
+              ...storageReport,
+              totalSessionBytes: 1024 * 1024 * 1024,
+              totalBuildArtifactBytes: 512 * 1024 * 1024,
+              sessions: storageReport.sessions.filter((s) => s.sessionId !== "task-1"),
+            };
+            return {
+              archivedSessionCount: 1,
+              cleanedBuildDirCount: 0,
+              prunedPrCheckoutCount: 0,
+              skippedSessionCount: 0,
+              reclaimedBytes: 2 * 1024 * 1024 * 1024,
+              archivedSessionIds: ["task-1"],
+              skippedReasons: [],
+            };
+          }
+          if (input.action === "clean_build_artifacts") {
+            storageReport = {
+              ...storageReport,
+              totalBuildArtifactBytes: 0,
+              sessions: storageReport.sessions.map((s) => ({
+                ...s,
+                buildArtifactBytes: 0,
+                buildArtifactDirs: [],
+              })),
+            };
+            return {
+              archivedSessionCount: 0,
+              cleanedBuildDirCount: 1,
+              prunedPrCheckoutCount: 0,
+              skippedSessionCount: 0,
+              reclaimedBytes: 512 * 1024 * 1024,
+              archivedSessionIds: [],
+              skippedReasons: [],
+            };
+          }
+          return {
+            archivedSessionCount: 0,
+            cleanedBuildDirCount: 0,
+            prunedPrCheckoutCount: 0,
+            skippedSessionCount: 0,
+            reclaimedBytes: 0,
+            archivedSessionIds: [],
+            skippedReasons: [],
+          };
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:Settings");
+  await app.waitFor("label:Storage & Cleanup");
+  await app.press("label:Storage & Cleanup");
+
+  // Verify summary cards, session badges, and safety (no Archive button on dirty session).
+  await app.waitFor("Merged clean session");
+  await app.waitFor("Dirty local edits");
+  expect(app.shows("3.00 GB")).toBe(true);
+  expect(app.shows("PR merged")).toBe(true);
+  expect(app.shows("2 uncommitted · 1 local commit")).toBe(true);
+  expect(app.shows("label:Archive clean session Merged clean session")).toBe(true);
+  expect(app.shows("label:Archive clean session Dirty local edits")).toBe(false);
+
+  // Archive clean merged sessions in bulk.
+  await app.press("label:Archive clean merged sessions");
+  await app.waitFor("Archived 1 session · reclaimed 2.00 GB.");
+  expect(
+    state.calls.some(
+      (c) =>
+        c.name === "WorkspaceHost.bulkCleanupWorkspace" &&
+        (c.args[0] as { action: string }).action === "archive_merged_pr_sessions",
+    ),
+  ).toBe(true);
+
+  // Clean build caches on remaining dirty session without archiving it.
+  await app.press("label:Clean build caches across idle sessions");
+  await app.waitFor("Cleaned 1 build cache · reclaimed 512.0 MB.");
+  expect(app.shows("Dirty local edits")).toBe(true);
+
+  // Toggle retention policy switches and save.
+  await app.press("label:Auto-archive clean sessions after PR merges or closes");
+  await app.press("label:Auto-archive clean idle sessions");
+  await app.press("label:Save cleanup policy");
+  await app.waitFor("Retention policy saved.");
+
+  const policySave = state.calls.find((c) => c.name === "WorkspaceHost.updateWorkspaceCleanupPolicy");
+  expect(policySave).toBeDefined();
+  const savedInput = policySave!.args[0] as import("devcroft/native").WorkspaceUpdateCleanupPolicyInput;
+  expect(savedInput.autoArchiveMergedPrs).toBe(true);
+  expect(savedInput.autoArchiveIdleEnabled).toBe(true);
+  expect(savedInput.idleDays).toBe(14);
 });

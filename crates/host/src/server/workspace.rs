@@ -167,6 +167,33 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn inspect_workspace_storage(
+        &self,
+        request: Request<devcroft_protocol::v1::InspectWorkspaceStorageRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::WorkspaceStorageReport>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.inspect_workspace_storage(req))
+            .await
+    }
+
+    async fn update_workspace_cleanup_policy(
+        &self,
+        request: Request<devcroft_protocol::v1::UpdateWorkspaceCleanupPolicyRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::WorkspaceCleanupPolicy>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.update_cleanup_policy(req))
+            .await
+    }
+
+    async fn bulk_cleanup_workspace(
+        &self,
+        request: Request<devcroft_protocol::v1::BulkCleanupWorkspaceRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::BulkCleanupWorkspaceResponse>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.bulk_cleanup_workspace(req))
+            .await
+    }
+
     async fn get_session_diff(
         &self,
         request: Request<GetSessionDiffRequest>,
