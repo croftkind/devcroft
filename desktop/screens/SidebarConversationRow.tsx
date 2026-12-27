@@ -1,4 +1,4 @@
-import { View, cleanup, createMotion, reduceMotion, signal, type ViewRef } from "nsh";
+import { token, View, cleanup, createMotion, reduceMotion, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
@@ -46,10 +46,10 @@ export const sidebarRowTone = (selected: boolean, cursor: boolean) =>
   cursor
     ? `border-dev-cursor bg-dev-cursor-fill ${colorTransitionClass}`
     : selected
-      ? `border-transparent bg-[#ffffff1a] active:bg-[#ffffff24] ${colorTransitionClass}`
-      : `border-transparent hover:bg-[#ffffff0f] active:bg-[#ffffff1a] ${colorTransitionClass}`;
+      ? `border-transparent bg-dev-row-selected active:bg-dev-row-selected ${colorTransitionClass}`
+      : `border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected ${colorTransitionClass}`;
 export const actionMenuClass = `${glassPopupClass} w-[184px] gap-0.5 rounded-[12px] p-1`;
-export const actionMenuItemClass = `min-h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-[#26262d] hover:bg-[#26262d] active:bg-[#31313a] ${colorTransitionClass}`;
+export const actionMenuItemClass = `min-h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-dev-hover hover:bg-dev-hover active:bg-dev-selected ${colorTransitionClass}`;
 export const windowActionButtonClass = headerIconButtonClass;
 
 export function conversationTitle(conversation: ConversationSummaryDto) {
@@ -71,8 +71,8 @@ function UnreadResult(props: { completedAt: number }) {
   const motion = reduceMotion() ? null : createMotion({ enter: "popIn" });
   return (
     <View style={reduceMotion() || !motion ? undefined : motion.style}>
-      {justFinished() ? <Icon name="checkCircle" size={13} color="#54d9a3" />
-        : <Icon name="mail" size={13} color="#34d399" />}
+      {justFinished() ? <Icon name="checkCircle" size={13} color={token("dev-positive")} />
+        : <Icon name="mail" size={13} color={token("dev-positive")} />}
     </View>
   );
 }
@@ -131,14 +131,14 @@ export function SidebarConversationRow(props: {
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
-            ? "border-transparent bg-[#ffffff1c]"
-            : "border-transparent hover:bg-[#ffffff0c]"
+            ? "border-transparent bg-dev-row-selected"
+            : "border-transparent hover:bg-dev-row-hover"
       }`}
     >
       {!props.selected && !props.cursor && props.unread && (
         <View
           accessibilityElementsHidden
-          class="pointer-events-none absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-[#34d399aa]"
+          class="pointer-events-none absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-dev-positive/70"
         />
       )}
       <Button
@@ -153,8 +153,8 @@ export function SidebarConversationRow(props: {
         <View class="min-h-5 w-full flex-row items-start gap-1.5">
           <Text
             class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
-              emphasized() ? "font-medium text-[#f4f4f8]"
-                : quiet() ? "text-[#d3d4dc] group-hover:text-dev-foreground" : "text-[#dcdce6]"
+              emphasized() ? "font-medium text-dev-foreground"
+                : quiet() ? "text-dev-secondary group-hover:text-dev-foreground" : "text-dev-body"
             }`}
           >
             {props.entry.title}
@@ -162,17 +162,17 @@ export function SidebarConversationRow(props: {
           {!quiet() && (
             <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
               {props.status === "running" ? (
-                <Spinner size={10} color={runningColor} label={sidebarSessionStatusLabels[props.status]} />
+                <Spinner size={10} color={runningColor()} label={sidebarSessionStatusLabels[props.status]} />
               ) : props.status === "attention" ? (
-                <Icon name="alert" size={12} color="#d9a441" />
+                <Icon name="alert" size={12} color={token("dev-caution")} />
               ) : props.status === "unread" ? (
                 <UnreadResult completedAt={props.completedAt} />
               ) : props.status === "approval" ? (
-                <Spinner size={10} color="#fbbf24" />
+                <Spinner size={10} color={token("dev-caution")} />
               ) : props.status === "failed" ? (
-                <Icon name="failed" size={12} color="#e47b80" />
+                <Icon name="failed" size={12} color={token("dev-negative")} />
               ) : (
-                <Icon name="pause" size={11} color="#cf996a" />
+                <Icon name="pause" size={11} color={token("dev-caution")} />
               )}
             </View>
           )}
@@ -188,7 +188,7 @@ export function SidebarConversationRow(props: {
             {(() => {
               const secondary = secondaryNote();
               return secondary && (
-                <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-[#eab854]" : "text-dev-caption"}`}>
+                <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-dev-caution" : "text-dev-caption"}`}>
                   {secondary.text}
                 </Text>
               );
@@ -196,7 +196,7 @@ export function SidebarConversationRow(props: {
             {secondaryNote() && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
             {props.hasUncommittedChanges && (
               <View class="min-w-0 flex-row items-center gap-1">
-                <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-[#c58d35]" />
+                <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-dev-caution" />
                 <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">uncommitted changes</Text>
               </View>
             )}
@@ -205,38 +205,38 @@ export function SidebarConversationRow(props: {
       </Button>
 
       {hasHoverActions() && (
-        <View class="pointer-events-none absolute right-[9px] top-1.5 z-10 flex-row items-center gap-0.5 rounded-md bg-[#18181de6] pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+        <View class="pointer-events-none absolute right-[9px] top-1.5 z-10 flex-row items-center gap-0.5 rounded-md bg-dev-panel pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
           {props.onToggleRead && (
             <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
-              onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]">
-              <Icon name={props.unread ? "eye" : "mail"} size={12} color="#9ba5b5" />
+              onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover">
+              <Icon name={props.unread ? "eye" : "mail"} size={12} color={token("dev-link")} />
             </Button>
           )}
           {props.onRename && session().cleanupPhase === "active" && (
             <Button
               accessibilityLabel={`Rename ${props.entry.title}`}
               onPress={props.onRename}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
             >
-              <Icon name="edit" size={11} color="#8e8e9c" />
+              <Icon name="edit" size={11} color={token("dev-muted")} />
             </Button>
           )}
           {props.onArchive && session().cleanupPhase === "active" && (
             <Button
               accessibilityLabel={`Archive ${props.entry.title}`}
               onPress={props.onArchive}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-[#24242e]"
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
             >
-              <Icon name="archive" size={11} color="#8e8e9c" />
+              <Icon name="archive" size={11} color={token("dev-muted")} />
             </Button>
           )}
           {props.onDelete && (
             <Button
               accessibilityLabel={`Delete ${props.entry.title}`}
               onPress={props.onDelete}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-[#2d1a1d]"
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-negative/16"
             >
-              <Icon name="trash" size={11} color="#9a8286" />
+              <Icon name="trash" size={11} color={token("dev-negative")} />
             </Button>
           )}
         </View>

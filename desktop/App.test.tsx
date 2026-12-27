@@ -1503,6 +1503,30 @@ function buildNativeMocks(state: MockState) {
   };
 }
 
+test("session controls and composer follow system appearance changes", async () => {
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    colorScheme: "light",
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("id:conversation-composer");
+  expect(app.spanStyle("text:New Session").color).toBe("#14161aff");
+  expect(app.spanStyle("text:Architecture exploration").color).toBe("#3b4252ff");
+  expect(app.spanStyle("text:Main").color).toBe("#14161aff");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#ffffffc9");
+  expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#1829411c");
+
+  await app.setColorScheme("dark");
+  expect(app.spanStyle("text:New Session").color).toBe("#f4f5f8ff");
+  expect(app.spanStyle("text:Architecture exploration").color).toBe("#c8ccd6ff");
+  expect(app.spanStyle("text:Main").color).toBe("#f4f5f8ff");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#16171d73");
+  expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#00000040");
+});
+
 test("connects to host, renders task main with fixed provider pill, approval card, and cancel action", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -3953,8 +3977,9 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     archived: false,
     createdByConversationId: "conv-session-1",
   };
+  const summary = "Initial plan with rollout milestones and verification steps. ".repeat(4).trim();
   const revisions: ArtifactRevisionDto[] = [
-    { rev: 1, summary: "Initial plan", createdAtMs: Date.now(), authorKind: "user" },
+    { rev: 1, summary, createdAtMs: Date.now(), authorKind: "user" },
   ];
   const mocks = {
     ...buildNativeMocks(state),
@@ -3979,6 +4004,11 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   await app.waitFor("Original rollout");
   await app.waitFor("label:Jump to Goals");
   expect(app.shows("label:Jump to Original rollout")).toBe(false);
+  const history = app.layout("label:Revision history")!;
+  const origin = app.layout("label:Back to session")!;
+  const mode = app.layout("label:Artifact display mode")!;
+  expect(history.x + history.width).toBeLessThanOrEqual(origin.x);
+  expect(origin.x + origin.width).toBeLessThan(mode.x);
   await app.press("label:Jump to Milestones");
   await app.press("label:Artifact actions");
   await app.waitFor("Reference in chat");
@@ -4010,7 +4040,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   expect(!!previous).toBe(true);
   await app.chooseMenuItem(previous!.label);
   await app.waitFor("Original rollout");
-  await app.waitFor("Markdown · Archived · Initial plan");
+  await app.waitFor(`Markdown · Archived · ${summary}`);
   expect(state.calls.filter((call) => call.name === "ContentHost.getArtifact").map((call) => call.args))
     .toEqual([["ws-1", "art-rollout", 1], ["ws-1", "art-rollout", 2], ["ws-1", "art-rollout", 1]]);
 });
@@ -8673,7 +8703,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   expect(lastThreadRect!.clipped).toBe(false);
   expect(lastThreadRect!.y).toBeGreaterThanOrEqual(inspectorRect!.y);
   expect(lastThreadRect!.y + lastThreadRect!.height).toBeLessThanOrEqual(inspectorRect!.y + inspectorRect!.height);
-  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 18")?.backgroundColor).toBe("#172136ff");
+  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 18")?.backgroundColor).toBe("#e6efffff");
   await app.keyboard.press("enter");
   await app.waitFor("Child body 18");
 

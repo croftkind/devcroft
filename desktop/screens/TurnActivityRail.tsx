@@ -1,4 +1,4 @@
-import { Scroll, View, computed, signal } from "nsh";
+import { token, Scroll, View, computed, signal } from "nsh";
 import { Button } from "nsh/base";
 import { Text } from "./fontScale";
 import { formatDurationCompact } from "./providerUsage";
@@ -60,14 +60,14 @@ function groupStepsForDisplay(steps: readonly TurnStep[]): DisplayItem[] {
 
 function toolIconForKind(kind: ToolCallKind): { icon: IconName; color: string } {
   switch (kind) {
-    case "shell": return { icon: "terminal", color: "#8fb3f8" };
-    case "read": return { icon: "file", color: "#9898aa" };
-    case "edit": return { icon: "edit", color: "#58b78f" };
-    case "search": return { icon: "search", color: "#9898aa" };
-    case "mcp": return { icon: "chip", color: "#b89bf5" };
-    case "web": return { icon: "externalLink", color: "#7cc4fa" };
-    case "subagent": return { icon: "agents", color: "#eab854" };
-    default: return { icon: "tool", color: "#9898aa" };
+    case "shell": return { icon: "terminal", color: token("dev-link") };
+    case "read": return { icon: "file", color: token("dev-muted") };
+    case "edit": return { icon: "edit", color: token("dev-positive") };
+    case "search": return { icon: "search", color: token("dev-muted") };
+    case "mcp": return { icon: "chip", color: token("dev-violet") };
+    case "web": return { icon: "externalLink", color: token("dev-link") };
+    case "subagent": return { icon: "agents", color: token("dev-caution") };
+    default: return { icon: "tool", color: token("dev-muted") };
   }
 }
 
@@ -156,56 +156,56 @@ function ToolCallRow(props: {
         onPress={() => { if (hasDetails()) expanded.set(!expanded()); }}
         class={`flex-row items-center gap-2 rounded-md pr-1.5 py-1 ${
           isRunning()
-            ? "border border-[#2b3b58] bg-[#141a26]"
+            ? "border border-dev-link/35 bg-dev-link/10"
             : isFailed()
-              ? "border border-[#53292d] bg-[#1e1214] hover:bg-[#27171a]"
-              : "hover:bg-[#191922]"
+              ? "border border-dev-negative/35 bg-dev-card hover:bg-dev-negative/16"
+              : "hover:bg-dev-hover"
         }`}
       >
         <View class="w-3.5 shrink-0 items-center justify-center">
           {isRunning()
-            ? <StatusDot color={runningColor} />
-            : <Icon name={meta().icon} size={12} color={isFailed() ? "#f07178" : meta().color} />}
+            ? <StatusDot color={runningColor()} />
+            : <Icon name={meta().icon} size={12} color={isFailed() ? token("dev-negative") : meta().color} />}
         </View>
         <Text
           class={`min-w-0 flex-1 line-clamp-1 ${
             props.tool.kind === "shell" ? "font-mono text-[11.5px]" : "text-[12px]"
           } ${
             isRunning()
-              ? "text-[#dbe6fb]"
+              ? "text-dev-link"
               : isFailed()
-                ? "text-[#f4b6ba]"
-                : "text-[#b6b8c7]"
+                ? "text-dev-negative"
+                : "text-dev-secondary"
           }`}
         >
           {toolPrimaryLabel(props.tool)}
         </Text>
         {duration() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] text-[#7f8394]">{duration()}</Text>
+          <Text class="shrink-0 font-mono text-[10.5px] text-dev-link">{duration()}</Text>
         ) : null}
         {isFailed() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] font-medium text-[#f07178]">
+          <Text class="shrink-0 font-mono text-[10.5px] font-medium text-dev-negative">
             {props.tool.exit_code !== undefined ? `exit ${props.tool.exit_code}` : "failed"}
           </Text>
         ) : isCancelled() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] text-[#8d8d9c]">cancelled</Text>
+          <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">cancelled</Text>
         ) : !isRunning() ? (
-          <Icon name="check" size={11} color="#4ec493" />
+          <Icon name="check" size={11} color={token("dev-positive")} />
         ) : null}
         {hasDetails() && (
-          <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color="#6f7282" />
+          <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color={token("dev-link")} />
         )}
       </Button>
       {expanded() && hasDetails() && (
-        <View class="ml-5 gap-1.5 rounded-lg border border-[#262630] bg-[#101016] px-2.5 py-2">
+        <View class="ml-5 gap-1.5 rounded-lg border border-dev-divider bg-dev-panel px-2.5 py-2">
           {detail() ? (
-            <Text class="font-mono text-[11px] leading-[16px] text-[#c7cbd9]">
+            <Text class="font-mono text-[11px] leading-[16px] text-dev-secondary">
               {props.tool.kind === "shell" ? `$ ${detail()}` : detail()}
             </Text>
           ) : null}
           {props.tool.output?.trim() ? (
             <Scroll class="max-h-[180px]" scrollbar={false}>
-              <Text class="font-mono text-[11px] leading-[16px] text-[#9fa4b5]">
+              <Text class="font-mono text-[11px] leading-[16px] text-dev-link">
                 {props.tool.output.trim()}
               </Text>
             </Scroll>
@@ -223,14 +223,14 @@ function ExploreGroupRow(props: { tools: ToolCallStep[]; nowMs: number }) {
       <Button
         accessibilityLabel={summarizeExploreGroup(props.tools)}
         onPress={() => expanded.set(!expanded())}
-        class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-[#191922]"
+        class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-dev-hover"
       >
-        <Icon name="search" size={11.5} color="#8c8fa0" />
-        <Text class="text-[12px] text-[#9b9eae]">{summarizeExploreGroup(props.tools)}</Text>
-        <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color="#6f7282" />
+        <Icon name="search" size={11.5} color={token("dev-link")} />
+        <Text class="text-[12px] text-dev-muted">{summarizeExploreGroup(props.tools)}</Text>
+        <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color={token("dev-link")} />
       </Button>
       {expanded() && (
-        <View class="ml-3 gap-0.5 border-l border-[#282834] pl-2.5">
+        <View class="ml-3 gap-0.5 border-l border-dev-divider pl-2.5">
           {props.tools.map((tool) => (
             <ToolCallRow tool={tool} nowMs={props.nowMs} />
           ))}
@@ -251,23 +251,23 @@ function ThoughtRow(props: { step: ThoughtStep; nowMs: number }) {
       <Button
         accessibilityLabel={isLive() ? "Thinking" : "Thought summary"}
         onPress={() => expanded.set(!expanded())}
-        class="flex-row items-center gap-2 rounded-md pr-1.5 py-1 hover:bg-[#191922]"
+        class="flex-row items-center gap-2 rounded-md pr-1.5 py-1 hover:bg-dev-hover"
       >
-        <Icon name="spark" size={11.5} color={isLive() ? "#a78bfa" : "#7e7a99"} />
-        <Text class={`shrink-0 text-[11.5px] font-medium ${isLive() ? "text-[#cbb8fb]" : "text-[#908fa6]"}`}>
+        <Icon name="spark" size={11.5} color={isLive() ? token("dev-violet") : token("dev-link")} />
+        <Text class={`shrink-0 text-[11.5px] font-medium ${isLive() ? "text-dev-violet" : "text-dev-link"}`}>
           {isLive() ? "Thinking" : "Thought"}
         </Text>
         {duration() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] text-[#7c7c8e]">{duration()}</Text>
+          <Text class="shrink-0 font-mono text-[10.5px] text-dev-link">{duration()}</Text>
         ) : null}
         {!expanded() && preview() ? (
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#7e8091]">{preview()}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-link">{preview()}</Text>
         ) : <View class="flex-1" />}
-        <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color="#6f7282" />
+        <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color={token("dev-link")} />
       </Button>
       {expanded() && props.step.text.trim() ? (
-        <View class="ml-5 rounded-lg border border-[#2a2738] bg-[#13121c] px-2.5 py-2">
-          <Text class="text-[12px] leading-[18px] text-[#b4b2c9]">{props.step.text.trim()}</Text>
+        <View class="ml-5 rounded-lg border border-dev-violet/35 bg-dev-panel px-2.5 py-2">
+          <Text class="text-[12px] leading-[18px] text-dev-secondary">{props.step.text.trim()}</Text>
         </View>
       ) : null}
     </View>
@@ -324,7 +324,7 @@ export function TurnActivityRail(props: {
             <RichMessage
               markdown={item.step.text}
               workspaceId={props.workspaceId}
-              class="text-[12.5px] leading-[19px] text-[#a6a9b8]"
+              class="text-[12.5px] leading-[19px] text-dev-muted"
               onOpenWiki={props.onOpenWiki}
               onOpenArtifact={props.onOpenArtifact}
             />
@@ -341,10 +341,10 @@ export function TurnActivityRail(props: {
         <Button
           accessibilityLabel={expanded() ? "Hide turn activity" : "Show turn activity"}
           onPress={() => expanded.set(!expanded())}
-          class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-[#202029] focus-visible:bg-[#252530]"
+          class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-dev-hover focus-visible:bg-dev-hover"
         >
-          <Icon name={expanded() ? "chevron" : "chevronRight"} size={12} color="#9898ac" />
-          <Text class={`text-[12px] ${expanded() ? "font-medium text-[#b4b6c5]" : "font-normal text-dev-metadata"}`}>
+          <Icon name={expanded() ? "chevron" : "chevronRight"} size={12} color={token("dev-muted")} />
+          <Text class={`text-[12px] ${expanded() ? "font-medium text-dev-secondary" : "font-normal text-dev-metadata"}`}>
             {summary()}
           </Text>
         </Button>
@@ -372,10 +372,10 @@ export function TurnActivityRail(props: {
             <Button
               accessibilityLabel={`Show ${hiddenCount()} earlier steps`}
               onPress={() => showAllLive.set(true)}
-              class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-[#1b1b24]"
+              class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-dev-hover"
             >
-              <Icon name="chevronRight" size={11} color="#858899" />
-              <Text class="text-[11.5px] text-[#8a8d9e]">
+              <Icon name="chevronRight" size={11} color={token("dev-link")} />
+              <Text class="text-[11.5px] text-dev-link">
                 {hiddenCount()} earlier {hiddenCount() === 1 ? "step" : "steps"}
               </Text>
             </Button>
@@ -384,10 +384,10 @@ export function TurnActivityRail(props: {
             <Button
               accessibilityLabel="Collapse earlier steps"
               onPress={() => showAllLive.set(false)}
-              class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-[#1b1b24]"
+              class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-dev-hover"
             >
-              <Icon name="chevron" size={11} color="#858899" />
-              <Text class="text-[11.5px] text-[#8a8d9e]">Hide earlier steps</Text>
+              <Icon name="chevron" size={11} color={token("dev-link")} />
+              <Text class="text-[11.5px] text-dev-link">Hide earlier steps</Text>
             </Button>
           )}
           {renderRailItems(visibleRail())}
