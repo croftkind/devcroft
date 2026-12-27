@@ -1,5 +1,6 @@
 import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
+import { ModelProviderTabs } from "./ModelProviderTabs";
 import { ProviderIcon } from "./BrandIcons";
 import { Button, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft/native";
@@ -282,22 +283,8 @@ export function WorkspaceModelPicker(props: {
             )}
           </View>
         ) : (
-          <View class="flex-row flex-wrap items-center gap-0.5 border-b border-dev-divider bg-dev-card px-2 py-[5px]">
-            {() => ["", ...providers()].map((provider) => {
-              const name = provider ? providerMeta(provider).name : "All";
-              return (
-                <Button
-                  accessibilityLabel={`Filter models: ${name}`}
-                  selected={filter() === provider}
-                  onPress={() => setFilter(provider)}
-                  class="h-5 flex-row items-center gap-1 rounded-md px-2 hover:bg-dev-hover selected:bg-dev-selected"
-                >
-                  {!!provider && <ProviderIcon provider={provider} size={12} />}
-                  <Text class={`text-[11px] ${filter() === provider ? "text-dev-foreground" : "text-dev-muted"}`}>{name}</Text>
-                </Button>
-              );
-            })}
-          </View>
+          <ModelProviderTabs providers={providers()} filter={filter()}
+            active={activeInstance()?.provider ?? ""} onFilter={setFilter} />
         )}
         <Scroll
           accessibilityLabel="Available models"

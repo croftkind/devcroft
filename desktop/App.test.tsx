@@ -1,3 +1,4 @@
+import { providerTabLayout } from "./screens/providerTabLayout";
 import { expect, open, test } from "nsh/test";
 import {
   createVimEditorController,
@@ -4240,6 +4241,46 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("Where should rate limiting live?");
   await app.press("label:Back to session");
   expect(app.value("label:Message")).toBe("Chat draft");
+});
+
+test("provider tabs fit labels, compact icons and reserve overflow slots for the filter and active provider", () => {
+  const ids = ["a", "b", "c", "d", "e", "f"];
+  const layout = (width: number, labels: number) => providerTabLayout(ids, width, labels, ["c", "missing"], "f", "e");
+  expect(layout(300, 300).compact).toBe(false);
+  expect(layout(300, 301).compact).toBe(true);
+  expect(layout(178, 301).hidden).toEqual([]);
+  expect(layout(134, 301).visible).toEqual(["c", "e", "f"]);
+  expect(layout(134, 301).hidden).toEqual(["a", "b", "d"]);
+  expect(layout(104, 301).visible).toEqual(["e", "f"]);
+  expect(layout(74, 301).visible).toEqual(["f"]);
+  expect(providerTabLayout(ids, 104, 301, ["c"], "", "f").visible).toEqual(["c", "f"]);
+});
+
+test("provider tabs keep one-click filters on a single row at both label densities", async () => {
+  for (const compact of [false, true]) {
+    const state = createFixtureState();
+    const instances = state.profiles[0].providerInstances;
+    if (compact) {
+      for (const provider of ["antigravity", "claude", "opencode"]) {
+        instances.push({ ...instances[0], provider, providerInstanceId: "pi-" + provider, displayName: provider });
+      }
+    }
+    const app = await open("./App.tsx", {
+      width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+      modules: { "devcroft/native": buildNativeMocks(state) },
+    });
+    await app.waitFor("Add rate limiting");
+    await app.press("label:New Session");
+    await app.waitFor("label:Message");
+    await app.press("label:Model");
+    const codex = "label:Filter models: Codex";
+    const last = compact ? "label:Filter models: OpenCode" : "label:Filter models: Scripted";
+    await app.waitFor(last);
+    expect(app.layout(codex)!.width === 28).toBe(compact);
+    expect(app.layout(last)!.y).toBe(app.layout("label:Filter models: All")!.y);
+    await app.press(last);
+    expect(app.accessibility(last)?.selected).toBe(true);
+  }
 });
 
 test("prefetches live provider models, reloads on targeted update, and sends chosen Codex/Antigravity/Claude models", async () => {
