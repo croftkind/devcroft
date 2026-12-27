@@ -1,5 +1,25 @@
 use super::*;
 
+fn mark_session_archived(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    session_id: &str,
+) -> Result<EventEnvelope, HostError> {
+    // Preserve updated_at_ms so the sidebar keeps the session under its last activity date.
+    tx.execute(
+        "UPDATE main.sessions
+         SET cleanup_op = 'archive', cleanup_phase = 'archived'
+         WHERE session_id = ?1",
+        [session_id],
+    )?;
+    append_stream_event(
+        tx,
+        &format!("workspace:{workspace_id}"),
+        "session_archived",
+        &json!({ "session_id": session_id }),
+    )
+}
+
 impl WorkspaceManager {
     pub fn inspect_session_cleanup(
         &self,
@@ -167,22 +187,7 @@ Ok((phase,repos))
                         };
 
                         ws_db.with_tx_post_commit(
-                            |tx| {
-                                let now = now_ms();
-                                tx.execute(
-                                    "UPDATE main.sessions
-                                     SET cleanup_op = 'archive', cleanup_phase = 'archived',
-                                         updated_at_ms = ?1
-                                     WHERE session_id = ?2",
-                                    params![now, session_id],
-                                )?;
-                                append_stream_event(
-                                    tx,
-                                    &format!("workspace:{workspace_id}"),
-                                    "session_archived",
-                                    &json!({ "session_id": session_id }),
-                                )
-                            },
+                            |tx| mark_session_archived(tx, workspace_id, session_id),
                             |evt| {
                                 self.events.publish_workspace(workspace_id, evt.clone());
                                 Ok(())
@@ -280,7 +285,6 @@ Ok((phase,repos))
         };
         let (_, removed_artifacts) = ws_db.with_tx_post_commit(
             |tx| {
-                let now = now_ms();
                 let removed_artifacts = if req.delete_artifacts {
                     let artifacts = cleanup_artifacts(tx, Some(session_id), None)?;
                     delete_artifacts_in_tx(tx, &artifacts)?;
@@ -303,19 +307,7 @@ Ok((phase,repos))
                         &json!({ "session_id": session_id }),
                     )?
                 } else {
-                    tx.execute(
-                        "UPDATE main.sessions
-                         SET cleanup_op = 'archive', cleanup_phase = 'archived',
-                             updated_at_ms = ?1
-                         WHERE session_id = ?2",
-                        params![now, session_id],
-                    )?;
-                    append_stream_event(
-                        tx,
-                        &format!("workspace:{workspace_id}"),
-                        "session_archived",
-                        &json!({ "session_id": session_id }),
-                    )?
+                    mark_session_archived(tx, workspace_id, session_id)?
                 };
                 Ok((evt, removed_artifacts))
             },

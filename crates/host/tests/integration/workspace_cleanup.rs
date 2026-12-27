@@ -17,9 +17,10 @@ use devcroft_host::{
 };
 use devcroft_protocol::v1::{
     BulkCleanupAction, BulkCleanupWorkspaceRequest, CheckoutSessionReposRequest,
-    CreateWorkspaceRequest, InspectWorkspaceStorageRequest, OpenTerminalRequest,
-    ProviderInstanceInput, ProviderKind, RemoveWorkspaceRepoRequest, TerminalScope,
-    UpdateWorkspaceCleanupPolicyRequest, UpsertProfileRequest, WorkspaceCleanupPolicy,
+    CleanupSessionRequest, CreateWorkspaceRequest, InspectWorkspaceStorageRequest,
+    OpenTerminalRequest, ProviderInstanceInput, ProviderKind, RemoveWorkspaceRepoRequest,
+    TerminalScope, UpdateWorkspaceCleanupPolicyRequest, UpsertProfileRequest,
+    WorkspaceCleanupPolicy,
 };
 
 struct CleanupHarness {
@@ -210,6 +211,17 @@ impl CleanupHarness {
             .unwrap();
     }
 
+    fn assert_archive_preserved_activity(&self, session_id: &str, last_activity_ms: i64) {
+        let summary = self
+            .workspaces
+            .get_session_db_only(&self.workspace_id, session_id)
+            .unwrap()
+            .summary
+            .unwrap();
+        assert_eq!(summary.cleanup_phase, "archived");
+        assert_eq!(summary.updated_at_ms, last_activity_ms);
+    }
+
     fn insert_pr(
         &self,
         pr_id: &str,
@@ -246,6 +258,25 @@ impl CleanupHarness {
             })
             .unwrap();
     }
+}
+
+#[test]
+fn manual_archive_preserves_session_activity_time() {
+    let h = CleanupHarness::new();
+    let session_id = "ses-manual";
+    let last_activity_ms = 1_700_000_000_000;
+    h.seed_checked_out_session(session_id, "Manual archive", &[&h.api_repo_id]);
+    h.set_session_updated_at(session_id, last_activity_ms);
+
+    h.workspaces
+        .archive_session(CleanupSessionRequest {
+            workspace_id: h.workspace_id.clone(),
+            session_id: session_id.to_owned(),
+            delete_artifacts: false,
+        })
+        .unwrap();
+
+    h.assert_archive_preserved_activity(session_id, last_activity_ms);
 }
 
 #[test]
@@ -599,6 +630,7 @@ fn retention_sweeper_and_bulk_archive_enforce_safety_invariants() {
             .archived_session_ids
             .contains(&"ses-clean-idle".to_owned())
     );
+    h.assert_archive_preserved_activity("ses-clean-idle", now_ms_val - 20 * day_ms);
     assert_eq!(sweep.skipped_session_count, 4);
     assert!(sweep.reclaimed_bytes > 0);
     assert!(
@@ -644,6 +676,7 @@ fn retention_sweeper_and_bulk_archive_enforce_safety_invariants() {
         bulk.archived_session_ids,
         vec!["ses-clean-merged-recent".to_owned()]
     );
+    h.assert_archive_preserved_activity("ses-clean-merged-recent", now_ms_val - hour_ms);
     assert_eq!(bulk.skipped_session_count, 4);
 
     // Manual prune PR checkouts removes watched inactive PR #11 too.
