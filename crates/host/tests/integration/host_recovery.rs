@@ -13160,6 +13160,37 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     assert!(repos_dir.join("api/README.md").is_file());
     fs::write(repos_dir.join("api/IMPLEMENTED.txt"), "done").unwrap();
 
+    let mut second_id = String::new();
+    for id in [4, 5] {
+        let (_, response) = mcp_post_json(addr, &token, json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+                "name": "checkout_repo", "arguments": {"repos": ["api"], "branch_name": "feature/second"}
+            }
+        })).await;
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let second = &response["result"]["structuredContent"]["repos"][0];
+        assert_eq!(second["source_repo_id"], checkout["workspace_repo_id"]);
+        assert_ne!(second["workspace_repo_id"], checkout["workspace_repo_id"]);
+        assert_eq!(second["branch_name"], "feature/second");
+        let path = Path::new(second["path"].as_str().unwrap());
+        assert!(path.join("README.md").is_file());
+        assert!(!path.join("IMPLEMENTED.txt").exists());
+        if id == 4 {
+            second_id = second["workspace_repo_id"].as_str().unwrap().to_owned();
+            fs::write(path.join("SECOND.txt"), "separate").unwrap();
+        } else {
+            assert_eq!(second["workspace_repo_id"], second_id);
+            assert!(path.join("SECOND.txt").exists());
+        }
+    }
+    let repos = ws.list_session_repos(&session_id).unwrap();
+    assert_eq!(repos.len(), 2);
+    assert!(
+        repos
+            .iter()
+            .all(|r| r.write_lock_attempt_id.as_deref() == Some(&attempt))
+    );
+
     let (_, comment) = mcp_post_json(addr, &token, json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
             "name": "add_task_comment", "arguments": {"task_id": task_id, "body": "Started implementation"}
@@ -13208,6 +13239,13 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
             .iter()
             .any(|repo| repo.unified_patch.contains("IMPLEMENTED.txt"))
     );
+    let second = diff
+        .repos
+        .iter()
+        .find(|r| r.workspace_repo_id == second_id)
+        .unwrap();
+    assert!(second.unified_patch.contains("SECOND.txt"));
+    assert!(!second.unified_patch.contains("IMPLEMENTED.txt"));
     let task = tasks
         .get_task(GetTaskRequest {
             workspace_id,

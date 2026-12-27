@@ -86,6 +86,7 @@ export function WorkspaceInbox(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceName: (id: string) => string;
+  currentSessionTitle: (sessionId: string) => string | undefined;
   onOpenAgent: (target: InboxItemDto | AgentSessionDto) => Promise<void>;
   onStopAgent: (session: AgentSessionDto) => Promise<unknown>;
 }) {
@@ -210,11 +211,19 @@ export function WorkspaceInbox(props: {
     return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
   };
 
-  const updates = computed(() => merged()
-    .filter(item => !requiresAction(item) && otherWorkspace(item.workspaceId))
-    .sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs)
+  const updates = computed(() => {
+    const byId = new Map<string, InboxItemDto>();
+    for (const item of merged()) {
+      if (!requiresAction(item) && otherWorkspace(item.workspaceId)) byId.set(item.inboxItemId, item);
+    }
+    // The latest result per conversation is available even outside the loaded inbox pages.
+    for (const item of props.agentStore.completions().values()) {
+      if (!item.readAtMs && !item.resolvedAtMs && !byId.has(item.inboxItemId)) byId.set(item.inboxItemId, item);
+    }
+    return [...byId.values()].sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs)
       || Number(b.sourceKind === "attempt_completion") - Number(a.sourceKind === "attempt_completion")
-      || b.createdAtMs - a.createdAtMs));
+      || b.createdAtMs - a.createdAtMs);
+  });
   const unread = computed(() => updates().filter((item) => !item.readAtMs));
   const olderStore = computed(() => props.store.nextPage() ? props.store : props.agentStore);
   const badge = computed(() => allAttention().filter(row => otherWorkspace(row.workspaceId)).length + unread().length);
@@ -405,6 +414,9 @@ export function WorkspaceInbox(props: {
   const UpdateRow = (rowProps: { item: InboxItemDto }) => {
     const item = () => rowProps.item;
     const completed = () => item().sourceKind === "attempt_completion";
+    const title = () => completed() && !otherWorkspace(item().workspaceId)
+      ? props.currentSessionTitle(item().sessionId) || item().title
+      : item().title;
     const unread = () => !item().readAtMs;
     const markRead = () => perform(() => (completed() ? props.agentStore : props.store).markRead(item(), unread()));
     const detail = () => [workspaceLabel(item().workspaceId), item().body].filter(Boolean).join(" · ");
@@ -412,7 +424,7 @@ export function WorkspaceInbox(props: {
     return (
       <View onFocusIn={() => cursor.set(itemKey(item()))} class={`group ${rowClass}`}>
         <Button variant="ghost" size="xs" ref={messageRef(itemKey(item()))}
-          accessibilityLabel={completed() ? `Jump to thread: ${item().title}` : item().title}
+          accessibilityLabel={completed() ? `Jump to thread: ${title()}` : title()}
           accessibilityHint={item().body || undefined}
           disabled={busy()} onPress={() => void (completed() ? openAgentTarget(item()) : selectUpdate(item()))}
           class={rowContentClass}>
@@ -422,13 +434,13 @@ export function WorkspaceInbox(props: {
           </View>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="min-w-0 flex-row items-center gap-1">
-              <Text class={`${titleClass} ${unread() ? "text-foreground" : "text-muted-foreground"}`}>{item().title}</Text>
+              <Text class={`${titleClass} ${unread() ? "text-foreground" : "text-muted-foreground"}`}>{title()}</Text>
               <Text class={`${ageClass} group-hover:opacity-0`}>{formatRelativeTime(item().createdAtMs)}</Text>
             </View>
             <Text class={`line-clamp-1 ${detailClass}`}>{detail()}</Text>
           </View>
         </Button>
-        <Button variant="ghost" size="xs" accessibilityLabel={`Mark ${item().title} as ${unread() ? "read" : "unread"}`}
+        <Button variant="ghost" size="xs" accessibilityLabel={`Mark ${title()} as ${unread() ? "read" : "unread"}`}
           disabled={busy()} onPress={() => void markRead()} class={hoverActionClass}>
           <Icon name={unread() ? "check" : "inbox"} size={11} color={token("dev-secondary")} />
         </Button>

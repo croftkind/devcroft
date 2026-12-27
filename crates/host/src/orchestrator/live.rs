@@ -376,7 +376,7 @@ impl LiveProviderSession {
             }
             let mut repos = tx.prepare(
                 "SELECT w.repo_name,s.write_lock_attempt_id FROM session_repos s
-                     JOIN workspace_repos w USING(workspace_repo_id)
+                     JOIN checkout_repos w USING(workspace_repo_id)
                      WHERE s.session_id=?1 AND s.checkout_phase='ready' ORDER BY w.repo_name",
             )?;
             let mut sibling = Vec::new();

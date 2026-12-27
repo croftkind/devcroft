@@ -374,7 +374,8 @@ impl PullRequestManager {
                     if session_id.is_empty() && !snapshot.is_cross_repository && !snapshot.head_ref.is_empty() {
                         session_id = tx.query_row(
                             "SELECT MIN(sr.session_id) FROM session_repos sr JOIN sessions s USING(session_id)
-                             WHERE sr.workspace_repo_id = ?1 AND sr.branch_name = ?2
+                             JOIN checkout_sources cs ON cs.checkout_id = sr.workspace_repo_id
+                             WHERE cs.source_repo_id = ?1 AND sr.branch_name = ?2
                                AND sr.checkout_phase = 'ready' AND s.cleanup_phase = 'active'
                              HAVING COUNT(*) = 1",
                             params![repo_id, snapshot.head_ref], |row| row.get(0),

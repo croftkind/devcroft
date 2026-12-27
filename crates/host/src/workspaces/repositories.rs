@@ -258,13 +258,20 @@ impl WorkspaceManager {
                 })
             })?;
 
-            if ws_db.has_active_attempts_for_repo(workspace_repo_id, &repo_name)? {
-                return Err(HostError::FailedPrecondition(format!(
-                    "cannot remove repository '{repo_name}' while an active attempt references it"
-                )));
+            let checkouts = ws_db.with_conn(|conn| {
+                let mut stmt = conn.prepare("SELECT checkout_id, checkout_name FROM checkout_sources WHERE source_repo_id = ?1")?;
+                Ok(stmt.query_map([workspace_repo_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?)
+            })?;
+            for (id, name) in &checkouts {
+                if ws_db.has_active_attempts_for_repo(id, name)? {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "cannot remove repository '{repo_name}' while an active attempt references it"
+                    )));
+                }
             }
             let _term_repo_fence = self.terminals.lock_repo_removal_fence();
-            if self.terminals.has_active_for_repo(workspace_id, &repo_name) {
+            if checkouts.iter().any(|(_, name)| self.terminals.has_active_for_repo(workspace_id, name)) {
                 return Err(HostError::FailedPrecondition(format!(
                     "cannot remove repository '{repo_name}' while an active terminal references it"
                 )));
@@ -284,25 +291,25 @@ impl WorkspaceManager {
             // Clean up existing session checkouts for this removed repository when safe
             // (already archived sessions or clean checkouts with no uncommitted edits / local commits).
             // Dirty session checkouts are preserved on disk so user work is never silently discarded.
-            let session_checkouts: Vec<(String, String, String, String)> =
+            let session_checkouts =
                 ws_db.with_conn(|conn| {
                     let mut stmt = conn.prepare(
-                        "SELECT sr.session_id, sr.canonical_rel_path, sr.base_oid, s.cleanup_phase
+                        "SELECT sr.session_id, sr.canonical_rel_path, sr.base_oid, s.cleanup_phase, sr.workspace_repo_id
                          FROM session_repos sr
                          JOIN sessions s ON s.session_id = sr.session_id
-                         WHERE sr.workspace_repo_id = ?1",
+                         JOIN checkout_sources c ON c.checkout_id = sr.workspace_repo_id WHERE c.source_repo_id = ?1",
                     )?;
                     let rows = stmt
                         .query_map(params![workspace_repo_id], |row| {
-                            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))
                         })?
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(rows)
                 })?;
 
-            let mut cleaned_session_ids = Vec::new();
-            for (session_id, canonical_rel_path, base_oid, cleanup_phase) in session_checkouts {
-                let repo_id_slice = [workspace_repo_id.to_owned()];
+            let mut cleaned_checkouts = Vec::new();
+            for (session_id, canonical_rel_path, base_oid, cleanup_phase, checkout_id) in session_checkouts {
+                let repo_id_slice = [checkout_id.clone()];
                 let cleaned = self.checkout_io_locks.with_repo_io_locks(
                     workspace_id,
                     &session_id,
@@ -330,18 +337,18 @@ impl WorkspaceManager {
                     },
                 )?;
                 if cleaned {
-                    cleaned_session_ids.push(session_id);
+                    cleaned_checkouts.push((session_id, checkout_id));
                 }
             }
 
             ws_db.with_tx_post_commit(
                 |tx| {
                     let now = now_ms();
-                    for session_id in &cleaned_session_ids {
+                    for (session_id, checkout_id) in &cleaned_checkouts {
                         tx.execute(
                             "DELETE FROM main.session_repos
                              WHERE session_id = ?1 AND workspace_repo_id = ?2",
-                            params![session_id, workspace_repo_id],
+                            params![session_id, checkout_id],
                         )?;
                     }
                     tx.execute(

@@ -62,6 +62,7 @@ fn install_views(conn: &Connection) -> Result<()> {
         "workspace_repos",
         "sessions",
         "session_repos",
+        "checkout_sources",
         "tasks",
         "task_images",
         "session_tasks",
@@ -99,6 +100,10 @@ fn install_views(conn: &Connection) -> Result<()> {
             }
         }
     }
+    conn.execute_batch("CREATE TEMP VIEW checkout_repos AS
+        SELECT c.checkout_id AS workspace_repo_id, c.checkout_name AS repo_name,
+               c.source_repo_id, w.discovery_rel_path, w.default_branch, w.clone_url, w.removed_at_ms
+        FROM checkout_sources c JOIN workspace_repos w ON w.workspace_repo_id = c.source_repo_id")?;
     conn.execute_batch("CREATE TEMP VIEW workspace_meta AS SELECT * FROM main.workspaces WHERE workspace_id IS current_workspace()")?;
     Ok(())
 }
