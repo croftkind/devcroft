@@ -1916,7 +1916,7 @@ test("global editor switches between locked, canonical, and writable checkouts",
   const state = createFixtureState();
   state.files["session_repo:session-1:repo-api:src/generated/schema.rs"] = { content: "", sha: "sha-schema" };
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -2023,7 +2023,7 @@ test("session diff opens the global editor and returns to the conversation", asy
 test("opens grouped SessionDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -2543,7 +2543,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
       checksJson: "[]", syncedAtMs: 0, url: "" }],
   };
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos",
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async () => clone(detail),
@@ -2828,7 +2828,7 @@ test("starts an implementation session directly from a task or subtask heading",
 test("creates a linked task with a description from the session inspector", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos",
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.create": async (request: import("devcroft/native").TaskCreateInput) => {
@@ -2863,7 +2863,7 @@ test("shows only top-level linked tasks in the session inspector", async () => {
   session.linkedTasks = [parent, child];
   session.summary.linkedTasks = session.linkedTasks;
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -2880,7 +2880,7 @@ test("passes task links selected in the session pull request form", async () => 
   state.sessions["session-1"].linkedTasks = [first];
   state.sessions["session-1"].summary.linkedTasks = [first];
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos",
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "ContentHost.syncPullRequests": async (request: import("devcroft/native").ContentSyncPullRequestsInput) => {
@@ -2911,7 +2911,7 @@ test("passes task links selected in the session pull request form", async () => 
 test("supports exploratory sessions before and after their first checkout", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -2943,7 +2943,7 @@ test("toggles the session terminal and switches between session checkout shells"
   const state = createFixtureState();
   state.sessions["session-1"].repos.reverse();
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -3992,7 +3992,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     },
   };
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     host: {},
@@ -4076,7 +4076,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
     return createSession(request);
   };
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", modules: { "devcroft/native": mocks },
+    width: 1600, height: 900, platform: "macos", modules: { "devcroft/native": mocks },
   });
   const selectSource = async (text: string) => {
     await app.press("Source");
@@ -4161,7 +4161,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   };
   const content = "Canary passed in both regions.";
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos",
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "ContentHost.listArtifacts": async () => [artifact],
@@ -4238,7 +4238,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
     { ...shared, artifactId: "art-chat", title: "Exploration notes", createdByConversationId: chat.summary.conversationId },
   ];
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", host: {},
+    width: 1600, height: 900, platform: "macos", host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "ContentHost.listArtifacts": async () => artifacts,
@@ -4341,7 +4341,7 @@ test("new workspace chat can send a selected live Antigravity model", async () =
     };
   };
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": { ...mocks, "HostBridge.getUsageSummary": getUsageSummary } },
@@ -5184,7 +5184,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   };
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -5326,7 +5326,7 @@ test("main thread removes a granted child approval while keeping other pending r
 test("Slice 2: launches new cross-provider child thread and independent review via StartReviewDialog", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -5435,7 +5435,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   };
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -5555,7 +5555,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
   };
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": mocks },
@@ -5698,7 +5698,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
   });
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -5808,7 +5808,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   };
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     host: {},
@@ -6807,7 +6807,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   };
 
   const app = await open("./App.tsx", {
-    width: 1280, height: 820, platform: "macos", host: {},
+    width: 1600, height: 820, platform: "macos", host: {},
     modules: { "devcroft/native": mocks },
   });
 
@@ -7895,7 +7895,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
 test("Normal mode shows and dispatches shortcuts for the focused pane", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", host: {},
+    width: 1600, height: 900, platform: "macos", host: {},
     modules: {
       "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
       "devcroft/native": {
@@ -8004,7 +8004,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   };
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     host: {},
@@ -8210,7 +8210,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   state.sessions["session-1"].pullRequests = [pr99];
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     host: {},
@@ -8637,7 +8637,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   const requestedArtifacts: string[] = [];
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 700,
     platform: "macos",
     host: {},
@@ -10274,7 +10274,7 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   };
 
   const app = await open("./App.tsx", {
-    width: 1280,
+    width: 1600,
     height: 820,
     platform: "macos",
     clock: {},
@@ -10741,11 +10741,36 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   expect(app.accessibility("label:Editor")?.selected).toBe(true);
 });
 
+test("the inspector defaults open at 1600 pt and respects manual choices across resizes", async () => {
+  const app = await open("./App.tsx", {
+    width: 1599, height: 900, platform: "macos",
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  const toggle = "label:Toggle session inspector";
+  const handle = "label:Resize session inspector";
+  await app.waitFor(toggle);
+  expect(app.shows("label:Resize sidebar")).toBe(true);
+  expect(app.shows(handle)).toBe(false);
+  await app.setViewport(1600, 900);
+  await app.waitFor(handle);
+  await app.setViewport(1440, 900);
+  await app.waitUntil(() => !app.shows(handle));
+
+  await app.press(toggle);
+  await app.waitFor(handle);
+  await app.setViewport(1700, 900);
+  await app.setViewport(1440, 900);
+  expect(app.shows(handle)).toBe(true);
+  await app.press(toggle);
+  await app.setViewport(1600, 900);
+  expect(app.shows(handle)).toBe(false);
+});
+
 test("workspace tabs share inspector width and visibility independently of the sidebar", async () => {
   const state = createFixtureState();
   const widths = new Map([["devcroft.ui.sessionInspectorWidth", "360"]]);
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos",
     modules: {
       "nsh": {
         "Storage.getItem": async (key: string) => widths.get(key) ?? null,
@@ -10914,7 +10939,7 @@ test("stacked PR repo cards show base and current branch, allow updating base br
   state.diffs["against_base:"].repos[0].branchName = "feat/part-2";
 
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -10993,7 +11018,7 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   const state = createFixtureState();
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     modules: {
@@ -11140,7 +11165,7 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
 
 test("workspace shortcuts switch pages and restore both panes after focus mode", async () => {
   const app = await open("./App.tsx", {
-    width: 1506, height: 860, platform: "macos",
+    width: 1600, height: 860, platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
   });
   await app.waitFor("label:Threads & Reviews");
@@ -11209,7 +11234,7 @@ test("narrow PR headers separate navigation from the action buttons", async () =
 test("repository write lock shows owner details only on icon hover", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1506, height: 860, platform: "macos",
+    width: 1600, height: 860, platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   await app.waitFor("label:Write lock: api");
@@ -11226,7 +11251,7 @@ test("repository write lock shows owner details only on icon hover", async () =>
 test("repository actions show tooltips on hover and open the requested checkout", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1506, height: 860, platform: "macos",
+    width: 1600, height: 860, platform: "macos",
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   await app.waitFor("label:Repository card: web");
@@ -11314,7 +11339,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   ];
   const storageMap = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
     platform: "macos",
     host: {},
