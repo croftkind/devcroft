@@ -10908,6 +10908,40 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
     branchName: "feature/second", canonicalRelPath: "sessions/session-1/repos/api-second",
     writeLockAttemptId: "",
   }];
+  session.pullRequests = [
+    {
+      pullRequestId: "pr-23",
+      workspaceRepoId: "repo-api",
+      repoName: "api",
+      prNumber: 23,
+      title: "Slice 1 — Documentation and cutover contract",
+      author: "emruz",
+      state: "open",
+      baseRef: "main",
+      headRef: "devcroft/session-1",
+      watched: false,
+      syncedAtMs: 1000,
+      isDraft: false,
+      checksJson: "[]",
+      url: "https://github.com/example/api/pull/23",
+    },
+    {
+      pullRequestId: "pr-24",
+      workspaceRepoId: "repo-api",
+      repoName: "api",
+      prNumber: 24,
+      title: "Slice 2 — Native ledger amounts",
+      author: "emruz",
+      state: "open",
+      baseRef: "devcroft/session-1",
+      headRef: "feature/second",
+      watched: false,
+      syncedAtMs: 2000,
+      isDraft: false,
+      checksJson: "[]",
+      url: "https://github.com/example/api/pull/24",
+    },
+  ];
   const app = await open("./App.tsx", {
     width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
@@ -10915,6 +10949,8 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
   await app.waitFor("label:Repository card: api-second");
   expect(app.shows("label:Repository card: api")).toBe(true);
   expect(app.shows("feature/second")).toBe(true);
+  expect(app.shows("label:Open Review for PR #23")).toBe(true);
+  expect(app.shows("label:Open Review for PR #24")).toBe(true);
   await app.press("label:Base branch: api-second");
   await app.press("label:Save base branch: api-second");
   await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.updateSessionRepoBase"));
