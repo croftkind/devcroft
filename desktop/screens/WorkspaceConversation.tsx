@@ -1689,14 +1689,14 @@ export function WorkspaceConversation(props: {
                     <Button
                       accessibilityLabel="Turn approval policy"
                       selected={approvalMenuOpen()}
-                      class={`h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border px-2 focus-visible:border-dev-focus ${currentApprovalOption().value === "never"
-                        ? "border-dev-caution/35 bg-dev-caution/10 hover:bg-dev-caution/16 selected:bg-dev-caution/16"
-                        : "border-transparent hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected"}`}
+                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-transparent px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
                     >
                       <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
                       {!props.toolPane && (
                         <>
-                          <Text class="text-[12px] font-medium text-dev-secondary">{currentApprovalOption().label}</Text>
+                          <Text class={`text-[12px] font-medium ${currentApprovalOption().value === "never" ? "text-dev-caution" : "text-dev-secondary"}`}>
+                            {currentApprovalOption().label}
+                          </Text>
                           <Icon name={approvalMenuOpen() ? "chevronUp" : "chevron"} size={11} color={token("dev-caption")} />
                         </>
                       )}
