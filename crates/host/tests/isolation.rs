@@ -232,6 +232,28 @@ fn concurrent_launch_and_canonical_alias() {
 }
 
 #[test]
+fn auto_start_waits_for_slow_host_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let helper = fixture.temporary.path().join("slow-host");
+    fs::write(&helper, "#!/bin/sh\nsleep 6\nexec \"$REAL_HOST\" \"$@\"\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = fixture
+        .command(&fixture.sandbox)
+        .arg("restart")
+        .env("DEVCROFT_HOST", helper)
+        .env("REAL_HOST", HOST)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fixture.stop(&fixture.sandbox);
+}
+
+#[test]
 fn saved_custom_data_directory_auto_start_logging_and_env_override() {
     let fixture = Fixture::new();
     let saved_root = fixture.temporary.path().join("custom-devcroft");
