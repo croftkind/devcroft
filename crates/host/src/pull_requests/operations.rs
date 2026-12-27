@@ -268,13 +268,14 @@ impl PullRequestManager {
         let body = req.body.trim().to_owned();
         let db = self.registry.open(&req.workspace_id)?;
 
-        let (origin, repo_name, canonical_rel, session_base_ref, default_branch) =
-            db.with_conn(|conn| {
+        let (origin, repo_name, canonical_rel, session_base_ref, default_branch, source_id) = db
+            .with_conn(|conn| {
                 conn.query_row(
-                    "SELECT wr.clone_url, wr.repo_name, tr.canonical_rel_path,
-                            tr.base_ref, wr.default_branch
+                    "SELECT wr.clone_url, src.repo_name, tr.canonical_rel_path,
+                            tr.base_ref, wr.default_branch, wr.source_repo_id
                      FROM session_repos tr
-                     JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                     JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                     JOIN workspace_repos src ON src.workspace_repo_id = wr.source_repo_id
                      WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
                     params![session_id, repo_id],
                     |row| {
@@ -284,6 +285,7 @@ impl PullRequestManager {
                             row.get::<_, String>(2)?,
                             row.get::<_, String>(3)?,
                             row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
                         ))
                     },
                 )
@@ -385,6 +387,7 @@ impl PullRequestManager {
             HostError::FailedPrecondition("GitHub did not return a pull request number".into())
         })?;
 
+        let repo_id = source_id.as_str();
         let _guard = self.lock(&req.workspace_id, repo_id, number).await;
         let fallback_snapshot =
             snapshot_from_rest_pr(&created, number, title, &body, &head, &base, req.draft);

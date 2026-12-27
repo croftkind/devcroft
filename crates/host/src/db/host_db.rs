@@ -67,6 +67,9 @@ impl HostDb {
             pr_checkout_idle_days INTEGER NOT NULL DEFAULT 14 CHECK (pr_checkout_idle_days >= 1),
             updated_at_ms INTEGER NOT NULL DEFAULT 0
         );")?;
+        if !tx.table_exists(None, "checkout_sources")? {
+            tx.execute_batch(include_str!("../../migrations/host_0002.sql"))?;
+        }
         tx.commit()?;
         migrate_provider_instances_opencode(&mut conn)?;
         super::configure_scope(&conn, None)?;
@@ -263,6 +266,28 @@ fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_preserves_primary_checkout_identity_and_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_sqlite(&dir.path().join("host.db")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch("
+            INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','P',1,1);
+            INSERT INTO workspaces(workspace_id,profile_id,name,created_at_ms,updated_at_ms) VALUES ('w','p','W',1,1);
+            INSERT INTO sessions(workspace_id,session_id,session_rel_path,created_at_ms,updated_at_ms)
+                VALUES ('w','s','sessions/s',1,1);
+            INSERT INTO workspace_repos(workspace_id,workspace_repo_id,repo_name,clone_url,discovery_rel_path,default_branch,created_at_ms)
+                VALUES ('w','r','api','local','repos/api','main',1);
+            INSERT INTO session_repos(workspace_id,session_id,workspace_repo_id,strategy,canonical_rel_path,branch_name,base_ref,base_oid,checkout_phase,updated_at_ms)
+                VALUES ('w','s','r','cow_clone','sessions/s/repos/api','feat/one','main','abc','ready',1);
+        ").unwrap();
+        drop(HostDb::open(dir.path()).unwrap());
+        let count: i64 = conn.query_row("SELECT count(*) FROM session_repos r JOIN checkout_sources c
+            ON r.workspace_repo_id = c.checkout_id WHERE c.source_repo_id = 'r' AND c.checkout_id = 'r'
+            AND r.canonical_rel_path = 'sessions/s/repos/api' AND r.branch_name = 'feat/one'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn existing_sessions_start_unpinned_after_upgrade() {

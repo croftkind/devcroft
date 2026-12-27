@@ -247,7 +247,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const editorCheckout = computed(() => editorSession()?.repos.find((r) =>
     r.workspaceRepoId === selectedRepoId() && r.checkoutPhase === "ready"));
   const editorBranch = () => editorCheckout() ? editorCheckout()?.branchName || "detached" : selectedWorkspaceRepo()?.defaultBranch;
-  const editorOptions = computed(() => checkoutList.checkouts().filter((r) => r.workspaceRepoId === selectedRepoId()));
+  const editorSourceId = () => editorCheckout()?.sourceRepoId || selectedRepoId();
+  const editorOptions = computed(() => checkoutList.checkouts().filter((r) => (r.sourceRepoId || r.workspaceRepoId) === editorSourceId()));
   const repoPickerOpen = signal(false);
   const refreshingRepos = signal(false);
   const repoExplorerKey = computed(() =>
@@ -722,7 +723,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const selectedWorkspaceRepo = computed(() => {
     const id = selectedRepoId();
     if (!id) return null;
-    return activeRepos().find((r) => r.workspaceRepoId === id) ?? null;
+    const source = activeRepos().find((r) => r.workspaceRepoId === editorSourceId());
+    const checkout = editorCheckout();
+    return source && checkout ? { ...source, workspaceRepoId: id, repoName: checkout.repoName } : source ?? null;
   });
 
   effect(() => {
@@ -731,7 +734,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const wsId = ws.summary.workspaceId;
     if (repoRestoredForWs === wsId) {
       const id = selectedRepoId();
-      if (id && !activeRepos().some((r) => r.workspaceRepoId === id)) selectWorkspaceRepo(activeRepos()[0]?.workspaceRepoId ?? "");
+      if (id && !selectedWorkspaceRepo()) selectWorkspaceRepo(activeRepos()[0]?.workspaceRepoId ?? "");
       return;
     }
     repoRestoredForWs = wsId;
@@ -2231,13 +2234,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     },
   });
 
-  const checkoutSessionRepo = async (repoId: string, session = activeSession()) => {
+  const checkoutSessionRepo = async (repoId: string, session = activeSession(), branchName = "") => {
     if (!session) return;
     const { workspaceId, sessionId } = session.summary;
     const updated = await WorkspaceHost.checkoutSessionRepos({
       workspaceId,
       sessionId,
-      repos: [{ workspaceRepoId: repoId, baseRef: "", branchName: "" }],
+      repos: [{ workspaceRepoId: repoId, baseRef: "", branchName }],
     }
     );
     if (activeWorkspaceIdRef === workspaceId && activeSession()?.summary.sessionId === sessionId) {
@@ -2328,7 +2331,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       if (id === "terminal") {
         const checkout = session.repos.find((r) => r.workspaceRepoId === repoId && r.checkoutPhase === "ready");
         if (!checkout) return;
-        selectTerminal({ workspaceId: session.summary.workspaceId, repo: checkout.repoName,
+        selectTerminal({ workspaceId: session.summary.workspaceId, repo: checkout.repoName, sourceRepoId: checkout.sourceRepoId,
           sessionId: session.summary.sessionId, branch: checkout.branchName || "detached" });
         terminalOpen.set(true);
         return;
@@ -4567,6 +4570,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <View class="mx-0.5 h-3 w-px bg-dev-divider" />
         <WorkspaceInbox store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
+          currentSessionTitle={id => activeWorkspace()?.sessions.find(session => session.sessionId === id)?.title}
           workspaceName={workspaceName} notifications={props.notifications}
           open={headerDialog() === "inbox"}
           onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
@@ -5100,7 +5104,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         session={activeSession()!}
         activeRepos={activeRepos()}
         onProjectionChanged={(sessionId) => loadSession(workspaceId, sessionId)}
-        onCheckoutRepo={async (repoId) => { await checkoutSessionRepo(repoId); }}
+        onCheckoutRepo={async (repoId, branch) => { await checkoutSessionRepo(repoId, activeSession(), branch); }}
         artifactVersion={artifactVersion()}
         mainSummary={sessionInspectorMainSummary()}
         lockOwner={(attemptId) => lockOwner(attemptId, workspaceId, activeSession()!.summary.sessionId)}
@@ -5400,7 +5404,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       {editorCheckout()?.writeLockAttemptId && <Icon name="lock" size={10} color={token("dev-caution")} />}
                       <Icon name="chevron" size={10} />
                     </View>}>
-                    <MenuItem accessibilityLabel="Editor canonical checkout" onSelect={() => selectWorkspaceRepo(targetRepoId)}
+                    <MenuItem accessibilityLabel="Editor canonical checkout" onSelect={() => selectWorkspaceRepo(editorSourceId() ?? null)}
                       class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-dev-panel">
                       <Icon name="branch" size={11} color={token("dev-positive")} />
                       <Text class="flex-1 font-mono text-[11px] text-dev-body">{repo.defaultBranch || "main"} · default</Text>
@@ -5410,14 +5414,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                     {() => editorOptions().map((checkout) => {
                       const { session } = checkout;
                       return <MenuItem accessibilityLabel={`Editor checkout: ${session.summary.title}`}
-                        onSelect={() => selectWorkspaceRepo(targetRepoId, session)}
+                        onSelect={() => selectWorkspaceRepo(checkout.workspaceRepoId, session)}
                         class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-dev-panel">
                         <Icon name={checkout.writeLockAttemptId ? "lock" : "branch"} size={11} color={token("dev-link")} />
                         <View class="min-w-0 flex-1">
                           <Text class="line-clamp-1 font-mono text-[11px] text-dev-body">{checkout.branchName || "detached"}</Text>
                           <Text class="line-clamp-1 text-[10px] text-dev-muted">{session.summary.title}</Text>
                         </View>
-                        {editorSessionId() === session.summary.sessionId && <Icon name="check" size={11} />}
+                        {editorSessionId() === session.summary.sessionId && checkout.workspaceRepoId === targetRepoId && <Icon name="check" size={11} />}
                       </MenuItem>;
                     })}
                     {() => (checkoutList.fetching() || checkoutList.failed() || !editorOptions().length) &&

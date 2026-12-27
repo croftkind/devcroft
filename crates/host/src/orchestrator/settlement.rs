@@ -191,7 +191,7 @@ pub(super) fn finalize_and_commit_attempt_settlement(
                         for stat in &changed_stats {
                             let name: String = tx
                                 .query_row(
-                                    "SELECT repo_name FROM workspace_repos WHERE workspace_repo_id = ?1",
+                                    "SELECT repo_name FROM checkout_repos WHERE workspace_repo_id = ?1",
                                     params![stat.workspace_repo_id],
                                     |r| r.get(0),
                                 )
@@ -280,7 +280,7 @@ pub(super) fn finalize_and_commit_attempt_settlement(
                 let mut released_stmt = tx.prepare(
                     "SELECT wr.repo_name
                      FROM session_repos tr
-                     JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                     JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                      WHERE tr.write_lock_attempt_id = ?1
                      ORDER BY wr.repo_name ASC",
                 )?;

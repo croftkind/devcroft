@@ -186,6 +186,7 @@ function createFixtureState(): MockState {
     repos: [
       {
         workspaceRepoId: "repo-api",
+        sourceRepoId: "repo-api",
         repoName: "api",
         strategy: "cow_clone",
         canonicalRelPath: "sessions/session-1/repos/api",
@@ -204,6 +205,7 @@ function createFixtureState(): MockState {
       },
       {
         workspaceRepoId: "repo-web",
+        sourceRepoId: "repo-web",
         repoName: "web",
         strategy: "cow_clone",
         canonicalRelPath: "sessions/session-1/repos/web",
@@ -1826,8 +1828,11 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(committed.readAtMs).toBe(30);
 
   await app.press("label:Inbox");
-  expect(app.shows("label:Jump to thread: Turn completed")).toBe(false);
-  expect(app.shows("The result is ready.")).toBe(false);
+  // Switching workspaces does not hide a result whose response has not been seen.
+  await app.waitFor(`label:Jump to thread: ${task.summary.title}`);
+  await app.hover(`label:Jump to thread: ${task.summary.title}`);
+  await app.press(`label:Mark ${task.summary.title} as read`);
+  await app.waitUntil(() => completion.readAtMs === 31 && !app.shows(`label:Jump to thread: ${task.summary.title}`));
 });
 
 test("Inbox deduplicates live requests and checks permission status before Allow or Deny", async () => {
@@ -4830,8 +4835,11 @@ test("session sidebar keeps viewed results Active until uncommitted changes clea
   await app.waitFor("ACTIVE");
   await app.waitFor("TODAY");
   await app.waitFor("uncommitted changes");
+  // This result is only in latestCompletions, outside the loaded inbox page.
+  await app.press("label:Inbox");
+  await app.waitFor(`label:Jump to thread: ${title}`);
   await app.setLifecycle("inactive");
-  await app.press(`label:${title}`);
+  await app.press(`label:Jump to thread: ${title}`);
   await app.clock!.runFor(500);
   expect(result.readAtMs).toBe(0);
   expect(app.shows("ACTIVE")).toBe(true);
@@ -10833,6 +10841,28 @@ test("workspace and session tools preserve the shared sidebar width across heade
     await app.waitFor("label:Conversation messages");
     expectSharedSidebar();
   }
+});
+
+test("inspector keeps both checkouts of one repository and edits the selected base", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [session.repos[0], {
+    ...session.repos[0], workspaceRepoId: "checkout-second", repoName: "api-second",
+    branchName: "feature/second", canonicalRelPath: "sessions/session-1/repos/api-second",
+    writeLockAttemptId: "",
+  }];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("label:Repository card: api-second");
+  expect(app.shows("label:Repository card: api")).toBe(true);
+  expect(app.shows("feature/second")).toBe(true);
+  await app.press("label:Base branch: api-second");
+  await app.press("label:Save base branch: api-second");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.updateSessionRepoBase"));
+  expect(state.calls.find((c) => c.name === "WorkspaceHost.updateSessionRepoBase")?.args)
+    .toEqual(["ws-1", "session-1", "checkout-second", "main"]);
 });
 
 test("stacked PR repo cards show base and current branch, allow updating base branch, and omit IDE action", async () => {

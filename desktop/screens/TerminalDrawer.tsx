@@ -58,7 +58,7 @@ function terminalPalette() {
   };
 }
 
-export type TerminalSelection = { workspaceId: string; repo: string | null; sessionId: string; branch: string };
+export type TerminalSelection = { sourceRepoId?: string; workspaceId: string; repo: string | null; sessionId: string; branch: string };
 
 export function TerminalDrawer(props: {
   selection: TerminalSelection | undefined;
@@ -73,11 +73,11 @@ export function TerminalDrawer(props: {
   const globalShell = () => selected()?.repo === null || !workspaceId();
   const repo = computed(() => {
     if (globalShell() || selected()?.repo === "") return undefined;
-    return props.repos.find((r) => r.repoName === selected()?.repo);
+    return props.repos.find((r) => selected()?.sourceRepoId ? r.workspaceRepoId === selected()?.sourceRepoId : r.repoName === selected()?.repo);
   });
-  const repoName = computed(() => repo()?.repoName ?? "");
-  const choose = (name: string | null, sessionId = "", branch = "") => {
-    props.onSelect({ workspaceId: workspaceId(), repo: name, sessionId, branch });
+  const repoName = computed(() => repo() ? selected()?.repo ?? "" : "");
+  const choose = (name: string | null, sessionId = "", branch = "", sourceRepoId?: string) => {
+    props.onSelect({ workspaceId: workspaceId(), repo: name, sessionId, branch, sourceRepoId });
   };
   const terminalTarget = computed(() => {
     const sessionId = selected()?.repo === repoName() ? selected()?.sessionId ?? "" : "";
@@ -98,7 +98,7 @@ export function TerminalDrawer(props: {
   const menu = signal<"repo" | "branch" | "tab" | null>(null);
   effect(() => { if (!props.open && menu()) menu.set(null); });
   const { checkouts, fetching, failed } = checkoutOptions(() => props.workspace, () => props.open);
-  const branches = computed(() => checkouts().filter((r) => r.workspaceRepoId === repo()?.workspaceRepoId));
+  const branches = computed(() => checkouts().filter((r) => (r.sourceRepoId || r.workspaceRepoId) === repo()?.workspaceRepoId));
   const canonical = () => repo()?.defaultBranch || "Canonical";
   const menuClass = "rounded-[10px] border border-border bg-popover p-1.5 shadow-xl";
   const heading = "px-1.5 py-1 text-[10px] font-medium tracking-[0.7px] text-muted-foreground";
@@ -234,14 +234,14 @@ export function TerminalDrawer(props: {
     const currentRepo = repo();
     const list = branches();
     if (!currentRepo || !list.length) return;
-    const targets: { sessionId: string; branch: string }[] = [
-      { sessionId: "", branch: "" },
-      ...list.map((r) => ({ sessionId: r.session.summary.sessionId, branch: r.branchName || "detached" })),
+    const targets = [
+      { repo: currentRepo.repoName, sessionId: "", branch: "" },
+      ...list.map((r) => ({ repo: r.repoName, sessionId: r.session.summary.sessionId, branch: r.branchName || "detached" })),
     ];
     const currentSessionId = terminalTarget().sessionId;
-    const idx = Math.max(0, targets.findIndex((t) => t.sessionId === currentSessionId));
+    const idx = Math.max(0, targets.findIndex((t) => t.sessionId === currentSessionId && t.repo === repoName()));
     const next = targets[(idx + 1) % targets.length];
-    if (next) choose(currentRepo.repoName, next.sessionId, next.branch);
+    if (next) choose(next.repo, next.sessionId, next.branch, currentRepo.workspaceRepoId);
   };
   const cycleTab = (delta: 1 | -1) => {
     const list = terminals();
@@ -389,7 +389,7 @@ export function TerminalDrawer(props: {
                 <View class={menu() === "branch" ? "rotate-180" : ""}><Icon name="chevron" size={10} /></View>
               </View>}>
               <Text class={heading}>CANONICAL</Text>
-              <MenuItem class={option(!terminalTarget().sessionId)} onSelect={() => choose(repoName())}>
+              <MenuItem class={option(!terminalTarget().sessionId)} onSelect={() => choose(repo()?.repoName ?? "")}>
                 <Icon name="branch" size={11} color={token("terminal-green")} />
                 <Text class={label}>{canonical()}</Text>
                 <Text class={hint}>default</Text>
@@ -398,11 +398,11 @@ export function TerminalDrawer(props: {
               <View class="my-1 h-px bg-dev-hover" />
               <Text class={heading}>SESSION CHECKOUTS</Text>
               {() => branches().map((r) => {
-                const active = terminalTarget().sessionId === r.session.summary.sessionId;
+                const active = terminalTarget().sessionId === r.session.summary.sessionId && repoName() === r.repoName;
                 const branch = r.branchName || "detached";
                 return (
                   <MenuItem accessibilityLabel={`Terminal checkout: ${r.session.summary.title}`} class={option(active)}
-                    onSelect={() => choose(repoName(), r.session.summary.sessionId, branch)}>
+                    onSelect={() => choose(r.repoName, r.session.summary.sessionId, branch, r.sourceRepoId)}>
                     <Icon name="branch" size={11} color={token("terminal-blue")} />
                     <View class="min-w-0 flex-1 gap-1 py-0.5">
                       <Text class="line-clamp-1 font-mono text-[11.5px] text-foreground">{branch}</Text>
