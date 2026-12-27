@@ -710,6 +710,7 @@ function buildNativeMocks(state: MockState) {
                 { value: "xhigh", description: "Extra high reasoning depth" },
                 { value: "max", description: "Maximum reasoning depth" },
                 { value: "ultra", description: "Maximum reasoning with automatic task delegation" },
+                { value: "persistent", description: "Extended reasoning" },
               ],
             },
             {
@@ -4254,6 +4255,32 @@ test("provider tabs fit labels, compact icons and reserve overflow slots for the
   expect(layout(104, 301).visible).toEqual(["e", "f"]);
   expect(layout(74, 301).visible).toEqual(["f"]);
   expect(providerTabLayout(ids, 104, 301, ["c"], "", "f").visible).toEqual(["c", "f"]);
+});
+
+test("model picker keeps all seven effort labels inside their buttons at default and extra large sizes", async () => {
+  for (const scale of ["default", "xlarge"]) {
+    const app = await open("./App.tsx", {
+      width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+      modules: {
+        "devcroft/native": buildNativeMocks(createFixtureState()),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? scale : null },
+      },
+    });
+    await app.waitFor("Add rate limiting");
+    await app.press("label:Model");
+    await app.waitFor("label:GPT-6.2-Sol");
+    await app.press("label:GPT-6.2-Sol");
+    await app.waitFor("label:Reasoning effort: Persistent");
+    const group = app.layout("id:effort-options")!;
+    const first = app.layout("label:Reasoning effort: Low")!;
+    const last = app.layout("label:Reasoning effort: Persistent")!;
+    const label = app.layout("Persistent")!;
+    expect(last.x + last.width).toBeLessThanOrEqual(group.x + group.width);
+    expect(last.y + last.height).toBeLessThanOrEqual(group.y + group.height);
+    expect(label.x - last.x).toBeGreaterThanOrEqual(4);
+    expect(last.x + last.width - label.x - label.width).toBeGreaterThanOrEqual(4);
+    if (scale === "default") expect(last.y).toBe(first.y);
+  }
 });
 
 test("provider tabs keep one-click filters on a single row at both label densities", async () => {
