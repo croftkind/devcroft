@@ -1,6 +1,7 @@
 import { View, cleanup, effect, keymap, signal } from "nsh";
 import { Button, ShortcutInput } from "nsh/base";
 import { Input, Text } from "../fontScale";
+import { commandPaletteShortcut } from "./CommandPalette";
 import {
   DEFAULT_TERMINAL_ESCAPE_KEY,
   TERMINAL_ESCAPE_PRESETS,
@@ -30,7 +31,7 @@ const PRESET_CARDS: {
     title: "Default",
     tagline: "Non-modal desktop shortcuts",
     description:
-      "Familiar macOS/desktop shortcuts (⌘J Command Palette, ⌘P Quick Open, ⌘K Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Terminal) with zero modal chrome.",
+      "Familiar macOS/desktop shortcuts (⌘K Command Palette, ⌘P Quick Open, ⌘F Filter, ⌘[/⌘] Back/Forward, ⌘B Sidebar, ⌘/ Terminal) with zero modal chrome.",
   },
   {
     id: "neovim",
@@ -46,7 +47,7 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
   if (preset === "neovim") {
     return [
       { action: "Toggle Terminal", binding: `t · ${keymap.label(terminalShortcut)}` },
-      { action: "Command Palette / Command Mode", binding: `${keymap.label("mod+j")} · :` },
+      { action: "Command Palette / Command Mode", binding: `${keymap.label(commandPaletteShortcut)} · :` },
       { action: "Keyboard Shortcuts Help", binding: `? · ${keymap.label(keybindingsHelpShortcut)}` },
       { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
       { action: "Jump Back / Forward / Alt", binding: "⌃O · ⌃I · ⌃6" },
@@ -59,11 +60,11 @@ function previewRows(preset: KeybindingPreset, termEscape: string): { action: st
     ];
   }
   return [
-    { action: "Command Palette", binding: keymap.label("mod+j") },
+    { action: "Command Palette", binding: keymap.label(commandPaletteShortcut) },
     { action: "Command Mode (>)", binding: keymap.label("mod+shift+p") },
     { action: "Keyboard Shortcuts Help", binding: keymap.label(keybindingsHelpShortcut) },
     { action: "Quick Open / Code Search", binding: `${keymap.label("mod+p")} · ${keymap.label("mod+shift+f")}` },
-    { action: "Filter in Active Pane", binding: keymap.label("mod+k") },
+    { action: "Filter in Active Pane", binding: keymap.label("mod+f") },
     { action: "Back / Forward", binding: `${keymap.label("mod+[")} · ${keymap.label("mod+]")}` },
     { action: "Inbox / Usage / Workspace Switcher", binding: ["mod+shift+i", "mod+shift+u", "mod+shift+o"].map((key) => keymap.label(key)).join(" · ") },
     { action: "Terminal", binding: `${keymap.label(terminalShortcut)}` },

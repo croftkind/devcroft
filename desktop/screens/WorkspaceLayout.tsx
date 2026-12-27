@@ -3247,7 +3247,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         subtitle: "Focus sidebar search filter",
         category: "Search",
         icon: "search",
-        defaultShortcut: "mod+k",
+        defaultShortcut: "mod+f",
         neovimShortcut: "/",
         when: () => !settingsPage(),
         run: () => focusSearch(),
@@ -3759,50 +3759,94 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     navigate("wiki");
   });
 
+  const openGeneralChat = (profileId: string, conversationId: string) => batch(() => {
+    generalChatTarget.set({
+      profileId,
+      conversationId,
+      nonce: ++generalChatTargetNonce,
+    });
+    headerDialog.set(undefined);
+    page.set("general-chats");
+  });
+
   const paletteGroups = (): PaletteGroup[] => {
-    const surfaces: PaletteGroup["entries"] = [
-      { id: "terminal", title: "Toggle Terminal", detail: "Checkout, workspace or global shell", icon: "terminal", open: toggleTerminal },
-    ];
-    const currentSession = activeSession();
-    if (isSessionSelected() && currentSession) {
-      surfaces.push(
-        { id: "new-child", title: "New Child Thread", detail: "Spawn interactive scoped child thread", icon: "chip", open: () => createChildDialog.set({}) },
-        { id: "start-review", title: "Start Independent Review", detail: "Fresh-context disposable snapshot review", icon: "shield", open: () => startReviewDialog.set({}) },
-        { id: "diff", title: "Open Session Diff View", detail: "Against base · Uncommitted · Checkpoints", icon: "code", open: () => selectTool("diff") },
-        { id: "editor", title: "Open Session Editor", detail: "Edit session checkout files", icon: "file", open: () => selectTool("editor") },
-      );
-    }
     const workspaceId = artifactWorkspaceId();
+    const currentSession = activeSession();
+
+    const tabEntries: PaletteGroup["entries"] = [];
     if (workspaceId) {
-      surfaces.push(
-        { id: "workspace-editor", title: "Open Editor", detail: "Browse mirrors and session checkouts", icon: "folder", open: () => navigate("editor") },
-        { id: "artifacts", title: "Open Artifact Gallery", icon: "layers", open: () => navigate("artifacts") },
-        { id: "pull-requests", title: "Open Pull Requests", icon: "branch", open: () => navigate("pull-requests") },
+      tabEntries.push(
+        { id: "tab:sessions", title: "Sessions", detail: "Workspace sessions and agent threads", icon: "bubble", shortcut: keymap.label("mod+1"), keywords: ["tab", "chat", "chats", "threads"], open: () => navigate("sessions") },
+        { id: "tab:tasks", title: "Tasks", detail: "Workspace tasks and checklists", icon: "checkCircle", shortcut: keymap.label("mod+2"), keywords: ["tab", "todo", "plan"], open: () => navigate("tasks") },
+        { id: "tab:pull-requests", title: "Pull Requests", detail: "Workspace pull requests and reviews", icon: "branch", shortcut: keymap.label("mod+3"), keywords: ["tab", "pr", "prs", "review"], open: () => navigate("pull-requests") },
+        { id: "tab:artifacts", title: "Artifacts", detail: "Workspace artifacts and previews", icon: "layers", shortcut: keymap.label("mod+4"), keywords: ["tab", "gallery"], open: () => navigate("artifacts") },
+        { id: "tab:editor", title: "Editor", detail: "Browse repository mirrors and session checkouts", icon: "folder", shortcut: keymap.label("mod+5"), keywords: ["tab", "repos", "files", "code"], open: () => navigate("editor") },
       );
     }
+    for (const dest of globalDestinations) {
+      if (dest.id === "sessions" && workspaceId) continue;
+      tabEntries.push({
+        id: `global:${dest.id}`,
+        title: `Open ${dest.label}`,
+        detail: "description" in dest ? dest.description : dest.id === "settings" ? "App, provider, and keybinding preferences" : undefined,
+        icon: dest.icon,
+        shortcut: dest.id === "settings" ? keymap.label("mod+,") : undefined,
+        keywords: ["tab", "global", dest.label.toLowerCase()],
+        open: () => navigate(dest.id),
+      });
+    }
+    if (workspaceId) {
+      tabEntries.push({
+        id: "tab:workspace-settings",
+        title: "Workspace Settings",
+        detail: "Repositories, storage, and PR watch rules",
+        icon: "settings",
+        keywords: ["tab", "settings", "workspace"],
+        open: () => navigate("workspace-settings"),
+      });
+    }
+
+    const toolEntries: PaletteGroup["entries"] = [
+      { id: "terminal", title: "Toggle Terminal", detail: "Checkout, workspace or global shell", icon: "terminal", shortcut: keymap.label(terminalShortcut), keywords: ["tool", "shell", "pty"], open: toggleTerminal },
+      { id: "tool:inbox", title: "Toggle Inbox", detail: "Agent attention items and PR updates", icon: "inbox", shortcut: keymap.label("mod+shift+i"), keywords: ["tool", "notifications"], open: () => toggleHeaderDialog("inbox") },
+      { id: "tool:usage", title: "Toggle Usage & Limits", detail: "Provider quotas and rate limits", icon: "barChart", shortcut: keymap.label("mod+shift+u"), keywords: ["tool", "quota"], open: () => toggleHeaderDialog("usage") },
+    ];
+    if (workspaceId) {
+      toolEntries.push(
+        { id: "tool:quick-open", title: "Quick Open File", detail: "Jump to a file in the active workspace or session", icon: "file", shortcut: keymap.label(quickOpenShortcut), keywords: ["tool", "file", "open"], open: () => codeSearchMode.set("quick-open") },
+        { id: "tool:code-search", title: "Search in Files", detail: "Full-text code search across workspace repos", icon: "search", shortcut: keymap.label(codeSearchShortcut), keywords: ["tool", "grep", "find"], open: () => codeSearchMode.set("search") },
+      );
+    }
+    if (isSessionSelected() && currentSession) {
+      toolEntries.push(
+        { id: "diff", title: "Open Session Diff View", detail: "Against base · Uncommitted · Checkpoints", icon: "code", shortcut: keymap.label("mod+shift+d"), keywords: ["tool", "git", "changes"], open: () => selectTool("diff") },
+        { id: "editor", title: "Open Session Editor", detail: "Edit session checkout files", icon: "file", shortcut: keymap.label("mod+shift+e"), keywords: ["tool", "code", "files"], open: () => selectTool("editor") },
+        { id: "new-child", title: "New Child Thread", detail: "Spawn interactive scoped child thread", icon: "chip", keywords: ["tool", "subagent", "delegate"], open: () => createChildDialog.set({}) },
+        { id: "start-review", title: "Start Independent Review", detail: "Fresh-context disposable snapshot review", icon: "shield", keywords: ["tool", "review"], open: () => startReviewDialog.set({}) },
+      );
+    }
+
     const groups: PaletteGroup[] = [
+      { title: "Tabs & Views", kind: "destination", entries: tabEntries },
       {
-        title: "Global",
-        kind: "destination",
-        entries: globalDestinations.map(({ id, label, icon }) => ({
-          id: `global:${id}`, title: `Open ${label}`, icon, open: () => navigate(id),
-        })),
-      },
-      {
-        title: "Switch Workspace",
+        title: "Workspaces",
         kind: "destination",
         entries: workspaces().map((workspace) => ({
           id: `workspace:${workspace.workspaceId}`,
           title: workspace.name,
           detail: workspaceProfileName(workspace.workspaceId),
           icon: "grid",
+          status: workspace.workspaceId === activeWorkspaceIdRef
+            ? { label: "Current", color: token("dev-link") }
+            : undefined,
+          keywords: ["workspace", "switch"],
           open: () => {
             navigate("sessions");
             if (workspace.workspaceId !== activeWorkspaceIdRef) void openWorkspace(workspace.workspaceId);
           },
         })),
       },
-      { title: "Surfaces", kind: "destination", entries: surfaces },
+      { title: "Tools", kind: "destination", entries: toolEntries },
     ];
     if (isSessionSelected() && currentSession) {
       const threadEntries: PaletteGroup["entries"] = [
@@ -4495,7 +4539,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               query.set(value);
             }} />
           {query() ? <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
-            : <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>}
+            : <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>}
         </View>
         {page() === "artifacts" && (
           <MenuButton accessibilityLabel="Filter artifact format" class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-dev-divider bg-dev-row"
@@ -6049,10 +6093,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           registry={actionRegistry}
           preset={navigationPreset()}
           workspaceId={activeWorkspace()?.summary.workspaceId}
+          profiles={profiles().map((p) => ({ profileId: p.profileId, name: p.name }))}
           repoNameById={Object.fromEntries((activeWorkspace()?.repos ?? []).map((r) => [r.workspaceRepoId, r.repoName]))}
           initialQuery={paletteInitialQuery()}
           onOpenWiki={openWikiEntry}
           onOpenTask={openTask}
+          onOpenGeneralChat={openGeneralChat}
           onOpenPullRequest={(wsId, prId) => { void openPullRequest(wsId, prId); }}
           onClose={() => closeHeaderDialog("switcher")}
         />

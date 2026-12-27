@@ -1,13 +1,14 @@
-import { List, View, batch, cleanup, computed, effect, keymap, resource, signal, windowSize, type InputRef, type ListRef } from "nsh";
+import { List, View, batch, cleanup, computed, effect, keymap, resource, signal, token, windowSize, type InputRef, type ListRef } from "nsh";
 import { Text, Input } from "../fontScale";
-import { Button, Dialog } from "nsh/base";
-import { ContentHost, TaskHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft/native";
+import { Button } from "nsh/base";
+import { Dialog } from "../../ui";
+import { ContentHost, TaskHost, ThreadHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft/native";
 import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import { Icon, type IconName } from "../workspaceUI";
 import type { ActionRegistry, AppAction } from "./actionRegistry";
 import { registerShortcutScope, type KeybindingPreset } from "./navigationStore";
 
-export const commandPaletteShortcut = "mod+j";
+export const commandPaletteShortcut = "mod+k";
 
 export type PaletteFilterMode = "all" | "threads" | "prs" | "wiki" | "commands";
 
@@ -30,7 +31,7 @@ export type PaletteGroup = {
 
 const FILTER_CHIPS: { mode: PaletteFilterMode; prefix: string; label: string }[] = [
   { mode: "all", prefix: "", label: "All" },
-  { mode: "threads", prefix: "@", label: "@ Threads" },
+  { mode: "threads", prefix: "@", label: "@ Chats" },
   { mode: "prs", prefix: "#", label: "# PRs" },
   { mode: "wiki", prefix: "/", label: "/ Wiki" },
   { mode: "commands", prefix: ">", label: "> Commands" },
@@ -46,16 +47,16 @@ function parseQuery(raw: string): { mode: PaletteFilterMode; term: string } {
 }
 
 function prStatusBadge(pr: PullRequestDto): { label: string; color: string } {
-  if (pr.isDraft) return { label: "Draft", color: "#8c8c9a" };
+  if (pr.isDraft) return { label: "Draft", color: token("dev-muted") };
   const lower = pr.state.toLowerCase();
-  if (lower === "merged") return { label: "Merged", color: "#a78bfa" };
-  if (lower === "closed") return { label: "Closed", color: "#e57373" };
-  return { label: "Open", color: "#6cd09d" };
+  if (lower === "merged") return { label: "Merged", color: token("dev-violet") };
+  if (lower === "closed") return { label: "Closed", color: token("dev-negative") };
+  return { label: "Open", color: token("dev-positive") };
 }
 
 function taskStatusBadge(task: TaskSummaryDto): { label: string; color: string } {
   const label = taskStateToLabel(task.status);
-  return { label, color: taskStatusColors[label] ?? "#8c8c9a" };
+  return { label, color: taskStatusColors[label] ?? token("dev-muted") };
 }
 
 export function CommandPalette(props: {
@@ -63,12 +64,14 @@ export function CommandPalette(props: {
   registry: ActionRegistry;
   preset: KeybindingPreset;
   workspaceId?: string;
+  profiles?: { profileId: string; name: string }[];
   repoNameById?: Record<string, string>;
   initialQuery?: string;
   onClose: () => void;
   onOpenWiki?: (slug: string) => void;
   onOpenPullRequest?: (workspaceId: string, pullRequestId: string) => void;
   onOpenTask?: (taskId: string) => void;
+  onOpenGeneralChat?: (profileId: string, conversationId: string) => void;
 }) {
   const query = signal(props.initialQuery ?? "");
   const selected = signal(0);
@@ -150,6 +153,45 @@ export function CommandPalette(props: {
   );
   const taskEntries = () => taskResource();
 
+  // Load general chats across configured profiles once when palette opens
+  const generalChatsResource = resource(
+    () => (props.profiles?.length && props.onOpenGeneralChat ? { profiles: props.profiles, openChat: props.onOpenGeneralChat } : false as const),
+    async ({ profiles, openChat }): Promise<PaletteEntry[]> => {
+      const perProfile = await Promise.all(
+        profiles.map(async (profile) => {
+          try {
+            const listed = await ThreadHost.listConversations({
+              workspaceId: "",
+              profileId: profile.profileId,
+              sessionId: "",
+              kind: "general",
+            });
+            return listed.map((chat) => ({
+              updatedAtMs: chat.updatedAtMs || chat.createdAtMs || 0,
+              entry: {
+                id: `general-chat:${profile.profileId}:${chat.conversationId}`,
+                title: chat.title?.trim() || "Untitled chat",
+                detail: profiles.length > 1 ? `General Chat · ${profile.name}` : "General Chat",
+                icon: "chat" as const,
+                keywords: ["general", "chat", profile.name],
+                open: () => openChat(profile.profileId, chat.conversationId),
+              },
+            }));
+          } catch {
+            return [];
+          }
+        }),
+      );
+      return perProfile
+        .flat()
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        .slice(0, 30)
+        .map(({ entry }) => entry);
+    },
+    { initialValue: [] as PaletteEntry[] },
+  );
+  const generalChatEntries = () => generalChatsResource();
+
   // Live Wiki FTS5 search (and full list when explicitly in `/` mode with empty query)
   effect(() => {
     const { mode, term } = parsed();
@@ -215,6 +257,10 @@ export function CommandPalette(props: {
       return entries.length ? { ...group, entries } : null;
     };
 
+    const generalChatGroup: PaletteGroup | null = generalChatEntries().length
+      ? { title: "General Chats", kind: "thread", entries: generalChatEntries() }
+      : null;
+
     const taskGroup: PaletteGroup | null = taskEntries().length
       ? { title: "Tasks", kind: "task", entries: taskEntries() }
       : null;
@@ -232,8 +278,11 @@ export function CommandPalette(props: {
       return filtered ? [filtered] : [];
     }
     if (mode === "threads") {
-      return props.groups
-        .filter((g) => g.kind === "thread")
+      const candidates = [
+        ...props.groups.filter((g) => g.kind === "thread"),
+        ...(generalChatGroup ? [generalChatGroup] : []),
+      ];
+      return candidates
         .map(filterGroup)
         .filter((g): g is PaletteGroup => g !== null);
     }
@@ -248,11 +297,15 @@ export function CommandPalette(props: {
       return wikiGroup ? [wikiGroup] : [];
     }
 
-    // Unified ("all") mode: destinations, threads, PRs, Wiki FTS5, and commands
+    // Unified ("all") mode: workspaces, tabs, tools, chats, tasks, PRs, Wiki FTS5, and commands
     const local = props.groups
       .map(filterGroup)
       .filter((g): g is PaletteGroup => g !== null);
     const out: PaletteGroup[] = [...local];
+    if (generalChatGroup) {
+      const filteredGeneralChats = filterGroup(generalChatGroup);
+      if (filteredGeneralChats) out.push(filteredGeneralChats);
+    }
     if (taskGroup) {
       const filteredTasks = filterGroup(taskGroup);
       if (filteredTasks) out.push(filteredTasks);
@@ -374,43 +427,41 @@ export function CommandPalette(props: {
   return (
     <Dialog
       accessibilityLabel="Command Palette"
-      animation="fade"
       class="absolute inset-0 items-center justify-start"
       style={{ paddingTop: top() }}
-      backdropClass="bg-[#00000099]"
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-xl corner-squircle border border-[#36363c] bg-[#151518] shadow-xl"
+        class="overflow-hidden rounded-xl corner-squircle border border-border bg-popover shadow-xl"
         style={{
           width: Math.min(600, windowSize().width - 32),
           height: Math.min(540, windowSize().height - top() - 18),
         }}
       >
-        <View class="h-[46px] shrink-0 flex-row items-center gap-2 border-b border-[#27272c] bg-[#121215] px-3">
-          <Icon name="command" size={14} color="#83abf5" />
+        <View class="h-[46px] shrink-0 flex-row items-center gap-2 border-b border-dev-divider bg-dev-panel px-3">
+          <Icon name="command" size={14} color={token("dev-link")} />
           <Input
             ref={(node) => { input = node; }}
             autoFocus
             autoCorrect={false}
             submitBehavior="submit"
             accessibilityLabel="Search Command Palette"
-            class="h-full min-w-0 flex-1 text-[13px] text-[#ededf2] placeholder:text-[#898997]"
-            placeholder="Jump anywhere, or filter with @ threads, # PRs, / wiki, > commands…"
+            class="h-full min-w-0 flex-1 text-[13px] text-dev-foreground placeholder:text-dev-placeholder"
+            placeholder="Jump to workspaces, tabs, chats, wiki, tools… (@ # / >)"
             value={query()}
             onChange={({ value }) => search(value)}
             onSubmit={() => openEntry(active())}
           />
           <Button
             accessibilityLabel="Close Command Palette"
-            class="justify-center rounded border border-[#29292f] px-1.5 py-0.5 hover:bg-[#222229]"
+            class="justify-center rounded border border-border px-1.5 py-0.5 hover:bg-dev-row-hover"
             onPress={props.onClose}
           >
-            <Text class="font-mono text-[10px] text-[#9b9bab]">Esc</Text>
+            <Text class="font-mono text-[10px] text-dev-muted">Esc</Text>
           </Button>
         </View>
 
-        <View class="shrink-0 flex-row items-center gap-1 border-b border-[#222228] bg-[#111114] px-2.5 py-1.5">
+        <View class="shrink-0 flex-row items-center gap-1 border-b border-dev-divider bg-dev-chrome px-2.5 py-1.5">
           {FILTER_CHIPS.map((chip) => {
             const isSelected = () => parsed().mode === chip.mode;
             return (
@@ -418,9 +469,9 @@ export function CommandPalette(props: {
                 accessibilityLabel={`Filter ${chip.label}`}
                 selected={isSelected()}
                 onPress={() => setPrefixMode(chip.prefix)}
-                class="h-6 items-center justify-center rounded-md border border-transparent px-2 hover:bg-[#1e1e25] selected:border-[#3b4c70] selected:bg-[#182236]"
+                class="h-6 items-center justify-center rounded-md border border-transparent px-2 hover:bg-dev-row-hover selected:border-dev-focus/50 selected:bg-dev-selected"
               >
-                <Text class={`font-mono text-[10.5px] ${isSelected() ? "font-semibold text-[#b8d0ff]" : "text-[#8b8b99]"}`}>
+                <Text class={`font-mono text-[10.5px] ${isSelected() ? "font-semibold text-dev-link" : "text-dev-muted"}`}>
                   {chip.label}
                 </Text>
               </Button>
@@ -436,7 +487,7 @@ export function CommandPalette(props: {
           accessibilityLabel="Command Palette results"
           class="min-h-0 flex-1"
           contentClass="px-1.5 pb-1.5"
-          empty={<Text class="px-3 py-5 text-[12px] text-[#a3a3b1]">{emptyMessage()}</Text>}
+          empty={<Text class="px-3 py-5 text-[12px] text-dev-muted">{emptyMessage()}</Text>}
         >
           {(row) => (
             <View class="min-w-0">
@@ -444,7 +495,7 @@ export function CommandPalette(props: {
                 const current = row();
                 if (current.kind === "header") {
                   return (
-                    <Text class="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold uppercase text-[#858593]">
+                    <Text class="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold uppercase text-dev-caption">
                       {current.title}
                     </Text>
                   );
@@ -457,12 +508,12 @@ export function CommandPalette(props: {
                     accessibilityHint={entry.detail}
                     selected={isActive()}
                     onPress={() => openEntry(entry)}
-                    class="min-h-12 min-w-0 flex-row items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-1.5 hover:bg-[#222227] selected:bg-[#202025] focus-visible:border-[#729ce3]"
+                    class="min-h-12 min-w-0 flex-row items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-1.5 hover:bg-dev-row-hover selected:bg-dev-row-selected focus-visible:border-ring"
                   >
-                    <Icon name={entry.icon} size={13} color={isActive() ? "#cbcbd4" : "#898997"} />
+                    <Icon name={entry.icon} size={13} color={isActive() ? token("dev-foreground") : token("dev-muted")} />
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class="line-clamp-1 text-[13px] text-[#ebebf0]">{entry.title}</Text>
-                      {entry.detail && <Text class="line-clamp-1 font-mono text-[11px] text-[#8c8c9a]">{entry.detail}</Text>}
+                      <Text class="line-clamp-1 text-[13px] text-dev-foreground">{entry.title}</Text>
+                      {entry.detail && <Text class="line-clamp-1 font-mono text-[11px] text-dev-muted">{entry.detail}</Text>}
                     </View>
                     {entry.status && (
                       <Text class="shrink-0 font-mono text-[10px]" style={{ color: entry.status.color }}>
@@ -470,8 +521,8 @@ export function CommandPalette(props: {
                       </Text>
                     )}
                     {entry.shortcut && (
-                      <View class="shrink-0 rounded border border-[#2c2c35] bg-[#101014] px-1.5 py-0.5">
-                        <Text class="font-mono text-[10px] text-[#a6a6b6]">{entry.shortcut}</Text>
+                      <View class="shrink-0 rounded border border-border bg-dev-field px-1.5 py-0.5">
+                        <Text class="font-mono text-[10px] text-dev-secondary">{entry.shortcut}</Text>
                       </View>
                     )}
                   </Button>
@@ -481,9 +532,9 @@ export function CommandPalette(props: {
           )}
         </List>
 
-        <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-[#27272c] bg-[#121215] px-3">
-          <Text class="font-mono text-[10px] text-[#9393a1]">↑↓ navigate · ↵ run · @ # / &gt; filter</Text>
-          <Text class="font-mono text-[10px] text-[#9393a1]">{footerShortcut()} Command Palette</Text>
+        <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-dev-divider bg-dev-panel px-3">
+          <Text class="font-mono text-[10px] text-dev-caption">↑↓ navigate · ↵ run · @ # / &gt; filter</Text>
+          <Text class="font-mono text-[10px] text-dev-caption">{footerShortcut()} Command Palette</Text>
         </View>
       </View>
     </Dialog>

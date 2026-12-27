@@ -523,7 +523,7 @@ export function createTasksView(props: {
           <Icon name="search" size={12} />
           <Input ref={(node) => { taskSearch = node; }} accessibilityLabel="Search tasks" placeholder="Filter tasks…" value={search()}
             onChange={({ value }) => search.set(value)} class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle" />
-          <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>
+          <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>
         </View>
         <IconButton icon="sliders" label="Search tasks and filters" size={13} selected={filtersOpen()}
           badgeColor={status() !== "all" ? "#80aaff" : undefined} class={sidebarIconButtonClass}

@@ -3458,7 +3458,7 @@ export function createPullRequestView(props: {
               />
               {search() ? (
                 <IconButton label="Clear PR search" icon="close" size={10} class="h-5 w-5" onPress={() => search.set("")} />
-              ) : <Text class="font-mono text-[10px] text-dev-placeholder">⌘K</Text>}
+              ) : <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>}
             </View>
       </View>
     ),
