@@ -11,6 +11,7 @@ import toolSvg from "../assets/icons/ui/tool.svg";
 import bookSvg from "../assets/icons/ui/book.svg";
 import settingsSvg from "../assets/icons/ui/settings.svg";
 import searchSvg from "../assets/icons/ui/search.svg";
+import pinSvg from "../assets/icons/ui/pin.svg";
 import lockSvg from "../assets/icons/ui/lock.svg";
 import chevronSvg from "../assets/icons/ui/chevron.svg";
 import chevronRightSvg from "../assets/icons/ui/chevron-right.svg";
@@ -75,6 +76,7 @@ const ICON_ASSETS = {
   book: bookSvg,
   settings: settingsSvg,
   search: searchSvg,
+  pin: pinSvg,
   lock: lockSvg,
   chevron: chevronSvg,
   chevronRight: chevronRightSvg,

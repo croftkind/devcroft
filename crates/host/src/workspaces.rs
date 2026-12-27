@@ -15,9 +15,9 @@ use devcroft_protocol::v1::{
     DiscardSessionChangesResponse, EventEnvelope, GetSessionDiffRequest, GetSessionDiffResponse,
     GetSessionRequest, InspectWorkspaceStorageRequest, RefreshRepoIndexRequest,
     RemoveWorkspaceRepoRequest, RenameSessionRequest, RepoDiff, Session, SessionDiffMode,
-    SessionRepo, SessionStorageEntry, SessionSummary, UpdateSessionRepoBaseRequest,
-    UpdateWorkspaceCleanupPolicyRequest, UpdateWorkspaceRequest, Workspace, WorkspaceCleanupPolicy,
-    WorkspaceRepo, WorkspaceStorageReport, WorkspaceSummary,
+    SessionRepo, SessionStorageEntry, SessionSummary, SetSessionPinnedRequest,
+    UpdateSessionRepoBaseRequest, UpdateWorkspaceCleanupPolicyRequest, UpdateWorkspaceRequest,
+    Workspace, WorkspaceCleanupPolicy, WorkspaceRepo, WorkspaceStorageReport, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};

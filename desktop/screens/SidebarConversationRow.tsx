@@ -3,6 +3,7 @@ import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { type ConversationSummaryDto, type SessionSummaryDto } from "devcroft/native";
+import { Tooltip } from "../ui/Overlay";
 import { colorTransitionClass } from "../ui/motion";
 import { Icon, Spinner, runningColor, glassPopupClass, headerIconButtonClass } from "./workspaceUI";
 
@@ -91,11 +92,12 @@ export function SidebarConversationRow(props: {
   onToggleRead?: () => void;
   unread: boolean;
   completedAt: number;
+  onTogglePin?: () => void;
   onRename?: () => void;
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
-  const hasHoverActions = () => !!(props.onRename || props.onArchive || props.onDelete);
+  const hasHoverActions = () => !!(props.onTogglePin || props.onRename || props.onArchive || props.onDelete);
 
   const session = () => props.entry.session;
   const secondaryNote = (): { text: string; tone: "warn" | "muted" } | null => {
@@ -122,6 +124,7 @@ export function SidebarConversationRow(props: {
         const t = session();
         void DesktopMenu.popup([
           props.onToggleRead && { label: props.unread ? "Mark as read" : "Mark as unread", onSelect: props.onToggleRead },
+          t.cleanupPhase === "active" && props.onTogglePin && { label: t.pinned ? "Unpin" : "Pin", onSelect: props.onTogglePin },
           t.cleanupPhase === "active" && { label: "Rename", onSelect: props.onRename },
           t.cleanupPhase === "active" && { label: "Archive", onSelect: props.onArchive },
           { label: "Delete", onSelect: props.onDelete },
@@ -210,6 +213,16 @@ export function SidebarConversationRow(props: {
             <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
               onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover">
               <Icon name={props.unread ? "eye" : "mail"} size={12} color={token("dev-link")} />
+            </Button>
+          )}
+          {props.onTogglePin && session().cleanupPhase === "active" && (
+            <Button
+              accessibilityLabel={`${session().pinned ? "Unpin" : "Pin"} ${props.entry.title}`}
+              tooltip={<Tooltip><Text class="text-xs text-foreground">{session().pinned ? "Unpin session" : "Pin session"}</Text></Tooltip>}
+              onPress={props.onTogglePin}
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover active:bg-dev-row-selected focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <Icon name="pin" size={12} color={token(session().pinned ? "dev-link" : "dev-muted")} />
             </Button>
           )}
           {props.onRename && session().cleanupPhase === "active" && (

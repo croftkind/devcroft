@@ -345,6 +345,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const renameValue = signal("");
   const renameBusy = signal(false);
   const renameError = signal("");
+  const toggleSessionPin = async ({ workspaceId, sessionId, pinned }: SessionSummaryDto) => {
+    try {
+      await WorkspaceHost.setSessionPinned({ workspaceId, sessionId, pinned: !pinned });
+      if (!disposed) void refreshWorkspace(workspaceId);
+    } catch (err) {
+      if (!disposed && activeWorkspaceIdRef === workspaceId) {
+        actionError.set(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
   const openRenameSession = (session: SessionSummaryDto) => {
     const ws = activeWorkspace();
     if (!ws || session.cleanupPhase !== "active") return;
@@ -2586,6 +2596,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
   const sidebarGroups = computed(() => {
     const statuses = sidebarStatusById();
+    const pinned: SidebarEntry[] = [];
     const active: SidebarEntry[] = [];
     const today = sidebarDay();
     const midnight = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
@@ -2598,6 +2609,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     for (const entry of sidebarEntries()) {
       if (!filterText(entry.title)
         && !entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))) continue;
+      if (entry.session.pinned) {
+        pinned.push(entry);
+        continue;
+      }
       const status = statuses.get(entry.id);
       const group = status === "running" || status === "approval" || status === "attention" || status === "unread"
         || hasUncommittedChanges(entry.session)
@@ -2605,7 +2620,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       group.push(entry);
     }
     const collapsed = collapsedGroups()();
-    return [{ label: "Active", items: active }, ...buckets]
+    return [{ label: "Active", items: active }, { label: "Pinned", items: pinned }, ...buckets]
       .filter(({ items }) => items.length > 0)
       .map(({ label, items }) => ({ label, count: items.length, items: collapsed.includes(label) ? [] : items }));
   });
@@ -4371,6 +4386,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       unread={unreadReadyEntryIds().has(entry.id)}
       completedAt={Math.max(0, ...(sessionResults().get(entry.id) ?? []).map(item => item.createdAtMs))}
       onToggleRead={sessionResults().has(entry.id) ? () => toggleRead(entry.id) : undefined}
+      onTogglePin={() => void toggleSessionPin(entry.session)}
       onRename={() => openRenameSession(entry.session)}
       onArchive={() => openSessionCleanup(entry.session, "archive")}
       onDelete={() => openSessionCleanup(entry.session, "delete")}

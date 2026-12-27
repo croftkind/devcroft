@@ -80,6 +80,13 @@ pub struct WorkspaceRetrySessionCheckoutsInput {
 }
 
 #[derive(JsObject)]
+pub struct WorkspaceSetSessionPinnedInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub pinned: bool,
+}
+
+#[derive(JsObject)]
 pub struct WorkspaceRenameSessionInput {
     pub workspace_id: String,
     pub session_id: String,
@@ -455,6 +462,25 @@ impl WorkspaceHost {
         })
         .await?;
         session_dto(session)
+    }
+
+    /// Pins or unpins an active session without changing its last activity time.
+    pub async fn set_session_pinned(
+        input: WorkspaceSetSessionPinnedInput,
+    ) -> Result<SessionSummaryDto, String> {
+        call_host(move |client| async move {
+            client
+                .workspace_service()
+                .set_session_pinned(SetSessionPinnedRequest {
+                    workspace_id: input.workspace_id,
+                    session_id: input.session_id,
+                    pinned: input.pinned,
+                })
+                .await
+                .map(|r| session_summary(r.into_inner()))
+                .map_err(|e| e.message().to_owned())
+        })
+        .await
     }
 
     /// Renames an active session.

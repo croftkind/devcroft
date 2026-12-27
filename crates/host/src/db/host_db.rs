@@ -33,6 +33,13 @@ impl HostDb {
         if !tx.table_exists(None, "workspaces")? {
             tx.execute_batch(SCHEMA)?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='pinned')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+        }
         // Older databases kept only the current title. Freeze that value for legacy revisions.
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifact_revisions') WHERE name='title')",
@@ -256,6 +263,25 @@ fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_sessions_start_unpinned_after_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_sqlite(&dir.path().join("host.db")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch("
+            ALTER TABLE sessions DROP COLUMN pinned;
+            INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','P',1,1);
+            INSERT INTO workspaces(workspace_id,profile_id,name,created_at_ms,updated_at_ms) VALUES ('w','p','W',1,1);
+            INSERT INTO sessions(workspace_id,session_id,session_rel_path,created_at_ms,updated_at_ms)
+                VALUES ('w','s','sessions/s',1,1);
+        ").unwrap();
+        drop(HostDb::open(dir.path()).unwrap());
+        let pinned: bool = conn
+            .query_row("SELECT pinned FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert!(!pinned);
+    }
 
     #[test]
     fn freezes_artifact_titles_during_upgrade() {
