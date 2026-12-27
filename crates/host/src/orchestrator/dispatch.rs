@@ -19,6 +19,7 @@ impl Orchestrator {
                 handle: Mutex::new(None),
                 process_pid: Mutex::new(None),
                 live_trace: Mutex::new(trace::TurnTrace::new()),
+                delivered_scope_hashes: Mutex::new((String::new(), String::new())),
                 cancel_requested: AtomicBool::new(false),
                 force_kill_requested: AtomicBool::new(false),
                 watchdog_started: AtomicBool::new(false),
@@ -108,7 +109,19 @@ impl Orchestrator {
                         )?)
                     })
                     .unwrap_or(false);
+            let (prev_scope_hash, prev_tasks_hash) = dispatch
+                .resume_session
+                .as_ref()
+                .and_then(|rec| {
+                    ws_db
+                        .with_conn(|conn| {
+                            load_native_session_scope_hashes(conn, &rec.native_session_id)
+                        })
+                        .ok()
+                })
+                .unwrap_or_default();
             let mut refresh = None;
+            let mut next_scope_hashes = (prev_scope_hash.clone(), prev_tasks_hash.clone());
             let input = LaunchContextInput {
                 conversation_kind: db_kind_to_context(&dispatch.conversation_kind),
                 profile_instructions_md: dispatch.profile_instructions_md.clone(),
@@ -136,10 +149,23 @@ impl Orchestrator {
                 profile_providers: dispatch.profile_providers.clone(),
             };
             let launch_context = match (if persistent {
-                LaunchContextMaterializer::materialize_session(&input).map(|(context, scope)| {
-                    refresh = Some(scope);
-                    context
-                })
+                LaunchContextMaterializer::materialize_session_parts(&input).map(
+                    |(mut context, exec_scope, linked_tasks)| {
+                        let (delta, scope_hash, tasks_hash) = compute_scope_refresh(
+                            &exec_scope,
+                            linked_tasks.as_deref(),
+                            &prev_scope_hash,
+                            &prev_tasks_hash,
+                        );
+                        if delta.is_none() {
+                            context.session_fallback_scope =
+                                combine_scope_and_tasks(&exec_scope, linked_tasks.as_deref());
+                        }
+                        refresh = delta;
+                        next_scope_hashes = (scope_hash, tasks_hash);
+                        context
+                    },
+                )
             } else {
                 LaunchContextMaterializer::materialize(&input)
             })
@@ -440,6 +466,10 @@ impl Orchestrator {
                 ephemeral: false,
             };
 
+            *runtime
+                .delivered_scope_hashes
+                .lock()
+                .expect("delivered_scope_hashes lock") = next_scope_hashes.clone();
             let (event_tx, event_rx) = mpsc::unbounded_channel();
             let dispatch_res = mcp_servers.and_then(|mcp_servers| {
                 let mut turn_req = DispatchTurnRequest {
@@ -448,7 +478,7 @@ impl Orchestrator {
                 };
                 let account_lock = crate::profiles::lock_account_for_turn(&mut turn_req.account)?;
                 let (handle, session) = if persistent {
-                    self.launch_live(&runtime, turn_req, refresh, event_tx)?
+                    self.launch_live(&runtime, turn_req, refresh, next_scope_hashes, event_tx)?
                 } else {
                     (
                         match dispatch.driver {

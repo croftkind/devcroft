@@ -140,6 +140,7 @@ pub(crate) struct ActiveAttemptRuntime {
     pub(crate) handle: Mutex<Option<Box<dyn ProviderTurnHandle>>>,
     pub(crate) process_pid: Mutex<Option<(u32, i64)>>,
     pub(crate) live_trace: Mutex<trace::TurnTrace>,
+    pub(crate) delivered_scope_hashes: Mutex<(String, String)>,
     pub(crate) cancel_requested: AtomicBool,
     pub(crate) force_kill_requested: AtomicBool,
     pub(crate) watchdog_started: AtomicBool,
@@ -873,12 +874,83 @@ pub(crate) fn format_handoff_from_newest(
     (!handoff.trim().is_empty()).then_some(handoff)
 }
 
+pub(crate) fn compute_scope_refresh(
+    execution_scope: &str,
+    linked_tasks: Option<&str>,
+    prev_scope_hash: &str,
+    prev_tasks_hash: &str,
+) -> (Option<String>, String, String) {
+    let exec_trimmed = execution_scope.trim();
+    let scope_hash = if exec_trimmed.is_empty() {
+        String::new()
+    } else {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(exec_trimmed.as_bytes()))
+    };
+    let tasks_trimmed = linked_tasks.map(str::trim).filter(|s| !s.is_empty());
+    let tasks_hash = tasks_trimmed
+        .map(|s| {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(s.as_bytes()))
+        })
+        .unwrap_or_default();
+
+    let mut parts = Vec::new();
+    if !scope_hash.is_empty() && scope_hash != prev_scope_hash {
+        parts.push(exec_trimmed.to_owned());
+    }
+    if tasks_hash != prev_tasks_hash {
+        if let Some(tasks) = tasks_trimmed {
+            parts.push(tasks.to_owned());
+        } else if !prev_tasks_hash.is_empty() {
+            parts.push(
+                "## Linked Tasks\n\nNo tasks are currently linked to this session.".to_owned(),
+            );
+        }
+    }
+    let refresh = (!parts.is_empty()).then(|| parts.join("\n\n"));
+    (refresh, scope_hash, tasks_hash)
+}
+
+pub(crate) fn combine_scope_and_tasks(
+    execution_scope: &str,
+    linked_tasks: Option<&str>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let exec_trimmed = execution_scope.trim();
+    if !exec_trimmed.is_empty() {
+        parts.push(exec_trimmed.to_owned());
+    }
+    if let Some(tasks) = linked_tasks.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(tasks.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+pub(crate) fn load_native_session_scope_hashes(
+    conn: &Connection,
+    native_session_id: &str,
+) -> Result<(String, String), HostError> {
+    Ok(conn
+        .query_row(
+            "SELECT last_scope_hash, last_tasks_hash
+             FROM native_sessions
+             WHERE native_session_id = ?1",
+            params![native_session_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 fn upsert_native_session_in_tx(
     tx: &rusqlite::Transaction<'_>,
     conversation_id: &str,
     provider_instance_id: &str,
     cwd: &str,
     native_ref: &str,
+    last_scope_hash: &str,
+    last_tasks_hash: &str,
     now: i64,
 ) -> Result<(), HostError> {
     let existing: Option<String> = tx
@@ -892,21 +964,26 @@ fn upsert_native_session_in_tx(
         .optional()?;
     if let Some(id) = existing {
         tx.execute(
-            "UPDATE main.native_sessions SET native_ref = ?1, updated_at_ms = ?2 WHERE native_session_id = ?3",
-            params![native_ref, now, id],
+            "UPDATE main.native_sessions
+             SET native_ref = ?1, last_scope_hash = ?2, last_tasks_hash = ?3, updated_at_ms = ?4
+             WHERE native_session_id = ?5",
+            params![native_ref, last_scope_hash, last_tasks_hash, now, id],
         )?;
     } else {
         tx.execute(
             "INSERT INTO main.native_sessions (
                  native_session_id, conversation_id, provider_instance_id,
-                 cwd, native_ref, coverage_item_seq, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+                 cwd, native_ref, coverage_item_seq, last_scope_hash, last_tasks_hash,
+                 created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?8)",
             params![
                 format!("ns-{}", Uuid::new_v4()),
                 conversation_id,
                 provider_instance_id,
                 cwd,
                 native_ref,
+                last_scope_hash,
+                last_tasks_hash,
                 now
             ],
         )?;
@@ -1483,6 +1560,57 @@ mod delegation_tests {
             map.lock().unwrap().is_empty(),
             "command_locks map must be empty after all waiters finish"
         );
+    }
+
+    #[test]
+    fn compute_scope_refresh_hash_gates_scope_and_linked_tasks() {
+        let scope_a = "## Devcroft Session Execution Scope\n- Checked-out: none";
+        let scope_b = "## Devcroft Session Execution Scope\n- Checked-out: `devcroft`";
+        let tasks_1 = "## Linked Tasks\n\n### #78 Fix cache";
+        let tasks_2 = "## Linked Tasks\n\n### #78 Fix cache (in_progress)";
+
+        // Turn 1 (fresh native session): both scope and linked tasks are sent.
+        let (refresh_1, sh1, th1) = compute_scope_refresh(scope_a, Some(tasks_1), "", "");
+        let refresh_1 = refresh_1.expect("fresh turn should emit scope + tasks");
+        assert!(refresh_1.contains(scope_a));
+        assert!(refresh_1.contains(tasks_1));
+
+        // Turn 2 (unchanged): nothing is re-sent.
+        let (refresh_2, sh2, th2) = compute_scope_refresh(scope_a, Some(tasks_1), &sh1, &th1);
+        assert!(
+            refresh_2.is_none(),
+            "unchanged scope and linked tasks must not be duplicated"
+        );
+        assert_eq!(sh2, sh1);
+        assert_eq!(th2, th1);
+
+        // Turn 3 (repo checked out, tasks unchanged): only execution scope is sent.
+        let (refresh_3, sh3, th3) = compute_scope_refresh(scope_b, Some(tasks_1), &sh2, &th2);
+        let refresh_3 = refresh_3.expect("changed scope should be sent");
+        assert!(refresh_3.contains(scope_b));
+        assert!(!refresh_3.contains("#78 Fix cache"));
+        assert_ne!(sh3, sh2);
+        assert_eq!(th3, th2);
+
+        // Turn 4 (task updated, scope unchanged): only linked tasks are sent.
+        let (refresh_4, sh4, th4) = compute_scope_refresh(scope_b, Some(tasks_2), &sh3, &th3);
+        let refresh_4 = refresh_4.expect("changed linked tasks should be sent");
+        assert!(!refresh_4.contains("Devcroft Session Execution Scope"));
+        assert!(refresh_4.contains(tasks_2));
+        assert_eq!(sh4, sh3);
+        assert_ne!(th4, th3);
+
+        // Turn 5 (all tasks unlinked): concise cleared notice is emitted once, then omitted.
+        let (refresh_5, sh5, th5) = compute_scope_refresh(scope_b, None, &sh4, &th4);
+        assert!(
+            refresh_5
+                .as_deref()
+                .unwrap_or_default()
+                .contains("No tasks are currently linked")
+        );
+        assert!(th5.is_empty());
+        let (refresh_6, _, _) = compute_scope_refresh(scope_b, None, &sh5, &th5);
+        assert!(refresh_6.is_none());
     }
 }
 

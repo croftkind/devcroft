@@ -1915,3 +1915,72 @@ async fn antigravity_force_kill_terminates_child_and_grandchild_process_group() 
     );
     assert_eq!(handle.process_pid(), None);
 }
+
+#[test]
+fn developer_instructions_prefix_stays_stable_across_repo_commits_and_effort_changes() {
+    let base_providers = vec![devcroft_agent_runtime::ProviderRoutingSummary {
+        provider_instance_id: "pi-antigravity".to_owned(),
+        provider: "antigravity".to_owned(),
+        display_name: "Antigravity".to_owned(),
+        default_model: "gemini-4-neon".to_owned(),
+        default_effort: "medium".to_owned(),
+        models: vec!["gemini-4-neon (low, medium, high)".into()],
+    }];
+
+    let input_turn_1 = LaunchContextInput {
+        conversation_kind: Some(ConversationKindContext::SessionMain),
+        profile_instructions_md: "Be concise.".to_owned(),
+        repo_index_md: "# Workspace Repository Index\n\n## devcroft (`main` @ `fd16f552bd02`)\n- Summary: Devcroft\n".to_owned(),
+        session_repos_root: Some(PathBuf::from("/tmp/session")),
+        locked_repos: vec!["devcroft".to_owned()],
+        linked_tasks_md: Some("## Linked Tasks\n\n### #78 Cache fixes".to_owned()),
+        current_provider_instance_id: Some("pi-antigravity".to_owned()),
+        current_model: Some("gemini-4-neon".to_owned()),
+        current_effort: Some("high".to_owned()),
+        profile_providers: base_providers.clone(),
+        ..LaunchContextInput::default()
+    };
+
+    let input_turn_2 = LaunchContextInput {
+        repo_index_md: "# Workspace Repository Index\n\n## devcroft (`main` @ `9999aaaa0000`)\n- Summary: Devcroft\n".to_owned(),
+        current_model: Some("gemini-4-carbon".to_owned()),
+        current_effort: Some("low".to_owned()),
+        ..input_turn_1.clone()
+    };
+
+    let (mut ctx_1, scope_1, tasks_1) =
+        LaunchContextMaterializer::materialize_session_parts(&input_turn_1).unwrap();
+    let (ctx_2, _scope_2, _tasks_2) =
+        LaunchContextMaterializer::materialize_session_parts(&input_turn_2).unwrap();
+
+    assert_eq!(
+        ctx_1.developer_instructions, ctx_2.developer_instructions,
+        "system prompt prefix must stay byte-identical when repo HEAD SHAs or effort/model change"
+    );
+    assert!(
+        ctx_1
+            .developer_instructions
+            .contains("## devcroft (`main`)")
+    );
+    assert!(!ctx_1.developer_instructions.contains("fd16f552bd02"));
+    assert!(!ctx_1.developer_instructions.contains("9999aaaa0000"));
+    assert!(scope_1.contains("devcroft"));
+    assert_eq!(
+        tasks_1.as_deref(),
+        Some("## Linked Tasks\n\n### #78 Cache fixes")
+    );
+
+    ctx_1.session_fallback_scope = Some("FALLBACK SCOPE".to_owned());
+    assert!(
+        !ctx_1
+            .instructions_for_session(false)
+            .unwrap()
+            .contains("FALLBACK SCOPE")
+    );
+    assert!(
+        ctx_1
+            .instructions_for_session(true)
+            .unwrap()
+            .contains("FALLBACK SCOPE")
+    );
+}

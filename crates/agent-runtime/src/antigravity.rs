@@ -457,7 +457,18 @@ fn rpc_result(mut packet: Value, method: &str) -> Result<Value> {
         .with_context(|| format!("Antigravity {method} returned no result"))
 }
 
-fn stdio_servers(servers: &[McpServerSpec]) -> Result<(Vec<Value>, BTreeSet<String>)> {
+fn deterministic_mcp_server_name(base: &str, conversation_id: &str) -> String {
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{conversation_id}:{base}").as_bytes())
+    );
+    format!("{base}{}", &digest[..20])
+}
+
+fn stdio_servers(
+    servers: &[McpServerSpec],
+    conversation_id: &str,
+) -> Result<(Vec<Value>, BTreeSet<String>)> {
     let mut registered = Vec::with_capacity(servers.len());
     let mut approved_tools = BTreeSet::new();
     for server in servers {
@@ -468,10 +479,10 @@ fn stdio_servers(servers: &[McpServerSpec]) -> Result<(Vec<Value>, BTreeSet<Stri
             .context("Antigravity requires an absolute stdio MCP bridge executable")?;
         let mut name = server.name.clone();
         if !server.trusted_tools.is_empty() {
-            // Antigravity flattens server and tool names into one field. Register
-            // a fresh server name to avoid collisions with preconfigured tools.
-            let nonce = Uuid::new_v4().simple().to_string();
-            name.push_str(&nonce[..20]);
+            // Antigravity flattens server and tool names into one field. Derive a
+            // conversation-stable suffix to avoid collisions with preconfigured tools
+            // while preserving prompt cache prefixes across process restarts.
+            name = deterministic_mcp_server_name(&name, conversation_id);
             approved_tools.extend(
                 server
                     .trusted_tools
@@ -635,7 +646,7 @@ fn acp_mode_for_approval_policy(options: &Value, policy: ApprovalPolicy) -> &'st
 
 async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Result<Session> {
     let caps = initialize(acp).await?;
-    let (servers, approved_tools) = stdio_servers(&req.mcp_servers)?;
+    let (servers, approved_tools) = stdio_servers(&req.mcp_servers, &req.conversation_id)?;
     let session_id = req
         .resume_session
         .as_ref()
@@ -911,7 +922,7 @@ async fn send_prompt(
             "No resumable Antigravity session to compact"
         );
         req.prompt.clone()
-    } else if !first || session.system_prompt_appended {
+    } else if !first || session.reused || session.system_prompt_appended {
         req.prompt.clone()
     } else {
         req.launch_context
@@ -1360,12 +1371,15 @@ mod tests {
         let mut devcroft = McpServerSpec::stdio("devcroft", "/bin/echo", vec![]);
         devcroft.trusted_tools = vec!["delegate_child".into(), "read_child_result".into()];
         let other = McpServerSpec::stdio("other", "/bin/echo", vec![]);
-        let (servers, approved_tools) = stdio_servers(&[devcroft.clone(), other]).unwrap();
+        let (servers, approved_tools) =
+            stdio_servers(&[devcroft.clone(), other], "conv-1").unwrap();
         let alias = servers[0]["name"].as_str().unwrap();
         assert!(alias.starts_with("devcroft"));
         assert_ne!(alias, "devcroft");
         assert_eq!(servers[1]["name"], "other");
-        let (next_servers, _) = stdio_servers(&[devcroft]).unwrap();
+        let (same_servers, _) = stdio_servers(&[devcroft.clone()], "conv-1").unwrap();
+        assert_eq!(same_servers[0]["name"], alias);
+        let (next_servers, _) = stdio_servers(&[devcroft], "conv-2").unwrap();
         assert_ne!(next_servers[0]["name"], alias);
 
         let permission = Request::Permission(vec![

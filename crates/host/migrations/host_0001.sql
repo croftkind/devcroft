@@ -301,6 +301,8 @@ CREATE TABLE native_sessions (
     cwd TEXT NOT NULL,
     native_ref TEXT NOT NULL,
     coverage_item_seq INTEGER NOT NULL DEFAULT 0,
+    last_scope_hash TEXT NOT NULL DEFAULT '',
+    last_tasks_hash TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL
 );

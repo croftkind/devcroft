@@ -436,17 +436,25 @@ fn rpc_result(mut packet: Value, method: &str) -> Result<Value> {
         .with_context(|| format!("OpenCode {method} returned no result"))
 }
 
+fn deterministic_mcp_server_name(base: &str, conversation_id: &str) -> String {
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{conversation_id}:{base}").as_bytes())
+    );
+    format!("{base}{}", &digest[..20])
+}
+
 fn acp_mcp_servers(
     servers: &[McpServerSpec],
     extra_env: &BTreeMap<String, String>,
+    conversation_id: &str,
 ) -> Result<(Vec<Value>, BTreeSet<String>)> {
     let mut registered = Vec::with_capacity(servers.len());
     let mut approved_tools = BTreeSet::new();
     for server in servers {
         let mut name = server.name.clone();
         if !server.trusted_tools.is_empty() {
-            let nonce = Uuid::new_v4().simple().to_string();
-            name.push_str(&nonce[..20]);
+            name = deterministic_mcp_server_name(&name, conversation_id);
             for tool in &server.trusted_tools {
                 approved_tools.insert(format!("{name}_{tool}"));
                 approved_tools.insert(format!("mcp_{name}_{tool}"));
@@ -648,8 +656,11 @@ async fn set_config_option(
 
 async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Result<Session> {
     let caps = initialize(acp).await?;
-    let (servers, approved_tools) =
-        acp_mcp_servers(&req.mcp_servers, &req.launch_context.env_vars)?;
+    let (servers, approved_tools) = acp_mcp_servers(
+        &req.mcp_servers,
+        &req.launch_context.env_vars,
+        &req.conversation_id,
+    )?;
     let session_id = req
         .resume_session
         .as_ref()
@@ -911,7 +922,7 @@ async fn send_prompt(
             "No resumable OpenCode session to compact"
         );
         req.prompt.clone()
-    } else if !first {
+    } else if !first || session.reused {
         req.prompt.clone()
     } else {
         req.launch_context
@@ -1377,7 +1388,7 @@ mod tests {
 
         let mut env = BTreeMap::new();
         env.insert("DEVCROFT_MCP_TOKEN".into(), "secret-tok".into());
-        let (servers, approved) = acp_mcp_servers(&[devcroft, stdio], &env).unwrap();
+        let (servers, approved) = acp_mcp_servers(&[devcroft, stdio], &env, "conv-1").unwrap();
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[0]["type"], "http");
         assert_eq!(servers[0]["url"], "http://127.0.0.1:4321/mcp");

@@ -49,6 +49,8 @@ pub(crate) struct LiveProviderSession {
     policy: ApprovalPolicy,
     config: String,
     cwd: PathBuf,
+    last_scope_hash: String,
+    last_tasks_hash: String,
     tasks: HashSet<String>,
     idle: bool,
     waiting_for_replay: bool,
@@ -70,6 +72,7 @@ impl Orchestrator {
         rt: &ActiveAttemptRuntime,
         req: DispatchTurnRequest,
         refresh: Option<String>,
+        scope_hashes: (String, String),
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> anyhow::Result<(Box<dyn ProviderTurnHandle>, Option<LiveProviderSession>)> {
         let config = req.account.config_json.clone().unwrap_or_default();
@@ -112,6 +115,8 @@ impl Orchestrator {
                 config,
                 policy: req.approval_policy,
                 cwd: req.cwd,
+                last_scope_hash: scope_hashes.0,
+                last_tasks_hash: scope_hashes.1,
                 tasks: HashSet::new(),
                 idle: false,
                 waiting_for_replay: false,
@@ -323,7 +328,7 @@ impl LiveProviderSession {
         }
         let _admission = host.workspaces.admission.read().unwrap();
         let claim = rt.tx(host, |tx| self.claim(tx, rt, trigger))?;
-        if let Some((turn, event)) = claim {
+        if let Some((turn, event, next_hashes)) = claim {
             *current = turn.request_id.clone();
             rt.publish(host, event);
             if proactive && !host.mcp.resume_turn_calls(id, owner) {
@@ -334,6 +339,13 @@ impl LiveProviderSession {
                 self.depth += 1;
                 self.handle.admit_proactive_turn()?;
             } else {
+                if let Some((scope_hash, tasks_hash)) = next_hashes {
+                    self.last_scope_hash = scope_hash.clone();
+                    self.last_tasks_hash = tasks_hash.clone();
+                    *rt.delivered_scope_hashes
+                        .lock()
+                        .expect("delivered_scope_hashes lock") = (scope_hash, tasks_hash);
+                }
                 self.waiting_for_replay = true;
                 self.depth = 0;
                 self.handle.send_turn(turn)?;
@@ -346,7 +358,7 @@ impl LiveProviderSession {
         tx: &Transaction<'_>,
         rt: &ActiveAttemptRuntime,
         trigger: Option<&str>,
-    ) -> Result<Option<(SendTurnRequest, EventEnvelope)>, HostError> {
+    ) -> Result<Option<(SendTurnRequest, EventEnvelope, Option<(String, String)>)>, HostError> {
         let proactive = trigger.is_some();
         let owner = &rt.attempt_id;
         let id = &rt.conversation_id;
@@ -365,6 +377,7 @@ impl LiveProviderSession {
         }
         let mut locked = Vec::new();
         let mut refresh = None;
+        let mut next_hashes = None;
         if let Some(session) = &rt.session_id {
             let phase: String = tx.query_row(
                 "SELECT cleanup_phase FROM sessions WHERE session_id=?1",
@@ -398,7 +411,16 @@ impl LiveProviderSession {
                 linked_tasks_md: crate::tasks::launch_context(tx, &rt.workspace_id, session)?,
                 ..Default::default()
             };
-            refresh = Some(LaunchContextMaterializer::materialize_session(&input)?.1);
+            let (_, exec_scope, linked_tasks) =
+                LaunchContextMaterializer::materialize_session_parts(&input)?;
+            let (delta, scope_hash, tasks_hash) = compute_scope_refresh(
+                &exec_scope,
+                linked_tasks.as_deref(),
+                &self.last_scope_hash,
+                &self.last_tasks_hash,
+            );
+            refresh = delta;
+            next_hashes = Some((scope_hash, tasks_hash));
         }
         let now = now_ms();
         let turn = if let Some(task_id) = trigger {
@@ -481,7 +503,7 @@ impl LiveProviderSession {
                 "provider_proactive":proactive
             }),
         )?;
-        Ok(Some((turn, event)))
+        Ok(Some((turn, event, next_hashes)))
     }
 }
 

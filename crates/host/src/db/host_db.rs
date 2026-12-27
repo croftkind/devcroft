@@ -75,6 +75,16 @@ impl HostDb {
         if !tx.table_exists(None, "checkout_sources")? {
             tx.execute_batch(include_str!("../../migrations/host_0002.sql"))?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('native_sessions') WHERE name='last_scope_hash')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(
+                "ALTER TABLE native_sessions ADD COLUMN last_scope_hash TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE native_sessions ADD COLUMN last_tasks_hash TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
         tx.commit()?;
         migrate_provider_instances_opencode(&mut conn)?;
         super::configure_scope(&conn, None)?;

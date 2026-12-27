@@ -198,11 +198,13 @@ impl ClaudeSession {
                             "overlapping Claude turn"
                         );
                         ensure!(
-                            !self
-                                .start
-                                .launch_context
-                                .env_vars
-                                .contains_key("DEVCROFT_SESSION_ROOT")
+                            !first
+                                || self.resume.is_some()
+                                || !self
+                                    .start
+                                    .launch_context
+                                    .env_vars
+                                    .contains_key("DEVCROFT_SESSION_ROOT")
                                 || !refresh.trim().is_empty(),
                             "missing current execution scope"
                         );
@@ -212,19 +214,24 @@ impl ClaudeSession {
                             req.launch_context
                                 .conversation_handoff
                                 .as_deref()
+                                .map(str::trim)
                                 .unwrap_or_default()
                         } else {
                             ""
                         };
                         first = false;
-                        let prompt = if refresh.is_empty() {
-                            format!("{handoff}\n\n{}", req.prompt)
-                        } else {
-                            format!(
-                                "{handoff}\n\n## Updated Session Execution Scope (Current Turn)\n{refresh}\n\n{}",
-                                req.prompt
-                            )
-                        };
+                        let refresh = refresh.trim();
+                        let mut parts = Vec::new();
+                        if !handoff.is_empty() {
+                            parts.push(handoff.to_owned());
+                        }
+                        if !refresh.is_empty() {
+                            parts.push(format!(
+                                "## Updated Session Execution Scope (Current Turn)\n{refresh}"
+                            ));
+                        }
+                        parts.push(req.prompt.clone());
+                        let prompt = parts.join("\n\n");
                         let uuid = Uuid::new_v4().to_string();
                         self.stream.send(&json!({"type":"user","uuid":uuid,"session_id":sid,"parent_tool_use_id":null,"message":{"role":"user","content":user_content(&req,&prompt)}})).await?;
                         waiting = Some((uuid, request_id));
