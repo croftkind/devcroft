@@ -16,8 +16,8 @@ use libghostty_vt::{
 };
 use nsh_base::{
     TerminalApi, TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent,
-    TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes, TerminalRun, TerminalSize,
-    TerminalStyle, terminal as base_terminal,
+    TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes, TerminalPalette,
+    TerminalRun, TerminalSize, TerminalStyle, terminal as base_terminal,
 };
 use nsh_core::{Color, platform::Lifecycle, prelude::*};
 use tokio::sync::mpsc;
@@ -364,6 +364,10 @@ pub struct GhosttyTerminalProps {
     /// Maximum scrollback lines kept in the local `libghostty-vt` instance.
     #[prop(default = 2000)]
     pub scrollback: Prop<u32>,
+    /// Optional workspace theme overrides. Login terminals retain NSH defaults.
+    pub palette: Prop<Option<TerminalPalette>>,
+    /// Terminal font stack, with the app monospace family as the default.
+    pub font_family: Prop<Option<SharedString>>,
     /// Font size in points.
     #[prop(default = Points(13.0))]
     pub font_size: Prop<Points>,
@@ -746,9 +750,20 @@ pub fn GhosttyTerminal(
                 .component_ref(&inner_ref)
                 .app_class("flex-1 min-h-0 size-full")
                 .scrollback(move || props.scrollback.get())
+                .palette(move || props.palette.get())
+                .font_family(move || props.font_family.get())
                 .font_size(move || props.font_size.get())
                 .line_height(move || props.line_height.get())
-                .cursor_style(|style| style.w(px(2.0)).bg(Color::rgba(219, 228, 240, 255)))
+                .cursor_style(move |style| {
+                    let cursor = props
+                        .palette
+                        .get()
+                        .and_then(|p| p.ansi)
+                        .map(|ansi| ansi.0[6]);
+                    style
+                        .w(px(2.0))
+                        .bg(cursor.unwrap_or_else(|| Color::rgba(219, 228, 240, 255).into()))
+                })
                 .on_data(move |data: &SharedString| {
                     on_data_dispatch(data.as_bytes());
                 })
