@@ -9568,6 +9568,50 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.waitFor("label:Navigation mode: NORMAL");
 });
 
+test("startup recovers from a timeout without waiting for profile events", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  let attempts = 0;
+  let subscribing = false;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: {},
+    modules: { "devcroft/native": {
+      ...mocks,
+      "HostBridge.connect": async () => {
+        if (++attempts === 1) throw new Error("Timeout expired");
+        return mocks["HostBridge.connect"]();
+      },
+      "ThreadHost.subscribeEvents": async (...args: Parameters<typeof mocks["ThreadHost.subscribeEvents"]>) => {
+        if (args[0].scope === "host:profiles") {
+          subscribing = true;
+          return new Promise(() => {});
+        }
+        return mocks["ThreadHost.subscribeEvents"](...args);
+      },
+    } },
+  });
+  await app.waitFor("Add rate limiting");
+  expect(app.shows("Retry Connection")).toBe(false);
+  expect(attempts).toBe(2);
+  expect(subscribing).toBe(true);
+});
+
+test("startup keeps recovery controls available after repeated timeouts", async () => {
+  let attempts = 0;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(createFixtureState()),
+      "HostBridge.connect": async () => {
+        attempts++;
+        throw new Error("Host request timed out");
+      },
+    } },
+  });
+  await app.waitFor("label:Retry host connection");
+  expect(attempts).toBe(2);
+});
+
 test("shows DEV badge, stale host update banner, and one-click host restart recovery", async () => {
   const state = createFixtureState();
   let hostUpdateAvailable = true;
