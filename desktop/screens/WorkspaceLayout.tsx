@@ -1686,9 +1686,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       (next === "sessions" || next === "tasks" || next === "pull-requests" || next === "artifacts" || next === "editor");
     batch(() => {
       if (next === "settings" || next === "workspace-settings") {
-        if (next === "settings" && (settingsSection() === "Workspace & Repos" || settingsSection() === "PR Watch Rules")) {
+        const isWorkspaceSection = workspaceSettingsSectionMeta.some((item) => item.id === settingsSection());
+        if (next === "settings" && isWorkspaceSection) {
           settingsSection.set("Profiles & Providers");
-        } else if (next === "workspace-settings" && settingsSection() !== "PR Watch Rules") {
+        } else if (next === "workspace-settings" && !isWorkspaceSection) {
           settingsSection.set("Workspace & Repos");
         }
         headerDialog.set(undefined);

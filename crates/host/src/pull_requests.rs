@@ -1547,7 +1547,9 @@ mod checkout;
 mod drafts;
 mod operations;
 mod watch;
-pub(crate) use checkout::{ensure_empty_pr_checkout_dir, pr_checkout_dir};
+pub(crate) use checkout::{
+    ensure_empty_pr_checkout_dir, pr_checkout_dir, prune_pr_checkouts_in_workspace,
+};
 use checkout::{prune_pr_checkout, run_git};
 mod github;
 use github::{

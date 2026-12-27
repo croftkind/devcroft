@@ -190,57 +190,140 @@ impl PullRequestManager {
     }
 
     /// Prunes orphaned `<workspace>/pr-checkouts/<repo>/<pr-number>/` directories on startup for
-    /// closed/merged/missing PRs or removed repos.
+    /// closed/merged/missing PRs, removed repos, or stale unwatched PRs exceeding the workspace's
+    /// configured PR checkout retention policy.
     pub fn reconcile_orphaned_pr_checkouts_on_startup(&self) -> Result<usize, HostError> {
         let scan = self.registry.list()?;
         let mut removed = 0usize;
         for ws_db in scan {
-            let root = ws_db.workspace_dir().join("pr-checkouts");
-            if !root.is_dir() {
-                continue;
-            }
-            let open_keys: HashSet<(String, i64)> = ws_db
+            let (prune_stale, idle_days) = ws_db
                 .with_conn(|conn| {
-                    let mut stmt = conn.prepare(
-                        "SELECT wr.repo_name, pr.pr_number
-                         FROM pull_requests pr
-                         JOIN workspace_repos wr ON wr.workspace_repo_id = pr.workspace_repo_id
-                         WHERE pr.state = 'open' AND wr.removed_at_ms IS NULL",
-                    )?;
-                    let rows = stmt
-                        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-                        .collect::<Result<HashSet<_>, _>>()?;
-                    Ok(rows)
+                    let row: Option<(bool, i32)> = conn
+                        .query_row(
+                            "SELECT prune_stale_pr_checkouts_enabled, pr_checkout_idle_days
+                             FROM workspace_cleanup_policies
+                             LIMIT 1",
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    Ok(row.unwrap_or((true, 14)))
                 })
-                .unwrap_or_default();
-
-            let Ok(repo_entries) = fs::read_dir(&root) else {
-                continue;
-            };
-            for repo_entry in repo_entries.flatten() {
-                let repo_path = repo_entry.path();
-                if !repo_path.is_dir() {
-                    continue;
-                }
-                let repo_name = repo_entry.file_name().to_string_lossy().into_owned();
-                let Ok(pr_entries) = fs::read_dir(&repo_path) else {
-                    continue;
-                };
-                for pr_entry in pr_entries.flatten() {
-                    let pr_path = pr_entry.path();
-                    let pr_num = pr_entry
-                        .file_name()
-                        .to_string_lossy()
-                        .parse::<i64>()
-                        .unwrap_or(-1);
-                    if !open_keys.contains(&(repo_name.clone(), pr_num)) {
-                        if fs::remove_dir_all(&pr_path).is_ok() {
-                            removed += 1;
-                        }
-                    }
-                }
-            }
+                .unwrap_or((true, 14));
+            let max_idle_ms =
+                prune_stale.then(|| i64::from(idle_days.max(1)).saturating_mul(86_400_000));
+            let (count, _) = prune_pr_checkouts_in_workspace(&ws_db, max_idle_ms, false, now_ms())?;
+            removed += count;
         }
         Ok(removed)
     }
+}
+
+pub(crate) fn prune_pr_checkouts_in_workspace(
+    ws_db: &WorkspaceDb,
+    max_unwatched_idle_ms: Option<i64>,
+    force_all_inactive: bool,
+    now_ms_val: i64,
+) -> Result<(usize, i64), HostError> {
+    let root = ws_db.workspace_dir().join("pr-checkouts");
+    if !root.is_dir() {
+        return Ok((0, 0));
+    }
+    let open_prs: HashMap<(String, i64), (bool, i64, bool)> = ws_db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT wr.repo_name, pr.pr_number, pr.watched,
+                        MAX(pr.updated_at_ms, pr.synced_at_ms),
+                        EXISTS(
+                            SELECT 1
+                            FROM conversations c
+                            JOIN work_requests w ON w.conversation_id = c.conversation_id
+                            JOIN attempts a ON a.request_id = w.request_id
+                            WHERE c.pull_request_id = pr.pull_request_id
+                              AND c.kind = 'pr_review'
+                              AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain')
+                        )
+                 FROM pull_requests pr
+                 JOIN workspace_repos wr ON wr.workspace_repo_id = pr.workspace_repo_id
+                 WHERE pr.state = 'open' AND wr.removed_at_ms IS NULL",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        (r.get::<_, String>(0)?, r.get::<_, i64>(1)?),
+                        (r.get::<_, bool>(2)?, r.get::<_, i64>(3)?, r.get::<_, bool>(4)?),
+                    ))
+                })?
+                .collect::<Result<HashMap<_, _>, _>>()?;
+            Ok(rows)
+        })
+        .unwrap_or_default();
+
+    let mut removed = 0usize;
+    let mut reclaimed_bytes = 0i64;
+    let Ok(repo_entries) = fs::read_dir(&root) else {
+        return Ok((0, 0));
+    };
+    for repo_entry in repo_entries.flatten() {
+        let repo_path = repo_entry.path();
+        if !repo_path.is_dir() {
+            continue;
+        }
+        let repo_name = repo_entry.file_name().to_string_lossy().into_owned();
+        let Ok(pr_entries) = fs::read_dir(&repo_path) else {
+            continue;
+        };
+        for pr_entry in pr_entries.flatten() {
+            let pr_path = pr_entry.path();
+            let pr_num = pr_entry
+                .file_name()
+                .to_string_lossy()
+                .parse::<i64>()
+                .unwrap_or(-1);
+            let should_remove = match open_prs.get(&(repo_name.clone(), pr_num)) {
+                None => true,
+                Some(&(_, _, true)) => false, // active PR review attempt
+                Some(_) if force_all_inactive => true,
+                Some(&(watched, db_activity_ms, false)) => {
+                    if watched {
+                        false
+                    } else if let Some(threshold_ms) = max_unwatched_idle_ms {
+                        let mtime_ms = fs::metadata(&pr_path)
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+                            .unwrap_or(0);
+                        let latest_activity_ms = db_activity_ms.max(mtime_ms);
+                        latest_activity_ms > 0
+                            && now_ms_val.saturating_sub(latest_activity_ms) >= threshold_ms
+                    } else {
+                        false
+                    }
+                }
+            };
+            if should_remove {
+                let bytes = crate::workspaces::measure_dir_bytes(&pr_path);
+                let del_res = if fs::symlink_metadata(&pr_path)
+                    .is_ok_and(|m| m.file_type().is_symlink() || m.is_file())
+                {
+                    fs::remove_file(&pr_path)
+                } else {
+                    fs::remove_dir_all(&pr_path)
+                };
+                if del_res.is_ok() {
+                    removed += 1;
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(bytes);
+                }
+            }
+        }
+        // Remove empty per-repo directory under `pr-checkouts/`.
+        if fs::read_dir(&repo_path)
+            .ok()
+            .is_some_and(|mut it| it.next().is_none())
+        {
+            let _ = fs::remove_dir(&repo_path);
+        }
+    }
+    Ok((removed, reclaimed_bytes))
 }
