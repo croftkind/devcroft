@@ -107,6 +107,7 @@ function RepoCard(props: {
   owner?: LockOwner;
   instances: readonly ProviderInstanceDto[];
   repo: SessionRepoDto;
+  sourceName?: string;
   editable: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
@@ -243,7 +244,7 @@ function RepoCard(props: {
         ) : (
           <Icon name={failed() ? "alert" : "folder"} color={failed() ? token("dev-negative") : token("dev-muted")} size={12} />
         )}
-        <Text class={`${rowText} font-medium`}>{props.repo.repoName}</Text>
+        <Text class={`${rowText} font-medium`}>{props.sourceName || props.repo.repoName}</Text>
         <View class="shrink-0 flex-row items-center gap-1 group-hover:opacity-0 group-focus-within:opacity-0">
           {props.repo.linesAdded > 0 && <Text class={`${mono} text-dev-positive`}>+{props.repo.linesAdded}</Text>}
           {props.repo.linesDeleted > 0 && <Text class={`${mono} text-dev-negative`}>-{props.repo.linesDeleted}</Text>}
@@ -464,7 +465,7 @@ export function SessionInspector(props: {
   onNewChild?: () => void;
   onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
   artifactVersion: number;
-  onCheckoutRepo: (repoId: string) => Promise<void>;
+  onCheckoutRepo: (repoId: string, branch?: string) => Promise<void>;
   onOpenPullRequest?: (pullRequestId: string) => void;
   onOpenRepoDiff: (repo: SessionRepoDto) => void;
   onRepoTerminal: (repo: SessionRepoDto) => void;
@@ -482,6 +483,9 @@ export function SessionInspector(props: {
   const artifacts = signal<ArtifactSummaryDto[]>([]);
   const artifactError = signal("");
   const checkoutBusy = signal(false);
+  const additionalRepo = signal("");
+  const branchDraft = signal("");
+  const alreadyCheckedOut = (id: string) => checkedOutRepos().some((r) => r.workspaceRepoId === id && r.checkoutPhase === "ready");
   const checkoutError = signal("");
   const linkChoices = signal<TaskSummaryDto[] | null>(null);
   const createOpen = signal(false);
@@ -505,6 +509,8 @@ export function SessionInspector(props: {
 
   effect(() => {
     props.session.summary.sessionId;
+    additionalRepo.set("");
+    checkoutError.set("");
     linkChoices.set(null);
     createOpen.set(false);
     taskError.set("");
@@ -555,12 +561,13 @@ export function SessionInspector(props: {
     createOpen.set(false);
   });
 
-  const checkout = async (repoId: string) => {
+  const checkout = async (repoId: string, branch = "") => {
     if (checkoutBusy()) return;
     checkoutBusy.set(true);
     checkoutError.set("");
     try {
-      await props.onCheckoutRepo(repoId);
+      await props.onCheckoutRepo(repoId, branch);
+      additionalRepo.set("");
     } catch (error) {
       checkoutError.set(String(error));
     } finally {
@@ -966,6 +973,7 @@ export function SessionInspector(props: {
                 {checkedOutRepos().map((repo) => (
                   <RepoCard
                     repo={repo}
+                    sourceName={props.activeRepos.find((r) => r.workspaceRepoId === repo.sourceRepoId)?.repoName}
                     owner={repo.writeLockAttemptId ? props.lockOwner(repo.writeLockAttemptId) : undefined}
                     instances={props.instances}
                     editable={editable()}
@@ -997,13 +1005,19 @@ export function SessionInspector(props: {
                   {checkedOutRepos().length}
                 </Text>
               </Button>
-              {editable() && availableRepos().length > 0 && (
+              {editable() && props.activeRepos.length > 0 && (
                 <MenuButton
                   accessibilityLabel="Check out repo"
                   disabled={checkoutBusy()}
                   class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-dev-card"
-                  items={availableRepos().map((repo) => ({ id: repo.workspaceRepoId, label: repo.repoName }))}
-                  onSelect={({ id }) => void checkout(id)}
+                  items={props.activeRepos.map((repo) => ({ id: repo.workspaceRepoId,
+                    label: alreadyCheckedOut(repo.workspaceRepoId) ? `${repo.repoName} · New branch…` : repo.repoName }))}
+                  onSelect={({ id }) => {
+                    checkoutError.set("");
+                    branchDraft.set("");
+                    if (alreadyCheckedOut(id)) additionalRepo.set(id);
+                    else void checkout(id);
+                  }}
                 >
                   <Icon name="plus" size={10} />
                   <Text class="text-[11px] text-dev-caption">{checkoutBusy() ? "Checking out…" : "Check out"}</Text>
@@ -1011,6 +1025,23 @@ export function SessionInspector(props: {
               )}
             </View>
           </Collapsible>
+        )}
+        {!!additionalRepo() && editable() && (
+          <View class="flex-row items-center gap-1 px-2 py-1">
+            <Input autoFocus accessibilityLabel="New checkout branch" placeholder="New branch name"
+              value={branchDraft()} onChange={({ value }) => branchDraft.set(value)}
+              autoCorrect={false} autoCapitalize="none" readonly={checkoutBusy()} submitBehavior="submit"
+              onSubmit={() => { if (branchDraft().trim()) void checkout(additionalRepo(), branchDraft().trim()); }}
+              class="h-6 min-w-0 flex-1 rounded border border-dev-outline bg-dev-field px-1.5 font-mono text-[10.5px] text-dev-foreground" />
+            <Button accessibilityLabel="Create checkout" disabled={checkoutBusy() || !branchDraft().trim()}
+              onPress={() => void checkout(additionalRepo(), branchDraft().trim())} class="h-6 justify-center rounded px-1 hover:bg-dev-hover">
+              <Text class="text-[11px] text-dev-link">Check out</Text>
+            </Button>
+            <Button accessibilityLabel="Cancel checkout" disabled={checkoutBusy()} onPress={() => { additionalRepo.set(""); checkoutError.set(""); }}
+              class="h-6 justify-center rounded px-1 hover:bg-dev-hover">
+              <Text class="text-[11px] text-dev-caption">Cancel</Text>
+            </Button>
+          </View>
         )}
         {!!checkoutError() && <Text role="alert" class="px-2 text-[11px] text-dev-error">{checkoutError()}</Text>}
         <SessionPullRequests

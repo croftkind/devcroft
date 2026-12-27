@@ -186,6 +186,7 @@ function createFixtureState(): MockState {
     repos: [
       {
         workspaceRepoId: "repo-api",
+        sourceRepoId: "repo-api",
         repoName: "api",
         strategy: "cow_clone",
         canonicalRelPath: "sessions/session-1/repos/api",
@@ -204,6 +205,7 @@ function createFixtureState(): MockState {
       },
       {
         workspaceRepoId: "repo-web",
+        sourceRepoId: "repo-web",
         repoName: "web",
         strategy: "cow_clone",
         canonicalRelPath: "sessions/session-1/repos/web",
@@ -10826,6 +10828,28 @@ test("workspace and session tools preserve the shared sidebar width across heade
     await app.waitFor("label:Conversation messages");
     expectSharedSidebar();
   }
+});
+
+test("inspector keeps both checkouts of one repository and edits the selected base", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [session.repos[0], {
+    ...session.repos[0], workspaceRepoId: "checkout-second", repoName: "api-second",
+    branchName: "feature/second", canonicalRelPath: "sessions/session-1/repos/api-second",
+    writeLockAttemptId: "",
+  }];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("label:Repository card: api-second");
+  expect(app.shows("label:Repository card: api")).toBe(true);
+  expect(app.shows("feature/second")).toBe(true);
+  await app.press("label:Base branch: api-second");
+  await app.press("label:Save base branch: api-second");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.updateSessionRepoBase"));
+  expect(state.calls.find((c) => c.name === "WorkspaceHost.updateSessionRepoBase")?.args)
+    .toEqual(["ws-1", "session-1", "checkout-second", "main"]);
 });
 
 test("stacked PR repo cards show base and current branch, allow updating base branch, and omit IDE action", async () => {
