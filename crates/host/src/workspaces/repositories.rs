@@ -281,9 +281,69 @@ impl WorkspaceManager {
                 let _ = fs::remove_dir_all(&pr_checkouts_repo_dir);
             }
 
+            // Clean up existing session checkouts for this removed repository when safe
+            // (already archived sessions or clean checkouts with no uncommitted edits / local commits).
+            // Dirty session checkouts are preserved on disk so user work is never silently discarded.
+            let session_checkouts: Vec<(String, String, String, String)> =
+                ws_db.with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT sr.session_id, sr.canonical_rel_path, sr.base_oid, s.cleanup_phase
+                         FROM session_repos sr
+                         JOIN sessions s ON s.session_id = sr.session_id
+                         WHERE sr.workspace_repo_id = ?1",
+                    )?;
+                    let rows = stmt
+                        .query_map(params![workspace_repo_id], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows)
+                })?;
+
+            let mut cleaned_session_ids = Vec::new();
+            for (session_id, canonical_rel_path, base_oid, cleanup_phase) in session_checkouts {
+                let repo_id_slice = [workspace_repo_id.to_owned()];
+                let cleaned = self.checkout_io_locks.with_repo_io_locks(
+                    workspace_id,
+                    &session_id,
+                    &repo_id_slice,
+                    || -> Result<bool, HostError> {
+                        let checkout_path = ws_db.workspace_dir().join(&canonical_rel_path);
+                        validate_directory_prefix(ws_db.workspace_dir(), &checkout_path)?;
+                        if fs::symlink_metadata(&checkout_path).is_err() {
+                            return Ok(true);
+                        }
+                        if cleanup_phase != "archived" {
+                            let (uncommitted, local_commits) =
+                                inspect_repo_cleanup_warnings(&checkout_path, &base_oid)?;
+                            if uncommitted > 0 || local_commits > 0 {
+                                return Ok(false);
+                            }
+                        }
+                        fs::remove_dir_all(&checkout_path).with_context(|| {
+                            format!(
+                                "remove clean session checkout for removed repo {}",
+                                checkout_path.display()
+                            )
+                        })?;
+                        Ok(true)
+                    },
+                )?;
+                if cleaned {
+                    cleaned_session_ids.push(session_id);
+                }
+            }
+
             ws_db.with_tx_post_commit(
                 |tx| {
                     let now = now_ms();
+                    for session_id in &cleaned_session_ids {
+                        tx.execute(
+                            "DELETE FROM main.session_repos
+                             WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                            params![session_id, workspace_repo_id],
+                        )?;
+                    }
                     tx.execute(
                         "UPDATE main.workspace_repos
                          SET removed_at_ms = ?1

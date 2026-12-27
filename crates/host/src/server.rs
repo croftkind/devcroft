@@ -286,6 +286,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
         });
         pull_request_manager.release_interrupted_drafts()?;
         pull_request_manager.spawn_watched_pr_poller(Arc::clone(&shutdown));
+        workspace_manager.spawn_retention_sweeper(Arc::clone(&shutdown));
 
         let host_svc = HostServiceImpl {
             host_id,

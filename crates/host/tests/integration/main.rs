@@ -7,3 +7,4 @@ mod pr_watch_rules;
 mod profile_identity;
 mod stacked_branches;
 mod support;
+mod workspace_cleanup;

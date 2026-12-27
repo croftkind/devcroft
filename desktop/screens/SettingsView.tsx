@@ -57,6 +57,7 @@ import { EditorIcon, ProviderIcon } from "./BrandIcons";
 
 import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
 import { ProviderUsageSettings } from "./ProviderUsageSettings";
+import { WorkspaceStorageSettings } from "./WorkspaceStorageSettings";
 import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
 
 export const globalSettingsSectionMeta = [
@@ -68,6 +69,7 @@ export const globalSettingsSectionMeta = [
 
 export const workspaceSettingsSectionMeta = [
   { id: "Workspace & Repos", subtitle: "Attached repos, index & workspace deletion", icon: "grid" },
+  { id: "Storage & Cleanup", subtitle: "Checkout disk usage, bulk cleanup & auto-archive", icon: "archive" },
   { id: "PR Watch Rules", subtitle: "Auto-add & watch rules across repos", icon: "eye" },
 ] as const;
 
@@ -1279,6 +1281,17 @@ export function SettingsView(props: {
             </View>
             )}
           </View>
+        ) : props.section === "Storage & Cleanup" ? (
+          hasWorkspace() ? (
+            <WorkspaceStorageSettings
+              workspace={props.workspace!}
+              onWorkspaceChanged={props.onWorkspaceChanged}
+            />
+          ) : (
+            <View class={cardClass}>
+              <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to inspect checkout storage and cleanup policies.</Text>
+            </View>
+          )
         ) : props.section === "PR Watch Rules" ? (
           hasWorkspace() ? (
             <PrWatchRulesSettings

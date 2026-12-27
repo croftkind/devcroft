@@ -263,6 +263,81 @@ message UpdateSessionRepoBaseRequest {
   string base_ref = 4;
 }
 
+message WorkspaceCleanupPolicy {
+  bool auto_archive_merged_prs = 1;
+  int32 merged_pr_grace_hours = 2;
+  bool auto_archive_idle_enabled = 3;
+  int32 idle_days = 4;
+  bool prune_stale_pr_checkouts_enabled = 5;
+  int32 pr_checkout_idle_days = 6;
+  int64 updated_at_ms = 7;
+}
+
+message SessionStorageEntry {
+  string session_id = 1;
+  string title = 2;
+  string cleanup_phase = 3;
+  int64 checkout_bytes = 4;
+  int64 build_artifact_bytes = 5;
+  int32 checkout_repo_count = 6;
+  int32 uncommitted_file_count = 7;
+  int32 local_only_commit_count = 8;
+  bool has_active_attempts = 9;
+  bool has_open_terminals = 10;
+  string pr_status = 11;
+  int64 last_activity_ms = 12;
+  bool safe_to_archive = 13;
+  repeated string build_artifact_dirs = 14;
+}
+
+message InspectWorkspaceStorageRequest {
+  string workspace_id = 1;
+}
+
+message WorkspaceStorageReport {
+  string workspace_id = 1;
+  int64 total_session_bytes = 2;
+  int64 total_build_artifact_bytes = 3;
+  int64 pr_checkouts_bytes = 4;
+  int64 discovery_repos_bytes = 5;
+  int32 pr_checkout_count = 6;
+  int32 orphaned_session_dir_count = 7;
+  repeated SessionStorageEntry sessions = 8;
+  WorkspaceCleanupPolicy policy = 9;
+}
+
+message UpdateWorkspaceCleanupPolicyRequest {
+  string workspace_id = 1;
+  WorkspaceCleanupPolicy policy = 2;
+}
+
+enum BulkCleanupAction {
+  BULK_CLEANUP_ACTION_UNSPECIFIED = 0;
+  BULK_CLEANUP_ACTION_ARCHIVE_CLEAN_SESSIONS = 1;
+  BULK_CLEANUP_ACTION_ARCHIVE_MERGED_PR_SESSIONS = 2;
+  BULK_CLEANUP_ACTION_ARCHIVE_IDLE_SESSIONS = 3;
+  BULK_CLEANUP_ACTION_CLEAN_BUILD_ARTIFACTS = 4;
+  BULK_CLEANUP_ACTION_PRUNE_PR_CHECKOUTS = 5;
+  BULK_CLEANUP_ACTION_RUN_RETENTION_SWEEP = 6;
+}
+
+message BulkCleanupWorkspaceRequest {
+  string workspace_id = 1;
+  BulkCleanupAction action = 2;
+  repeated string session_ids = 3;
+  int32 idle_days = 4;
+}
+
+message BulkCleanupWorkspaceResponse {
+  int32 archived_session_count = 1;
+  int32 cleaned_build_dir_count = 2;
+  int32 pruned_pr_checkout_count = 3;
+  int32 skipped_session_count = 4;
+  int64 reclaimed_bytes = 5;
+  repeated string archived_session_ids = 6;
+  repeated string skipped_reasons = 7;
+}
+
 service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc GetWorkspace(GetWorkspaceRequest) returns (Workspace);
@@ -282,6 +357,9 @@ service WorkspaceService {
   rpc ArchiveSession(CleanupSessionRequest) returns (CleanupSessionResponse);
   rpc DeleteSession(CleanupSessionRequest) returns (CleanupSessionResponse);
   rpc InspectSessionCleanup(GetSessionRequest) returns (CleanupSessionResponse);
+  rpc InspectWorkspaceStorage(InspectWorkspaceStorageRequest) returns (WorkspaceStorageReport);
+  rpc UpdateWorkspaceCleanupPolicy(UpdateWorkspaceCleanupPolicyRequest) returns (WorkspaceCleanupPolicy);
+  rpc BulkCleanupWorkspace(BulkCleanupWorkspaceRequest) returns (BulkCleanupWorkspaceResponse);
   rpc GetSessionDiff(GetSessionDiffRequest) returns (GetSessionDiffResponse);
   rpc DiscardSessionChanges(DiscardSessionChangesRequest) returns (DiscardSessionChangesResponse);
 }

@@ -81,6 +81,131 @@ Ok((phase,repos))
         Ok(())
     }
 
+    pub(super) fn archive_session_if_clean(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<Result<i64, String>, HostError> {
+        let _admission = self.registry.admission.write().unwrap();
+        let _terminal_fence = self.terminals.lock_session_cleanup_fence();
+        let ws_db = self.registry.open(workspace_id)?;
+        if ws_db.has_active_attempts_for_session(session_id)? {
+            return Ok(Err("active or uncertain attempts running".to_owned()));
+        }
+        if self
+            .terminals
+            .has_active_for_session(workspace_id, session_id)
+        {
+            return Ok(Err("session terminals are open".to_owned()));
+        }
+
+        let (phase, session_rel_path, session_repos) = ws_db.with_conn(|conn| {
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT cleanup_phase, session_rel_path FROM sessions WHERE session_id = ?1",
+                    params![session_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((phase, rel)) = row else {
+                return Err(HostError::NotFound(format!(
+                    "session '{session_id}' was not found"
+                )));
+            };
+            let mut stmt = conn.prepare(
+                "SELECT workspace_repo_id, canonical_rel_path, base_oid, checkout_phase
+                 FROM session_repos
+                 WHERE session_id = ?1",
+            )?;
+            let repos: Vec<(String, String, String, String)> = stmt
+                .query_map(params![session_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((phase, rel, repos))
+        })?;
+
+        if phase != "active" {
+            return Ok(Err(format!("session is already {phase}")));
+        }
+
+        let repo_ids: Vec<String> = session_repos.iter().map(|(id, ..)| id.clone()).collect();
+        self.checkout_io_locks.with_session_layout_lock(
+            workspace_id,
+            session_id,
+            || -> Result<Result<i64, String>, HostError> {
+                self.checkout_io_locks.with_repo_io_locks(
+                    workspace_id,
+                    session_id,
+                    &repo_ids,
+                    || -> Result<Result<i64, String>, HostError> {
+                        // Re-verify cleanliness inside the cleanup + I/O lock critical section.
+                        for (_repo_id, canonical_rel, base_oid, checkout_phase) in &session_repos {
+                            if checkout_phase != "ready" {
+                                continue;
+                            }
+                            let repo_path = ws_db.workspace_dir().join(canonical_rel);
+                            let (uncommitted, local_commits) =
+                                inspect_repo_cleanup_warnings(&repo_path, base_oid)?;
+                            if uncommitted > 0 || local_commits > 0 {
+                                return Ok(Err(format!(
+                                    "{uncommitted} uncommitted file(s), {local_commits} local commit(s)"
+                                )));
+                            }
+                        }
+
+                        let session_dir = ws_db.workspace_dir().join(&session_rel_path);
+                        validate_directory_prefix(ws_db.workspace_dir(), &session_dir)?;
+                        let reclaimed_bytes = if fs::symlink_metadata(&session_dir).is_ok() {
+                            let bytes = storage::measure_dir_bytes(&session_dir);
+                            fs::remove_dir_all(&session_dir).with_context(|| {
+                                format!("remove session directory {}", session_dir.display())
+                            })?;
+                            bytes
+                        } else {
+                            0
+                        };
+
+                        ws_db.with_tx_post_commit(
+                            |tx| {
+                                let now = now_ms();
+                                tx.execute(
+                                    "UPDATE main.sessions
+                                     SET cleanup_op = 'archive', cleanup_phase = 'archived',
+                                         updated_at_ms = ?1
+                                     WHERE session_id = ?2",
+                                    params![now, session_id],
+                                )?;
+                                append_stream_event(
+                                    tx,
+                                    &format!("workspace:{workspace_id}"),
+                                    "session_archived",
+                                    &json!({ "session_id": session_id }),
+                                )
+                            },
+                            |evt| {
+                                self.events.publish_workspace(workspace_id, evt.clone());
+                                Ok(())
+                            },
+                        )?;
+
+                        let _ = self.host_db.with_tx_post_commit(
+                            |tx| resolve_for_session_in_tx(tx, workspace_id, session_id),
+                            |evt| {
+                                if let Some(evt) = evt {
+                                    self.events.publish_host(evt.clone());
+                                }
+                                Ok(())
+                            },
+                        );
+
+                        Ok(Ok(reclaimed_bytes))
+                    },
+                )
+            },
+        )
+    }
+
     pub fn archive_session(
         &self,
         req: CleanupSessionRequest,

@@ -125,6 +125,25 @@ pub struct WorkspaceDiscardSessionChangesInput {
     pub hunk_patch: String,
 }
 
+#[derive(JsObject)]
+pub struct WorkspaceUpdateCleanupPolicyInput {
+    pub workspace_id: String,
+    pub auto_archive_merged_prs: bool,
+    pub merged_pr_grace_hours: i32,
+    pub auto_archive_idle_enabled: bool,
+    pub idle_days: i32,
+    pub prune_stale_pr_checkouts_enabled: bool,
+    pub pr_checkout_idle_days: i32,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceBulkCleanupInput {
+    pub workspace_id: String,
+    pub action: String,
+    pub session_ids: Vec<String>,
+    pub idle_days: i32,
+}
+
 /// Manages workspaces, sessions, and their repository checkouts.
 #[module]
 pub struct WorkspaceHost;
@@ -593,5 +612,85 @@ impl WorkspaceHost {
         })
         .await?;
         Ok(resp.reverted)
+    }
+
+    /// Inspects disk usage, cleanliness, PR state, and cleanup policy for a workspace.
+    pub async fn inspect_workspace_storage(
+        workspace_id: String,
+    ) -> Result<WorkspaceStorageReportDto, String> {
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .inspect_workspace_storage(InspectWorkspaceStorageRequest { workspace_id })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(workspace_storage_report_dto(resp))
+    }
+
+    /// Updates the automatic checkout cleanup retention policy for a workspace.
+    pub async fn update_workspace_cleanup_policy(
+        input: WorkspaceUpdateCleanupPolicyInput,
+    ) -> Result<WorkspaceCleanupPolicyDto, String> {
+        let WorkspaceUpdateCleanupPolicyInput {
+            workspace_id,
+            auto_archive_merged_prs,
+            merged_pr_grace_hours,
+            auto_archive_idle_enabled,
+            idle_days,
+            prune_stale_pr_checkouts_enabled,
+            pr_checkout_idle_days,
+        } = input;
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .update_workspace_cleanup_policy(UpdateWorkspaceCleanupPolicyRequest {
+                    workspace_id,
+                    policy: Some(WorkspaceCleanupPolicy {
+                        auto_archive_merged_prs,
+                        merged_pr_grace_hours,
+                        auto_archive_idle_enabled,
+                        idle_days,
+                        prune_stale_pr_checkouts_enabled,
+                        pr_checkout_idle_days,
+                        updated_at_ms: 0,
+                    }),
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(cleanup_policy_dto(resp))
+    }
+
+    /// Runs a bulk checkout cleanup or retention sweep action for a workspace.
+    pub async fn bulk_cleanup_workspace(
+        input: WorkspaceBulkCleanupInput,
+    ) -> Result<BulkCleanupWorkspaceResultDto, String> {
+        let WorkspaceBulkCleanupInput {
+            workspace_id,
+            action,
+            session_ids,
+            idle_days,
+        } = input;
+        let action_code = parse_bulk_cleanup_action(&action);
+        let resp = call_host(move |client| async move {
+            client
+                .workspace_service()
+                .bulk_cleanup_workspace(BulkCleanupWorkspaceRequest {
+                    workspace_id,
+                    action: action_code,
+                    session_ids,
+                    idle_days,
+                })
+                .await
+                .map(|r| r.into_inner())
+                .map_err(|e| e.message().to_owned())
+        })
+        .await?;
+        Ok(bulk_cleanup_dto(resp))
     }
 }
