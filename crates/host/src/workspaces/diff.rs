@@ -34,7 +34,7 @@ impl WorkspaceManager {
                 "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path,
                         tr.base_ref, tr.base_oid, tr.branch_name, tr.checkout_phase
                  FROM session_repos tr
-                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                 JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                  WHERE tr.session_id = ?1
                  ORDER BY wr.repo_name ASC",
             )?;
@@ -218,7 +218,7 @@ impl WorkspaceManager {
                     let mut stmt = conn.prepare(
                         "SELECT ac.workspace_repo_id, wr.repo_name
                          FROM attempt_checkpoints ac
-                         JOIN workspace_repos wr ON wr.workspace_repo_id = ac.workspace_repo_id
+                         JOIN checkout_repos wr ON wr.workspace_repo_id = ac.workspace_repo_id
                          WHERE ac.attempt_id = ?1
                          ORDER BY wr.repo_name ASC",
                     )?;

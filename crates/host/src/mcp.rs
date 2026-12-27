@@ -1319,7 +1319,7 @@ fn tool_schema(name: &str) -> Value {
         }),
         "checkout_repo" => json!({
             "name": name,
-            "description": "Check out workspace repositories into this session and acquire write locks with before checkpoints. Use before editing a repository.",
+            "description": "Check out workspace repositories into this session and acquire write locks with before checkpoints. Use before editing a repository. A different branch_name creates a separate checkout. Always use the returned path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1713,7 +1713,14 @@ fn execute_mcp_tool(
                 let repo = session
                     .repos
                     .iter()
-                    .find(|r| r.workspace_repo_id == spec.workspace_repo_id)
+                    .find(|r| {
+                        r.source_repo_id == spec.workspace_repo_id
+                            && if spec.branch_name.trim().is_empty() {
+                                r.workspace_repo_id == spec.workspace_repo_id
+                            } else {
+                                r.branch_name == spec.branch_name.trim()
+                            }
+                    })
                     .ok_or_else(|| {
                         HostError::FailedPrecondition("checkout is missing".to_owned())
                     })?;
@@ -1723,7 +1730,7 @@ fn execute_mcp_tool(
                     &format!("{shared_command_id}:lock:{}", repo.workspace_repo_id),
                 )?;
                 checked_out.push(json!({
-                    "workspace_repo_id": repo.workspace_repo_id, "repo_name": repo.repo_name,
+                    "workspace_repo_id": repo.workspace_repo_id, "source_repo_id": repo.source_repo_id, "repo_name": repo.repo_name,
                     "path": ws_root.join(&repo.canonical_rel_path), "branch_name": repo.branch_name,
                     "base_ref": repo.base_ref, "base_oid": repo.base_oid, "write_lock": lock,
                 }));
@@ -1736,7 +1743,7 @@ fn execute_mcp_tool(
                 session_id: ctx.session_id.clone().unwrap_or_default(),
             })?;
             let repos: Vec<_> = session.repos.iter().map(|repo| json!({
-                "workspace_repo_id": repo.workspace_repo_id, "repo_name": repo.repo_name,
+                "workspace_repo_id": repo.workspace_repo_id, "source_repo_id": repo.source_repo_id, "repo_name": repo.repo_name,
                 "branch_name": repo.branch_name, "base_ref": repo.base_ref, "base_oid": repo.base_oid,
                 "checkout_phase": repo.checkout_phase, "write_lock_attempt_id": repo.write_lock_attempt_id,
                 "canonical_rel_path": repo.canonical_rel_path,

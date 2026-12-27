@@ -84,6 +84,8 @@ message SessionRepo {
   int32 lines_deleted = 14;
   int64 updated_at_ms = 15;
   repeated string local_branches = 16;
+  // The shared mirror. workspace_repo_id identifies the individual session checkout.
+  string source_repo_id = 17;
 }
 
 message Session {

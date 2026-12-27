@@ -312,11 +312,11 @@ impl PullRequestManager {
         let db = self.registry.open(&req.workspace_id)?;
         let session_id = req.session_id.trim();
 
-        let branches: HashMap<_, _> = db
+        let branches: Vec<_> = db
             .list_session_repos(session_id)?
             .into_iter()
             .filter(|repo| repo.checkout_phase == "ready" && !repo.branch_name.is_empty())
-            .map(|repo| (repo.workspace_repo_id, repo.branch_name))
+            .map(|repo| (repo.source_repo_id, repo.branch_name))
             .collect();
 
         let viewer = if session_id.is_empty() || !branches.is_empty() {
@@ -335,30 +335,36 @@ impl PullRequestManager {
         let host = self.github_host_for_workspace(&db);
         let mut seen_keys: HashSet<(String, i64)> = HashSet::new();
         for (repo_id, repo_name, clone_url) in &active_repos {
-            let head = branches.get(repo_id).map(String::as_str);
-            if !session_id.is_empty() && head.is_none() {
-                continue;
-            }
-            let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
-                continue;
+            let heads = if session_id.is_empty() {
+                vec![None]
+            } else {
+                branches
+                    .iter()
+                    .filter(|(id, _)| id == repo_id)
+                    .map(|(_, head)| Some(head.as_str()))
+                    .collect()
             };
-            let Ok(discovered) = self
-                .list_repo_prs(&db, &gh_repo, viewer.as_deref(), head)
-                .await
-            else {
-                continue;
-            };
-            for snapshot in discovered {
-                seen_keys.insert((repo_id.clone(), snapshot.number));
-                let auto_watch = enabled_rules.iter().any(|rule| {
-                    rule.auto_watch
-                        && rule_matches_snapshot(rule, repo_id, &snapshot, viewer.as_deref())
-                });
-                self.upsert_discovered_pr(&db, repo_id, repo_name, snapshot, auto_watch)
-                    .await?;
+            for head in heads {
+                let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
+                    continue;
+                };
+                let Ok(discovered) = self
+                    .list_repo_prs(&db, &gh_repo, viewer.as_deref(), head)
+                    .await
+                else {
+                    continue;
+                };
+                for snapshot in discovered {
+                    seen_keys.insert((repo_id.clone(), snapshot.number));
+                    let auto_watch = enabled_rules.iter().any(|rule| {
+                        rule.auto_watch
+                            && rule_matches_snapshot(rule, repo_id, &snapshot, viewer.as_deref())
+                    });
+                    self.upsert_discovered_pr(&db, repo_id, repo_name, snapshot, auto_watch)
+                        .await?;
+                }
             }
         }
-
         // Refresh any already-tracked PRs (watched, session-linked, or previously open) that were not
         // returned in the open list (e.g. closed or merged since last sync).
         let existing = list_filtered(&db, session_id, "", false, "", false, "")?;

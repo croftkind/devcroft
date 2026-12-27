@@ -28,6 +28,7 @@ pub struct AttemptCheckpointRow {
 
 #[derive(Debug, Clone)]
 pub struct SessionRepoRow {
+    pub source_repo_id: String,
     pub session_id: String,
     pub workspace_repo_id: String,
     pub repo_name: String,
@@ -166,9 +167,9 @@ impl WorkspaceDb {
                 "SELECT sr.session_id, sr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
                         wr.default_branch, sr.strategy, sr.canonical_rel_path, sr.branch_name,
                         sr.base_ref, sr.base_oid, sr.checkout_phase, sr.checkout_error,
-                        sr.write_lock_attempt_id, sr.updated_at_ms
+                        sr.write_lock_attempt_id, sr.updated_at_ms, wr.source_repo_id
                  FROM session_repos sr
-                 JOIN workspace_repos wr ON wr.workspace_repo_id = sr.workspace_repo_id
+                 JOIN checkout_repos wr ON wr.workspace_repo_id = sr.workspace_repo_id
                  WHERE sr.session_id = ?1
                  ORDER BY wr.repo_name ASC",
             )?;
@@ -176,6 +177,7 @@ impl WorkspaceDb {
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
                 out.push(SessionRepoRow {
+                    source_repo_id: row.get(14)?,
                     session_id: row.get(0)?,
                     workspace_repo_id: row.get(1)?,
                     repo_name: row.get(2)?,

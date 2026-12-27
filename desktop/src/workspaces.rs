@@ -97,6 +97,7 @@ pub struct WorkspaceDto {
 
 #[derive(JsObject)]
 pub struct SessionRepoDto {
+    pub source_repo_id: String,
     pub workspace_repo_id: String,
     pub repo_name: String,
     pub strategy: String,
@@ -432,6 +433,7 @@ fn workspace_dto(workspace: Workspace) -> Result<WorkspaceDto, String> {
 
 fn session_repo_dto(repo: SessionRepo) -> SessionRepoDto {
     SessionRepoDto {
+        source_repo_id: repo.source_repo_id,
         workspace_repo_id: repo.workspace_repo_id,
         repo_name: repo.repo_name,
         strategy: repo.strategy,

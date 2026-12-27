@@ -189,9 +189,9 @@ pub(super) fn load_session(
                       AND ac.workspace_repo_id = tr.workspace_repo_id
                       AND ac.after_oid IS NOT NULL
                     ORDER BY ac.created_at_ms DESC, ac.rowid DESC LIMIT 1
-                ), '')
+                ), ''), wr.source_repo_id
          FROM session_repos tr
-         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+         JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
          WHERE tr.session_id = ?1
          ORDER BY wr.repo_name ASC",
     )?;
@@ -201,6 +201,7 @@ pub(super) fn load_session(
         let latest_checkpoint_oid: String = row.get(11)?;
         let modified = !latest_checkpoint_oid.is_empty();
         repos.push(SessionRepo {
+            source_repo_id: row.get(12)?,
             workspace_repo_id: row.get(0)?,
             repo_name: row.get(1)?,
             strategy: row.get(2)?,
@@ -253,7 +254,7 @@ impl WorkspaceManager {
             .into_iter()
             .filter(|repo| repo.checkout_phase != "ready")
             .map(|repo| CheckoutRepoSpec {
-                workspace_repo_id: repo.workspace_repo_id,
+                workspace_repo_id: repo.source_repo_id,
                 base_ref: repo.base_ref,
                 branch_name: repo.branch_name,
             })
@@ -342,12 +343,20 @@ impl WorkspaceManager {
             .iter()
             .map(|repo| repo.workspace_repo_id.clone())
             .collect::<Vec<_>>();
-        if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-            return Err(invalid(
-                "each repository may only be checked out once per request",
-            ));
+        if selections
+            .iter()
+            .map(|r| (&r.workspace_repo_id, &r.requested_branch))
+            .collect::<HashSet<_>>()
+            .len()
+            != ids.len()
+        {
+            return Err(invalid("duplicate repository branch in checkout request"));
         }
         self.checkout_io_locks.with_session_layout_lock(workspace_id, session_id, || {
+            let mut ids = ids;
+            ids.extend(ws_db.list_session_repos(session_id)?.into_iter()
+                .filter(|r| selections.iter().any(|s| s.workspace_repo_id == r.source_repo_id))
+                .map(|r| r.workspace_repo_id));
             self.checkout_io_locks.with_repo_io_locks(workspace_id, session_id, &ids, || {
                 let (phase, rel_path): (String, String) = ws_db.with_conn(|conn| {
                     conn.query_row("SELECT cleanup_phase, session_rel_path FROM sessions WHERE session_id = ?1",
@@ -357,30 +366,67 @@ impl WorkspaceManager {
                 if phase != "active" {
                     return Err(HostError::FailedPrecondition(format!("session '{session_id}' is {phase}")));
                 }
-                let existing = ws_db.list_session_repos(session_id)?;
-                let mut pending = Vec::new();
-                for selection in selections {
-                    if let Some(repo) = existing.iter().find(|repo| repo.repo_name.eq_ignore_ascii_case(&selection.repo_name)) {
-                        if repo.workspace_repo_id != selection.workspace_repo_id {
-                            return Err(HostError::FailedPrecondition(format!("a checkout named '{}' already belongs to this session", repo.repo_name)));
+                let mut existing = ws_db.list_session_repos(session_id)?;
+                // A shell may have switched branches since the last session snapshot.
+                for repo in &mut existing {
+                    if repo.checkout_phase == "ready" && selections.iter().any(|s| s.workspace_repo_id == repo.source_repo_id && s.requested_branch.is_some()) {
+                        match inspect_repo_current_branch(&ws_db.workspace_dir().join(&repo.canonical_rel_path)) {
+                            Ok(RepoBranchState::Branch(branch)) => repo.branch_name = branch,
+                            Ok(RepoBranchState::Detached) => repo.branch_name.clear(),
+                            Err(_) => {}
                         }
+                    }
+                }
+                let mut pending = Vec::new();
+                let mut new_checkouts = Vec::new();
+                let mut primary_ids: HashSet<_> = existing.iter().map(|r| r.source_repo_id.clone()).collect();
+                for mut selection in selections {
+                    if existing.iter().any(|r| r.repo_name.eq_ignore_ascii_case(&selection.repo_name) && r.source_repo_id != selection.workspace_repo_id) {
+                        return Err(HostError::FailedPrecondition(format!("a checkout named '{}' already belongs to this session", selection.repo_name)));
+                    }
+                    let matching = existing.iter().find(|r| {
+                        r.source_repo_id == selection.workspace_repo_id && match &selection.requested_branch {
+                            Some(branch) => r.branch_name == *branch,
+                            None => r.workspace_repo_id == selection.workspace_repo_id,
+                        }
+                    });
+                    if let Some(repo) = matching {
+                        selection.workspace_repo_id.clone_from(&repo.workspace_repo_id);
+                        selection.repo_name.clone_from(&repo.repo_name);
                         if repo.checkout_phase == "ready" {
-                            let branch_matches = selection.requested_branch.as_ref().is_none_or(|branch| *branch == repo.branch_name);
                             let base_matches = selection.requested_base_ref.as_ref().is_none_or(|base| {
                                 *base == repo.base_ref || *base == repo.base_oid
                                     || resolve_explicit_base_ref(&selection.discovery_path, base)
                                         .is_ok_and(|(base_ref, oid)| base_ref == repo.base_ref || oid == repo.base_oid)
                             });
-                            if !branch_matches || !base_matches {
+                            if !base_matches {
                                 return Err(HostError::FailedPrecondition(format!("repository '{}' is already checked out on '{}' from '{}'", repo.repo_name, repo.branch_name, repo.base_ref)));
                             }
                             continue;
                         }
+                    } else if !primary_ids.insert(selection.workspace_repo_id.clone()) {
+                        // Directory names must stay stable across branch switches and must never
+                        // incorporate user-supplied Git ref paths.
+                        let suffix = Uuid::new_v4().simple().to_string();
+                        let name = format!("{}-{}", selection.repo_name, &suffix[..8]);
+                        let id = format!("checkout-{suffix}");
+                        new_checkouts.push((id.clone(), selection.workspace_repo_id, name.clone()));
+                        selection.workspace_repo_id = id;
+                        selection.repo_name = name;
                     }
                     pending.push(selection);
                 }
                 if pending.is_empty() {
                     return Ok(());
+                }
+                if !new_checkouts.is_empty() {
+                    ws_db.with_tx(|tx| {
+                        for (id, source_id, name) in new_checkouts {
+                            tx.execute("INSERT INTO main.checkout_sources (checkout_id, source_repo_id, checkout_name, session_id)
+                                        VALUES (?1, ?2, ?3, ?4)", params![id, source_id, name, session_id])?;
+                        }
+                        Ok(())
+                    })?;
                 }
                 let checkout = CheckoutManager::new(&ws_db).with_git_identity(identity);
                 let outcome = checkout.prepare_session_checkouts(
@@ -542,7 +588,7 @@ impl WorkspaceManager {
                             .query_row(
                                 "SELECT tr.canonical_rel_path, tr.checkout_phase, wr.discovery_rel_path
                                  FROM session_repos tr
-                                 JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                                 JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                                  WHERE tr.session_id = ?1 AND tr.workspace_repo_id = ?2",
                                 params![session_id, repo_id],
                                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

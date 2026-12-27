@@ -434,7 +434,7 @@ impl ContentManager {
                     let mut stmt = conn.prepare(
                         "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path
                          FROM session_repos tr
-                         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                         JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                          JOIN sessions t ON t.session_id = tr.session_id
                          WHERE tr.session_id = ?1
                            AND t.cleanup_phase = 'active'
