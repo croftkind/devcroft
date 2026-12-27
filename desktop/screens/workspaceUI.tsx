@@ -1,4 +1,4 @@
-import { Canvas, Storage, View, createMotion, platform, reduceMotion, signal, type MacOsBackdrop, type ViewRef, type ViewStyle } from "nsh";
+import { token, Canvas, Storage, View, createMotion, platform, reduceMotion, signal, type MacOsBackdrop, type ViewRef, type ViewStyle } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
@@ -63,7 +63,7 @@ export interface RightPaneSlot {
 export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
-export const runningColor = "#71a9fe";
+export const runningColor = () => token("dev-link");
 export const isMacos = platform.os === "macos";
 const macosMajorVersion = isMacos ? parseInt(platform.version, 10) : 0;
 /** macOS 26+ renders native Liquid Glass (`glassEffect`); earlier macOS uses `NSVisualEffectView` backdrops. */
@@ -72,18 +72,18 @@ export const isPreLiquidMacos = isMacos && (Number.isNaN(macosMajorVersion) || m
 /** True when the desktop window is unfocused so glass chrome can paint calmly opaque. */
 export const isWindowInactive = () => desktopAvailable && windowState()?.focused === false;
 
-export const paneSurfaceClass = isMacos ? "bg-transparent" : "bg-[#1c1d21d8]";
+export const paneSurfaceClass = isMacos ? "bg-transparent" : "bg-dev-sidebar";
 /** Surface class for sidebars and inspector panes; paints calm opaque chrome when unfocused. */
 export const chromePaneSurfaceClass = () =>
-  !isMacos ? "bg-[#1c1d21d8]" : isWindowInactive() ? "bg-dev-sidebar" : "bg-transparent";
+  !isMacos || isWindowInactive() ? "bg-dev-sidebar" : "bg-dev-pane-fill";
 export const rootWindowSurfaceClass = () =>
   !isMacos ? "bg-dev-canvas" : isWindowInactive() ? "bg-dev-sidebar" : "bg-transparent";
 
 export const paneGlassStyle: ViewStyle = isMacos ? {} : { backdropFilter: "blur(40px)" };
-export const overlayPaneGlassStyle: ViewStyle = isMacos
+export const overlayPaneGlassStyle = (): ViewStyle => isMacos
   ? {
       glassEffect: "regular",
-      glassTintColor: "rgba(22, 23, 28, 0.58)",
+      glassTintColor: token("dev-pane-tint"),
       backdropFilter: "blur(24px) saturate(1.4)",
       borderCurve: "continuous",
     }
@@ -102,14 +102,14 @@ export const popoverMacosProps = preLiquidBackdrop("popover");
 export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;
 export const rightPaneSurfaceClass = () => `border-l border-dev-divider ${chromePaneSurfaceClass()}`;
 export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
-export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircle border border-[#ffffff11] bg-[#0c0d11] px-1 py-0.5 shadow-sm";
+export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircle border border-dev-divider bg-dev-field px-1 py-0.5 shadow-sm";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
-export const sidebarFilterClass = "min-h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] corner-squircle bg-[#ffffff10] px-2.5";
-export const workspaceSurfaceClass = "border border-[#2c2c34] bg-dev-panel corner-squircle";
-export const toolbarButtonClass = `min-h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-[#ffffff14] active:bg-[#ffffff1e] selected:bg-[#ffffff1f] focus-visible:border-[#819bf6] ${buttonPressClass}`;
+export const sidebarFilterClass = "min-h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] corner-squircle bg-dev-row px-2.5";
+export const workspaceSurfaceClass = "border border-dev-outline bg-dev-panel corner-squircle";
+export const toolbarButtonClass = `min-h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${buttonPressClass}`;
 export const glassControlClass = isMacos
   ? toolbarButtonClass
-  : `${toolbarButtonClass} border-dev-toolbar-outline bg-[linear-gradient(to_bottom,#343842dc,#1b1e25df)] shadow-lg`;
+  : `${toolbarButtonClass} border-dev-toolbar-outline bg-dev-toolbar shadow-lg`;
 export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0 active:scale-95 motion-reduce:active:scale-100`;
 export const headerPillButtonClass = `${glassControlClass} min-h-8`;
 export const glassPillClass = isMacos
@@ -120,38 +120,37 @@ export const segmentedToolbarClass = isMacos
   : "shrink-0 flex-row items-center gap-0.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5";
 export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolbar-outline bg-dev-toolbar";
 export const sidebarTabsClass = `${sidebarControlSurfaceClass} min-h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-[3px]`;
-export const sidebarTabClass = `relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-[#ffffff10] active:bg-[#ffffff1c] selected:bg-[#ffffff20] focus-visible:border-dev-focus ${colorTransitionClass}`;
-export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-[#ffffff14] active:bg-[#ffffff1e] selected:bg-[#ffffff20] focus-visible:border-dev-focus ${iconButtonPressClass}`;
-export const sidebarIconColor = "rgba(255, 255, 255, 0.56)";
+export const sidebarTabClass = `relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${colorTransitionClass}`;
+export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${iconButtonPressClass}`;
+
 export const glassPopupClass = isMacos
-  ? `overflow-hidden rounded-2xl corner-squircle bg-[#18191e48] ${popupTransitionClass}`
-  : `overflow-hidden rounded-2xl corner-squircle border border-[#ffffff26] bg-[#22242dea] shadow-xl ${popupTransitionClass}`;
-export const glassStyle: ViewStyle = {
+  ? `overflow-hidden rounded-2xl corner-squircle bg-dev-glass-fill ${popupTransitionClass}`
+  : `overflow-hidden rounded-2xl corner-squircle border border-dev-divider bg-dev-panel shadow-xl ${popupTransitionClass}`;
+export const glassStyle = (): ViewStyle => ({
   glassEffect: "regular",
-  glassTintColor: "rgba(24, 25, 32, 0.55)",
+  glassTintColor: token("dev-glass"),
   backdropFilter: "blur(24px) saturate(1.4)",
   borderCurve: "continuous",
-  boxShadow: "0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 10px 28px rgba(0, 0, 0, 0.26)",
-};
+  boxShadow: `0 0 0 0.5px ${token("dev-glass-edge")}, 0 10px 28px ${token("dev-glass-shadow")}`,
+});
 export const glassControlStyle: ViewStyle = {
   glassEffect: "regular interactive",
-  glassTintColor: "rgba(255, 255, 255, 0.06)",
   backdropFilter: "blur(24px)",
   borderCurve: "circular",
 };
 export const composerGlassClass = isMacos
-  ? "rounded-[22px] corner-squircle bg-[#16171d73]"
-  : "rounded-[22px] corner-squircle border border-[#ffffff16] bg-dev-panel shadow-xl";
-export const composerGlassStyle: ViewStyle = isMacos
+  ? "rounded-[22px] corner-squircle bg-dev-composer"
+  : "rounded-[22px] corner-squircle border border-dev-divider bg-dev-panel shadow-xl";
+export const composerGlassStyle = (): ViewStyle => isMacos
   ? {
       glassEffect: "regular",
-      glassTintColor: "rgba(22, 23, 30, 0.56)",
+      glassTintColor: token("dev-composer-tint"),
       backdropFilter: "blur(24px) saturate(1.4)",
       borderCurve: "continuous",
-      boxShadow: "0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.24)",
+      boxShadow: `0 0 0 0.5px ${token("dev-glass-edge")}, 0 8px 24px ${token("dev-glass-shadow")}`,
     }
   : { borderCurve: "continuous" };
-export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-[#4e6fb5] group-active:bg-[#6e95e8]";
+export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-dev-link/16 group-active:bg-dev-link";
 
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 480;
@@ -183,7 +182,6 @@ export const appInspectorWidth =
 
 export function Spinner(props: { size?: number; color?: string; label?: string }) {
   const size = props.size ?? 14;
-  const color = props.color ?? "#7aa2f7";
   const motion = reduceMotion() ? null : createMotion({ enter: "spin" });
   return (
     <View
@@ -200,11 +198,11 @@ export function Spinner(props: { size?: number; color?: string; label?: string }
           const r = Math.max(2, bounds.width / 2 - 1.5);
           ctx.lineWidth = 1.75;
           ctx.lineCap = "round";
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+          ctx.strokeStyle = token("dev-glass-edge");
           ctx.beginPath();
           ctx.arc(cx, cy, r, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.strokeStyle = color;
+          ctx.strokeStyle = props.color ?? runningColor();
           ctx.beginPath();
           ctx.arc(cx, cy, r, -Math.PI / 2, Math.PI * 0.65);
           ctx.stroke();
@@ -235,9 +233,9 @@ export function IconButton(props: {
       selected={props.selected}
       disabled={props.disabled}
       style={props.style}
-      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-[#ffffff14] active:bg-[#ffffff1e] selected:bg-[#ffffff24] focus-visible:border-dev-focus disabled:opacity-40 ${iconButtonPressClass} ${props.class ?? ""}`}
+      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus disabled:opacity-40 ${iconButtonPressClass} ${props.class ?? ""}`}
     >
-      <Icon name={props.icon} size={props.size} color={props.selected ? "#e2e2e9" : props.color} />
+      <Icon name={props.icon} size={props.size} color={props.selected ? token("dev-body") : props.color} />
       {props.badgeColor && (
         <View
           accessibilityElementsHidden
@@ -257,7 +255,7 @@ export function WorkspaceMark(props: { initials: string; color: string; size?: "
       class={`shrink-0 items-center justify-center ${dimensions} ${props.round ? "rounded-full" : large ? "rounded-[10px]" : "rounded-[5px]"}`}
       style={{ backgroundColor: props.color }}
     >
-      <Text class={`font-bold text-[#f5f6ff] ${large ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
+      <Text class={`font-bold text-dev-badge-label ${large ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
     </View>
   );
 }
@@ -266,8 +264,8 @@ export function WorkspaceBadge(props: { label: string; compact?: boolean }) {
   const isWork = props.label.toLowerCase().includes("work");
   return (
     <Text class={`shrink-0 rounded border text-[10px] ${props.compact ? "max-w-[78px] line-clamp-1 px-1 font-medium" : "px-1.5 py-0.5 font-semibold"} ${isWork
-      ? "border-[#304569] bg-[#1a2940] text-[#8ab4fb]"
-      : "border-[#493c64] bg-[#262035] text-[#bba4f6]"}`}>
+      ? "border-dev-link/35 bg-dev-link/10 text-dev-link"
+      : "border-dev-violet/35 bg-dev-violet/10 text-dev-violet"}`}>
       {props.label}
     </Text>
   );

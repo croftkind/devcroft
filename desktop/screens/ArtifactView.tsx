@@ -221,7 +221,7 @@ export function createArtifactView(props: {
       <View class="min-w-0 shrink flex-row items-center">
         <MenuButton
           accessibilityLabel="Revision history"
-          class="min-w-0 max-w-full flex-row items-center gap-2 rounded-md px-1 py-1 hover:bg-[#ffffff0a]"
+          class="min-w-0 shrink flex-row items-center gap-2 rounded-md px-1 py-1 hover:bg-[#ffffff0a]"
           disabled={!history().length}
           items={history().map((revision, index) => ({
             id: String(revision.rev),

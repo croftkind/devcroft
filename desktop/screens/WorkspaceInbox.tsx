@@ -1,4 +1,4 @@
-import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft/native";
@@ -36,13 +36,13 @@ type RunningRow = {
   session: AgentSessionDto;
 };
 
-const actionClass = "h-[22px] shrink-0 flex-row items-center gap-1 rounded-[6px] px-2 hover:bg-[#ffffff0b] selected:bg-[#ffffff20] focus-visible:bg-[#ffffff19]";
-const rowClass = "min-h-[46px] rounded-[10px] hover:bg-[#ffffff0d]";
-const rowContentClass = "min-w-0 w-full flex-row items-center gap-2 rounded-[10px] px-2 py-1.5 focus-visible:bg-[#ffffff0b]";
+const actionClass = "h-[22px] shrink-0 flex-row items-center gap-1 rounded-[6px] px-2 hover:bg-dev-row-hover selected:bg-dev-row-selected focus-visible:bg-dev-row-hover";
+const rowClass = "min-h-[46px] rounded-[10px] hover:bg-dev-row-hover";
+const rowContentClass = "min-w-0 w-full flex-row items-center gap-2 rounded-[10px] px-2 py-1.5 focus-visible:bg-dev-row-hover";
 const titleClass = "min-w-0 flex-1 line-clamp-1 text-[12.5px] font-medium leading-[17px]";
-const detailClass = "text-[11px] leading-[15px] text-[#858593]";
-const ageClass = "shrink-0 px-0.5 text-[10px] leading-[17px] text-[#858593]";
-const hoverActionClass = "pointer-events-none absolute right-1.5 top-1.5 z-10 h-5 items-center justify-center rounded-md bg-[#24242b] px-1.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-[#33333c] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:bg-[#33333c]";
+const detailClass = "text-[11px] leading-[15px] text-dev-caption";
+const ageClass = "shrink-0 px-0.5 text-[10px] leading-[17px] text-dev-caption";
+const hoverActionClass = "pointer-events-none absolute right-1.5 top-1.5 z-10 h-5 items-center justify-center rounded-md bg-dev-selected px-1.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 hover:bg-dev-hover focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:bg-dev-hover";
 const attentionKey = (row: AttentionRow) => row.id;
 const runningKey = (row: RunningRow) => row.id;
 const itemKey = (item: InboxItemDto) => item.inboxItemId;
@@ -383,16 +383,16 @@ export function WorkspaceInbox(props: {
   const workspaceLabel = (id: string) => id ? props.workspaceName(id) : "General Chat";
   const SectionHeader = (section: { label: string; count: number; countColor?: string; urgent?: boolean }) => (
     <View class="h-7 flex-row items-center gap-1.5 px-2">
-      <Text class="text-[11px] font-medium text-[#bfc1cf]">{section.label}</Text>
-      <Text class="text-[10px] text-[#656779]">·</Text>
-      <Text class="font-mono text-[10.5px]" style={{ color: section.countColor ?? "#858593" }}>{section.count}</Text>
+      <Text class="text-[11px] font-medium text-dev-secondary">{section.label}</Text>
+      <Text class="text-[10px] text-dev-link">·</Text>
+      <Text class="font-mono text-[10.5px]" style={{ color: section.countColor ?? token("dev-caption") }}>{section.count}</Text>
       {section.urgent && (
         <>
           <View class="flex-1" />
           <Button accessibilityLabel="Open next" disabled={busy()} class={actionClass}
             onPress={() => void openAgentTarget(allAttention()[0].target)}>
-            <Text class="text-[11px] text-[#999daf]">Open next</Text>
-            <Icon name="right" size={10} color="#999daf" />
+            <Text class="text-[11px] text-dev-link">Open next</Text>
+            <Icon name="right" size={10} color={token("dev-link")} />
           </Button>
         </>
       )}
@@ -413,13 +413,13 @@ export function WorkspaceInbox(props: {
           accessibilityHint={item().body || undefined}
           disabled={busy()} onPress={() => void (completed() ? openAgentTarget(item()) : selectUpdate(item()))}
           class={rowContentClass}>
-          <View accessibilityElementsHidden class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#ffffff0d]">
+          <View accessibilityElementsHidden class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-row">
             <Icon name={completed() ? "check" : item().sourceKind.startsWith("pull_request") ? "branch" : "inbox"}
-              size={11} color={unread() ? "#aeb4ca" : "#707282"} />
+              size={11} color={token("dev-link")} />
           </View>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="min-w-0 flex-row items-center gap-1">
-              <Text class={`${titleClass} ${unread() ? "text-[#f0f0f5]" : "text-[#999bad]"}`}>{item().title}</Text>
+              <Text class={`${titleClass} ${unread() ? "text-dev-foreground" : "text-dev-muted"}`}>{item().title}</Text>
               <Text class={`${ageClass} group-hover:opacity-0`}>{formatRelativeTime(item().createdAtMs)}</Text>
             </View>
             <Text class={`line-clamp-1 ${detailClass}`}>{detail()}</Text>
@@ -427,7 +427,7 @@ export function WorkspaceInbox(props: {
         </Button>
         <Button accessibilityLabel={`Mark ${item().title} as ${unread() ? "read" : "unread"}`}
           disabled={busy()} onPress={() => void markRead()} class={hoverActionClass}>
-          <Icon name={unread() ? "check" : "inbox"} size={11} color="#aaaab8" />
+          <Icon name={unread() ? "check" : "inbox"} size={11} color={token("dev-secondary")} />
         </Button>
       </View>
     );
@@ -438,7 +438,7 @@ export function WorkspaceInbox(props: {
       placement="bottom" align="end" offset={6}
       popupClass={glassPopupClass}
       popupStyle={{
-        ...glassStyle,
+        ...glassStyle(),
         width: Math.min(380, windowSize().width - 16),
         height: Math.min(560, Math.max(120, windowSize().height - 88)),
       }}
@@ -449,61 +449,61 @@ export function WorkspaceInbox(props: {
           accessibilityLabel="Inbox"
           accessibilityHint={summary()}
           selected={props.open}
-          class="h-6 flex-row items-center gap-1 rounded-full px-2 hover:bg-[#ffffff12] selected:bg-[#ffffff18]"
+          class="h-6 flex-row items-center gap-1 rounded-full px-2 hover:bg-dev-row-hover selected:bg-dev-row-selected"
         >
-          <Icon name="inbox" size={13} color={allAttention().length ? "#fda4af" : "#a1a5b2"} />
+          <Icon name="inbox" size={13} color={allAttention().length ? token("dev-negative") : token("dev-muted")} />
           {badge() > 0 && <Text class="font-mono text-[11px] text-dev-secondary">{badge()}</Text>}
           {allRunning().length > 0 && (
             <View class="ml-1 flex-row items-center gap-0.5">
-              <Spinner size={10} color={runningColor} label={`${allRunning().length} running`} />
-              <Text class="font-mono text-[11px]" style={{ color: runningColor }}>{allRunning().length}</Text>
+              <Spinner size={10} color={runningColor()} label={`${allRunning().length} running`} />
+              <Text class="font-mono text-[11px]" style={{ color: runningColor() }}>{allRunning().length}</Text>
             </View>
           )}
         </Button>
       }>
-      <View class="min-h-0 flex-1 bg-[#13141af5]">
-        <View class="h-[38px] shrink-0 flex-row items-center gap-1.5 border-b border-[#2a2b33] bg-[#181920] px-3">
-          <Text class="text-[13px] font-semibold text-[#f0f1f7]">Inbox</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] text-[#88899a]">{summary()}</Text>
+      <View class="min-h-0 flex-1 bg-dev-panel">
+        <View class="h-[38px] shrink-0 flex-row items-center gap-1.5 border-b border-dev-divider bg-dev-card px-3">
+          <Text class="text-[13px] font-semibold text-dev-foreground">Inbox</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] text-dev-caption">{summary()}</Text>
           <Button accessibilityLabel="Mark visible Inbox updates read" disabled={busy() || !unread().length}
             onPress={() => void markVisibleRead()} class={`${actionClass} disabled:opacity-50`}>
-            <Text class="text-[11px] text-[#aaaabb]">Mark read</Text>
+            <Text class="text-[11px] text-dev-secondary">Mark read</Text>
           </Button>
         </View>
 
         {combinedError() && (
-          <Text role="alert" class="border-b border-[#25252a] px-3 py-2 text-[11px] text-[#f0a3a7]">
+          <Text role="alert" class="border-b border-dev-divider px-3 py-2 text-[11px] text-dev-negative">
             {combinedError()}
           </Text>
         )}
 
         <Scroll accessibilityLabel="Inbox notifications" class="min-h-0 flex-1" contentClass="gap-2 px-1.5 pb-1.5"
-          scrollbar={{ mode: "always", vertical: { class: "absolute inset-y-0 right-0 w-[5px]", thumbClass: "rounded-full bg-[#45454e]" } }}>
+          scrollbar={{ mode: "always", vertical: { class: "absolute inset-y-0 right-0 w-[5px]", thumbClass: "rounded-full bg-dev-muted/40" } }}>
           {allAttention().length > 0 && (
             <View class="gap-0.5">
-              <SectionHeader label="Action required" count={allAttention().length} countColor="#fbbf24" urgent />
+              <SectionHeader label="Action required" count={allAttention().length} countColor={token("dev-caution")} urgent />
               <Each of={allAttention()} key={attentionKey}>
                 {(row) => (
                   <View onFocusIn={() => cursor.set(attentionKey(row()))}>
                     <Button ref={messageRef(attentionKey(row()))}
                       accessibilityLabel={`Review: ${row().title}`} accessibilityHint={row().detail || row().statusLabel} disabled={busy()}
-                      onPress={() => void openAgentTarget(row().target)} class={`${rowClass} ${rowContentClass} ${row().critical ? "bg-[#27191f]" : "bg-[#211d1d]"}`}>
+                      onPress={() => void openAgentTarget(row().target)} class={`${rowClass} ${rowContentClass} ${row().critical ? "bg-dev-negative/10" : "bg-dev-caution/10"}`}>
                       <View accessibilityElementsHidden
-                        class={`h-5 w-5 shrink-0 items-center justify-center rounded-[6px] ${row().critical ? "bg-[#42252d]" : "bg-[#493a25]"}`}>
-                        {row().critical ? <Icon name="alert" size={11} color="#f07c86" /> : <Icon name={row().statusLabel === "Approval needed" ? "shield" : "branch"} size={12} color="#fbbf24" />}
+                        class={`h-5 w-5 shrink-0 items-center justify-center rounded-[6px] ${row().critical ? "bg-dev-negative/10" : "bg-dev-caution/10"}`}>
+                        {row().critical ? <Icon name="alert" size={11} color={token("dev-negative")} /> : <Icon name={row().statusLabel === "Approval needed" ? "shield" : "branch"} size={12} color={token("dev-caution")} />}
                       </View>
                       <View class="min-w-0 flex-1 gap-0.5">
                         <View class="min-w-0 flex-row items-center gap-1">
-                          <Text class={`${titleClass} text-[#f0f0f5]`}>{row().title}</Text>
+                          <Text class={`${titleClass} text-dev-foreground`}>{row().title}</Text>
                         </View>
                         <View class="min-w-0 flex-row items-center gap-1">
-                          <Text class="shrink-0 text-[11px]" style={{ color: row().critical ? "#f07c86" : "#eab854" }}>{row().statusLabel}</Text>
+                          <Text class="shrink-0 text-[11px]" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>{row().statusLabel}</Text>
                           <Text class={`min-w-0 shrink line-clamp-1 font-mono ${detailClass}`}>· {workspaceLabel(row().workspaceId)}</Text>
                           <Text class={ageClass}>· {formatRelativeTime(row().createdAtMs)}</Text>
                         </View>
                       </View>
-                      <View class={`shrink-0 rounded-lg px-2 py-1 ${row().critical ? "bg-[#4a212b]" : "bg-[#47351e]"}`}>
-                        <Text class="text-[11px] font-medium" style={{ color: row().critical ? "#fda4af" : "#ffdc81" }}>
+                      <View class={`shrink-0 rounded-lg px-2 py-1 ${row().critical ? "bg-dev-negative/10" : "bg-dev-caution/10"}`}>
+                        <Text class="text-[11px] font-medium" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>
                           {row().critical ? "Inspect" : "Open"}
                         </Text>
                       </View>
@@ -523,8 +523,8 @@ export function WorkspaceInbox(props: {
           )}
 
           {running().length > 0 && (
-            <View class="gap-0.5 border-t border-[#26272f]">
-              <SectionHeader label="Running now" count={allRunning().length} countColor={runningColor} />
+            <View class="gap-0.5 border-t border-dev-divider">
+              <SectionHeader label="Running now" count={allRunning().length} countColor={runningColor()} />
               <Each of={running()} key={runningKey}>
                 {(row) => {
                   const canStop = () => row().session.status === "running" || row().session.status === "dispatching";
@@ -533,16 +533,16 @@ export function WorkspaceInbox(props: {
                       <Button ref={messageRef(runningKey(row()))}
                         accessibilityLabel={`Jump to thread: ${row().title}`} disabled={busy()}
                         onPress={() => void openAgentTarget(row().session)} class={rowContentClass}>
-                        <View accessibilityElementsHidden class="h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-[#243044]">
-                          <Spinner size={10} color={runningColor} />
+                        <View accessibilityElementsHidden class="h-5 w-5 shrink-0 items-center justify-center rounded-[6px] bg-dev-link/10">
+                          <Spinner size={10} color={runningColor()} />
                         </View>
                         <View class="min-w-0 flex-1 gap-0.5">
                           <View class="min-w-0 flex-row items-center gap-1">
-                            <Text class={`${titleClass} text-[#f0f0f5]`}>{row().title}</Text>
+                            <Text class={`${titleClass} text-dev-foreground`}>{row().title}</Text>
                             <Text class={`${ageClass} ${canStop() ? "group-hover:opacity-0" : ""}`}>{elapsed(row().createdAtMs)}</Text>
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">
-                            <Text class="shrink-0 text-[11px]" style={{ color: runningColor }}>{row().statusLabel}</Text>
+                            <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
                             <Text class={`min-w-0 shrink line-clamp-1 font-mono ${detailClass}`}>
                               · {workspaceLabel(row().workspaceId)}{row().session.lockedRepos.length > 0 ? ` / ${row().session.lockedRepos.join(", ")}` : ""}
                             </Text>
@@ -552,7 +552,7 @@ export function WorkspaceInbox(props: {
                       {canStop() && (
                         <Button accessibilityLabel={`Stop ${row().title}`} disabled={busy()}
                           onPress={() => void perform(() => props.onStopAgent(row().session))} class={hoverActionClass}>
-                          <Text class="text-[10px] text-[#aaaab8]">Stop</Text>
+                          <Text class="text-[10px] text-dev-secondary">Stop</Text>
                         </Button>
                       )}
                     </View>
@@ -561,7 +561,7 @@ export function WorkspaceInbox(props: {
               </Each>
               {allRunning().length > RUNNING_PREVIEW && (
                 <Button class={actionClass} onPress={() => expanded.set(!expanded())}>
-                  <Text class="text-[10.5px] text-[#9294a4]">
+                  <Text class="text-[10.5px] text-dev-muted">
                     {expanded() ? "Show fewer running" : `Show ${allRunning().length - RUNNING_PREVIEW} more running`}
                   </Text>
                 </Button>
@@ -570,7 +570,7 @@ export function WorkspaceInbox(props: {
           )}
 
           {updates().length > 0 && (
-            <View class="gap-0.5 border-t border-[#26272f]">
+            <View class="gap-0.5 border-t border-dev-divider">
               <SectionHeader label="Updates" count={updates().length} />
               <Each of={updates()} key={itemKey}>
                 {(item) => <UpdateRow item={item()} />}
@@ -579,7 +579,7 @@ export function WorkspaceInbox(props: {
           )}
 
           {!messageIds().length && !combinedError() && (
-            <Text class="px-4 py-6 text-center text-[12px] text-[#9a9aa7]">
+            <Text class="px-4 py-6 text-center text-[12px] text-dev-muted">
               {loading() ? "Loading Inbox…" : "No notifications"}
             </Text>
           )}
@@ -589,26 +589,26 @@ export function WorkspaceInbox(props: {
               accessibilityLabel="Load older Inbox items"
               disabled={loading() || olderStore().loadingOlder()}
               onPress={() => void olderStore().loadOlder()}
-              class="h-8 items-center justify-center border-t border-[#25252a] hover:bg-[#1b1b20]"
+              class="h-8 items-center justify-center border-t border-dev-divider hover:bg-dev-hover"
             >
-              <Text class="text-[11px] text-[#97b9f7]">
+              <Text class="text-[11px] text-dev-link">
                 {olderStore().loadingOlder() ? "Loading…" : "Load older items"}
               </Text>
             </Button>
           )}
 
           {props.notifications && props.notifications.permission() === "default" && (
-            <View class="flex-row items-center justify-between gap-2 border-t border-[#25252a] bg-[#121215] px-3 py-2">
-              <Text class="min-w-0 flex-1 text-[11px] text-[#9a9aa7]">Enable macOS notifications for background alerts</Text>
+            <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider bg-dev-panel px-3 py-2">
+              <Text class="min-w-0 flex-1 text-[11px] text-dev-muted">Enable macOS notifications for background alerts</Text>
               <Button accessibilityLabel="Enable desktop notifications" onPress={() => void props.notifications?.requestPermission()}
-                class="rounded border border-[#303036] bg-[#1d1d23] px-2 py-0.5 hover:bg-[#26262f]">
-                <Text class="text-[11px] text-[#ededf1]">Enable</Text>
+                class="rounded border border-dev-outline bg-dev-card px-2 py-0.5 hover:bg-dev-hover">
+                <Text class="text-[11px] text-dev-foreground">Enable</Text>
               </Button>
             </View>
           )}
           {props.notifications && props.notifications.permission() === "denied" && (
-            <View class="border-t border-[#25252a] bg-[#121215] px-3 py-1.5">
-              <Text class="text-[11px] text-[#9a9aa7]">Desktop alerts are off in System Settings. In-app feeds stay active.</Text>
+            <View class="border-t border-dev-divider bg-dev-panel px-3 py-1.5">
+              <Text class="text-[11px] text-dev-muted">Desktop alerts are off in System Settings. In-app feeds stay active.</Text>
             </View>
           )}
         </Scroll>

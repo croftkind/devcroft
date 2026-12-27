@@ -29,7 +29,7 @@ const inlineCode = `rounded border-0 bg-dev-inline-code px-1 py-0.5 ${codeType}`
 
 const markdownTableClasses = {
   tableGrid: "overflow-hidden rounded-[8px] border-dev-divider",
-  tableHead: "bg-[#191a1e]",
+  tableHead: "bg-dev-card",
   tableCell: "font-normal tabular-nums border-dev-divider px-[12px] py-[10px]",
   tableHeaderCell: "font-semibold text-dev-secondary",
 };
@@ -37,20 +37,20 @@ const markdownTableClasses = {
 export const messageMarkdownClasses = {
   ...markdownTableClasses,
   root: `gap-2 ${bodyType}`,
-  paragraph: `${paragraphType} text-[#d8d8e0]`,
+  paragraph: `${paragraphType} text-dev-body`,
   list: "gap-1",
   listItemContent: "gap-1",
-  listMarker: `${bodyType} text-[#a4a4b2]`,
-  code: `${inlineCode} text-[#d6d6e0]`,
-  blockquote: "border-l-2 border-[#363640] pl-3",
+  listMarker: `${bodyType} text-dev-muted`,
+  code: `${inlineCode} text-dev-body`,
+  blockquote: "border-l-2 border-dev-outline pl-3",
 };
 
 const chatMessageMarkdownClasses = {
   ...messageMarkdownClasses,
   root: `gap-2.5 ${bodyType}`,
   paragraph: `${paragraphType} text-dev-reply-text`,
-  listMarker: `${bodyType} text-[#b0b0bb]`,
-  code: `${inlineCode} text-[#e0e0e9]`,
+  listMarker: `${bodyType} text-dev-secondary`,
+  code: `${inlineCode} text-dev-body`,
 };
 
 const userMessageMarkdownClasses = {
@@ -59,9 +59,9 @@ const userMessageMarkdownClasses = {
   paragraph: `${paragraphType} text-dev-message-text`,
   list: "gap-1",
   listItemContent: "gap-1",
-  listMarker: `${bodyType} text-[#c7dafc]`,
-  code: `${inlineCode} text-[#e1e8fa]`,
-  blockquote: "border-l-2 border-[#4d74ba] pl-3",
+  listMarker: `${bodyType} text-dev-link`,
+  code: `${inlineCode} text-dev-body`,
+  blockquote: "border-l-2 border-dev-link/35 pl-3",
 };
 
 function allowedImage(src: string) {
@@ -394,8 +394,8 @@ export function RichMessage(props: {
           onPress={() => activateLink(url)}
           class={
             props.variant === "user"
-              ? "self-start text-[#b8d4ff] underline"
-              : "self-start text-[#7da5f8] hover:text-[#9cbdff] hover:underline"
+              ? "self-start text-dev-link underline"
+              : "self-start text-dev-link hover:underline"
           }
         >
           {label}
@@ -416,21 +416,21 @@ export function RichMessage(props: {
     };
     return (
       <View
-        class="my-1 overflow-hidden rounded-lg border border-[#2a2a34] bg-[#121218]"
+        class="my-1 overflow-hidden rounded-lg border border-dev-divider bg-dev-panel"
       >
-        <View class="flex-row items-center justify-between border-b border-[#22222c] bg-[#16161e] px-2.5 py-1">
-          <Text class="font-mono text-[10.5px] text-[#8a8a9a]">{block.language || "code"}</Text>
+        <View class="flex-row items-center justify-between border-b border-dev-divider bg-dev-card px-2.5 py-1">
+          <Text class="font-mono text-[10.5px] text-dev-muted">{block.language || "code"}</Text>
           <Button
             accessibilityLabel={`Copy ${label}`}
             onPress={copyCode}
-            class="h-5 items-center justify-center rounded px-1.5 hover:bg-[#23232f]"
+            class="h-5 items-center justify-center rounded px-1.5 hover:bg-dev-hover"
           >
-            <Text class="font-mono text-[10px] text-[#9b9baa]">Copy</Text>
+            <Text class="font-mono text-[10px] text-dev-muted">Copy</Text>
           </Button>
         </View>
         <Scroll horizontal scrollbar={false} class="px-3 py-2">
           <View selectable>
-            <Text class={`${codeType} leading-[21px] text-[#d8dce8]`}>
+            <Text class={`${codeType} leading-[21px] text-dev-body`}>
               {block.code}
             </Text>
           </View>

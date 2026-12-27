@@ -2238,7 +2238,7 @@ export function createPullRequestView(props: {
             <Popover placement="bottom" align="start" offset={6}
               open={listOptions() === "filter"}
               onOpenChange={({ open }) => listOptions.set(open ? "filter" : null)}
-              popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 256 }} popupMacos={popoverMacosProps}
+              popupClass={optionPopup} popupStyle={{ ...glassStyle(), width: 256 }} popupMacos={popoverMacosProps}
               trigger={
                 <Button accessibilityLabel="Filter pull requests" selected={listOptions() === "filter"} class={optionTrigger}>
                   <Icon name="sliders" size={12} />
@@ -2301,7 +2301,7 @@ export function createPullRequestView(props: {
           <Popover placement="bottom" align="end" offset={6}
             open={listOptions() === "view"}
             onOpenChange={({ open }) => listOptions.set(open ? "view" : null)}
-            popupClass={optionPopup} popupStyle={{ ...glassStyle, width: 228 }} popupMacos={popoverMacosProps}
+            popupClass={optionPopup} popupStyle={{ ...glassStyle(), width: 228 }} popupMacos={popoverMacosProps}
             trigger={
               <Button accessibilityLabel="View pull requests" selected={listOptions() === "view"} class={optionTrigger}>
                 <Icon name="listView" size={12} />
