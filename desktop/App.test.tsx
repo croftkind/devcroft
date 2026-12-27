@@ -11671,6 +11671,13 @@ test("terminal dialog restores tabs when switching sessions and closing the dial
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-1");
+  await app.press("label:Maximize terminal");
+  await app.waitFor("label:Restore terminal");
+  await app.press("label:Restore terminal");
+  await app.waitFor("label:Maximize terminal");
+  await app.press("label:Clear terminal screen");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  expect(state.terminals.length).toBe(1);
   await app.keyboard.press("mod+t");
   await app.waitFor("label:Workspace terminal tab api-2");
   await app.keyboard.press("mod+/");
