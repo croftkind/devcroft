@@ -14,7 +14,7 @@ import {
   type WorkspaceDto,
   type WorkspaceRepoDto,
 } from "devcroft/native";
-import { Icon, StatusDot, glassStyle, popupMacosProps } from "./workspaceUI";
+import { Icon, StatusDot, floatingWorkspaceMarginClass, glassStyle, popupMacosProps } from "./workspaceUI";
 import {
   activePane,
   escapeTerminalToNormal,
@@ -336,7 +336,7 @@ export function TerminalDrawer(props: {
     >
       <View
         accessibilityLabel="Workspace Terminal"
-        class={`min-h-0 flex-1 overflow-hidden border border-terminal-border bg-terminal-background ${maximized() ? "" : "m-11 rounded-lg corner-squircle shadow-xl"}`}
+        class={`min-h-0 flex-1 overflow-hidden border border-terminal-border bg-terminal-background ${maximized() ? "" : `${floatingWorkspaceMarginClass} rounded-lg corner-squircle shadow-xl`}`}
         style={{
           ...(isNeovimPreset() && navigationMode() !== "terminal" ? paneBorderStyle("terminal") : undefined),
           marginTop: maximized() && platform.os === "macos" ? titleBar().height : undefined,

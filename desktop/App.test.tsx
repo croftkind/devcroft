@@ -2044,8 +2044,8 @@ test("session diff opens the global editor and returns to the conversation", asy
       await app.waitFor(view === "Chat" ? "label:Conversation messages" : view === "Editor" ? "label:Repository editor" : "label:Session diff");
       if (view === "Diff") {
         await app.waitFor("label:Session diff toolbar");
-        const bar = app.layout("label:Session diff toolbar")!;
-        expect(bar.y).toBeGreaterThan(51);
+        const popup = app.layout("id:workspace-frame")!;
+        expect([popup.x, popup.y, width - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([44, 44, 44, 44]);
         expect(app.shows("label:Workspace sections")).toBe(false);
         expect(app.layout("label:Against base")!.x).toBeLessThan(width / 2);
         expect(app.layout("label:Uncommitted")!.x).toBeGreaterThan(width / 2 - 12);
@@ -3214,9 +3214,9 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   await app.press(toggle);
   await app.waitFor(apiPath);
   const dialogLayout = app.layout(panel)!;
-  expect(dialogLayout.y).toBe(52);
-  expect(dialogLayout.width).toBeGreaterThan(1400);
-  expect(dialogLayout.height).toBeGreaterThan(800);
+  expect(dialogLayout.y).toBe(44);
+  expect(dialogLayout.width).toBe(1440 - 2 * 44);
+  expect(dialogLayout.height).toBe(900 - 2 * 44);
   expect(app.shows("label:Workspace Terminal")).toBe(true);
   expect(app.shows("label:Resize terminal")).toBe(false);
 
@@ -10780,7 +10780,7 @@ test("workspace and session tools preserve the shared sidebar width across heade
     // Switch across Session sub-tabs (Diff, Editor, Chat)
     await app.keyboard.press("mod+shift+d");
     await app.waitFor("label:Diff changed files");
-    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + 13);
+    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + app.layout("id:workspace-frame")!.x + 1);
     expect(app.layout("label:Filter changed files")!.y).toBeGreaterThan(app.layout("label:Session diff toolbar")!.y);
     await app.waitFor("label:Search in Files");
 
