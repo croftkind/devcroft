@@ -4,18 +4,19 @@ use std::sync::Arc;
 use devcroft_checklist::checklist_items;
 use devcroft_protocol::v1::{
     AddTaskCommentRequest, ArchiveTaskRequest, CreateTaskRequest, DeleteTaskCommentRequest,
-    DeleteTaskCommentResponse, DeleteTaskRequest, DeleteTaskResponse, GetTaskRequest,
-    LinkSessionTaskRequest, LinkSessionTaskResponse, LinkTaskArtifactRequest,
+    DeleteTaskCommentResponse, DeleteTaskRequest, DeleteTaskResponse, GetTaskImageRequest,
+    GetTaskRequest, LinkSessionTaskRequest, LinkSessionTaskResponse, LinkTaskArtifactRequest,
     LinkTaskArtifactResponse, LinkTaskPullRequestRequest, LinkTaskPullRequestResponse,
-    ListTasksRequest, ListTasksResponse, SessionLinkedTask, Subtask, TaskArtifactLink, TaskComment,
-    TaskDetail, TaskProgress, TaskPullRequestLink, TaskSessionLink, TaskSummary,
-    UnlinkSessionTaskRequest, UnlinkSessionTaskResponse, UnlinkTaskArtifactRequest,
-    UnlinkTaskArtifactResponse, UnlinkTaskPullRequestRequest, UnlinkTaskPullRequestResponse,
-    UpdateTaskCommentRequest, UpdateTaskRequest,
+    ListTasksRequest, ListTasksResponse, PutTaskImageRequest, SessionLinkedTask, Subtask,
+    TaskArtifactLink, TaskComment, TaskDetail, TaskImage, TaskProgress, TaskPullRequestLink,
+    TaskSessionLink, TaskSummary, UnlinkSessionTaskRequest, UnlinkSessionTaskResponse,
+    UnlinkTaskArtifactRequest, UnlinkTaskArtifactResponse, UnlinkTaskPullRequestRequest,
+    UnlinkTaskPullRequestResponse, UpdateTaskCommentRequest, UpdateTaskRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
@@ -40,6 +41,43 @@ pub struct TaskManager {
 impl TaskManager {
     pub fn new(registry: Arc<WorkspaceRegistry>, events: Arc<EventBus>) -> Self {
         Self { registry, events }
+    }
+
+    pub fn put_task_image(&self, req: PutTaskImageRequest) -> Result<TaskImage, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        let (extension, mime) = crate::images::image_format(&req.content)?;
+        let name = format!("{:x}.{extension}", Sha256::digest(&req.content));
+        db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO main.task_images (name, mime_type, content) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (workspace_id, name) DO NOTHING",
+                params![name, mime, req.content],
+            )?;
+            Ok(TaskImage {
+                name,
+                mime_type: mime.into(),
+                content: vec![],
+            })
+        })
+    }
+
+    pub fn get_task_image(&self, req: GetTaskImageRequest) -> Result<TaskImage, HostError> {
+        let db = self.registry.open(&req.workspace_id)?;
+        db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT name, mime_type, content FROM task_images WHERE name = ?1",
+                [req.name],
+                |row| {
+                    Ok(TaskImage {
+                        name: row.get(0)?,
+                        mime_type: row.get(1)?,
+                        content: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?
+            .ok_or_else(|| HostError::NotFound("Task image not found.".into()))
+        })
     }
 
     pub fn list_tasks(&self, req: ListTasksRequest) -> Result<ListTasksResponse, HostError> {

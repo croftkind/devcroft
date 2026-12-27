@@ -1,3 +1,4 @@
+import { TaskDescriptionEditor, TaskImage } from "./TaskDescription";
 import { isPaneFocused, registerPane } from "./navigation/paneRegistry";
 import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
@@ -681,7 +682,8 @@ export function createTasksView(props: {
 
   const Description = (item: { taskId: string; body: string }) => (
     <TextView selectable class="text-[#dadae7]" classes={taskMarkdown}
-      markdown={item.body} options={{ html: false, math: false }}
+      markdown={item.body} options={{ html: false, math: false, images: true }}
+      renderImage={(image) => <TaskImage workspaceId={workspaceId()} src={image.src} alt={image.alt ?? ""} />}
       onTaskPress={editable() ? ({ index, checked }) => {
         const description = TaskHost.setChecklistItem({ description: item.body, index, checked });
         if (description !== item.body) void update(item.taskId, { description });
@@ -712,6 +714,7 @@ export function createTasksView(props: {
 
   const SubtaskBody = (item: { subtask: SubtaskDto }) => {
     const id = item.subtask.taskId;
+    const pending = signal(false);
     const draft = () => drafts()[id];
     const editing = computed(() => !!draft());
     const edit = (change: Partial<{ title: string; description: string }>) => drafts.update((prev) => ({
@@ -728,13 +731,12 @@ export function createTasksView(props: {
       <View class="gap-3 border-t border-[#222228] p-3.5">
         {editing() ? (
           <View class="gap-2">
-            <Input accessibilityLabel="Subtask name" class={`${fieldClass} h-8`} value={draft().title}
+            <Input accessibilityLabel="Subtask name" class={`${fieldClass} h-8`} defaultValue={untracked(() => draft().title)}
               readonly={busy()} onChange={({ value }) => edit({ title: value })} />
-            <Input accessibilityLabel="Subtask description" placeholder="Markdown details and acceptance criteria…"
-              multiline class={`${fieldClass} min-h-[100px] py-2`} value={draft().description}
-              readonly={busy()} onChange={({ value }) => edit({ description: value })} />
+            <TaskDescriptionEditor workspaceId={workspaceId()} label="Subtask description" markdown={draft().description}
+              busy={busy()} onChange={(description) => edit({ description })} onPending={pending.set} />
             <View class="flex-row gap-2">
-              <Button class={toolbarButtonClass} disabled={!editable() || !draft().title.trim()}
+              <Button class={toolbarButtonClass} disabled={!editable() || pending() || !draft().title.trim()}
                 onPress={() => void update(id, { title: draft().title.trim(), description: draft().description }, cancel)}>
                 <Text class={labelClass}>Save subtask</Text>
               </Button>
@@ -1121,6 +1123,10 @@ export function createTasksView(props: {
     const summary = () => task().summary;
     let scrollY = 0;
     let headingHeight = Infinity;
+    // Keep each native editor mounted while its draft changes, including mid-line edits.
+    const editingTitle = computed(() => titleDraft() !== null);
+    const editingDescription = computed(() => descriptionDraft() !== null);
+    const pending = signal(false);
     const archivedSubtasks = () => tasks().filter((item) => item.parentTaskId === summary().taskId && item.archivedAtMs);
     const isOpen = (item: SubtaskDto) => expansion()[item.taskId] ?? (item.status !== "done");
     const anyOpen = () => task().subtasks.some(isOpen);
@@ -1141,14 +1147,14 @@ export function createTasksView(props: {
                   headingHeight = bounds.size.height;
                   showToolbarTitle.set(scrollY >= headingHeight);
                 }}>
-                  {titleDraft() === null ? (
+                  {!editingTitle() ? (
                     <Button class="flex-row items-center gap-2 self-start max-w-full rounded-lg hover:bg-[#17171e]"
                       accessibilityLabel="Edit task title" disabled={!editable()} onPress={() => titleDraft.set(summary().title)}>
                       <Text class="min-w-0 shrink text-[21px] font-semibold text-[#f1f1f6]">{summary().title}</Text>
                     </Button>
                   ) : (
                     <View class="flex-row items-center gap-2">
-                      <Input class={`${fieldClass} h-9 flex-1`} autoFocus accessibilityLabel="Task title" value={titleDraft() ?? ""}
+                      <Input class={`${fieldClass} h-9 flex-1`} autoFocus accessibilityLabel="Task title" defaultValue={untracked(titleDraft) ?? ""}
                         onChange={({ value }) => titleDraft.set(value)} readonly={busy()}
                         onSubmit={() => { if (titleDraft()?.trim()) void update(summary().taskId, { title: titleDraft()!.trim() }, () => titleDraft.set(null)); }} />
                       <Button class={toolbarButtonClass} disabled={busy() || !titleDraft()?.trim()}
@@ -1207,7 +1213,7 @@ export function createTasksView(props: {
                       </UIButton>
                     );
                   })()}
-                  {editable() && descriptionDraft() === null && (
+                  {editable() && !editingDescription() && (
                     <Button accessibilityLabel="Edit description" class="h-5 flex-row items-center gap-1 rounded hover:bg-[#19191e]" onPress={() => descriptionDraft.set(task().description)}>
                       <Icon name="edit" size={11} /><Text class={mutedClass}>Edit</Text>
                     </Button>
@@ -1233,12 +1239,12 @@ export function createTasksView(props: {
                   </View>
                 )}
                 {!!linkOptionsError() && <Text class="text-[11px] text-dev-error-label">{linkOptionsError()}</Text>}
-                {descriptionDraft() !== null ? (
+                {editingDescription() ? (
                   <View class="gap-2">
-                    <Input accessibilityLabel="Task description" class={`${fieldClass} min-h-[90px] py-2`} multiline autoFocus
-                      value={descriptionDraft() ?? ""} readonly={busy()} onChange={({ value }) => descriptionDraft.set(value)} />
+                    <TaskDescriptionEditor workspaceId={workspaceId()} label="Task description" autoFocus
+                      markdown={descriptionDraft() ?? ""} busy={busy()} onChange={descriptionDraft.set} onPending={pending.set} />
                     <View class="flex-row gap-2">
-                      <Button class={toolbarButtonClass} disabled={busy()}
+                      <Button class={toolbarButtonClass} disabled={busy() || pending()}
                         onPress={() => void update(summary().taskId, { description: descriptionDraft() ?? "" }, () => descriptionDraft.set(null))}>
                         <Text class={labelClass}>Save description</Text>
                       </Button>
@@ -1375,7 +1381,7 @@ export function createTasksView(props: {
     <View accessibilityLabel="Tasks view" class="relative min-h-0 min-w-0 flex-1"
       ref={(node) => { taskPane = node; }} focusable onFocusIn={() => setActivePane("center")}>
       <PaneFocusRing pane="center" />
-      {creating() && <TaskForm subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
+      {creating() && <TaskForm workspaceId={workspaceId()} subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
         onCancel={() => creating.set(null)} onCreate={createTask} />}
       {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-dev-error-label">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (

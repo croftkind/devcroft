@@ -194,7 +194,7 @@ function instrumentRichDocument(doc: TextViewDocument, richId: string): TextView
 export type PreviewImage = { src: string; alt: string; trigger?: ViewRef | null };
 type OpenPreview = (image: PreviewImage) => void;
 
-function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
+export function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
   const size = signal<{ width: number; height: number }>();
   const failedSrc = signal("");
   let trigger: ViewRef | null = null;

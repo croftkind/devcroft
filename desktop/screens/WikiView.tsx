@@ -20,7 +20,7 @@ import {
   Icon,
   type SidebarSlot,
 } from "./workspaceUI";
-import { WikiButton, WikiEditor, wikiAssetPrefix } from "./WikiEditor";
+import { WikiButton, RichMarkdownEditor, wikiAssetPrefix } from "./RichMarkdownEditor";
 import { suggestWikiSlug, validWikiSlug } from "./wikiLinks";
 
 const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-[#303038] bg-[#121217] px-2 text-[13px] text-[#ececf4] placeholder:text-dev-caption focus-visible:border-[#82a7f0]";
@@ -651,7 +651,9 @@ export function createWikiView(props: {
                     }} />
                 );
                 return (
-                  <WikiEditor markdown={snapshot.markdown} slug={draft()?.slug ?? ""} entries={entries()}
+                  <RichMarkdownEditor markdown={snapshot.markdown} entries={entries()}
+                    label="Wiki rich editor" placeholder="Write your notes…" imagePrefix={wikiAssetPrefix(draft()?.slug ?? "")}
+                    loadImage={(name) => WikiHost.image(name)} putImage={(data) => WikiHost.putImage(data)}
                     editable={editing()} onChange={(markdown) => update({ markdown })} onPastePending={pasting.set} onError={error.set}
                     onFocusReady={(fn) => { focusWikiRichEditor = fn; }} />
                 );

@@ -64,6 +64,7 @@ fn install_views(conn: &Connection) -> Result<()> {
         "session_repos",
         "checkout_sources",
         "tasks",
+        "task_images",
         "session_tasks",
         "pull_requests",
         "task_pull_requests",

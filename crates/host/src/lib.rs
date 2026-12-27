@@ -14,6 +14,7 @@ pub mod seed;
 pub mod server;
 pub mod tasks;
 
+mod images;
 pub mod terminal;
 pub mod threads;
 pub mod wiki;

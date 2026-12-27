@@ -43,6 +43,52 @@ use devcroft_protocol::v1::{
 use serde_json::json;
 use tokio_stream::StreamExt;
 
+#[test]
+fn task_images_are_deduplicated_and_workspace_scoped() {
+    use devcroft_protocol::v1::{GetTaskImageRequest, PutTaskImageRequest};
+    let harness = HostHarness::new();
+    let profile_id = harness.create_profile("Images");
+    let workspace = |name: &str| {
+        harness
+            .workspaces
+            .create(CreateWorkspaceRequest {
+                command_id: name.into(),
+                profile_id: profile_id.clone(),
+                clone_urls: harness.seed_repos(&[name]),
+                name: name.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .summary
+            .unwrap()
+            .workspace_id
+    };
+    let workspace_id = workspace("Screenshots");
+    let other = workspace("Other");
+    let tasks =
+        devcroft_host::tasks::TaskManager::new(harness.registry.clone(), harness.events.clone());
+    let content = b"\x89PNG\r\n\x1a\nexample".to_vec();
+    let put = |content| {
+        tasks.put_task_image(PutTaskImageRequest {
+            workspace_id: workspace_id.clone(),
+            content,
+        })
+    };
+    assert!(put(vec![0; 10]).is_err());
+    let image = put(content.clone()).unwrap();
+    assert_eq!(put(content.clone()).unwrap(), image);
+    let get = |workspace_id| {
+        tasks.get_task_image(GetTaskImageRequest {
+            workspace_id,
+            name: image.name.clone(),
+        })
+    };
+    assert!(get(other).is_err());
+    let loaded = get(workspace_id).unwrap();
+    assert_eq!(loaded.mime_type, "image/png");
+    assert_eq!(loaded.content, content);
+}
+
 #[tokio::test]
 async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     use devcroft_host::tasks::TaskManager;

@@ -2,6 +2,22 @@ use super::*;
 
 #[tonic::async_trait]
 impl devcroft_protocol::v1::task_service_server::TaskService for TaskServiceImpl {
+    async fn put_task_image(
+        &self,
+        request: Request<devcroft_protocol::v1::PutTaskImageRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::TaskImage>, Status> {
+        self.execute(move |manager| manager.put_task_image(request.into_inner()))
+            .await
+    }
+
+    async fn get_task_image(
+        &self,
+        request: Request<devcroft_protocol::v1::GetTaskImageRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::TaskImage>, Status> {
+        self.execute(move |manager| manager.get_task_image(request.into_inner()))
+            .await
+    }
+
     async fn list_tasks(
         &self,
         request: Request<devcroft_protocol::v1::ListTasksRequest>,
