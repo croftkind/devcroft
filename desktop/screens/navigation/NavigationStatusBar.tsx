@@ -85,13 +85,13 @@ export function NavigationStatusBar(props: {
         {showBar && style && shortcuts && (
           <View
             testID="navigation-status-bar"
-            class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-dev-divider bg-[#101012] px-2"
+            class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-dev-divider bg-dev-chrome px-2"
           >
             <Button
               accessibilityLabel={`Navigation mode: ${style.label}`}
               accessibilityHint={pending ? `Pending keys: ${pending}` : "Open keybindings settings"}
               onPress={props.onPress}
-              class="h-[18px] shrink-0 flex-row items-center gap-1.5 rounded border px-1.5 focus-visible:border-[#b3caff]"
+              class="h-[18px] shrink-0 flex-row items-center gap-1.5 rounded border px-1.5 focus-visible:border-dev-focus"
               style={{ backgroundColor: style.bg, borderColor: style.border }}
             >
               <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
@@ -99,7 +99,7 @@ export function NavigationStatusBar(props: {
                 {style.label}
               </Text>
               {pending ? (
-                <Text class="font-mono text-[10px] text-[#e4e4ee]">{pending}</Text>
+                <Text class="font-mono text-[10px] text-dev-body">{pending}</Text>
               ) : null}
             </Button>
             {props.commandOpen ? (
@@ -112,7 +112,7 @@ export function NavigationStatusBar(props: {
             )}
             {!props.settingsOpen && props.viewLabel ? (
               <View class="shrink-0 flex-row items-center gap-2">
-                {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-[10px] text-[#676b79]">{props.branch}</Text>}
+                {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-[10px] text-dev-link">{props.branch}</Text>}
                 <View class="flex-row items-center gap-1.5 border-l border-dev-divider pl-2">
                   <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
                   <Text class="font-mono text-[10.5px] text-dev-caption">{area} · {props.viewLabel}</Text>
@@ -125,7 +125,7 @@ export function NavigationStatusBar(props: {
                 </Button>
               </View>
             ) : shortcuts.right.length ? (
-              <View class="shrink-0 flex-row items-center gap-2 border-l border-[#303038] pl-2">
+              <View class="shrink-0 flex-row items-center gap-2 border-l border-dev-outline pl-2">
                 {shortcuts.right.map(renderShortcut)}
               </View>
             ) : null}
@@ -153,8 +153,8 @@ export function NavigationStatusBar(props: {
 function renderShortcut({ key, label }: StatusBarShortcut) {
   return (
     <View accessibilityLabel={key ? `Shortcut ${key}: ${label}` : undefined} class="shrink-0 flex-row items-center gap-1">
-      {key && <Text class="font-mono text-[10px] text-[#b5b5c4]">{key}</Text>}
-      <Text class="font-mono text-[10px] text-[#8a8a9a]">{label}</Text>
+      {key && <Text class="font-mono text-[10px] text-dev-secondary">{key}</Text>}
+      <Text class="font-mono text-[10px] text-dev-muted">{label}</Text>
     </View>
   );
 }

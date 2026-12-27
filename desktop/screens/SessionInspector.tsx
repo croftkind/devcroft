@@ -1,4 +1,4 @@
-import { Scroll, View, computed, effect, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
 import { Button, Collapsible, MenuButton, Tooltip } from "nsh/base";
@@ -37,9 +37,9 @@ import { setActivePane } from "./navigation/navigationStore";
 export type SessionInspectorSection = "repositories" | "threads" | "artifacts" | "prs" | "tasks";
 export type SessionTool = "diff" | "editor" | "terminal";
 
-const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-[#e6e6ee]";
+const rowText = "min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground";
 const mono = "font-mono text-[10px] tabular-nums";
-const rowFocus = "focus-visible:border-dev-focus hover:bg-[#17171e]";
+const rowFocus = "focus-visible:border-dev-focus hover:bg-dev-hover";
 
 function ArtifactInspectorRow(props: {
   artifact: Pick<ArtifactSummaryDto, "title" | "latestRev"> & { artifactId?: string };
@@ -56,15 +56,15 @@ function ArtifactInspectorRow(props: {
       accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
       class={`min-w-0 rounded-lg border gap-0.5 px-2 py-1.5 focus-visible:border-dev-focus ${
         props.cursor
-          ? "border-dev-cursor bg-[#172136]"
-          : "border-transparent hover:bg-[#17171e]"
+          ? "border-dev-cursor bg-dev-cursor-fill"
+          : "border-transparent hover:bg-dev-hover"
       }`}
       onPress={props.onOpen}
     >
       <View class="flex-row items-center gap-1.5">
-        <Icon name={props.detail === "HTML" ? "code" : "layers"} size={12} color={props.detail === "HTML" ? "#a890f8" : "rgba(255, 255, 255, 0.58)"} />
+        <Icon name={props.detail === "HTML" ? "code" : "layers"} size={12} color={props.detail === "HTML" ? token("dev-violet") : token("dev-muted")} />
         <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="line-clamp-1 text-[12px] text-[#d4d4dc]">{props.artifact.title}</Text>
+          <Text class="line-clamp-1 text-[12px] text-dev-body">{props.artifact.title}</Text>
           <Text class="text-[10.5px] text-dev-subtle">{props.detail === "HTML" ? "Interactive HTML" : props.detail}</Text>
         </View>
         <Text class={`${mono} shrink-0 text-dev-placeholder`}>v{props.artifact.latestRev}</Text>
@@ -95,8 +95,8 @@ function isSameLocalBranch(candidateRef: string, currentBranch: string): boolean
 
 function repoActionTooltip(label: string) {
   return (
-    <Tooltip delay={250} class="rounded-md border border-[#353741] bg-[#1c1e26] px-1.5 py-1">
-      <Text class="text-[11px] text-[#e6e6ee]">{label}</Text>
+    <Tooltip delay={250} class="rounded-md border border-dev-outline bg-dev-card px-1.5 py-1">
+      <Text class="text-[11px] text-dev-foreground">{label}</Text>
     </Tooltip>
   );
 }
@@ -217,8 +217,8 @@ function RepoCard(props: {
       accessibilityLabel={`Repository card: ${props.repo.repoName}`}
       class={`group relative gap-1 rounded-lg border px-2 py-1 ${
         props.cursor
-          ? "border-dev-cursor bg-[#172136]"
-          : "border-transparent bg-[#ffffff11] hover:bg-[#ffffff19]"
+          ? "border-dev-cursor bg-dev-cursor-fill"
+          : "border-transparent bg-dev-row hover:bg-dev-row-hover"
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-1.5">
@@ -226,38 +226,38 @@ function RepoCard(props: {
           <View
             accessibilityLabel={`Write lock: ${props.repo.repoName}`}
             accessibilityHint={`${lockTitle()} ${lockDetail()}`.trim()}
-            class="h-[18px] w-[18px] items-center justify-center rounded-md bg-[#e5a63a1c] hover:bg-[#e5a63a30]"
+            class="h-[18px] w-[18px] items-center justify-center rounded-md bg-dev-caution/10 hover:bg-dev-caution/16"
             tooltip={
-              <Tooltip delay={250} class="max-w-[280px] gap-0.5 rounded-lg border border-[#353741] bg-[#1c1e26] px-2 py-1.5">
+              <Tooltip delay={250} class="max-w-[280px] gap-0.5 rounded-lg border border-dev-outline bg-dev-card px-2 py-1.5">
                 <View class="flex-row items-center gap-1">
-                  <Icon name="lock" size={10} color="#efbf69" />
-                  <Text class="text-[10px] font-medium text-[#efbf69]">Write lock</Text>
+                  <Icon name="lock" size={10} color={token("dev-caution")} />
+                  <Text class="text-[10px] font-medium text-dev-caution">Write lock</Text>
                 </View>
-                <Text class="line-clamp-2 text-[11px] font-medium text-[#e6e6ee]">{lockTitle()}</Text>
+                <Text class="line-clamp-2 text-[11px] font-medium text-dev-foreground">{lockTitle()}</Text>
                 {lockDetail() && <Text class={`${mono} text-dev-subtle`}>{lockDetail()}</Text>}
               </Tooltip>
             }
           >
-            <Icon name="lock" size={11} color="#efbf69" />
+            <Icon name="lock" size={11} color={token("dev-caution")} />
           </View>
         ) : (
-          <Icon name={failed() ? "alert" : "folder"} color={failed() ? "#f07178" : "#a1a5b2"} size={12} />
+          <Icon name={failed() ? "alert" : "folder"} color={failed() ? token("dev-negative") : token("dev-muted")} size={12} />
         )}
         <Text class={`${rowText} font-medium`}>{props.repo.repoName}</Text>
         <View class="shrink-0 flex-row items-center gap-1 group-hover:opacity-0 group-focus-within:opacity-0">
-          {props.repo.linesAdded > 0 && <Text class={`${mono} text-[#58b78f]`}>+{props.repo.linesAdded}</Text>}
-          {props.repo.linesDeleted > 0 && <Text class={`${mono} text-[#e16764]`}>-{props.repo.linesDeleted}</Text>}
+          {props.repo.linesAdded > 0 && <Text class={`${mono} text-dev-positive`}>+{props.repo.linesAdded}</Text>}
+          {props.repo.linesDeleted > 0 && <Text class={`${mono} text-dev-negative`}>-{props.repo.linesDeleted}</Text>}
         </View>
       </View>
 
       <View class="min-w-0 flex-row flex-wrap items-center gap-1">
-        <Icon name="branch" size={10} color="rgba(255, 255, 255, 0.54)" />
+        <Icon name="branch" size={10} color={token("dev-muted")} />
         <Button
           accessibilityLabel={`Base branch: ${props.repo.repoName}`}
           accessibilityHint={props.editable && !failed() ? `Base branch ${baseLabel()}. Press to change base branch.` : `Base branch ${baseLabel()}`}
           disabled={!props.editable || failed() || !props.onUpdateBase}
           onPress={openBaseEditor}
-          class="max-w-[115px] flex-row items-center gap-0.5 rounded px-1 py-0.5 hover:border-[#3c3c4c] hover:bg-[#22222c] disabled:opacity-75"
+          class="max-w-[115px] flex-row items-center gap-0.5 rounded px-1 py-0.5 hover:border-dev-link/35 hover:bg-dev-hover disabled:opacity-75"
         >
           <Text class="line-clamp-1 font-mono text-[10px] text-dev-muted">{baseLabel()}</Text>
         </Button>
@@ -268,8 +268,8 @@ function RepoCard(props: {
       </View>
 
       {editingBase() && (
-        <View class="gap-1.5 rounded-md border border-[#303546] bg-[#11131b] p-1.5">
-          <Text class="text-[10px] text-[#848496]">Diff & PR base branch</Text>
+        <View class="gap-1.5 rounded-md border border-dev-link/35 bg-dev-panel p-1.5">
+          <Text class="text-[10px] text-dev-link">Diff & PR base branch</Text>
           {filteredCandidateBases().items.length > 0 && (
             <View class="flex-row flex-wrap items-center gap-1">
               {filteredCandidateBases().items.map((branch) => (
@@ -279,15 +279,15 @@ function RepoCard(props: {
                   onPress={() => void applyBase(branch)}
                   class={`rounded border px-1.5 py-0.5 ${
                     branch === rawBaseRef()
-                      ? "border-[#4b67a0] bg-[#1c2740]"
-                      : "border-[#2a2a35] bg-[#191921] hover:bg-[#23232e]"
+                      ? "border-dev-link/35 bg-dev-link/10"
+                      : "border-dev-divider bg-dev-card hover:bg-dev-hover"
                   }`}
                 >
-                  <Text class="font-mono text-[10px] text-[#c8cde0]">{branch}</Text>
+                  <Text class="font-mono text-[10px] text-dev-secondary">{branch}</Text>
                 </Button>
               ))}
               {filteredCandidateBases().hiddenCount > 0 && (
-                <Text class="font-mono text-[9.5px] text-[#747486]">
+                <Text class="font-mono text-[9.5px] text-dev-link">
                   +{filteredCandidateBases().hiddenCount} more — type to filter
                 </Text>
               )}
@@ -305,23 +305,23 @@ function RepoCard(props: {
               autoCorrect={false}
               autoCapitalize="none"
               readonly={baseBusy()}
-              class="h-6 min-w-0 flex-1 rounded border border-[#30303b] bg-[#0e0e13] px-1.5 font-mono text-[10.5px] text-[#ececf0] placeholder:text-[#6e6e7d]"
+              class="h-6 min-w-0 flex-1 rounded border border-dev-outline bg-dev-field px-1.5 font-mono text-[10.5px] text-dev-foreground placeholder:text-dev-placeholder"
             />
             <Button
               accessibilityLabel={`Save base branch: ${props.repo.repoName}`}
               disabled={baseBusy() || !baseDraft().trim()}
               onPress={() => void applyBase(baseDraft())}
-              class="h-6 items-center justify-center rounded bg-[#2a3b62] px-2 hover:bg-[#354b7a] disabled:opacity-45"
+              class="h-6 items-center justify-center rounded bg-dev-link/10 px-2 hover:bg-dev-link/16 disabled:opacity-45"
             >
-              <Text class="text-[10.5px] font-medium text-[#eef2ff]">{baseBusy() ? "…" : "Set"}</Text>
+              <Text class="text-[10.5px] font-medium text-dev-foreground">{baseBusy() ? "…" : "Set"}</Text>
             </Button>
             <Button
               accessibilityLabel={`Cancel base branch: ${props.repo.repoName}`}
               disabled={baseBusy()}
               onPress={closeBaseEditor}
-              class="h-6 items-center justify-center rounded px-1.5 hover:bg-[#22222b]"
+              class="h-6 items-center justify-center rounded px-1.5 hover:bg-dev-hover"
             >
-              <Text class="text-[10.5px] text-[#8f8fa0]">Cancel</Text>
+              <Text class="text-[10.5px] text-dev-muted">Cancel</Text>
             </Button>
           </View>
           {baseError() ? (
@@ -336,12 +336,12 @@ function RepoCard(props: {
         </Text>
       )}
 
-      <View class="pointer-events-none absolute right-1 top-1 flex-row items-center gap-0.5 rounded-md bg-[#15171d] opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+      <View class="pointer-events-none absolute right-1 top-1 flex-row items-center gap-0.5 rounded-md bg-dev-panel opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
         <Button
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Diff")}
           onPress={() => props.onOpenDiff(props.repo)}
-          class="h-5 w-5 items-center justify-center rounded-md hover:bg-[#2b2d35] focus-visible:border-dev-focus"
+          class="h-5 w-5 items-center justify-center rounded-md hover:bg-dev-hover focus-visible:border-dev-focus"
         >
           <Icon name="code" size={13} />
         </Button>
@@ -349,7 +349,7 @@ function RepoCard(props: {
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Editor")}
           onPress={() => props.onOpenEditor(props.repo)}
-          class="h-5 w-5 items-center justify-center rounded-md hover:bg-[#2b2d35] focus-visible:border-dev-focus"
+          class="h-5 w-5 items-center justify-center rounded-md hover:bg-dev-hover focus-visible:border-dev-focus"
         >
           <Icon name="fileCode" size={13} />
         </Button>
@@ -357,7 +357,7 @@ function RepoCard(props: {
           accessibilityLabel={`Terminal: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Terminal")}
           onPress={() => props.onTerminal(props.repo)}
-          class="h-5 w-5 items-center justify-center rounded-md hover:bg-[#2b2d35] focus-visible:border-dev-focus"
+          class="h-5 w-5 items-center justify-center rounded-md hover:bg-dev-hover focus-visible:border-dev-focus"
         >
           <Icon name="terminal" size={13} />
         </Button>
@@ -395,25 +395,25 @@ function ThreadRow(props: {
       onPress={props.onPress}
       class={`min-w-0 gap-0.5 rounded-lg border px-2 py-1 focus-visible:border-dev-focus ${
         props.cursor
-          ? "border-dev-cursor bg-[#172136]"
+          ? "border-dev-cursor bg-dev-cursor-fill"
           : needsApproval()
-            ? "border-[#50391b] bg-[#191619] hover:bg-[#261d0e]"
-            : "border-transparent bg-[#ffffff11] hover:bg-[#ffffff19] selected:bg-[#ffffff1c]"
+            ? "border-dev-caution/35 bg-dev-card hover:bg-dev-caution/16"
+            : "border-transparent bg-dev-row hover:bg-dev-row-hover selected:bg-dev-row-selected"
       }`}
     >
       <View class="min-w-0 flex-row items-center gap-2">
         {needsApproval() ? (
-          <Spinner size={11} color="#e5a63a" label="Waiting for approval" />
+          <Spinner size={11} color={token("dev-caution")} label="Waiting for approval" />
         ) : isRunning() ? (
-          <Spinner size={11} color={runningColor} label="Thread running" />
+          <Spinner size={11} color={runningColor()} label="Thread running" />
         ) : status().tone === "done" ? (
-          <Icon name="check" size={11} color="#58b78f" />
+          <Icon name="check" size={11} color={token("dev-positive")} />
         ) : props.isReview ? (
-          <Icon name="shield" size={11} color={props.reviewStale ? "#e5a63a" : "#9c82ec"} />
+          <Icon name="shield" size={11} color={props.reviewStale ? token("dev-caution") : token("dev-violet")} />
         ) : (
           <StatusDot color={status().dotColor} />
         )}
-        <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${props.selected || needsApproval() ? "font-medium text-[#f0f0f6]" : "text-[#d4d4de]"}`}>
+        <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${props.selected || needsApproval() ? "font-medium text-dev-foreground" : "text-dev-body"}`}>
           {props.title}
         </Text>
       </View>
@@ -427,19 +427,19 @@ function ThreadRow(props: {
             </>
           )}
           {!!props.reviewSubtitle && (
-            <Text class={`min-w-0 shrink line-clamp-1 ${mono} ${props.reviewStale ? "text-[#d9a441]" : "text-dev-subtle"}`}>
+            <Text class={`min-w-0 shrink line-clamp-1 ${mono} ${props.reviewStale ? "text-dev-caution" : "text-dev-subtle"}`}>
               {props.reviewSubtitle}
             </Text>
           )}
           {hasBackgroundWork(props.summary) && (
-            <Text class={`${mono} text-[#9cb3db]`}>Background</Text>
+            <Text class={`${mono} text-dev-link`}>Background</Text>
           )}
           {queued() > 0 && (
-            <Text class={`${mono} text-[#d9a441]`}>{queued()} queued</Text>
+            <Text class={`${mono} text-dev-caution`}>{queued()} queued</Text>
           )}
         </View>
         {needsApproval() && (
-          <Text class="shrink-0 rounded border border-[#6e4f1c] bg-[#2e220e] px-1.5 py-0.5 text-[10px] font-medium text-[#eab854]">
+          <Text class="shrink-0 rounded border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5 text-[10px] font-medium text-dev-caution">
             Approval
           </Text>
         )}
@@ -844,7 +844,7 @@ export function SessionInspector(props: {
       focusable
       accessibilityLabel="Session inspector"
       class={`${props.inactive ? "hidden" : ""} max-w-full ${chromePaneSurfaceClass()} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-20 border-l border-dev-divider shadow-2xl" : "relative min-h-0 flex-1"}`}
-      style={props.overlay ? { ...(!isWindowInactive() ? overlayPaneGlassStyle : paneGlassStyle), width: appInspectorWidth.width() } : paneGlassStyle}
+      style={props.overlay ? { ...(!isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: appInspectorWidth.width() } : paneGlassStyle}
       macos={paneMacosProps}
       onFocusIn={() => setActivePane("inspector")}
     >
@@ -929,10 +929,10 @@ export function SessionInspector(props: {
               ref={bindRowRef("section:threads")}
               accessibilityLabel="Threads & Reviews"
               accessibilityState={{ expanded: threadsOpen() }}
-              class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
+              class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
               onPress={() => toggleSection("threads")}
             >
-              <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
+              <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
               <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                 Threads
               </Text>
@@ -944,7 +944,7 @@ export function SessionInspector(props: {
                 onPress={props.onNewChild}
                 class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
               >
-                <Icon name="plus" size={10} color="rgba(255, 255, 255, 0.58)" />
+                <Icon name="plus" size={10} color={token("dev-muted")} />
                 <Text class="text-[10.5px] font-medium text-dev-caption">Child</Text>
               </Button>
             )}
@@ -986,10 +986,10 @@ export function SessionInspector(props: {
                 ref={bindRowRef("section:repositories")}
                 accessibilityLabel="Repositories"
                 accessibilityState={{ expanded: reposOpen() }}
-                class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
+                class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
                 onPress={() => toggleSection("repositories")}
               >
-                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
+                <Icon name={reposOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
                 <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                   Repositories
                 </Text>
@@ -1052,10 +1052,10 @@ export function SessionInspector(props: {
               ref={bindRowRef("section:artifacts")}
               accessibilityLabel="Artifacts"
               accessibilityState={{ expanded: artifactsOpen() }}
-              class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
+              class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
               onPress={() => toggleSection("artifacts")}
             >
-              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
+              <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
               <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                 Artifacts
               </Text>
@@ -1070,17 +1070,17 @@ export function SessionInspector(props: {
             content={
               <View class="gap-1 pt-1">
                 {linkChoices() !== null && (
-                  <View class="gap-1 rounded-md border border-[#282833] p-1">
+                  <View class="gap-1 rounded-md border border-dev-divider p-1">
                     {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
                       <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-dev-card">
                         <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
                       </Button>
                     ))}
                     {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
-                      <Text class="p-1 text-[11px] text-[#8a8a9a]">No other active tasks.</Text>
+                      <Text class="p-1 text-[11px] text-dev-muted">No other active tasks.</Text>
                     )}
                     <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-dev-card">
-                      <Text class="text-[11px] text-[#a3a3b0]">Close</Text>
+                      <Text class="text-[11px] text-dev-muted">Close</Text>
                     </Button>
                   </View>
                 )}
@@ -1091,11 +1091,11 @@ export function SessionInspector(props: {
                   const status = taskStateToLabel(task.status);
                   return (
                     <View ref={bindRowRef(`task:${task.taskId}`)}
-                      class={`group min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}>
-                      <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-[#22222a]"
+                      class={`group min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}>
+                      <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-dev-hover"
                         accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
                         <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
-                        <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: "#828291" } : undefined}>#{task.taskNumber} {task.title}</Text>
+                        <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: token("dev-caption") } : undefined}>#{task.taskNumber} {task.title}</Text>
                       </Button>
                       {editable() && <IconButton
                         class="h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
@@ -1121,10 +1121,10 @@ export function SessionInspector(props: {
                 ref={bindRowRef("section:tasks")}
                 accessibilityLabel="Tasks"
                 accessibilityState={{ expanded: tasksOpen() }}
-                class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-dev-cursor bg-[#172136]" : "border-transparent"}`}
+                class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
                 onPress={() => toggleSection("tasks")}
               >
-                <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color="rgba(255, 255, 255, 0.52)" />
+                <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
                 <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
                   Tasks
                 </Text>

@@ -1,3 +1,4 @@
+import { token } from "nsh";
 import type {
   ConversationSnapshotDto,
   ConversationSummaryDto,
@@ -47,37 +48,37 @@ export function hasBackgroundWork(summary?: ConversationSummaryDto | null): bool
 
 export function threadStatusMeta(summary?: ConversationSummaryDto | null): ThreadStatusMeta {
   if (!summary) {
-    return { dotColor: "#6d6d7a", label: "Idle", tone: "idle", isActive: false };
+    return { dotColor: token("dev-caption"), label: "Idle", tone: "idle", isActive: false };
   }
   const status = summary.activeAttemptStatus;
   if (status === "uncertain") {
-    return { dotColor: "#f07178", label: "Uncertain", tone: "red", isActive: false };
+    return { dotColor: token("dev-negative"), label: "Uncertain", tone: "red", isActive: false };
   }
   if (status === "failed") {
-    return { dotColor: "#f07178", label: "Failed", tone: "red", isActive: false };
+    return { dotColor: token("dev-negative"), label: "Failed", tone: "red", isActive: false };
   }
   if (summary.blocked) {
-    return { dotColor: "#f0b649", label: "Blocked", tone: "amber", isActive: false };
+    return { dotColor: token("dev-caution"), label: "Blocked", tone: "amber", isActive: false };
   }
   if (status === "waiting_for_input" || summary.pendingRequestCount > 0) {
-    return { dotColor: "#f0b649", label: "Needs approval", tone: "amber", isActive: true };
+    return { dotColor: token("dev-caution"), label: "Needs approval", tone: "amber", isActive: true };
   }
   if (status === "cancelling") {
-    return { dotColor: runningColor, label: "Stopping", tone: "running", isActive: true };
+    return { dotColor: runningColor(), label: "Stopping", tone: "running", isActive: true };
   }
   if (status === "background_running") {
-    return { dotColor: runningColor, label: "Background", tone: "running", isActive: true };
+    return { dotColor: runningColor(), label: "Background", tone: "running", isActive: true };
   }
   if (status === "dispatching" || status === "running") {
-    return { dotColor: runningColor, label: "Running", tone: "running", isActive: true };
+    return { dotColor: runningColor(), label: "Running", tone: "running", isActive: true };
   }
   if (status === "completed") {
-    return { dotColor: "#65b891", label: "Done", tone: "done", isActive: false };
+    return { dotColor: token("dev-positive"), label: "Done", tone: "done", isActive: false };
   }
   if (status === "cancelled" || status === "interrupted") {
-    return { dotColor: "#9a9aa8", label: status === "cancelled" ? "Cancelled" : "Interrupted", tone: "idle", isActive: false };
+    return { dotColor: token("dev-muted"), label: status === "cancelled" ? "Cancelled" : "Interrupted", tone: "idle", isActive: false };
   }
-  return { dotColor: "#6d6d7a", label: "Idle", tone: "idle", isActive: false };
+  return { dotColor: token("dev-caption"), label: "Idle", tone: "idle", isActive: false };
 }
 
 export function providerBadgeLabel(

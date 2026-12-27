@@ -1503,6 +1503,30 @@ function buildNativeMocks(state: MockState) {
   };
 }
 
+test("session controls and composer follow system appearance changes", async () => {
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos",
+    colorScheme: "light",
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("id:conversation-composer");
+  expect(app.spanStyle("text:New Session").color).toBe("#14161aff");
+  expect(app.spanStyle("text:Architecture exploration").color).toBe("#3b4252ff");
+  expect(app.spanStyle("text:Main").color).toBe("#14161aff");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#ffffffc9");
+  expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#1829411c");
+
+  await app.setColorScheme("dark");
+  expect(app.spanStyle("text:New Session").color).toBe("#f4f5f8ff");
+  expect(app.spanStyle("text:Architecture exploration").color).toBe("#c8ccd6ff");
+  expect(app.spanStyle("text:Main").color).toBe("#f4f5f8ff");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#16171d73");
+  expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#00000040");
+});
+
 test("connects to host, renders task main with fixed provider pill, approval card, and cancel action", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -8679,7 +8703,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   expect(lastThreadRect!.clipped).toBe(false);
   expect(lastThreadRect!.y).toBeGreaterThanOrEqual(inspectorRect!.y);
   expect(lastThreadRect!.y + lastThreadRect!.height).toBeLessThanOrEqual(inspectorRect!.y + inspectorRect!.height);
-  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 18")?.backgroundColor).toBe("#172136ff");
+  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 18")?.backgroundColor).toBe("#e6efffff");
   await app.keyboard.press("enter");
   await app.waitFor("Child body 18");
 
