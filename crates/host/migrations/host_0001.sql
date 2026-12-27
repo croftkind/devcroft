@@ -87,6 +87,17 @@ CREATE TABLE workspaces (
     accent_color TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE workspace_cleanup_policies (
+    workspace_id TEXT PRIMARY KEY DEFAULT (current_workspace()) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    auto_archive_merged_prs INTEGER NOT NULL DEFAULT 0 CHECK (auto_archive_merged_prs IN (0, 1)),
+    merged_pr_grace_hours INTEGER NOT NULL DEFAULT 24 CHECK (merged_pr_grace_hours >= 0),
+    auto_archive_idle_enabled INTEGER NOT NULL DEFAULT 0 CHECK (auto_archive_idle_enabled IN (0, 1)),
+    idle_days INTEGER NOT NULL DEFAULT 14 CHECK (idle_days >= 1),
+    prune_stale_pr_checkouts_enabled INTEGER NOT NULL DEFAULT 1 CHECK (prune_stale_pr_checkouts_enabled IN (0, 1)),
+    pr_checkout_idle_days INTEGER NOT NULL DEFAULT 14 CHECK (pr_checkout_idle_days >= 1),
+    updated_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE workspace_repos (
     workspace_id TEXT NOT NULL DEFAULT (current_workspace()) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
     workspace_repo_id TEXT PRIMARY KEY,

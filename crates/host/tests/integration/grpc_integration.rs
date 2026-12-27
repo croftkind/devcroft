@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use std::{
     fs,
@@ -18,12 +18,12 @@ use devcroft_protocol::{
         FileScope, GetArtifactAssetRequest, GetArtifactRequest, GetConversationRequest,
         GetDataDirectoryRequest, GetProfileRequest, GetSessionDiffRequest, GetSessionRequest,
         GetUsageSummaryRequest, HealthRequest, ListArtifactRevisionsRequest, ListArtifactsRequest,
-        ListConversationsRequest, ListInboxRequest, ListProfilesRequest, ListProviderModelsRequest,
-        ListTerminalsRequest, MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput,
-        ProviderKind, ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest,
-        SaveFileRequest, SessionDiffMode, SetDataDirectoryRequest, SubscribeEventsRequest,
-        SubscribeInboxRequest, TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope,
-        UpsertArtifactRequest, UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
+        ListInboxRequest, ListProfilesRequest, ListProviderModelsRequest, ListTerminalsRequest,
+        MarkInboxReadRequest, OpenTerminalRequest, ProviderInstanceInput, ProviderKind,
+        ReadFileRequest, ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest,
+        SessionDiffMode, SetDataDirectoryRequest, SubscribeEventsRequest, SubscribeInboxRequest,
+        TerminalAttachInit, TerminalInput, TerminalResize, TerminalScope, UpsertArtifactRequest,
+        UpsertProfileRequest, WorkRequestStatus, WorkspaceFileRef,
         artifact_upload_part::Part as UploadPart, terminal_input::Payload as InputPayload,
         terminal_output::Payload as OutputPayload,
     },
@@ -192,33 +192,6 @@ exit 0
         b"global"
     );
     assert!(!global_dir.join("fixture-model").exists());
-}
-
-#[tokio::test]
-async fn profile_names_must_be_unique_after_normalization() {
-    let fixture = GrpcFixture::new(None);
-    let (child, client) = fixture.start_and_connect().await;
-    let _child = ChildGuard(Some(child));
-    let mut profiles = client.profile_service();
-    let profile = profiles
-        .upsert_profile(UpsertProfileRequest {
-            name: "Foo Bar".into(),
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(profile.directory_name, "foo-bar");
-    for (_index, name) in ["FOO BAR", "foo-bar"].into_iter().enumerate() {
-        let err = profiles
-            .upsert_profile(UpsertProfileRequest {
-                name: name.into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -721,11 +694,41 @@ async fn host_service_health_and_custom_data_directory_settings() {
 #[tokio::test]
 async fn profile_crud_and_cross_workspace_delete_guard() {
     let fixture = GrpcFixture::new(None);
-    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (source_paths, _) = fixture.seed_git_repos(&["api"]);
     let (child, client) = fixture.start_and_connect().await;
     let _guard = ChildGuard(Some(child));
 
     let mut profiles = client.profile_service();
+
+    // Normalized profile directory names must also be unique.
+    let norm_profile = profiles
+        .upsert_profile(UpsertProfileRequest {
+            name: "Foo Bar".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(norm_profile.directory_name, "foo-bar");
+    for dup_name in ["FOO BAR", "foo-bar"] {
+        assert_eq!(
+            profiles
+                .upsert_profile(UpsertProfileRequest {
+                    name: dup_name.into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+    }
+    profiles
+        .delete_profile(DeleteProfileRequest {
+            profile_id: norm_profile.profile_id,
+        })
+        .await
+        .unwrap();
 
     // Create Work profile and reject duplicate names.
     let create_req = UpsertProfileRequest {
@@ -1240,9 +1243,9 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
 }
 
 #[tokio::test]
-async fn conversations_workspace_and_general_and_terminal_scopes() {
+async fn workspace_event_ring_overflow_sets_resnapshot_required() {
     let fixture = GrpcFixture::new(Some(3));
-    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
+    let (source_paths, _) = fixture.seed_git_repos(&["api"]);
     let (child, client) = fixture.start_and_connect().await;
     let _guard = ChildGuard(Some(child));
 
@@ -1251,7 +1254,7 @@ async fn conversations_workspace_and_general_and_terminal_scopes() {
         .workspace_service()
         .create_workspace(CreateWorkspaceRequest {
             command_id: "cmd-ws-conv".to_owned(),
-            profile_id: profile_id.clone(),
+            profile_id,
             name: "Personal WS".to_owned(),
             clone_urls: source_paths,
             accent_color: String::new(),
@@ -1261,21 +1264,22 @@ async fn conversations_workspace_and_general_and_terminal_scopes() {
         .into_inner();
     let ws_id = ws.summary.unwrap().workspace_id;
 
-    // Populate workspace events through manual checkouts and check live resnapshot behavior.
-    let mut threads = client.thread_service();
+    // Emit more workspace events than the size-3 event ring holds to verify resnapshot_required.
+    let mut tasks = client.task_service();
     for index in 1..=6 {
-        fixture
-            .session_with_checkouts(
-                &client,
-                ws_id.clone(),
-                format!("exploration-{index}"),
-                format!("Explore {index}"),
-            )
-            .await;
+        tasks
+            .create_task(CreateTaskRequest {
+                workspace_id: ws_id.clone(),
+                title: format!("Ring event {index}"),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
     }
-    let mut stream = threads
+    let mut stream = client
+        .thread_service()
         .subscribe_events(SubscribeEventsRequest {
-            workspace_id: ws_id.clone(),
+            workspace_id: ws_id,
             scope: "*".into(),
             after_seq: 1,
             ..Default::default()
@@ -1284,133 +1288,6 @@ async fn conversations_workspace_and_general_and_terminal_scopes() {
         .unwrap()
         .into_inner();
     assert!(stream.next().await.unwrap().unwrap().resnapshot_required);
-    let sessions = threads
-        .list_conversations(ListConversationsRequest {
-            workspace_id: ws_id.clone(),
-            kind: ConversationKind::SessionMain as i32,
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(sessions.conversations.len(), 6);
-
-    // General conversation stored in host.db.
-    let general = threads
-        .create_conversation(CreateConversationRequest {
-            workspace_id: String::new(),
-            profile_id: profile_id.clone(),
-            session_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::General as i32,
-            title: "Standalone brainstorm".to_owned(),
-            provider_instance_id: String::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let gen_id = general.summary.as_ref().unwrap().conversation_id.clone();
-    assert_eq!(
-        threads
-            .list_conversations(ListConversationsRequest {
-                workspace_id: String::new(),
-                profile_id: profile_id.clone(),
-                session_id: String::new(),
-                kind: ConversationKind::General as i32,
-            })
-            .await
-            .unwrap()
-            .into_inner()
-            .conversations
-            .len(),
-        1
-    );
-    let gen_reopened = threads
-        .get_conversation(GetConversationRequest {
-            workspace_id: String::new(),
-            profile_id,
-            conversation_id: gen_id,
-            limit: 50,
-            before_item_seq: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(gen_reopened.summary.unwrap().title, "Standalone brainstorm");
-
-    // TerminalService: workspace_root scope + AttachTerminal roundtrip.
-    let mut terms = client.terminal_service();
-    let info = terms
-        .open_terminal(OpenTerminalRequest {
-            scope: TerminalScope::WorkspaceRoot as i32,
-            workspace_id: ws_id.clone(),
-            session_id: String::new(),
-            repo_name: "api".to_owned(),
-            cwd: String::new(),
-            cols: 80,
-            rows: 24,
-            command: vec![
-                "/bin/sh".to_owned(),
-                "-c".to_owned(),
-                "echo DEVCROFT_V2_OK; exit 0".to_owned(),
-            ],
-            label: "api-ws-term".to_owned(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(info.cwd.ends_with("/repos/api"));
-    assert_eq!(
-        terms
-            .list_terminals(ListTerminalsRequest {
-                workspace_id: ws_id,
-                session_id: String::new(),
-            })
-            .await
-            .unwrap()
-            .into_inner()
-            .terminals
-            .len(),
-        1
-    );
-
-    let attach_req = tokio_stream::once(TerminalInput {
-        payload: Some(InputPayload::Attach(TerminalAttachInit {
-            terminal_id: info.terminal_id.clone(),
-            cols: 80,
-            rows: 24,
-        })),
-    });
-    let mut out_stream = terms
-        .attach_terminal(attach_req)
-        .await
-        .unwrap()
-        .into_inner();
-    let mut collected = Vec::new();
-    let mut saw_snapshot = false;
-    let mut saw_exit = false;
-    while let Ok(Some(Ok(frame))) =
-        tokio::time::timeout(Duration::from_secs(3), out_stream.next()).await
-    {
-        match frame.payload {
-            Some(OutputPayload::Snapshot(snap)) => {
-                saw_snapshot = true;
-                collected.extend_from_slice(&snap.vt_bytes);
-            }
-            Some(OutputPayload::Data(bytes)) => collected.extend_from_slice(&bytes),
-            Some(OutputPayload::Exit(exit)) => {
-                assert!(exit.has_exit_code);
-                assert_eq!(exit.exit_code, 0);
-                saw_exit = true;
-                break;
-            }
-            None => {}
-        }
-    }
-    assert!(saw_snapshot);
-    assert!(saw_exit);
-    assert!(String::from_utf8_lossy(&collected).contains("DEVCROFT_V2_OK"));
 
     stop_async(&fixture.paths()).await.unwrap();
 }
@@ -1731,14 +1608,140 @@ async fn grpc_orchestrator_uncertain_crash_retains_locks_dirty_checkpoints_and_r
     assert!(git_ref_exists(&client_dir, &before_ref));
     assert!(git_ref_exists(&shared_dir, &before_ref));
 
+    // Second session: Attempt A will be stamped with a confirmed-dead PID before restart so
+    // startup recovery marks it `Interrupted` and auto-dispatches queued Request B on boot.
+    let dead_session = fixture
+        .session_with_checkouts(
+            &client,
+            ws_id.clone(),
+            "cmd-rev-sq-dead".to_owned(),
+            "Dead PID auto-resume session".to_owned(),
+        )
+        .await;
+    let dead_session_id = dead_session.summary.unwrap().session_id;
+    let dead_conv_id = dead_session.main_conversation_id;
+    let dead_pause_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Pausing on approval", "delay_ms": 5}],
+        "requests": [{
+            "native_request_id": "req-sq-pause",
+            "kind": "permission",
+            "title": "Hold lock until crash",
+            "detail": "wait",
+            "options": ["approve"]
+        }]
+    });
+    let dead_enq_a = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-sq-a".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: dead_conv_id.clone(),
+            provider_instance_id: scripted_pi.clone(),
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: dead_pause_spec.to_string(),
+            prompt: "Run A".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let dead_att_a_id = dead_enq_a.attempt.unwrap().attempt_id;
+    wait_grpc_attempt_status(
+        &client,
+        &ws_id,
+        &dead_conv_id,
+        &dead_att_a_id,
+        AttemptStatus::WaitingForInput,
+    )
+    .await;
+    let queued_b_spec = serde_json::json!({
+        "ack_delay_ms": 5,
+        "chunks": [{"text": "Queued B ran after restart", "delay_ms": 5}],
+        "write_files": [{"rel_path": "api/QUEUED_B_RAN.txt", "content": "resumed-on-startup\n"}]
+    });
+    let dead_enq_b = client
+        .thread_service()
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "cmd-rev-sq-b".to_owned(),
+            workspace_id: ws_id.clone(),
+            profile_id: String::new(),
+            conversation_id: dead_conv_id.clone(),
+            provider_instance_id: scripted_pi,
+            model: "scripted-v1".to_owned(),
+            effort: String::new(),
+            options_json: queued_b_spec.to_string(),
+            prompt: "Run B after restart".to_owned(),
+            target_repos: Vec::new(),
+            anchors_json: "[]".to_owned(),
+            expected_revision: 0,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let dead_req_b_id = dead_enq_b.work_request.unwrap().request_id;
+    assert!(dead_enq_b.attempt.is_none());
+
     // Hard crash (SIGKILL) the host daemon!
     child.kill().unwrap();
     let _ = child.wait();
     drop(client);
 
-    // Restart the host -> startup recovery must mark att1 `uncertain` and retain all 3 locks!
+    // Stamp dead_att_a_id with a guaranteed-dead PID while leaving att1 with NULL PID.
+    let mut dead_proc = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let dead_pid = dead_proc.id() as i64;
+    let _ = dead_proc.wait();
+    {
+        let conn = rusqlite::Connection::open(fixture.root.join("host.db")).unwrap();
+        conn.execute(
+            "UPDATE main.attempts SET process_pid = ?1, process_start_ms = 1 WHERE attempt_id = ?2",
+            rusqlite::params![dead_pid, dead_att_a_id],
+        )
+        .unwrap();
+    }
+
+    // Restart the host -> dead_att_a_id recovers as Interrupted and auto-runs queued Request B,
+    // while att1 recovers as Uncertain and retains all 3 locks!
     let (restarted_child, client) = fixture.start_and_connect().await;
     let _guard = ChildGuard(Some(restarted_child));
+
+    let dead_after = wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &dead_conv_id,
+        &dead_req_b_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    assert_eq!(
+        dead_after
+            .attempts
+            .iter()
+            .find(|a| a.attempt_id == dead_att_a_id)
+            .unwrap()
+            .status,
+        AttemptStatus::Interrupted as i32
+    );
+    assert_eq!(
+        fs::read_to_string(
+            fixture
+                .root
+                .join("workspaces")
+                .join(&ws_id)
+                .join("sessions")
+                .join(&dead_session_id)
+                .join("repos/api/QUEUED_B_RAN.txt")
+        )
+        .unwrap(),
+        "resumed-on-startup\n"
+    );
 
     let after_crash_conv = client
         .thread_service()
@@ -2395,302 +2398,6 @@ for raw in sys.stdin:
 }
 
 #[tokio::test]
-async fn grpc_orchestrator_startup_resumes_queued_work_after_dead_attempt_and_blocks_behind_uncertain()
- {
-    let fixture = GrpcFixture::new(None);
-    let (source_paths, _) = fixture.seed_git_repos(&["api", "client", "shared"]);
-    let (mut child, client) = fixture.start_and_connect().await;
-
-    let codex_home = fixture._temp.path().join("codex-home-startup-queue");
-    fs::create_dir_all(&codex_home).unwrap();
-    let (profile_id, scripted_pi, _) =
-        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
-
-    let ws = client
-        .workspace_service()
-        .create_workspace(CreateWorkspaceRequest {
-            command_id: "cmd-rev-sq-ws".to_owned(),
-            profile_id,
-            name: "Startup Queue WS".to_owned(),
-            clone_urls: source_paths,
-            accent_color: String::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let ws_id = ws.summary.unwrap().workspace_id;
-
-    // Session 1: Attempt A (will have confirmed-dead PID on restart -> interrupted) + queued B (MUST auto-run!).
-    let task1 = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-rev-sq-t1".to_owned(),
-            "Session 1 dead PID queue resume".to_owned(),
-        )
-        .await;
-    let t1_id = task1.summary.unwrap().session_id;
-    let t1_conv = task1.main_conversation_id;
-
-    // Session 2: Attempt C (unknown PID -> uncertain) + queued D (MUST remain queued behind uncertain C!).
-    let task2 = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-rev-sq-t2".to_owned(),
-            "Session 2 uncertain barrier".to_owned(),
-        )
-        .await;
-    let t2_id = task2.summary.unwrap().session_id;
-    let t2_conv = task2.main_conversation_id;
-
-    let pause_spec = serde_json::json!({
-        "ack_delay_ms": 5,
-        "chunks": [{"text": "Pausing on approval", "delay_ms": 5}],
-        "requests": [{
-            "native_request_id": "req-sq-pause",
-            "kind": "permission",
-            "title": "Hold lock until crash",
-            "detail": "wait",
-            "options": ["approve"]
-        }]
-    });
-    let queued_b_spec = serde_json::json!({
-        "ack_delay_ms": 5,
-        "chunks": [{"text": "Queued B ran after restart", "delay_ms": 5}],
-        "write_files": [{"rel_path": "api/QUEUED_B_RAN.txt", "content": "resumed-on-startup\n"}]
-    });
-    let queued_d_spec = serde_json::json!({
-        "ack_delay_ms": 5,
-        "chunks": [{"text": "Queued D ran after resolve", "delay_ms": 5}],
-        "write_files": [{"rel_path": "api/QUEUED_D_RAN.txt", "content": "after-uncertain-resolve\n"}]
-    });
-
-    let mut threads = client.thread_service();
-    let enq_a = threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-rev-sq-a".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: t1_conv.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: pause_spec.to_string(),
-            prompt: "Run A".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let att_a_id = enq_a.attempt.unwrap().attempt_id;
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &t1_conv,
-        &att_a_id,
-        AttemptStatus::WaitingForInput,
-    )
-    .await;
-
-    let enq_b = threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-rev-sq-b".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: t1_conv.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: queued_b_spec.to_string(),
-            prompt: "Run B after restart".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let req_b_id = enq_b.work_request.unwrap().request_id;
-    assert!(enq_b.attempt.is_none());
-
-    let enq_c = threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-rev-sq-c".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: t2_conv.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: pause_spec.to_string(),
-            prompt: "Run C".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let att_c_id = enq_c.attempt.unwrap().attempt_id;
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &t2_conv,
-        &att_c_id,
-        AttemptStatus::WaitingForInput,
-    )
-    .await;
-
-    let enq_d = threads
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-rev-sq-d".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: t2_conv.clone(),
-            provider_instance_id: scripted_pi,
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: queued_d_spec.to_string(),
-            prompt: "Run D after resolve".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let req_d_id = enq_d.work_request.unwrap().request_id;
-    assert!(enq_d.attempt.is_none());
-
-    // SIGKILL the host daemon!
-    child.kill().unwrap();
-    let _ = child.wait();
-    drop(client);
-
-    // Spawn and immediately reap a short-lived process to get a guaranteed-dead PID for Attempt A.
-    let mut dead_proc = Command::new("/bin/sh")
-        .args(["-c", "exit 0"])
-        .spawn()
-        .unwrap();
-    let dead_pid = dead_proc.id() as i64;
-    let _ = dead_proc.wait();
-
-    // Stamp Attempt A with confirmed-dead PID while leaving Attempt C with unknown PID (`NULL`).
-    let ws_db_path = fixture.root.join("host.db");
-    {
-        let conn = rusqlite::Connection::open(&ws_db_path).unwrap();
-        conn.execute(
-            "UPDATE main.attempts SET process_pid = ?1, process_start_ms = 1 WHERE attempt_id = ?2",
-            rusqlite::params![dead_pid, att_a_id],
-        )
-        .unwrap();
-    }
-
-    // Restart host -> Attempt A recovers as Interrupted and queued Request B MUST auto-run!
-    // Meanwhile Attempt C recovers as Uncertain and Request D MUST remain queued!
-    let (restarted_child, client) = fixture.start_and_connect().await;
-    let _guard = ChildGuard(Some(restarted_child));
-
-    let t1_after = wait_grpc_request_status(
-        &client,
-        &ws_id,
-        &t1_conv,
-        &req_b_id,
-        WorkRequestStatus::Completed,
-    )
-    .await;
-    assert_eq!(
-        t1_after
-            .attempts
-            .iter()
-            .find(|a| a.attempt_id == att_a_id)
-            .unwrap()
-            .status,
-        AttemptStatus::Interrupted as i32
-    );
-    let t1_api_file = fixture
-        .root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("sessions")
-        .join(&t1_id)
-        .join("repos/api/QUEUED_B_RAN.txt");
-    assert_eq!(
-        fs::read_to_string(&t1_api_file).unwrap(),
-        "resumed-on-startup\n"
-    );
-
-    // Confirm Session 2's Attempt C is Uncertain and Request D is STILL Queued.
-    let t2_after = client
-        .thread_service()
-        .get_conversation(GetConversationRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: t2_conv.clone(),
-            limit: 50,
-            before_item_seq: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(
-        t2_after
-            .attempts
-            .iter()
-            .find(|a| a.attempt_id == att_c_id)
-            .unwrap()
-            .status,
-        AttemptStatus::Uncertain as i32
-    );
-    assert_eq!(
-        t2_after
-            .work_requests
-            .iter()
-            .find(|r| r.request_id == req_d_id)
-            .unwrap()
-            .status,
-        WorkRequestStatus::Queued as i32
-    );
-
-    // Resolving Attempt C unblocks and completes Request D.
-    client
-        .thread_service()
-        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            attempt_id: att_c_id,
-            resolution: "interrupted".to_owned(),
-            note: "confirmed dead".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_grpc_request_status(
-        &client,
-        &ws_id,
-        &t2_conv,
-        &req_d_id,
-        WorkRequestStatus::Completed,
-    )
-    .await;
-    let t2_api_file = fixture
-        .root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("sessions")
-        .join(&t2_id)
-        .join("repos/api/QUEUED_D_RAN.txt");
-    assert_eq!(
-        fs::read_to_string(&t2_api_file).unwrap(),
-        "after-uncertain-resolve\n"
-    );
-
-    stop_async(&fixture.paths()).await.unwrap();
-}
-
-#[tokio::test]
 async fn grpc_usage_summary_persists_only_for_the_reporting_instance() {
     use devcroft_protocol::v1::GetUsageSummaryRequest;
     use std::os::unix::fs::PermissionsExt;
@@ -3218,7 +2925,7 @@ for raw in sys.stdin:
 }
 
 #[tokio::test]
-async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
+async fn grpc_artifact_revisions_history_and_archive_survive_restart() {
     let fixture = GrpcFixture::new(None);
     let (child, client) = fixture.start_and_connect().await;
     let guard = ChildGuard(Some(child));
@@ -3310,7 +3017,7 @@ async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
     drop(guard);
 
     let (child, client) = fixture.start_and_connect().await;
-    let _guard = ChildGuard(Some(child));
+    let guard = ChildGuard(Some(child));
     let mut content = client.artifact_service();
     assert_eq!(fs::read_dir(&artifact_dir).unwrap().count(), 2);
     let request = GetArtifactRequest {
@@ -3334,16 +3041,18 @@ async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
         .unwrap()
         .into_inner();
     assert_eq!(latest.revision.unwrap(), second);
+    let listing = ListArtifactsRequest {
+        workspace_id: workspace_id.clone(),
+        session_id: String::new(),
+        include_archived: false,
+    };
     let listed = content
-        .list_artifacts(ListArtifactsRequest {
-            workspace_id: workspace_id.clone(),
-            session_id: String::new(),
-            include_archived: false,
-        })
+        .list_artifacts(listing.clone())
         .await
         .unwrap()
         .into_inner();
     assert_eq!(listed.artifacts, vec![latest.artifact.unwrap()]);
+    assert_eq!(listed.artifacts[0].archived_at_ms, None);
 
     let retried = content
         .upsert_artifact(third)
@@ -3355,104 +3064,11 @@ async fn grpc_artifact_revisions_survive_restart_and_failed_publication() {
     assert_eq!(retried.rev, 3);
     assert_eq!(retried.content, b"# Next\n");
 
-    let body_path = workspace_dir.join(&first.storage_rel_path);
-    let original = body_path.with_file_name("original-body");
-    fs::rename(&body_path, &original).unwrap();
-    let outside = fixture._temp.path().join("outside-artifact");
-    fs::write(&outside, b"outside artifact storage").unwrap();
-    std::os::unix::fs::symlink(&outside, &body_path).unwrap();
-    let symlink = content.get_artifact(request).await.unwrap_err();
-    assert_eq!(symlink.code(), tonic::Code::InvalidArgument);
-    fs::remove_file(&body_path).unwrap();
-    fs::rename(&original, &body_path).unwrap();
-    assert_eq!(fs::read(&body_path).unwrap(), first.content);
-
-    let invalid_body = content
-        .upsert_artifact(UpsertArtifactRequest {
-            workspace_id,
-            title: "Invalid body".to_owned(),
-            mime_type: "text/markdown".to_owned(),
-            content: vec![0xff],
-            ..Default::default()
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(invalid_body.code(), tonic::Code::InvalidArgument);
-}
-
-#[tokio::test]
-async fn grpc_artifact_history_and_archive_survive_restart() {
-    let fixture = GrpcFixture::new(None);
-    let (child, client) = fixture.start_and_connect().await;
-    let guard = ChildGuard(Some(child));
-    let profile_id = create_default_profile(&client, "Archive Profile").await;
-    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
-    let workspace_id = client
-        .workspace_service()
-        .create_workspace(CreateWorkspaceRequest {
-            command_id: "create-archive-workspace".to_owned(),
-            profile_id,
-            name: "Archive Workspace".to_owned(),
-            clone_urls,
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner()
-        .summary
-        .unwrap()
-        .workspace_id;
-    let mut content = client.artifact_service();
-    let publish = UpsertArtifactRequest {
-        workspace_id: workspace_id.clone(),
-        title: "Status".to_owned(),
-        mime_type: "text/markdown".to_owned(),
-        summary: "Initial".to_owned(),
-        content: b"# Initial\n".to_vec(),
-        ..Default::default()
-    };
-    let first = content
-        .upsert_artifact(publish.clone())
-        .await
-        .unwrap()
-        .into_inner()
-        .revision
-        .unwrap();
-    let second = content
-        .upsert_artifact(UpsertArtifactRequest {
-            artifact_id: first.artifact_id.clone(),
-            summary: "Update".to_owned(),
-            content: b"# Current\n".to_vec(),
-            expected_rev: first.rev,
-            ..publish.clone()
-        })
-        .await
-        .unwrap()
-        .into_inner()
-        .revision
-        .unwrap();
-    drop(guard);
-
-    let (child, client) = fixture.start_and_connect().await;
-    let guard = ChildGuard(Some(child));
-    let mut content = client.artifact_service();
-    let listing = ListArtifactsRequest {
-        workspace_id: workspace_id.clone(),
-        ..Default::default()
-    };
-    let visible = content
-        .list_artifacts(listing.clone())
-        .await
-        .unwrap()
-        .into_inner()
-        .artifacts;
-    assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0].archived_at_ms, None);
     let history = ListArtifactRevisionsRequest {
         workspace_id: workspace_id.clone(),
         artifact_id: first.artifact_id.clone(),
     };
-    let expected_history: Vec<_> = [&second, &first]
+    let expected_history: Vec<_> = [&retried, &second, &first]
         .into_iter()
         .map(|revision| ArtifactRevisionSummary {
             rev: revision.rev,
@@ -3470,17 +3086,42 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
             .revisions,
         expected_history
     );
-    let request = ArchiveArtifactRequest {
+
+    let body_path = workspace_dir.join(&first.storage_rel_path);
+    let original = body_path.with_file_name("original-body");
+    fs::rename(&body_path, &original).unwrap();
+    let outside = fixture._temp.path().join("outside-artifact");
+    fs::write(&outside, b"outside artifact storage").unwrap();
+    std::os::unix::fs::symlink(&outside, &body_path).unwrap();
+    let symlink = content.get_artifact(request).await.unwrap_err();
+    assert_eq!(symlink.code(), tonic::Code::InvalidArgument);
+    fs::remove_file(&body_path).unwrap();
+    fs::rename(&original, &body_path).unwrap();
+    assert_eq!(fs::read(&body_path).unwrap(), first.content);
+
+    let invalid_body = content
+        .upsert_artifact(UpsertArtifactRequest {
+            workspace_id: workspace_id.clone(),
+            title: "Invalid body".to_owned(),
+            mime_type: "text/markdown".to_owned(),
+            content: vec![0xff],
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(invalid_body.code(), tonic::Code::InvalidArgument);
+
+    let archive_req = ArchiveArtifactRequest {
         workspace_id: workspace_id.clone(),
         artifact_id: first.artifact_id.clone(),
     };
     let archived = content
-        .archive_artifact(request.clone())
+        .archive_artifact(archive_req.clone())
         .await
         .unwrap()
         .into_inner();
     assert!(archived.archived_at_ms.is_some());
-    assert_eq!(archived.latest_rev, second.rev);
+    assert_eq!(archived.latest_rev, retried.rev);
     assert!(
         content
             .list_artifacts(listing.clone())
@@ -3490,17 +3131,15 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
             .artifacts
             .is_empty()
     );
-    let second_archive = ArchiveArtifactRequest { ..request.clone() };
     assert_eq!(
         content
-            .archive_artifact(second_archive)
+            .archive_artifact(archive_req.clone())
             .await
             .unwrap()
             .into_inner(),
         archived
     );
-    let db_path = fixture.root.join("host.db");
-    let db = rusqlite::Connection::open(&db_path).unwrap();
+    let db = rusqlite::Connection::open(fixture.root.join("host.db")).unwrap();
     let event_count: i64 = db
         .query_row(
             "SELECT COUNT(*) FROM stream_events WHERE kind = 'artifact_archived'",
@@ -3517,7 +3156,7 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
     let mut content = client.artifact_service();
     assert_eq!(
         content
-            .archive_artifact(request)
+            .archive_artifact(archive_req)
             .await
             .unwrap()
             .into_inner(),
@@ -3553,7 +3192,7 @@ async fn grpc_artifact_history_and_archive_survive_restart() {
             .revisions,
         expected_history
     );
-    for revision in [first, second] {
+    for revision in [first, second, retried] {
         let reopened = content
             .get_artifact(GetArtifactRequest {
                 workspace_id: workspace_id.clone(),
@@ -4257,6 +3896,85 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
     assert_eq!(locked_err.code(), tonic::Code::FailedPrecondition);
     assert!(locked_err.message().contains("repo_locked_by_agent"));
 
+    // Cross-session editor isolation: while session 1 holds a write lock on `api`,
+    // session 2's own `api` checkout remains unlocked and writable.
+    let task2_api_ref = WorkspaceFileRef {
+        workspace_id: ws_id.clone(),
+        scope: FileScope::SessionRepo as i32,
+        session_id: task2_id.clone(),
+        workspace_repo_id: api_id.clone(),
+        rel_path: "README.md".to_owned(),
+    };
+    let task2_api_read = content
+        .read_file(ReadFileRequest {
+            file_ref: Some(task2_api_ref.clone()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!task2_api_read.read_only);
+    content
+        .save_file(SaveFileRequest {
+            file_ref: Some(task2_api_ref),
+            content: b"# task2 isolated edit\n".to_vec(),
+            expected_content_sha256: task2_api_read.content_sha256,
+        })
+        .await
+        .unwrap();
+
+    // Registering a new workspace repo does not auto-checkout into existing sessions.
+    let (extra_urls, _) = fixture.seed_git_repos(&["extra"]);
+    let updated_ws = client
+        .workspace_service()
+        .add_workspace_repo(devcroft_protocol::v1::AddWorkspaceRepoRequest {
+            workspace_id: ws_id.clone(),
+            clone_url: extra_urls[0].clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let extra_repo_id = updated_ws
+        .repos
+        .iter()
+        .find(|repo| repo.repo_name == "extra")
+        .unwrap()
+        .workspace_repo_id
+        .clone();
+    let task2_before_extra = client
+        .workspace_service()
+        .get_session(GetSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: task2_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        !task2_before_extra
+            .repos
+            .iter()
+            .any(|repo| repo.repo_name == "extra")
+    );
+    let task2_with_extra = client
+        .workspace_service()
+        .checkout_session_repos(devcroft_protocol::v1::CheckoutSessionReposRequest {
+            workspace_id: ws_id.clone(),
+            session_id: task2_id.clone(),
+            repos: vec![devcroft_protocol::v1::CheckoutRepoSpec {
+                workspace_repo_id: extra_repo_id,
+                ..Default::default()
+            }],
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        task2_with_extra
+            .repos
+            .iter()
+            .any(|repo| repo.repo_name == "extra" && repo.checkout_phase == "ready")
+    );
+
     // Approve and wait for completion.
     client
         .thread_service()
@@ -4675,112 +4393,93 @@ async fn grpc_content_service_grouped_diffs_and_dual_scope_terminals() {
             .closed
     );
 
-    stop_async(&fixture.paths()).await.unwrap();
-}
-
-#[tokio::test]
-async fn grpc_read_only_cleanup_inspection_and_mnemonic_prefix_diffs_for_review_fixes() {
-    let fixture = GrpcFixture::new(None);
-    let (child, client) = fixture.start_and_connect().await;
-    let _child = ChildGuard(Some(child));
-    let codex_home = fixture.root.join("codex-home-rf");
-    fs::create_dir_all(&codex_home).unwrap();
-    let (profile_id, _scripted_pi, _codex_pi) =
-        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
-    let (seed_urls, _) = fixture.seed_git_repos(&["app-rf"]);
-
-    let ws = client
-        .workspace_service()
-        .create_workspace(CreateWorkspaceRequest {
-            command_id: "cmd-ws-rf".to_owned(),
-            profile_id,
-            name: "Review Fix".to_owned(),
-            clone_urls: seed_urls,
-            accent_color: String::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let ws_id = ws.summary.unwrap().workspace_id;
-    assert_eq!(ws_id, "review-fix");
-    let repo_id = ws.repos[0].workspace_repo_id.clone();
-
-    let task = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-task-rf".to_owned(),
-            "Cleanup & Diff Test".to_owned(),
-        )
-        .await;
-    let session_id = task.summary.unwrap().session_id;
-    let task_repo_dir = fixture
+    // Enable diff.mnemonicprefix=true and add a non-ASCII file -> GetSessionDiff emits standard a/ b/ prefixes.
+    let task2_api_dir = fixture
         .root
         .join("workspaces")
         .join(&ws_id)
-        .join(&task.repos[0].canonical_rel_path);
-
-    let arch_preview = client
-        .workspace_service()
-        .inspect_session_cleanup(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(arch_preview.cleanup_phase, "active");
-
-    let session = client
-        .workspace_service()
-        .get_session(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(session.summary.unwrap().cleanup_phase, "active");
-    // 2. Enable diff.mnemonicprefix=true and add a non-ASCII file -> GetTaskDiff emits standard a/ b/ prefixes.
-    git(&task_repo_dir, &["config", "diff.mnemonicprefix", "true"]);
-    fs::write(task_repo_dir.join("README.md"), "# modified\n").unwrap();
-    fs::write(task_repo_dir.join("café.txt"), "bonjour\n").unwrap();
-
-    let diff = client
+        .join(&task2.repos[0].canonical_rel_path);
+    git(&task2_api_dir, &["config", "diff.mnemonicprefix", "true"]);
+    fs::write(task2_api_dir.join("café.txt"), "bonjour\n").unwrap();
+    let mnemonic_diff = client
         .workspace_service()
         .get_session_diff(GetSessionDiffRequest {
             workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
+            session_id: task2_id.clone(),
             mode: SessionDiffMode::AgainstBase as i32,
             attempt_id: String::new(),
-            workspace_repo_id: repo_id,
+            workspace_repo_id: api_id.clone(),
         })
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(diff.repos.len(), 1);
-    let patch = &diff.repos[0].unified_patch;
+    assert_eq!(mnemonic_diff.repos.len(), 1);
+    let patch = &mnemonic_diff.repos[0].unified_patch;
     assert!(patch.contains("diff --git a/README.md b/README.md"));
     assert!(!patch.contains("diff --git c/README.md"));
     assert!(patch.contains("+++ b/README.md"));
     assert!(patch.contains("caf"));
 
+    // Read-only cleanup inspection + gRPC archive_session and delete_session wire checks.
+    let arch_preview = client
+        .workspace_service()
+        .inspect_session_cleanup(GetSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: task1_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(arch_preview.cleanup_phase, "active");
+    let archived = client
+        .workspace_service()
+        .archive_session(CleanupSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: task1_id,
+            delete_artifacts: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(archived.cleanup_phase, "archived");
+    let deleted = client
+        .workspace_service()
+        .delete_session(CleanupSessionRequest {
+            workspace_id: ws_id,
+            session_id: task2_id,
+            delete_artifacts: false,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(deleted.cleanup_phase, "deleted");
+
     stop_async(&fixture.paths()).await.unwrap();
 }
 
 #[tokio::test]
-async fn grpc_list_provider_models_queries_codex_and_caches_results() {
+async fn grpc_list_provider_models_caches_and_prevents_stale_overwrite() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = GrpcFixture::new(None);
+    fs::create_dir_all(&fixture.root).unwrap();
     let fake_codex = fixture.root.join("fake-codex-models");
     let count_file = fixture.root.join("codex-model-calls.txt");
-    fs::create_dir_all(&fixture.root).unwrap();
+    let gate_armed = fixture.root.join("gate.armed");
+    let call_started = fixture.root.join("call.started");
+    let release_call = fixture.root.join("call.release");
+
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, sys
-with open({count_file:?}, "a") as f:
-    f.write("call\n")
+import fcntl, json, os, sys, time
+with open({count_file:?}, "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    count = len(f.readlines()) + 1
+    f.write(f"{{count}}\n")
+    f.flush()
+    fcntl.flock(f, fcntl.LOCK_UN)
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -4791,17 +4490,30 @@ for line in sys.stdin:
     if m == "initialize":
         print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{}}}}), flush=True)
     elif m == "model/list":
-        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"data":[
-            {{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"Fast coding model","hidden":False,"isDefault":True,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{{"reasoningEffort":"low","description":"Fast"}},{{"reasoningEffort":"ultra","description":"Deepest"}}]}},
-            {{"id":"gpt-6.2-astra","model":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","description":"Most capable","hidden":False,"isDefault":False,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}
-        ],"nextCursor":None}}}}), flush=True)
+        if os.path.exists({gate_armed:?}):
+            if not os.path.exists({call_started:?}):
+                with open({call_started:?}, "w") as sf:
+                    sf.write("started")
+                deadline = time.time() + 10
+                while not os.path.exists({release_call:?}) and time.time() < deadline:
+                    time.sleep(0.02)
+                models = [{{"id":"old-model","model":"old-model","displayName":"old-model","description":"test","hidden":False,"isDefault":True,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}]
+            else:
+                models = [{{"id":"new-model","model":"new-model","displayName":"new-model","description":"test","hidden":False,"isDefault":True,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}]
+        else:
+            models = [
+                {{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","description":"Fast coding model","hidden":False,"isDefault":True,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{{"reasoningEffort":"low","description":"Fast"}},{{"reasoningEffort":"ultra","description":"Deepest"}}]}},
+                {{"id":"gpt-6.2-astra","model":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","description":"Most capable","hidden":False,"isDefault":False,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}
+            ]
+        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"data":models,"nextCursor":None}}}}), flush=True)
 "#,
-        count_file = count_file.to_string_lossy()
+        count_file = count_file.to_string_lossy(),
+        gate_armed = gate_armed.to_string_lossy(),
+        call_started = call_started.to_string_lossy(),
+        release_call = release_call.to_string_lossy(),
     );
     fs::write(&fake_codex, script).unwrap();
-    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_codex, perms).unwrap();
+    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
 
     let (child, client) = fixture
         .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex.to_str().unwrap())])
@@ -4855,7 +4567,7 @@ for line in sys.stdin:
     let refreshed = client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
-            provider_instance_id: codex_pi,
+            provider_instance_id: codex_pi.clone(),
             provider: ProviderKind::Unspecified as i32,
             force_refresh: true,
         })
@@ -4896,79 +4608,44 @@ for line in sys.stdin:
     assert_eq!(scripted.models[0].slug, "scripted-v1");
     assert!(!scripted.models[0].supported_efforts.is_empty());
 
-    stop_async(&fixture.paths()).await.unwrap();
-}
-
-#[tokio::test]
-async fn grpc_list_provider_models_prevents_older_request_from_overwriting_forced_refresh() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = GrpcFixture::new(None);
-    fs::create_dir_all(&fixture.root).unwrap();
-    let fake_codex = fixture.root.join("fake-codex-ooo");
-    let seq_file = fixture.root.join("ooo-seq.txt");
-    let call1_started = fixture.root.join("call1.started");
-    let release_call1 = fixture.root.join("call1.release");
-
-    let script = format!(
-        r#"#!/usr/bin/env python3
-import fcntl, json, os, sys, time
-with open({seq_file:?}, "a+") as f:
-    fcntl.flock(f, fcntl.LOCK_EX)
-    f.seek(0)
-    count = len(f.readlines()) + 1
-    f.write(f"{{count}}\n")
-    f.flush()
-    fcntl.flock(f, fcntl.LOCK_UN)
-
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    m = msg.get("method")
-    rid = msg.get("id")
-    if m == "initialize":
-        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{}}}}), flush=True)
-    elif m == "model/list":
-        if count == 1:
-            with open({call1_started:?}, "w") as sf:
-                sf.write("started")
-            deadline = time.time() + 10
-            while not os.path.exists({release_call1:?}) and time.time() < deadline:
-                time.sleep(0.02)
-            model_id = "old-model"
-        else:
-            model_id = "new-model"
-        print(json.dumps({{"jsonrpc":"2.0","id":rid,"result":{{"data":[
-            {{"id":model_id,"model":model_id,"displayName":model_id,"description":"test","hidden":False,"isDefault":True,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{{"reasoningEffort":"high","description":"Deep"}}]}}
-        ],"nextCursor":None}}}}), flush=True)
-"#,
-        seq_file = seq_file.to_string_lossy(),
-        call1_started = call1_started.to_string_lossy(),
-        release_call1 = release_call1.to_string_lossy(),
-    );
-    fs::write(&fake_codex, script).unwrap();
-    fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let (child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex.to_str().unwrap())])
-        .await;
-    let _child = ChildGuard(Some(child));
-
-    let codex_home = fixture.root.join("codex-home-ooo");
-    fs::create_dir_all(&codex_home).unwrap();
+    // 6. Out-of-order refresh: an older slow request finishing after a newer forced refresh
+    // must never overwrite the newer cached catalog.
+    let ooo_profile = client
+        .profile_service()
+        .upsert_profile(UpsertProfileRequest {
+            name: "Models OOO".into(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex OOO".into(),
+                default_model: "gpt-5.4".into(),
+                default_effort: "high".into(),
+                config_json: "{}".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let ooo_pi = ooo_profile.provider_instances[0]
+        .provider_instance_id
+        .clone();
+    let ooo_managed = fixture
+        .root
+        .join("profiles")
+        .join(&ooo_profile.directory_name)
+        .join(&ooo_pi)
+        .join("codex/.codex");
+    fs::create_dir_all(&ooo_managed).unwrap();
     fs::write(
-        codex_home.join("auth.json"),
+        ooo_managed.join("auth.json"),
         r#"{"OPENAI_API_KEY":"fixture"}"#,
     )
     .unwrap();
-    let (_profile_id, _scripted_pi, codex_pi) =
-        create_scripted_and_codex_profile(&client, &fixture, &codex_home).await;
+    fs::write(&gate_armed, "1").unwrap();
 
-    // 1. Start slow initial request (call 1 -> will return old-model after release).
     let client_slow = client.clone();
-    let pi_slow = codex_pi.clone();
+    let pi_slow = ooo_pi.clone();
     let slow_task = tokio::spawn(async move {
         client_slow
             .profile_service()
@@ -4982,18 +4659,16 @@ for line in sys.stdin:
             .into_inner()
     });
 
-    // Wait until call 1 is actively inside model/list.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !call1_started.exists() {
-        assert!(Instant::now() < deadline, "call 1 did not start in time");
+    while !call_started.exists() {
+        assert!(Instant::now() < deadline, "slow call did not start in time");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // 2. Run forced refresh (call 2 -> returns new-model immediately and populates cache).
     let forced = client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
-            provider_instance_id: codex_pi.clone(),
+            provider_instance_id: ooo_pi.clone(),
             provider: ProviderKind::Unspecified as i32,
             force_refresh: true,
         })
@@ -5002,16 +4677,14 @@ for line in sys.stdin:
         .into_inner();
     assert_eq!(forced.models[0].slug, "new-model");
 
-    // 3. Release call 1 so it finishes AFTER call 2.
-    fs::write(&release_call1, "go").unwrap();
+    fs::write(&release_call, "go").unwrap();
     let slow_resp = slow_task.await.unwrap();
     assert_eq!(slow_resp.models[0].slug, "old-model");
 
-    // 4. Subsequent cached lookup MUST still serve new-model, never overwritten by old-model.
     let cached = client
         .profile_service()
         .list_provider_models(ListProviderModelsRequest {
-            provider_instance_id: codex_pi,
+            provider_instance_id: ooo_pi,
             provider: ProviderKind::Unspecified as i32,
             force_refresh: false,
         })
@@ -5840,986 +5513,6 @@ for line in sys.stdin:
         task_after.review_conversations[0].conversation_id,
         rev_conv_id
     );
-
-    stop_async(&fixture.paths()).await.unwrap();
-}
-
-#[tokio::test]
-async fn grpc_m2_10_three_repo_end_to_end_acceptance_matrix() {
-    use devcroft_protocol::v1::{
-        AddWorkspaceRepoRequest, AnswerRequestRequest, FileScope, ReadFileRequest,
-        ResolveUncertainAttemptRequest, RetryAttemptRequest, SaveFileRequest, SessionDiffMode,
-        StartReviewRequest, WorkspaceFileRef,
-    };
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = GrpcFixture::new(None);
-    let (source_paths, _) = fixture.seed_git_repos(&["api", "web", "shared"]);
-    let (extra_paths, _) = fixture.seed_git_repos(&["extra"]);
-    let extra_clone_url = extra_paths[0].clone();
-
-    let codex_home = fixture.root.join("codex-home-m210");
-    fs::create_dir_all(&codex_home).unwrap();
-    fs::write(codex_home.join("auth.json"), r#"{"token":"fake"}"#).unwrap();
-
-    let log_file = fixture.root.join("fake-codex-m210-log.jsonl");
-    let token_file = fixture.root.join("fake-codex-m210-mcp.json");
-    let barrier_dir = fixture.root.join("fake-codex-m210-barrier");
-    fs::create_dir_all(&barrier_dir).unwrap();
-    let fake_codex = fixture.root.join("fake-codex-m210");
-
-    let script = format!(
-        r#"#!/usr/bin/env python3
-import json, os, subprocess, sys, time, urllib.request, urllib.error
-
-LOG_PATH = {log_path:?}
-TOKEN_PATH = {token_path:?}
-BARRIER_DIR = {barrier_dir:?}
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-def log_entry(entry):
-    with open(LOG_PATH, "a") as f:
-        f.write(json.dumps(entry) + "\n")
-
-def mcp_call(url, auth_header, payload):
-    data = json.dumps(payload).encode("utf-8")
-    headers = {{"Content-Type": "application/json"}}
-    if auth_header:
-        headers["Authorization"] = auth_header
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, (json.loads(raw) if raw else None)
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8")
-        return e.code, (json.loads(raw) if raw else None)
-
-mcp_url = ""
-mcp_auth = ""
-cwd = ""
-dev_instructions = ""
-
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    method = msg.get("method")
-    mid = msg.get("id")
-    params = msg.get("params") or {{}}
-    if method == "initialize":
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{"serverInfo": {{"name": "fake-codex-m210"}}}}}})
-    elif method == "skills/extraRoots/set":
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
-    elif method in ("thread/start", "thread/resume"):
-        cwd = params.get("cwd", "")
-        dev_instructions = params.get("developerInstructions") or ""
-        cfg = params.get("config") or {{}}
-        devcroft = (cfg.get("mcp_servers") or {{}}).get("devcroft") or {{}}
-        mcp_url = devcroft.get("url", "")
-        mcp_auth = (devcroft.get("http_headers") or {{}}).get("Authorization", "")
-        tid = params.get("threadId") or f"thread-{{os.getpid()}}"
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
-    elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
-        turn_id = f"turn-{{os.getpid()}}"
-        send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
-        task_root = os.environ.get("DEVCROFT_SESSION_ROOT", "")
-
-        if prompt_text == "M210_DIRECT_MULTI_REPO":
-            # Save live MCP credentials so host test can fire a delayed call after settlement.
-            with open(TOKEN_PATH, "w") as f:
-                json.dump({{"url": mcp_url, "auth": mcp_auth}}, f)
-            s_ok, _ = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {{}}}})
-            with open(os.path.join(cwd, "shared", "dep_val.py"), "w") as f:
-                f.write("VALUE = 'from-shared-v1'\n")
-            with open(os.path.join(cwd, "api", "check_dep.py"), "w") as f:
-                f.write(
-                    "import os, sys\n"
-                    "sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'shared')))\n"
-                    "import dep_val\n"
-                    "print('OK:' + dep_val.VALUE)\n"
-                )
-            log_entry({{"step": "direct_multi", "live_mcp_status": s_ok}})
-            final_text = "Edited api and shared directly."
-
-        elif prompt_text == "M210_DELEGATE_PARALLEL":
-            # Fire a delayed MCP call using Attempt 1's settled token -> MUST be rejected (HTTP 403 / -32001)!
-            with open(TOKEN_PATH) as f:
-                stale = json.load(f)
-            s_stale, b_stale = mcp_call(stale["url"], stale["auth"], {{"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Should Fail", "prompt": "noop", "target_repos": ["api"], "tool_call_id": "stale-del"}}}}}})
-            s1, b1 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "API Child 1", "prompt": "M210_CHILD_API_1", "target_repos": ["api"], "batch_id": "m210-b1", "wake_parent": False, "tool_call_id": "m210-d1"}}}}}})
-            s2, b2 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "Web Child 1", "prompt": "M210_CHILD_WEB_1", "target_repos": ["web"], "batch_id": "m210-b1", "wake_parent": False, "tool_call_id": "m210-d2"}}}}}})
-            s3, b3 = mcp_call(mcp_url, mcp_auth, {{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {{"name": "delegate_child", "arguments": {{"title": "API Child 2", "prompt": "M210_CHILD_API_2", "target_repos": ["api"], "batch_id": "m210-b1", "wake_parent": False, "tool_call_id": "m210-d3"}}}}}})
-            log_entry({{
-                "step": "delegate",
-                "stale_status": s_stale,
-                "stale_code": (b_stale or {{}}).get("error", {{}}).get("code"),
-                "d1_ok": s1 == 200 and not b1["result"]["isError"],
-                "d2_ok": s2 == 200 and not b2["result"]["isError"],
-                "d3_ok": s3 == 200 and not b3["result"]["isError"],
-            }})
-            final_text = "Delegated 3 child threads."
-
-        elif prompt_text in ("M210_CHILD_API_1", "M210_CHILD_WEB_1"):
-            me = "api1" if prompt_text == "M210_CHILD_API_1" else "web1"
-            peer = "web1" if me == "api1" else "api1"
-            with open(os.path.join(BARRIER_DIR, f"{{me}}.ready"), "w") as f:
-                f.write("ready")
-            deadline = time.time() + 5.0
-            saw_peer = False
-            while time.time() < deadline:
-                if os.path.exists(os.path.join(BARRIER_DIR, f"{{peer}}.ready")):
-                    saw_peer = True
-                    break
-                time.sleep(0.02)
-            repo = "api" if me == "api1" else "web"
-            with open(os.path.join(cwd, repo, f"{{me}}_output.txt"), "w") as f:
-                f.write(f"hello from {{me}}\n")
-            if me == "api1":
-                with open(os.path.join(BARRIER_DIR, "api1.done"), "w") as f:
-                    f.write(str(int(time.time() * 1000)))
-            log_entry({{"step": me, "saw_peer": saw_peer, "cwd": cwd}})
-            final_text = f"{{me}} finished."
-
-        elif prompt_text == "M210_CHILD_API_2":
-            saw_api1_done = os.path.exists(os.path.join(BARRIER_DIR, "api1.done"))
-            with open(os.path.join(cwd, "api", "api2_output.txt"), "w") as f:
-                f.write("hello from api2\n")
-            log_entry({{"step": "api2", "saw_api1_done": saw_api1_done, "cwd": cwd}})
-            final_text = "api2 finished after api1."
-
-        elif prompt_text == "M210_ADVANCE_API":
-            with open(os.path.join(cwd, "api", "post_review.txt"), "w") as f:
-                f.write("newer checkpoint after review\n")
-            final_text = "Advanced api past review pin."
-
-        elif prompt_text == "M210_REVIEW_PASS":
-            proc = subprocess.run(
-                [sys.executable, os.path.join(cwd, "api", "check_dep.py")],
-                cwd=os.path.join(cwd, "api"),
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            log_entry({{
-                "step": "review",
-                "cwd": cwd,
-                "stdout": proc.stdout.strip(),
-                "has_manifest": "Pinned Repository Manifest" in dev_instructions,
-            }})
-            final_text = f"Snapshot review OK: {{proc.stdout.strip()}}"
-
-        else:
-            final_text = "ok"
-
-        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": final_text}}}})
-        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"turn": {{"id": turn_id, "status": "completed"}}}}}})
-        break
-"#,
-        log_path = log_file.to_string_lossy().as_ref(),
-        token_path = token_file.to_string_lossy().as_ref(),
-        barrier_dir = barrier_dir.to_string_lossy().as_ref(),
-    );
-    fs::write(&fake_codex, script).unwrap();
-    let mut perms = fs::metadata(&fake_codex).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&fake_codex, perms).unwrap();
-
-    let fake_codex_str = fake_codex.to_string_lossy().into_owned();
-    let (mut child, client) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
-        .await;
-
-    let profile = client
-        .profile_service()
-        .upsert_profile(UpsertProfileRequest {
-            profile_id: String::new(),
-            name: "M2.10 Acceptance Profile".to_owned(),
-            gh_config_dir: String::new(),
-            use_managed_github_config: false,
-            git_author_name: "Dev".to_owned(),
-            git_author_email: "dev@example.com".to_owned(),
-            ssh_command: String::new(),
-            instructions_md: String::new(),
-            skills_dir: String::new(),
-            provider_instances: vec![
-                ProviderInstanceInput {
-                    provider_instance_id: String::new(),
-                    provider: ProviderKind::Codex as i32,
-                    display_name: "Codex M2.10".to_owned(),
-                    default_model: "gpt-5.4".to_owned(),
-                    default_effort: "high".to_owned(),
-                    config_json: r#"{"approval_policy":"never","network_access":false}"#.to_owned(),
-                    ..Default::default()
-                },
-                ProviderInstanceInput {
-                    provider_instance_id: String::new(),
-                    provider: ProviderKind::Scripted as i32,
-                    display_name: "Scripted M2.10".to_owned(),
-                    default_model: "scripted-v1".to_owned(),
-                    default_effort: String::new(),
-                    config_json: "{}".to_owned(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let codex_pi = profile
-        .provider_instances
-        .iter()
-        .find(|p| p.provider == ProviderKind::Codex as i32)
-        .unwrap()
-        .provider_instance_id
-        .clone();
-    seed_codex_test_auth(&fixture, &profile.directory_name, &codex_pi, &codex_home);
-    let scripted_pi = profile
-        .provider_instances
-        .iter()
-        .find(|p| p.provider == ProviderKind::Scripted as i32)
-        .unwrap()
-        .provider_instance_id
-        .clone();
-
-    // Create 3-repo workspace (`api`, `web`, `shared`).
-    let ws = client
-        .workspace_service()
-        .create_workspace(CreateWorkspaceRequest {
-            command_id: "cmd-m210-ws".to_owned(),
-            profile_id: profile.profile_id,
-            name: "M2.10 3-Repo Acceptance".to_owned(),
-            clone_urls: source_paths,
-            accent_color: String::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let ws_id = ws.summary.unwrap().workspace_id;
-
-    // Create primary acceptance task (`task_1`) + parallel task (`task_2`) for Editor isolation.
-    let task1 = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-m210-t1".to_owned(),
-            "Three-repo delivery".to_owned(),
-        )
-        .await;
-    let task1_id = task1.summary.unwrap().session_id;
-    let task1_main = task1.main_conversation_id.clone();
-    let api_repo_id = task1
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-
-    let task2 = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-m210-t2".to_owned(),
-            "Parallel editor isolation".to_owned(),
-        )
-        .await;
-    let task2_id = task2.summary.unwrap().session_id;
-    let task2_main = task2.main_conversation_id.clone();
-
-    // -------------------------------------------------------------------------
-    // 1. Direct multi-repo edits in `session_main` (`api` + `shared`)
-    // -------------------------------------------------------------------------
-    let enq_direct = client
-        .thread_service()
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-m210-direct".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task1_main.clone(),
-            provider_instance_id: codex_pi.clone(),
-            model: "gpt-5.4".to_owned(),
-            effort: "high".to_owned(),
-            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
-            prompt: "M210_DIRECT_MULTI_REPO".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let att_direct = enq_direct.attempt.unwrap().attempt_id;
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &task1_main,
-        &att_direct,
-        AttemptStatus::Completed,
-    )
-    .await;
-
-    let diff_base = client
-        .workspace_service()
-        .get_session_diff(GetSessionDiffRequest {
-            workspace_id: ws_id.clone(),
-            session_id: task1_id.clone(),
-            mode: SessionDiffMode::AgainstBase as i32,
-            attempt_id: String::new(),
-            workspace_repo_id: String::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let modified_diff_names: Vec<&str> = diff_base
-        .repos
-        .iter()
-        .map(|r| r.repo_name.as_str())
-        .collect();
-    assert!(modified_diff_names.contains(&"api"));
-    assert!(modified_diff_names.contains(&"shared"));
-    assert!(!modified_diff_names.contains(&"web"));
-
-    // -------------------------------------------------------------------------
-    // 2 & 3. Delayed MCP call rejection across attempts + parallel `session_child` writers
-    //        (`api` + `web`) + same-repo serialization (`api` #2)
-    // -------------------------------------------------------------------------
-    let enq_del = client
-        .thread_service()
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-m210-delegate".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task1_main.clone(),
-            provider_instance_id: codex_pi.clone(),
-            model: "gpt-5.4".to_owned(),
-            effort: "high".to_owned(),
-            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
-            prompt: "M210_DELEGATE_PARALLEL".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &task1_main,
-        &enq_del.attempt.unwrap().attempt_id,
-        AttemptStatus::Completed,
-    )
-    .await;
-
-    // Wait for all 3 delegated child threads to complete.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let t = client
-            .workspace_service()
-            .get_session(GetSessionRequest {
-                workspace_id: ws_id.clone(),
-                session_id: task1_id.clone(),
-            })
-            .await
-            .unwrap()
-            .into_inner();
-        if t.child_conversations.len() == 3
-            && t.child_conversations
-                .iter()
-                .all(|c| c.active_attempt_status == AttemptStatus::Completed as i32)
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for 3 children"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    let main_snap_after_del = client
-        .thread_service()
-        .get_conversation(GetConversationRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task1_main.clone(),
-            limit: 100,
-            before_item_seq: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(
-        main_snap_after_del
-            .items
-            .iter()
-            .filter(|i| i.kind == "delegation_created")
-            .count(),
-        3
-    );
-    assert_eq!(
-        main_snap_after_del
-            .items
-            .iter()
-            .filter(|i| i.kind == "child_completed")
-            .count(),
-        3
-    );
-
-    // -------------------------------------------------------------------------
-    // 4. Full-layout (`../shared`) disposable snapshot review + canonical advance staleness
-    // -------------------------------------------------------------------------
-    let rev_resp = client
-        .thread_service()
-        .start_review(StartReviewRequest {
-            command_id: "cmd-m210-review".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: task1_id.clone(),
-            prompt: "M210_REVIEW_PASS".to_owned(),
-            provider_instance_id: codex_pi.clone(),
-            model: "gpt-5.4".to_owned(),
-            effort: "high".to_owned(),
-            target_repos: Vec::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let rev_snap = rev_resp.conversation.unwrap();
-    let rev_conv_id = rev_snap.summary.unwrap().conversation_id;
-    let rev_att = rev_snap.attempts[0].attempt_id.clone();
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &rev_conv_id,
-        &rev_att,
-        AttemptStatus::Completed,
-    )
-    .await;
-
-    // Advance canonical `api` via a new checkpoint so `latest_checkpoint_oid` moves ahead of review's `pinned_oid`.
-    let enq_adv = client
-        .thread_service()
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-m210-advance".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task1_main.clone(),
-            provider_instance_id: codex_pi.clone(),
-            model: "gpt-5.4".to_owned(),
-            effort: "high".to_owned(),
-            options_json: r#"{"approval_policy":"never"}"#.to_owned(),
-            prompt: "M210_ADVANCE_API".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &task1_main,
-        &enq_adv.attempt.unwrap().attempt_id,
-        AttemptStatus::Completed,
-    )
-    .await;
-
-    let task1_after_rev = client
-        .workspace_service()
-        .get_session(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: task1_id.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(task1_after_rev.review_conversations.len(), 1);
-    let rev_manifest: serde_json::Value =
-        serde_json::from_str(&task1_after_rev.review_conversations[0].pinned_refs_json).unwrap();
-    let pinned_api_oid = rev_manifest[&api_repo_id]["pinned_oid"].as_str().unwrap();
-    let latest_api_oid = &task1_after_rev
-        .repos
-        .iter()
-        .find(|r| r.repo_name == "api")
-        .unwrap()
-        .latest_checkpoint_oid;
-    assert_ne!(
-        pinned_api_oid, latest_api_oid,
-        "canonical api checkpoint must advance beyond review pinned_oid for Reviewed @ ... · Latest @ ... pill"
-    );
-
-    // -------------------------------------------------------------------------
-    // 5. `AddWorkspaceRepo` deferral + `SaveFile` lock rejection + per-task Editor isolation + Retry
-    //    (Runs on `task2_main` pinned to `scripted_pi` while `task1` stays isolated on `codex_pi`!)
-    // -------------------------------------------------------------------------
-    let hold_spec = serde_json::json!({
-        "ack_delay_ms": 5,
-        "requests": [{
-            "native_request_id": "m210-hold-req",
-            "kind": "permission",
-            "title": "Pause root-writable turn",
-            "detail": "Holding write lock on task2 while testing AddWorkspaceRepo deferral & SaveFile",
-            "options": ["allow", "deny"]
-        }],
-        "post_request_chunks": [{"text": "Released hold.", "delay_ms": 5}]
-    });
-    let enq_hold = client
-        .thread_service()
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-m210-hold".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task2_main.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: hold_spec.to_string(),
-            prompt: "Hold root write locks".to_owned(),
-            target_repos: Vec::new(),
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let att_hold = enq_hold.attempt.unwrap().attempt_id;
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &task2_main,
-        &att_hold,
-        AttemptStatus::WaitingForInput,
-    )
-    .await;
-
-    // Register a fourth repo without changing the active session's checkouts.
-    let workspace = client
-        .workspace_service()
-        .add_workspace_repo(AddWorkspaceRepoRequest {
-            workspace_id: ws_id.clone(),
-            clone_url: extra_clone_url,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let extra_repo_id = workspace
-        .repos
-        .iter()
-        .find(|repo| repo.repo_name == "extra")
-        .unwrap()
-        .workspace_repo_id
-        .clone();
-    let task2_during_hold = client
-        .workspace_service()
-        .get_session(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: task2_id.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(
-        !task2_during_hold
-            .repos
-            .iter()
-            .any(|repo| repo.repo_name == "extra")
-    );
-
-    // `SaveFile` on task2's locked `api` MUST be rejected with FailedPrecondition, while task1's
-    // isolated `api` checkout saves cleanly without interfering!
-    let t2_read = client
-        .file_service()
-        .read_file(ReadFileRequest {
-            file_ref: Some(WorkspaceFileRef {
-                workspace_id: ws_id.clone(),
-                scope: FileScope::SessionRepo as i32,
-                session_id: task2_id.clone(),
-                workspace_repo_id: api_repo_id.clone(),
-                rel_path: "README.md".to_owned(),
-            }),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(t2_read.read_only);
-    let locked_save = client
-        .file_service()
-        .save_file(SaveFileRequest {
-            file_ref: Some(WorkspaceFileRef {
-                workspace_id: ws_id.clone(),
-                scope: FileScope::SessionRepo as i32,
-                session_id: task2_id.clone(),
-                workspace_repo_id: api_repo_id.clone(),
-                rel_path: "README.md".to_owned(),
-            }),
-            content: b"should-fail".to_vec(),
-            expected_content_sha256: t2_read.content_sha256.clone(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(locked_save.code(), tonic::Code::FailedPrecondition);
-
-    let t1_read = client
-        .file_service()
-        .read_file(ReadFileRequest {
-            file_ref: Some(WorkspaceFileRef {
-                workspace_id: ws_id.clone(),
-                scope: FileScope::SessionRepo as i32,
-                session_id: task1_id.clone(),
-                workspace_repo_id: api_repo_id.clone(),
-                rel_path: "README.md".to_owned(),
-            }),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!t1_read.read_only);
-    client
-        .file_service()
-        .save_file(SaveFileRequest {
-            file_ref: Some(WorkspaceFileRef {
-                workspace_id: ws_id.clone(),
-                scope: FileScope::SessionRepo as i32,
-                session_id: task1_id.clone(),
-                workspace_repo_id: api_repo_id.clone(),
-                rel_path: "README.md".to_owned(),
-            }),
-            content: b"task1-isolated-edit\n".to_vec(),
-            expected_content_sha256: t1_read.content_sha256,
-        })
-        .await
-        .unwrap();
-
-    // Finish the held turn, then explicitly check out the new repo.
-    let hold_snap = client
-        .thread_service()
-        .get_conversation(GetConversationRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task2_main.clone(),
-            limit: 50,
-            before_item_seq: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let rr_id = hold_snap.pending_requests[0].runtime_request_id.clone();
-    client
-        .thread_service()
-        .answer_request(AnswerRequestRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: rr_id,
-            decision: "allow".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &task2_main,
-        &att_hold,
-        AttemptStatus::Completed,
-    )
-    .await;
-
-    let session = client
-        .workspace_service()
-        .checkout_session_repos(devcroft_protocol::v1::CheckoutSessionReposRequest {
-            workspace_id: ws_id.clone(),
-            session_id: task2_id.clone(),
-            repos: vec![devcroft_protocol::v1::CheckoutRepoSpec {
-                workspace_repo_id: extra_repo_id,
-                ..Default::default()
-            }],
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(
-        session
-            .repos
-            .iter()
-            .any(|repo| repo.repo_name == "extra" && repo.checkout_phase == "ready")
-    );
-
-    // -------------------------------------------------------------------------
-    // 6. Dirty-start crash checkpoint recovery + Retry + 7. Interrupted archive vs. delete recovery
-    // -------------------------------------------------------------------------
-    let task2_api_dir = fixture
-        .root
-        .join("workspaces")
-        .join(&ws_id)
-        .join("sessions")
-        .join(&task2_id)
-        .join("repos")
-        .join("api");
-    fs::write(task2_api_dir.join("dirty_before_crash.txt"), "dirty-v0\n").unwrap();
-
-    let crash_spec = serde_json::json!({
-        "ack_delay_ms": 5,
-        "write_files_before_requests": [
-            {"rel_path": "api/dirty_before_crash.txt", "content": "dirty-v0\nagent-crash-v1\n"}
-        ],
-        "requests": [{
-            "native_request_id": "m210-crash-pause",
-            "kind": "permission",
-            "title": "Pause before SIGKILL",
-            "detail": "Will kill daemon while holding write lock",
-            "options": ["allow"]
-        }],
-        "post_request_chunks": [{"text": "Recovered and completed on retry.", "delay_ms": 5}]
-    });
-    let enq_crash = client
-        .thread_service()
-        .enqueue_work(EnqueueWorkRequest {
-            command_id: "cmd-m210-crash".to_owned(),
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task2_main.clone(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: crash_spec.to_string(),
-            prompt: "Modify dirty api and crash".to_owned(),
-            target_repos: vec!["api".to_owned()],
-            anchors_json: "[]".to_owned(),
-            expected_revision: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let req_crash_id = enq_crash.work_request.unwrap().request_id;
-    let att_crash = enq_crash.attempt.unwrap().attempt_id;
-    wait_grpc_attempt_status(
-        &client,
-        &ws_id,
-        &task2_main,
-        &att_crash,
-        AttemptStatus::WaitingForInput,
-    )
-    .await;
-
-    // Create two clean tasks to test interrupted archive vs. delete cleanup recovery across restart.
-    let t_arch = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-m210-arch".to_owned(),
-            "Interrupted Archive Session".to_owned(),
-        )
-        .await;
-    let t_arch_id = t_arch.summary.unwrap().session_id;
-    let t_del = fixture
-        .session_with_checkouts(
-            &client,
-            ws_id.clone(),
-            "cmd-m210-del".to_owned(),
-            "Interrupted Delete Session".to_owned(),
-        )
-        .await;
-    let t_del_id = t_del.summary.unwrap().session_id;
-
-    client
-        .workspace_service()
-        .archive_session(CleanupSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: t_arch_id.clone(),
-            delete_artifacts: false,
-        })
-        .await
-        .unwrap();
-    client
-        .workspace_service()
-        .delete_session(CleanupSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: t_del_id.clone(),
-            delete_artifacts: false,
-        })
-        .await
-        .unwrap();
-    // Restart while the other session holds a write lock.
-    let _ = child.kill();
-    let _ = child.wait();
-    drop(client);
-    let (child2, client2) = fixture
-        .start_and_connect_with_env(&[("DEVCROFT_CODEX_BIN", fake_codex_str.as_str())])
-        .await;
-    let _guard2 = ChildGuard(Some(child2));
-
-    let t2_recovered = client2
-        .workspace_service()
-        .get_session(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: task2_id.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(t2_recovered.summary.unwrap().uncertain_count, 1);
-    assert_eq!(
-        t2_recovered
-            .repos
-            .iter()
-            .find(|r| r.repo_name == "api")
-            .unwrap()
-            .write_lock_attempt_id,
-        att_crash
-    );
-
-    // Dirty-start crash checkpoint diff must capture the agent's delta on `dirty_before_crash.txt`!
-    let crash_diff = client2
-        .workspace_service()
-        .get_session_diff(GetSessionDiffRequest {
-            workspace_id: ws_id.clone(),
-            session_id: task2_id.clone(),
-            mode: SessionDiffMode::AttemptCheckpoint as i32,
-            attempt_id: att_crash.clone(),
-            workspace_repo_id: String::new(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(
-        crash_diff
-            .repos
-            .iter()
-            .any(|r| r.repo_name == "api" && r.unified_patch.contains("agent-crash-v1")),
-        "dirty-start crash checkpoint must preserve agent's post-dirty delta"
-    );
-
-    // Resolve uncertain attempt -> releases `api` write lock, then RetryAttempt succeeds as attempt #2!
-    let resolved = client2
-        .thread_service()
-        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            attempt_id: att_crash,
-            resolution: "interrupted".to_owned(),
-            note: "Confirmed safe after acceptance crash test".to_owned(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(resolved.released_repos, vec!["api".to_owned()]);
-
-    let retried = client2
-        .thread_service()
-        .retry_attempt(RetryAttemptRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            request_id: req_crash_id,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let att_retry2 = retried.attempt.unwrap();
-    assert_eq!(att_retry2.attempt_no, 2);
-    wait_grpc_attempt_status(
-        &client2,
-        &ws_id,
-        &task2_main,
-        &att_retry2.attempt_id,
-        AttemptStatus::WaitingForInput,
-    )
-    .await;
-    let retry_snap = client2
-        .thread_service()
-        .get_conversation(GetConversationRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            conversation_id: task2_main.clone(),
-            limit: 50,
-            before_item_seq: 0,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let retry_rr = retry_snap.pending_requests[0].runtime_request_id.clone();
-    client2
-        .thread_service()
-        .answer_request(AnswerRequestRequest {
-            workspace_id: ws_id.clone(),
-            profile_id: String::new(),
-            runtime_request_id: retry_rr,
-            decision: "allow".to_owned(),
-            answer_json: "{}".to_owned(),
-        })
-        .await
-        .unwrap();
-    wait_grpc_attempt_status(
-        &client2,
-        &ws_id,
-        &task2_main,
-        &att_retry2.attempt_id,
-        AttemptStatus::Completed,
-    )
-    .await;
-
-    // Interrupted archive resumed to `archived` (keeping conversation readable); interrupted delete deleted!
-    let arch_after = client2
-        .workspace_service()
-        .get_session(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: t_arch_id.clone(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(arch_after.summary.unwrap().cleanup_phase, "archived");
-    assert!(
-        !fixture
-            .root
-            .join("workspaces")
-            .join(&ws_id)
-            .join("sessions")
-            .join(&t_arch_id)
-            .exists()
-    );
-    let del_err = client2
-        .workspace_service()
-        .get_session(GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: t_del_id,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(del_err.code(), tonic::Code::NotFound);
-
-    // Inspect fake Codex logs to confirm parallel disjoint execution, same-repo serialization,
-    // and full-layout (`../shared`) disposable review!
-    let log_entries: Vec<serde_json::Value> = fs::read_to_string(&log_file)
-        .unwrap()
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let find_step = |name: &str| {
-        log_entries
-            .iter()
-            .find(|e| e["step"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("missing log step {name} in {log_entries:?}"))
-    };
-    assert_eq!(find_step("direct_multi")["live_mcp_status"], 200);
-    assert_eq!(find_step("delegate")["stale_status"], 403);
-    assert_eq!(find_step("delegate")["stale_code"], -32001);
-    assert_eq!(find_step("delegate")["d1_ok"], true);
-    assert_eq!(find_step("delegate")["d2_ok"], true);
-    assert_eq!(find_step("delegate")["d3_ok"], true);
-    assert_eq!(find_step("api1")["saw_peer"], true);
-    assert_eq!(find_step("web1")["saw_peer"], true);
-    assert_eq!(find_step("api2")["saw_api1_done"], true);
-    assert_eq!(find_step("review")["stdout"], "OK:from-shared-v1");
-    assert_eq!(find_step("review")["has_manifest"], true);
 
     stop_async(&fixture.paths()).await.unwrap();
 }

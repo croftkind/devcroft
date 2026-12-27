@@ -942,10 +942,21 @@ impl Orchestrator {
         let mut live_pid_from_rt: Option<(u32, i64)> = None;
         if let Some(rt) = live_rt {
             rt.request_force_kill();
-            let wait_ms = std::env::var("DEVCROFT_RESOLVE_WAIT_MS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .filter(|&v| v > 0)
+            #[cfg(any(test, feature = "dev-seed"))]
+            let hook_resolve_wait = self
+                .test_hooks()
+                .and_then(|hooks| hooks.resolve_wait_ms)
+                .filter(|&v| v > 0);
+            #[cfg(not(any(test, feature = "dev-seed")))]
+            let hook_resolve_wait: Option<u64> = None;
+
+            let wait_ms = hook_resolve_wait
+                .or_else(|| {
+                    std::env::var("DEVCROFT_RESOLVE_WAIT_MS")
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&v| v > 0)
+                })
                 .unwrap_or(500);
             if !rt
                 .wait_provider_stopped(Duration::from_millis(wait_ms))

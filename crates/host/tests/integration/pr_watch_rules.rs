@@ -5,7 +5,7 @@ use devcroft_host::{
     db::{EventBus, HostDb, WorkspaceRegistry},
     inbox::InboxManager,
     profiles::ProfileManager,
-    pull_requests::PullRequestManager,
+    pull_requests::{PullRequestManager, PullRequestTestHooks},
     terminal::TerminalManager,
     workspaces::WorkspaceManager,
 };
@@ -109,14 +109,7 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
     fs::create_dir_all(&data_root).unwrap();
     fs::create_dir_all(&gh_cfg_dir).unwrap();
     install_fake_gh(&bin_dir, &state_dir);
-
-    let orig_path = std::env::var_os("PATH").unwrap_or_default();
-    let mut new_paths = vec![bin_dir.clone()];
-    new_paths.extend(std::env::split_paths(&orig_path));
-    // Safe: this integration test runs in its own single-test binary process.
-    unsafe {
-        std::env::set_var("PATH", std::env::join_paths(new_paths).unwrap());
-    }
+    let gh_bin = bin_dir.join("gh");
 
     let repo_a = temp.path().join("cluster-service");
     let repo_b = temp.path().join("shared-proto");
@@ -154,6 +147,10 @@ async fn add_pull_request_and_watch_rules_lifecycle() {
         Arc::clone(&inbox),
         Arc::clone(&events),
     );
+    pull_requests.set_test_hooks(Some(Arc::new(PullRequestTestHooks {
+        gh_binary: Some(gh_bin),
+        ..Default::default()
+    })));
 
     let profile = profiles
         .upsert(UpsertProfileRequest {

@@ -27,6 +27,8 @@ pub(crate) struct GitHubCli {
     host: String,
     managed: bool,
     custom: bool,
+    #[cfg(any(test, feature = "dev-seed"))]
+    gh_binary: Option<PathBuf>,
 }
 
 impl GitHubCli {
@@ -63,7 +65,15 @@ impl GitHubCli {
             host: profile_github_host(profile).to_owned(),
             managed: profile.use_managed_github_config,
             custom,
+            #[cfg(any(test, feature = "dev-seed"))]
+            gh_binary: None,
         })
+    }
+
+    #[cfg(any(test, feature = "dev-seed"))]
+    pub fn with_gh_binary(mut self, gh_binary: Option<PathBuf>) -> Self {
+        self.gh_binary = gh_binary;
+        self
     }
 
     pub async fn read_command(&self, cwd: &Path, args: &[&str]) -> Result<Command, HostError> {
@@ -200,7 +210,11 @@ impl GitHubCli {
     }
 
     fn argv(&self, args: &[&str]) -> Result<Vec<String>, HostError> {
-        let gh = find_gh().ok_or_else(|| {
+        #[cfg(any(test, feature = "dev-seed"))]
+        let override_gh = self.gh_binary.clone();
+        #[cfg(not(any(test, feature = "dev-seed")))]
+        let override_gh: Option<PathBuf> = None;
+        let gh = override_gh.or_else(find_gh).ok_or_else(|| {
             HostError::FailedPrecondition(
                 "GitHub CLI (gh) was not found. Install it and try again.".into(),
             )

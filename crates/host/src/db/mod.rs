@@ -58,6 +58,7 @@ fn set_scope(conn: &Connection, workspace: Option<&str>) -> rusqlite::Result<()>
 }
 fn install_views(conn: &Connection) -> Result<()> {
     for table in [
+        "workspace_cleanup_policies",
         "workspace_repos",
         "sessions",
         "session_repos",

@@ -80,10 +80,69 @@ impl WorkspaceManager {
             }
         }
 
+        // 3. Sweep orphaned `sessions/<id>` directories for archived or deleted sessions.
+        if let Err(error) = self.reconcile_orphaned_session_checkouts() {
+            errors.push(format!("sweep orphaned session checkouts: {error:#}"));
+        }
+
         if !errors.is_empty() {
             anyhow::bail!("{}", errors.join("; "));
         }
         Ok(())
+    }
+
+    /// Removes orphaned `<ws>/sessions/<id>` directories across all workspaces when the session
+    /// is already `archived` or no longer exists in SQLite.
+    pub fn reconcile_orphaned_session_checkouts(&self) -> Result<usize, HostError> {
+        let workspaces = self.registry.list()?;
+        let mut removed = 0usize;
+        for ws_db in workspaces {
+            removed += self.reconcile_orphaned_session_checkouts_for_db(&ws_db)?;
+        }
+        Ok(removed)
+    }
+
+    pub(super) fn reconcile_orphaned_session_checkouts_for_db(
+        &self,
+        ws_db: &WorkspaceDb,
+    ) -> Result<usize, HostError> {
+        let sessions_root = ws_db.workspace_dir().join("sessions");
+        if !fs::symlink_metadata(&sessions_root).is_ok_and(|m| m.is_dir()) {
+            return Ok(0);
+        }
+        let active_ids: HashSet<String> = ws_db.with_conn(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT session_id FROM sessions WHERE cleanup_phase = 'active'")?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<HashSet<_>, _>>()?;
+            Ok(rows)
+        })?;
+
+        let mut removed = 0usize;
+        for entry in fs::read_dir(&sessions_root).context("read workspace sessions directory")? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str() else {
+                continue;
+            };
+            if id.starts_with('.') || active_ids.contains(id) {
+                continue;
+            }
+            let path = entry.path();
+            validate_directory_prefix(ws_db.workspace_dir(), &path)?;
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || meta.is_file() {
+                fs::remove_file(&path)
+                    .with_context(|| format!("remove orphaned session entry {}", path.display()))?;
+            } else {
+                fs::remove_dir_all(&path).with_context(|| {
+                    format!("remove orphaned session directory {}", path.display())
+                })?;
+            }
+            removed += 1;
+        }
+        Ok(removed)
     }
 
     pub(super) fn recover_single_deletion(

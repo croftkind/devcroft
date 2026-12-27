@@ -582,10 +582,21 @@ impl Orchestrator {
             }
             runtime.request_force_kill();
 
-            let kill_wait_ms = std::env::var("DEVCROFT_FORCE_KILL_WAIT_MS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .filter(|&v| v > 0)
+            #[cfg(any(test, feature = "dev-seed"))]
+            let hook_kill_wait = orchestrator
+                .test_hooks()
+                .and_then(|hooks| hooks.force_kill_wait_ms)
+                .filter(|&v| v > 0);
+            #[cfg(not(any(test, feature = "dev-seed")))]
+            let hook_kill_wait: Option<u64> = None;
+
+            let kill_wait_ms = hook_kill_wait
+                .or_else(|| {
+                    std::env::var("DEVCROFT_FORCE_KILL_WAIT_MS")
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .filter(|&v| v > 0)
+                })
                 .unwrap_or(FORCE_KILL_SETTLE_WAIT_MS);
             tokio::time::sleep(Duration::from_millis(kill_wait_ms)).await;
             if runtime.is_settled() {
