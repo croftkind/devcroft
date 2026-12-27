@@ -593,6 +593,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sidebarOpen = computed(() => sidebarOverride() ?? (sidebarDocked() && !onboardingActive()));
   const closeSidebarDrawer = () => { if (!sidebarDocked()) sidebarOverride.set(false); };
   const dirtySessions = signal<{ workspaceId: string; ids: ReadonlySet<string> } | null>(null);
+  const hasUncommittedChanges = (session: SessionSummaryDto) => hasLiveCheckout(session)
+    && dirtySessions()?.workspaceId === session.workspaceId
+    && !!dirtySessions()?.ids.has(session.sessionId);
   const dirtyCheckRevision = signal(0);
   const bumpDirtyCheck = () => dirtyCheckRevision.update((n) => n + 1);
   const DIRTY_SESSION_DEBOUNCE_MS = 250;
@@ -2597,6 +2600,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         && !entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))) continue;
       const status = statuses.get(entry.id);
       const group = status === "running" || status === "approval" || status === "attention" || status === "unread"
+        || hasUncommittedChanges(entry.session)
         ? active : buckets.find(({ since }) => entry.updatedAtMs >= since)!.items;
       group.push(entry);
     }
@@ -4355,9 +4359,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       selected={selectedEntry()?.id === entry.id}
       cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id && selectedEntry()?.id !== entry.id}
       status={sidebarStatusById().get(entry.id) ?? "inactive"}
-      hasUncommittedChanges={hasLiveCheckout(entry.session)
-        && dirtySessions()?.workspaceId === entry.session.workspaceId
-        && !!dirtySessions()?.ids.has(entry.session.sessionId)}
+      hasUncommittedChanges={hasUncommittedChanges(entry.session)}
       rowRef={bindMapRef(sidebarRowRefs, entry.id)}
       clipRef={() => sidebarScrollClipRef}
       onPress={() => chooseEntry(entry)}

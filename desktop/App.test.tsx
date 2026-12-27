@@ -4678,7 +4678,7 @@ test("session sidebar groups quiet sessions by local calendar day", async () => 
   await app.waitFor("Quiet session 0");
 });
 
-test("session sidebar moves viewed results to Today and refreshes uncommitted changes", async () => {
+test("session sidebar keeps viewed results Active until uncommitted changes clear", async () => {
   const state = createFixtureState();
   const workspace = state.workspaces[0];
   const original = workspace.sessions[0];
@@ -4737,6 +4737,17 @@ test("session sidebar moves viewed results to Today and refreshes uncommitted ch
   expect(result.readAtMs).toBe(0);
   expect(app.shows("ACTIVE")).toBe(true);
   await app.setLifecycle("active");
+  await app.waitUntil(() => result.readAtMs > 0);
+  expect(app.shows("ACTIVE")).toBe(true);
+  dirtySessionIds = [];
+  await app.host.send("devcroft:event", {
+    seq: 10,
+    scope: `workspace:${workspace.summary.workspaceId}`,
+    kind: "file_saved",
+    payloadJson: JSON.stringify({ session_id: sessionId }),
+    resnapshotRequired: false,
+  });
+  await app.waitUntil(() => !app.shows("uncommitted changes"), { timeout: 5000 });
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
   expect(app.shows("TODAY")).toBe(true);
   await app.hover(`label:${title}`);
@@ -4762,15 +4773,6 @@ test("session sidebar moves viewed results to Today and refreshes uncommitted ch
   await app.hover(`label:${title}`);
   await app.press("label:Mark as read");
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
-  dirtySessionIds = [];
-  await app.host.send("devcroft:event", {
-    seq: 10,
-    scope: `workspace:${workspace.summary.workspaceId}`,
-    kind: "file_saved",
-    payloadJson: JSON.stringify({ session_id: sessionId }),
-    resnapshotRequired: false,
-  });
-  await app.waitUntil(() => !app.shows("uncommitted changes"), { timeout: 5000 });
 });
 
 test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination cards, pinned headers, and Right Inspector", async () => {
@@ -11348,7 +11350,7 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
       type: "tool_call",
       tool_call_id: "tc-live-cmd",
       kind: "shell",
-      title: "Run tests",
+      title: "cargo test --workspace",
       target: "/bin/zsh -lc 'cd devcroft && cargo test --workspace'",
       status: "running",
       started_at_ms: now - 4000,
@@ -11375,11 +11377,12 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
   // 2. Live trace hydrated: grouped read/search exploration + running command.
   await app.waitFor("Explored 1 file, 1 search");
   await app.waitFor("text:cargo test --workspace");
+  expect(app.count("text:cargo test --workspace")).toBe(1);
   const invocation = "/bin/zsh -lc 'cd devcroft && cargo test --workspace'";
   expect(app.shows(`text:$ ${invocation}`)).toBe(false);
-  await app.press(`label:Run tests: ${invocation}`);
+  await app.press(`label:cargo test --workspace: ${invocation}`);
   await app.waitFor(`text:$ ${invocation}`);
-  await app.press(`label:Run tests: ${invocation}`);
+  await app.press(`label:cargo test --workspace: ${invocation}`);
 
   // 3. Persisted turn summary + checkpoint diff pill on completed assistant message.
   await app.waitFor("1 command · 1 update");
