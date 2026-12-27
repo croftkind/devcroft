@@ -527,6 +527,37 @@ fn real_user_gnupg_home() -> Option<PathBuf> {
         .or_else(|| real_user_home().map(|home| home.join(".gnupg")))
 }
 
+fn absolute_env_dir(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// mbx reads XDG_CONFIG_HOME on both platforms, including macOS. It has no
+/// separate config path override, so the host links just this subdirectory.
+pub fn mbx_config_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let default = "Library/Application Support";
+    #[cfg(not(target_os = "macos"))]
+    let default = ".config";
+    let root = absolute_env_dir("XDG_CONFIG_HOME")
+        .or_else(|| real_user_home().map(|home| home.join(default)))?;
+    Some(root.join("mbx"))
+}
+
+fn mbx_cache_from_config(dir: &Path) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct Settings {
+        cache_dir: Option<PathBuf>,
+    }
+    let config = dir.join("config.toml");
+    if !config.is_file() {
+        return None;
+    }
+    let contents = std::fs::read_to_string(config).ok()?;
+    toml::from_str::<Settings>(&contents).ok()?.cache_dir
+}
+
 fn preserve_real_tool_dirs(
     real_home: &Path,
     unset: &mut BTreeSet<String>,
@@ -555,6 +586,36 @@ fn preserve_real_tool_dirs(
             unset.remove(env_key);
             set.insert(env_key.to_owned(), path.to_string_lossy().into_owned());
         }
+    }
+
+    // Pin first-use locations too. Only the original HOME and XDG roots
+    // matter here, before managed provider overrides take effect.
+    let xdg_cache = absolute_env_dir("XDG_CACHE_HOME").unwrap_or_else(|| real_home.join(".cache"));
+    #[cfg(target_os = "macos")]
+    let (cache, sccache) = (real_home.join("Library/Caches"), "Mozilla.sccache");
+    #[cfg(not(target_os = "macos"))]
+    let (cache, sccache) = (&xdg_cache, "sccache");
+
+    for (key, default) in [
+        ("MBX_CACHE_DIR", cache.join("mbx")),
+        ("SCCACHE_DIR", cache.join(sccache)),
+        ("ZIG_GLOBAL_CACHE_DIR", xdg_cache.join("zig")),
+    ] {
+        if set.contains_key(key) {
+            continue;
+        }
+        // An injected MBX_CACHE_DIR would mask cache_dir in the shared config.
+        let mut path = std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if key == "MBX_CACHE_DIR" && path.is_none() {
+            path = mbx_config_dir().and_then(|dir| mbx_cache_from_config(&dir));
+        }
+        unset.remove(key);
+        set.insert(
+            key.to_owned(),
+            path.unwrap_or(default).to_string_lossy().into_owned(),
+        );
     }
 }
 
@@ -730,6 +791,88 @@ mod tests {
                 env.unset.contains(*host_var),
                 "expected {host_var} to be scrubbed"
             );
+        }
+    }
+
+    #[test]
+    fn managed_providers_share_build_dirs_and_keep_private_xdg_roots() {
+        // Give this test a clean host environment without mutating other tests.
+        let Some(home) = std::env::var_os("DEVCROFT_TEST_BUILD_HOME") else {
+            let temp = tempfile::tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("DEVCROFT_TEST_BUILD_HOME", temp.path())
+                .env("HOME", temp.path())
+                .env("XDG_CONFIG_HOME", temp.path().join("config"))
+                .env("XDG_CACHE_HOME", temp.path().join("cache"))
+                .env_remove("MBX_CACHE_DIR")
+                .env_remove("SCCACHE_DIR")
+                .env_remove("ZIG_GLOBAL_CACHE_DIR");
+            assert!(child.status().unwrap().success());
+            let config = temp.path().join("config/mbx");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("config.toml"), "cache_dir = '/custom/shared'").unwrap();
+            assert!(child.status().unwrap().success());
+
+            // Host overrides take precedence over the shared config.
+            child
+                .env("MBX_CACHE_DIR", "/host/mbx")
+                .env("SCCACHE_DIR", "/host/sccache")
+                .env("ZIG_GLOBAL_CACHE_DIR", "/host/zig");
+            assert!(child.status().unwrap().success());
+            return;
+        };
+
+        let home = PathBuf::from(home);
+        assert_eq!(real_user_home().unwrap(), home);
+        let config = home.join("config/mbx");
+        assert_eq!(mbx_config_dir().unwrap(), config);
+        #[cfg(target_os = "macos")]
+        let (cache, sccache) = (home.join("Library/Caches"), "Mozilla.sccache");
+        #[cfg(not(target_os = "macos"))]
+        let (cache, sccache) = (home.join("cache"), "sccache");
+        let mbx = if config.exists() {
+            PathBuf::from("/custom/shared")
+        } else {
+            cache.join("mbx")
+        };
+        let expected = |key, default| std::env::var_os(key).map(PathBuf::from).unwrap_or(default);
+        for driver in [
+            ProviderDriver::Codex,
+            ProviderDriver::Claude,
+            ProviderDriver::Antigravity,
+            ProviderDriver::OpenCode,
+        ] {
+            let managed = home.join(driver.as_str());
+            let mut account = ProfileAccountConfig::for_driver(driver);
+            account.managed_home = Some(managed.clone());
+            account.home_dir = Some(managed.clone());
+            let env = ScrubbedEnv::build(&account, &BTreeMap::new());
+            for (key, path) in [
+                ("MBX_CACHE_DIR", expected("MBX_CACHE_DIR", mbx.clone())),
+                ("SCCACHE_DIR", expected("SCCACHE_DIR", cache.join(sccache))),
+                (
+                    "ZIG_GLOBAL_CACHE_DIR",
+                    expected("ZIG_GLOBAL_CACHE_DIR", home.join("cache/zig")),
+                ),
+                ("XDG_CACHE_HOME", managed.join(".cache")),
+                ("XDG_CONFIG_HOME", managed.join(".config")),
+            ] {
+                assert_eq!(Path::new(&env.set[key]), path, "{driver:?} {key}");
+                assert!(!env.unset.contains(key));
+            }
+        }
+        let mut account = ProfileAccountConfig::for_driver(ProviderDriver::Codex);
+        account.managed_home = Some(home.join("codex"));
+        let extra = BTreeMap::from([
+            ("MBX_CACHE_DIR".into(), "/explicit/mbx".into()),
+            ("SCCACHE_DIR".into(), "/explicit/sccache".into()),
+            ("ZIG_GLOBAL_CACHE_DIR".into(), "/explicit/zig".into()),
+        ]);
+        let env = ScrubbedEnv::build(&account, &extra);
+        for (key, value) in extra {
+            assert_eq!(env.set[&key], value);
         }
     }
 

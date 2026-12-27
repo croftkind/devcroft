@@ -4,7 +4,8 @@ Devcroft pairs a native NSH desktop client with a local Rust host (`devcroft-hos
 
 ## Run an isolated dev sandbox (safe for self-hosting)
 
-The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0, and
+The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0,
+[mr-boxington 2.5.1](https://mr-boxington.jdx.dev/) (mbx), and
 [NSH 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0). On first
 launch, mise downloads the toolchain for your platform. You can run
 `mise install` separately to set it up ahead of time.
@@ -77,13 +78,70 @@ To install to a custom absolute directory, run
 permissions across reinstalls, set `DEVCROFT_CODESIGN_IDENTITY` to a local
 code-signing certificate.
 
+## Share Rust builds across checkouts
+
+Run `mise install` and use Cargo through mise in each trusted checkout.
+The project wrapper routes both Rust workspaces and the dev and packaging
+scripts through mbx. No global `mbx setup` is needed. On Intel Macs, where
+the pinned release has no binary, the wrapper uses a system mbx if available
+and falls back to Cargo otherwise.
+
+```sh
+mise exec -- mbx doctor
+mise exec -- cargo build --workspace --locked
+(cd desktop && mise exec -- cargo test --locked --no-run)
+mise exec -- mbx stats
+```
+
+Keep the cache and checkouts on the same APFS volume for copy-on-write
+clones. Each checkout gets its own managed `target` link. Leave
+`CARGO_TARGET_DIR` unset for automatic cleanup. An explicit target still
+uses the compilation cache, but you manage that directory yourself.
+`mbx doctor` may report that the global Cargo shim is absent. Check the
+`mbx[cache]` summary from a build through mise to confirm the wrapper ran.
+
+Managed providers use the host's mbx cache and link only the `mbx` directory
+into their private XDG configuration. Terminals inherit the host environment.
+To relocate the cache, run `mise exec -- mbx edit` and set `cache_dir` to
+an absolute path, or set `MBX_CACHE_DIR` in the host environment. The environment takes
+precedence. Existing provider-local config directories are left intact.
+Zig's global cache and the fallback `SCCACHE_DIR` are also shared.
+
+Automatic collection is enabled by default. On a laptop, try a 30 GiB
+combined budget and expire idle targets after 14 days. These settings
+apply to all projects using your mbx config. Preview GC before running it.
+
+```sh
+mise exec -- mbx settings set gc.max_total_size 30GiB
+mise exec -- mbx settings set target.max_age 14d
+mise exec -- mbx gc --dry-run
+mise exec -- mbx gc
+```
+
+Run `mise exec -- mbx explain --last` in the relevant workspace to investigate
+misses. For bypass details, run `mise exec -- mbx explain build --workspace --locked`
+in a fresh checkout. Zig can still rebuild native libraries in each Cargo
+output directory. Mise downloads the Ghostty source once to avoid a Git
+clone per build. When updating `libghostty-vt-sys`, match the archive in
+`mise.toml` to its `GHOSTTY_COMMIT` and update the checksum. An explicit
+`GHOSTTY_SOURCE_DIR` takes precedence.
+
+On an Apple Silicon Mac, the commands above took 208 s for the workspace
+and 173 s for desktop on the first pass, including per-target Ghostty
+fetches. With the Rust cache warm and the shared source installed, two
+fresh copies built in parallel took 43–44 s each for the workspace and
+45 s each for desktop. APFS reported matching clone IDs and zero private
+bytes for 519 MiB of workspace files and 2.2 GiB of desktop files between
+the two copies. Actual free-space savings depend on the filesystem.
+
 ## Verify
 
 ```sh
-cargo fmt --all -- --check
-cargo test --workspace --locked
+mise exec -- cargo fmt --all -- --check
+mise exec -- cargo test --workspace --locked
 mise run test-isolation
 cd desktop
+mise exec -- cargo test --locked
 mise exec -- nsh check App.tsx
 mise exec -- nsh test App.test.tsx
 ```

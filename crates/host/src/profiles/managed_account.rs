@@ -94,7 +94,38 @@ pub(super) fn provider_home(
         config.push(name);
         ensure_private_directory(&config)?;
     }
+    if let Some(shared) = devcroft_agent_runtime::accounts::mbx_config_dir()
+        && let Err(error) = link_mbx_config(&root, &shared)
+    {
+        // An unavailable build cache must not prevent provider sign-in.
+        eprintln!(
+            "Could not share mbx configuration in {}: {error}",
+            root.display()
+        );
+    }
     Ok(Some(root))
+}
+
+fn link_mbx_config(home: &Path, shared: &Path) -> std::io::Result<()> {
+    let config = home.join(".config");
+    let link = config.join("mbx");
+    if link == shared {
+        return Ok(());
+    }
+    // Existing providers may have created .config with their own umask.
+    // Never follow a replacement symlink or overwrite a profile's own settings.
+    match DirBuilder::new().mode(0o700).create(&config) {
+        Ok(()) => {}
+        Err(err)
+            if err.kind() == ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&config)?.is_dir() => {}
+        Err(err) => return Err(err),
+    }
+    fs::create_dir_all(shared)?;
+    match std::os::unix::fs::symlink(shared, &link) {
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
 }
 
 fn managed_profile_dir(data_root: &Path, profile_directory: &str) -> Result<PathBuf, HostError> {
@@ -616,6 +647,40 @@ mod tests {
                 .apply_to_git_config(&config)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn only_mbx_config_is_shared_between_managed_homes() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("config/mbx");
+        for provider in ["codex", "claude", "antigravity", "opencode"] {
+            let home = root.path().join(provider);
+            fs::create_dir(&home).unwrap();
+            link_mbx_config(&home, &shared).unwrap();
+            link_mbx_config(&home, &shared).unwrap();
+            assert!(!home.join(".config").is_symlink());
+            assert_eq!(fs::read_link(home.join(".config/mbx")).unwrap(), shared);
+        }
+        fs::write(shared.join("config.toml"), "cache_dir = '/shared'").unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("opencode/.config/mbx/config.toml")).unwrap(),
+            "cache_dir = '/shared'"
+        );
+    }
+
+    #[test]
+    fn sharing_mbx_preserves_existing_config_and_rejects_redirected_parent() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = home.path().join("shared");
+        let local = home.path().join(".config/mbx");
+        fs::create_dir_all(&local).unwrap();
+        link_mbx_config(home.path(), &shared).unwrap();
+        assert!(!local.is_symlink());
+
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(&shared, other.path().join(".config")).unwrap();
+        assert!(link_mbx_config(other.path(), &shared).is_err());
+        assert!(!shared.join("mbx").exists());
     }
 
     #[cfg(target_os = "macos")]
