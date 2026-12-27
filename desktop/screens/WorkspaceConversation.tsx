@@ -396,7 +396,7 @@ export function WorkspaceConversation(props: {
     }
     return parts.join(" · ");
   });
-  const activeRunStatus = () => {
+  const activeRunStatus = computed(() => {
     switch (activeAttempt()?.status) {
       case "dispatching": return "Starting…";
       case "waiting_for_input": return "Waiting for your approval or answer…";
@@ -406,6 +406,7 @@ export function WorkspaceConversation(props: {
         if (steps.length === 0) return "Working…";
         const runningTool = [...steps].reverse().find((s) => s.type === "tool_call" && s.status === "running");
         if (runningTool && runningTool.type === "tool_call") {
+          if (runningTool.kind === "shell") return "";
           return runningTool.title || "Running tool…";
         }
         const last = steps[steps.length - 1];
@@ -413,7 +414,7 @@ export function WorkspaceConversation(props: {
         return "Responding…";
       }
     }
-  };
+  });
   const uncertainAttempts = computed(() =>
     (props.snapshot?.attempts ?? []).filter((att) => att.status === "uncertain"),
   );
@@ -1330,10 +1331,16 @@ export function WorkspaceConversation(props: {
                     <Text class="shrink-0 font-mono text-[11px] text-dev-link">{activeRunMeta()}</Text>
                   </>
                 ) : null}
-                <Text class="text-[11.5px] text-dev-caption">·</Text>
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-link">
-                  {activeRunStatus()}
-                </Text>
+                {activeRunStatus() ? (
+                  <>
+                    <Text class="text-[11.5px] text-dev-caption">·</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-link">
+                      {activeRunStatus()}
+                    </Text>
+                  </>
+                ) : (
+                  <View class="flex-1" />
+                )}
                 {activeAttempt() && !background() && (
                   <Button
                     accessibilityLabel="Cancel active run"
