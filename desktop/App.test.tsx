@@ -11287,6 +11287,8 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Workspace terminal checkout");
+  const terminalLayout = app.layout("label:Workspace Terminal")!;
+  expect(terminalLayout.y + terminalLayout.height).toBe(900 - 44);
   await app.keyboard.press("mod+shift+b");
   await app.waitFor("devcroft/session-1");
   await app.press("label:Workspace terminal repository");
@@ -11516,10 +11518,14 @@ test("terminal dialog restores tabs across full-row session navigation and dialo
 
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-1");
+  const popup = app.layout("label:Workspace Terminal")!;
+  expect([popup.x, popup.y, 1440 - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([44, 44, 44, 44]);
   await app.press("label:Maximize terminal");
   await app.waitFor("label:Restore terminal");
+  expect(app.layout("label:Workspace Terminal")!.width).toBe(1440);
   await app.press("label:Restore terminal");
   await app.waitFor("label:Maximize terminal");
+  expect(app.layout("label:Workspace Terminal")).toEqual(popup);
   await app.press("label:Clear terminal screen");
   await app.waitFor("label:Workspace terminal tab api-1");
   expect(state.terminals.length).toBe(1);
