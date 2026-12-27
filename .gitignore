@@ -1,4 +1,4 @@
-/target/
+/target
 /dist/
 /.dev-data/
 .DS_Store
