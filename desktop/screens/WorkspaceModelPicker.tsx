@@ -343,7 +343,7 @@ export function WorkspaceModelPicker(props: {
               {activeEffortOption()?.description ?? ""}
             </Text>
           </View>
-          <View class="flex-row items-center gap-0.5 rounded-lg border border-dev-divider bg-dev-field p-0.5">
+          <View testID="effort-options" class="flex-row flex-wrap items-center gap-0.5 rounded-lg border border-dev-divider bg-dev-field p-0.5">
             {() => activeModel().efforts.map((effort) => {
               const active = effort.label === activeEffortLabel();
               const onlyOption = activeModel().efforts.length <= 1;
@@ -360,7 +360,7 @@ export function WorkspaceModelPicker(props: {
                     model: activeModel().slug,
                     effort: effort.label,
                   })}
-                  class="h-6 flex-1 items-center justify-center rounded-md border border-transparent px-1.5 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus disabled:opacity-75"
+                  class="h-6 grow shrink-0 items-center justify-center rounded-md border border-transparent px-1 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus disabled:opacity-75"
                 >
                   <Text class={`text-[11px] ${active ? "font-semibold text-dev-foreground" : "text-dev-muted"}`}>
                     {shortLabel}
