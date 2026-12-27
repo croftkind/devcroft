@@ -593,6 +593,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sidebarOpen = computed(() => sidebarOverride() ?? (sidebarDocked() && !onboardingActive()));
   const closeSidebarDrawer = () => { if (!sidebarDocked()) sidebarOverride.set(false); };
   const dirtySessions = signal<{ workspaceId: string; ids: ReadonlySet<string> } | null>(null);
+  const hasUncommittedChanges = (session: SessionSummaryDto) => hasLiveCheckout(session)
+    && dirtySessions()?.workspaceId === session.workspaceId
+    && !!dirtySessions()?.ids.has(session.sessionId);
   const dirtyCheckRevision = signal(0);
   const bumpDirtyCheck = () => dirtyCheckRevision.update((n) => n + 1);
   const DIRTY_SESSION_DEBOUNCE_MS = 250;
@@ -677,7 +680,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const compactHeader = computed(() => headerSpace() < 300);
   const stackedHeader = computed(() => headerSpace() < 156);
   const hostUpdateVisible = computed(() =>
-    !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
+    !connecting() && !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
   );
   const columnTitleBar = computed(() =>
     !connecting() && !connectionError() && !onboardingActive(),
@@ -1287,7 +1290,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       });
     }, 2000);
   };
+  let profileGeneration = 0;
   const subscribeProfileEvents = async () => {
+    const generation = ++profileGeneration;
     clearTimeout(profileRetry);
     profileRetry = undefined;
     closeSubscription(profileSub);
@@ -1298,37 +1303,58 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         profileId: "",
         scope: "host:profiles",
         afterSeq: 0,
-      }, handleProfileEvent, scheduleProfileReconnect);
-      if (disposed) closeSubscription(sub);
+      }, handleProfileEvent, () => {
+        if (generation === profileGeneration) scheduleProfileReconnect();
+      });
+      if (disposed || generation !== profileGeneration) closeSubscription(sub);
       else profileSub = sub;
     } catch {
-      scheduleProfileReconnect();
+      if (generation === profileGeneration) scheduleProfileReconnect();
     }
   };
 
+  const showStartupStatus = signal(false);
+  let startupStatusTimer: ReturnType<typeof setTimeout> | undefined;
+  const loadHostState = async () => {
+    const conn = await HostBridge.connect();
+    if (disposed) return;
+    connection.set(conn);
+    hostUpdateDismissed.set(false);
+    props.onDevModeChange?.(Boolean(conn.devMode));
+    void inbox.refresh();
+    void agentActivity.refresh();
+    void HostBridge.getDataDirectory()
+      .then((dd) => {
+        if (!disposed) dataDir.set(dd);
+      })
+      .catch(() => {});
+    void subscribeProfileEvents();
+    await reloadProfilesAndWorkspaces(true);
+    if (!disposed) hostReady.set(true);
+  };
+
   const connectToHost = async () => {
-    connecting.set(true);
-    connectionError.set("");
+    batch(() => {
+      connecting.set(true);
+      connectionError.set("");
+      showStartupStatus.set(false);
+    });
+    startupStatusTimer = setTimeout(() => showStartupStatus.set(true), 400);
     try {
-      const conn = await HostBridge.connect();
-      if (disposed) return;
-      connection.set(conn);
-      hostUpdateDismissed.set(false);
-      props.onDevModeChange?.(Boolean(conn.devMode));
-      void inbox.refresh();
-      void agentActivity.refresh();
-      void HostBridge.getDataDirectory()
-        .then((dd) => {
-          if (!disposed) dataDir.set(dd);
-        })
-        .catch(() => {});
-      await subscribeProfileEvents();
-      if (disposed) return;
-      await reloadProfilesAndWorkspaces(true);
-      if (!disposed) hostReady.set(true);
-    } catch (err) {
-      if (!disposed) connectionError.set(String(err));
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await loadHostState();
+          return;
+        } catch (err) {
+          if (disposed) return;
+          // A live socket can still miss the handshake or initial read deadline.
+          if (attempt === 0 && /timed out|timeout|deadline exceeded/i.test(String(err))) continue;
+          connectionError.set(String(err));
+          return;
+        }
+      }
     } finally {
+      clearTimeout(startupStatusTimer);
       if (!disposed) connecting.set(false);
     }
   };
@@ -1373,6 +1399,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   }
   cleanup(() => {
     disposed = true;
+    clearTimeout(startupStatusTimer);
     stream.dispose();
     clearReconnectTimer();
     clearPendingEventRefresh();
@@ -2573,6 +2600,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         && !entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))) continue;
       const status = statuses.get(entry.id);
       const group = status === "running" || status === "approval" || status === "attention" || status === "unread"
+        || hasUncommittedChanges(entry.session)
         ? active : buckets.find(({ since }) => entry.updatedAtMs >= since)!.items;
       group.push(entry);
     }
@@ -4331,9 +4359,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       selected={selectedEntry()?.id === entry.id}
       cursor={isPaneFocused("sidebar") && effectiveSidebarCursorId() === entry.id && selectedEntry()?.id !== entry.id}
       status={sidebarStatusById().get(entry.id) ?? "inactive"}
-      hasUncommittedChanges={hasLiveCheckout(entry.session)
-        && dirtySessions()?.workspaceId === entry.session.workspaceId
-        && !!dirtySessions()?.ids.has(entry.session.sessionId)}
+      hasUncommittedChanges={hasUncommittedChanges(entry.session)}
       rowRef={bindMapRef(sidebarRowRefs, entry.id)}
       clipRef={() => sidebarScrollClipRef}
       onPress={() => chooseEntry(entry)}
@@ -5745,7 +5771,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       ) : connecting() ? (
         <View class="min-h-0 flex-1 items-center justify-center">
-          <Text class="text-xs text-dev-muted">Connecting to Devcroft Host…</Text>
+          {showStartupStatus() && <Text class="text-xs text-dev-muted">Opening Devcroft…</Text>}
         </View>
       ) : (
         <View class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? "m-3 overflow-hidden rounded-[18px] corner-squircle border border-dev-divider bg-dev-canvas shadow-2xl" : ""}`}
