@@ -35,13 +35,14 @@ const DOCUMENT_POLICY: &str = r#"<meta charset="utf-8">
 <meta http-equiv="x-dns-prefetch-control" content="off">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' devcroft-artifact://assets; style-src 'unsafe-inline' devcroft-artifact://assets; img-src data: devcroft-artifact://assets; font-src devcroft-artifact://assets; media-src devcroft-artifact://assets; base-uri devcroft-artifact://assets; form-action 'none'; frame-src 'none'; worker-src 'none'">
 <base href="devcroft-artifact://assets/">"#;
-const MIB: usize = 1024 * 1024;
+use devcroft_protocol::artifact_limits::{MAX_ASSETS, MAX_FILE_BYTES, MAX_TOTAL_ASSET_BYTES};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Document {
     token: String,
     content: String,
+    initial_mode: ReviewMode,
     assets: Vec<Asset>,
     reveal: Option<Locator>,
 }
@@ -187,11 +188,10 @@ struct Preview {
 }
 
 impl Preview {
-    fn send_reveal(&self, locator: Option<&Locator>) {
+    fn evaluate(&self, script: String) {
         let Some(active) = self.current.borrow().as_ref().map(|a| a.web.clone()) else {
             return;
         };
-        let script = format!("window.__devcroftReveal?.({});", json!(locator));
         unsafe {
             let world =
                 WKContentWorld::worldWithName(&NSString::from_str("DevcroftArtifact"), self.mtm);
@@ -236,10 +236,11 @@ impl Preview {
                 .reveal
                 .or_else(|| self.pending_reveal.borrow().clone());
             let bridge = format!(
-                "((token, locator) => {{ {} }})({}, {});",
+                "((token, locator, initialMode) => {{ {} }})({}, {}, {});",
                 include_str!("artifact_webview.js"),
                 json!(bridge_token),
                 json!(initial_reveal),
+                json!(document.initial_mode),
             );
             controller.addUserScript(
                 &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -299,19 +300,38 @@ impl Preview {
 
 struct ArtifactWebView(Rc<Preview>);
 
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ReviewMode {
+    Annotate,
+    Interact,
+}
+
+fn review_mode(value: &Value) -> Option<ReviewMode> {
+    ReviewMode::deserialize(value).ok()
+}
+
 impl NativeComponent for ArtifactWebView {
     fn view(&self) -> Retained<NSView> {
         self.0.container.clone()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&Value>) {
+        if name == "mode" {
+            if let Some(mode) = value.and_then(review_mode) {
+                self.0
+                    .evaluate(format!("window.__devcroftMode?.({});", json!(mode)));
+            }
+            return;
+        }
         if name == "reveal" {
             let locator = value
                 .filter(|v| !v.is_null())
                 .and_then(|v| Locator::deserialize(v).ok())
                 .filter(Locator::valid);
             *self.0.pending_reveal.borrow_mut() = locator.clone();
-            self.0.send_reveal(locator.as_ref());
+            self.0
+                .evaluate(format!("window.__devcroftReveal?.({});", json!(locator)));
             return;
         }
         if name != "document" {
@@ -374,8 +394,8 @@ impl Document {
     fn scheme(&mut self) -> Option<WebUrlScheme> {
         if self.token.is_empty()
             || self.token.len() > 128
-            || self.assets.len() > 16
-            || self.content.len() > 2 * MIB
+            || self.assets.len() > MAX_ASSETS
+            || self.content.len() > MAX_FILE_BYTES
             || self.reveal.as_ref().is_some_and(|loc| !loc.valid())
         {
             return None;
@@ -392,13 +412,13 @@ impl Document {
                 || asset.mime_type.is_empty()
                 || asset.mime_type.len() > 128
                 || !asset.mime_type.bytes().all(|b| b.is_ascii_graphic())
-                || asset.content_base64.len() > (2 * MIB).div_ceil(3) * 4
+                || asset.content_base64.len() > MAX_FILE_BYTES.div_ceil(3) * 4
             {
                 return None;
             }
             let bytes = STANDARD.decode(asset.content_base64).ok()?;
             total += bytes.len();
-            if bytes.len() > 2 * MIB || total > 8 * MIB {
+            if bytes.len() > MAX_FILE_BYTES || total > MAX_TOTAL_ASSET_BYTES {
                 return None;
             }
             resources.insert(
@@ -438,4 +458,32 @@ pub fn register(components: &Components) {
             })))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mode_and_selection_require_valid_values() {
+        assert_eq!(review_mode(&json!("interact")), Some(ReviewMode::Interact));
+        assert_eq!(review_mode(&json!("annotate")), Some(ReviewMode::Annotate));
+        assert!(review_mode(&json!("other")).is_none());
+        assert!(review_mode(&json!(true)).is_none());
+        let msg: Message = serde_json::from_value(
+            json!({"kind":"selection","token":"a","selection":{"path":[0],"quote":"ok"}}),
+        )
+        .unwrap();
+        assert!(msg.valid("a"));
+        assert!(!msg.valid("b"));
+        assert!(
+            !Message::Selection {
+                token: "a".into(),
+                selection: Some(Locator {
+                    path: vec![0; 25],
+                    quote: "ok".into()
+                })
+            }
+            .valid("a")
+        );
+    }
 }

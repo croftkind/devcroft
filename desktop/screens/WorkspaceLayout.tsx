@@ -315,7 +315,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     artifact: {
       body: signal<ArtifactBodyDto | null>(null),
       history: signal<ArtifactRevisionDto[]>([]),
-      mode: signal<"preview" | "source">("preview"),
+      mode: signal<"preview" | "source" | "diff">("preview"),
     },
   }));
   const workspaceArtifacts = computed(() => {
@@ -2602,7 +2602,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const artifactFilter = signal("all");
   const filteredSidebarArtifacts = computed(() =>
     activeArtifacts().filter((artifact) =>
-      (artifactFilter() === "all" || artifact.mimeType === artifactFilter()) && filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`),
+      (artifactFilter() === "all" || artifact.mimeType === artifactFilter() || (artifactFilter() === "image" && artifact.mimeType.startsWith("image/"))) && filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`),
     ),
   );
   const effectiveArtifactCursorId = computed(() => {
@@ -4455,7 +4455,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
         {page() === "artifacts" && (
           <MenuButton accessibilityLabel="Filter artifact format" class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-dev-divider bg-dev-row"
-            items={["all", "text/markdown", "text/html"].map((id) => ({ id, label: id === "all" ? "All formats" : artifactFormat(id), checked: id === artifactFilter() }))}
+            items={["all", "text/markdown", "text/html", "image"].map((id) => ({ id, label: id === "all" ? "All formats" : artifactFormat(id), checked: id === artifactFilter() }))}
             onSelect={({ id }) => artifactFilter.set(id)}>
             <Icon name="sliders" size={13} color={artifactFilter() === "all" ? token("dev-caption") : token("dev-link")} />
           </MenuButton>

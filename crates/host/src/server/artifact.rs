@@ -56,6 +56,14 @@ impl ArtifactService for ContentServices {
             .await
     }
 
+    async fn restore_artifact_revision(
+        &self,
+        request: Request<devcroft_protocol::v1::RestoreArtifactRevisionRequest>,
+    ) -> Result<Response<GetArtifactResponse>, Status> {
+        self.execute(move |manager| manager.restore_artifact_revision(request.into_inner(), None))
+            .await
+    }
+
     async fn archive_artifact(
         &self,
         request: Request<ArchiveArtifactRequest>,

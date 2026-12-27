@@ -82,7 +82,10 @@ See the [Session and Task redesign](session-and-task-redesign.md) for the worksp
 ### Artifacts
 - Open the origin thread when available or choose **Discuss in new session**. Switching between them preserves the draft and its selection.
 - The sidebar shows each artifact’s last update and supports search and format filters. Choose a revision from the title, switch between Preview and Source, or jump to a Markdown section from On this page. The assistant can summarize the selected revision, explain decisions, and identify open questions and risks.
-- Rich **Markdown** and **sandboxed interactive HTML** outputs (including visual UI prototypes) rendered safely inside the app.
+- HTML opens in **Annotate**. Select text or click an element to reference it in chat. Switch to **Interact** with ⌘⌥A to use the prototype without losing its state. Both modes run offline.
+- Markdown renders Mermaid diagrams and images from the selected revision. Use a relative manifest path or an exact `devcroft:artifact/<id>/<rev>/<path>` link. External images stay blocked. Standalone PNG, JPEG, GIF, WebP and SVG previews support **Reference in chat**.
+- **Diff** compares the selected revision with another revision, including asset changes. To bring back an earlier revision, select it and choose **Artifact actions → Restore this revision**. Confirmation creates a new revision and preserves the original history.
+- Session agents can pass `file_path` instead of `content` or `content_base64` for the body and each asset in `create_artifact` and `update_artifact`. Relative paths start at the session repos directory. Absolute paths must be inside that directory or the workspace repos directory. The body and individual files are limited to 2 MiB each, with up to 64 assets totaling 24 MiB. The `restore_artifact_revision` tool requires the artifact ID, the older `rev` and the current `expected_rev`.
 - Artifacts are workspace-owned and versioned. They are discoverable from the workspace gallery, the producing session, and linked tasks.
 - **Targeted selection feedback:** Selecting a passage of text or a visual HTML element attaches a structured anchor reference directly into the active conversation (clickable back to that exact artifact revision and selection). The developer can also start a new session anchored to the artifact.
 

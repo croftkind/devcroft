@@ -37,7 +37,11 @@ fn render(source: &str) -> Option<String> {
         return None;
     }
     let svg = mermaid_rs_renderer::render_svg(&layout, &options.theme, &options.layout);
-    let tree = usvg::Tree::from_str(&svg, &SVG_OPTIONS).ok()?;
+    rasterize_svg(svg.as_bytes()).map(|png| format!("data:image/png;base64,{png}"))
+}
+
+pub(crate) fn rasterize_svg(svg: &[u8]) -> Option<String> {
+    let tree = usvg::Tree::from_str(std::str::from_utf8(svg).ok()?, &SVG_OPTIONS).ok()?;
     let size = tree.size();
     let scale = (MAX_RASTER_SIDE / size.width().max(size.height())).min(2.);
     let mut pixmap = tiny_skia::Pixmap::new(
@@ -49,10 +53,7 @@ fn render(source: &str) -> Option<String> {
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    Some(format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(pixmap.encode_png().ok()?)
-    ))
+    Some(STANDARD.encode(pixmap.encode_png().ok()?))
 }
 
 static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
@@ -82,6 +83,15 @@ static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_svg_rasterization_ignores_external_references() {
+        let empty = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+        let external = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="https://example.com/file.png" width="10" height="10"/></svg>"#;
+        assert!(rasterize_svg(empty).is_some());
+        assert_eq!(rasterize_svg(empty), rasterize_svg(external));
+        assert!(rasterize_svg(b"invalid").is_none());
+    }
 
     #[test]
     fn renders_common_diagrams_and_rejects_invalid_source() {

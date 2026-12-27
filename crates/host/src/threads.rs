@@ -905,7 +905,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
         i64::MAX
     };
     let mut publication_stmt = conn.prepare(
-        "SELECT a.artifact_id, r.rev, a.title, a.mime_type, r.summary, r.created_at_ms
+        "SELECT a.artifact_id, r.rev, r.title, a.mime_type, r.summary, r.created_at_ms
          FROM artifact_revisions r
          JOIN artifacts a ON a.artifact_id = r.artifact_id
          WHERE r.author_conversation_id = ?1 AND r.created_at_ms >= ?2 AND r.created_at_ms < ?3

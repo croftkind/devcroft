@@ -138,6 +138,8 @@ message ArtifactRevisionRecord {
   int64 created_at_ms = 6;
   ArtifactRevisionAuthor author = 7;
   repeated ArtifactAsset assets = 8;
+  string title = 9;
+  map<string, string> asset_sha256 = 10;
 }
 
 message ArtifactRevisionAuthor {
@@ -229,6 +231,14 @@ message GetArtifactAssetRequest {
 message GetArtifactAssetResponse {
   ArtifactAsset asset = 1;
   bytes content = 2;
+}
+
+message RestoreArtifactRevisionRequest {
+  string workspace_id = 1;
+  string artifact_id = 2;
+  int32 rev = 3;
+  int32 expected_rev = 4;
+  string command_id = 5;
 }
 
 message ArchiveArtifactRequest {
@@ -578,6 +588,7 @@ service ArtifactService {
   rpc UpsertArtifact(UpsertArtifactRequest) returns (GetArtifactResponse);
   rpc UpsertArtifactWithAssets(stream ArtifactUploadPart) returns (GetArtifactResponse);
   rpc GetArtifactAsset(GetArtifactAssetRequest) returns (GetArtifactAssetResponse);
+  rpc RestoreArtifactRevision(RestoreArtifactRevisionRequest) returns (GetArtifactResponse);
   rpc ArchiveArtifact(ArchiveArtifactRequest) returns (ArtifactRecord);
 }
 
