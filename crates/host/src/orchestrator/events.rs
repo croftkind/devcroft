@@ -106,12 +106,19 @@ impl Orchestrator {
                                     ],
                                 )?;
                                 if !native_conversation_id.trim().is_empty() {
+                                    let (scope_hash, tasks_hash) = runtime
+                                        .delivered_scope_hashes
+                                        .lock()
+                                        .expect("delivered_scope_hashes lock")
+                                        .clone();
                                     upsert_native_session_in_tx(
                                         tx,
                                         &dispatch.conversation_id,
                                         &dispatch.provider_instance_id,
                                         &cwd_str,
                                         &native_conversation_id,
+                                        &scope_hash,
+                                        &tasks_hash,
                                         now,
                                     )?;
                                 }

@@ -1,17 +1,9 @@
 //! Shared turn boundaries for the two request/response transports.
 use super::*;
-use anyhow::ensure;
 
 pub(super) fn apply_turn(req: &mut DispatchTurnRequest, turn: SendTurnRequest) -> Result<()> {
     let scope = turn.turn_scope_refresh_md.unwrap_or_default();
-    ensure!(
-        !req.launch_context
-            .env_vars
-            .contains_key("DEVCROFT_SESSION_ROOT")
-            || !scope.trim().is_empty(),
-        "missing current execution scope"
-    );
-    req.prompt = if scope.is_empty() || turn.prompt.trim() == "/compact" {
+    req.prompt = if scope.trim().is_empty() || turn.prompt.trim() == "/compact" {
         turn.prompt
     } else {
         format!("{}\n\n{scope}", turn.prompt)

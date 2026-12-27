@@ -918,3 +918,225 @@ while True:
         assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
     }
 }
+
+#[tokio::test]
+async fn antigravity_and_opencode_resumed_sessions_keep_stable_mcp_names_and_skip_developer_instructions()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let data_root = dir.path().join("data");
+    fs::create_dir_all(&data_root).unwrap();
+
+    let agy_home = dir.path().join("agy-home");
+    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
+    let oc_home = dir.path().join("oc-home");
+    fs::create_dir_all(&oc_home).unwrap();
+
+    let bridge_bin = dir.path().join("mcp-bridge");
+    fs::write(&bridge_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&bridge_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let log_file = dir.path().join("acp-events.jsonl");
+    let script = dir.path().join("mock-acp");
+    fs::write(
+        &script,
+        format!(
+            r###"#!/usr/bin/env python3
+import json, sys
+
+LOG_PATH = {log_path:?}
+
+def send(obj):
+    print(json.dumps(obj), flush=True)
+
+def log(entry):
+    with open(LOG_PATH, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentCapabilities": {{
+                    "loadSession": True,
+                    "sessionCapabilities": {{"close": {{}}}},
+                }},
+            }},
+        }})
+    elif method == "session/new":
+        log({{"method": method, "mcp_names": [s["name"] for s in params.get("mcpServers", [])]}})
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "sessionId": "acp-sess-1",
+                "configOptions": [{{"category": "mode", "id": "mode", "currentValue": "auto", "options": [{{"value": "auto", "name": "Auto"}}]}}],
+            }},
+        }})
+    elif method == "session/load":
+        log({{"method": method, "mcp_names": [s["name"] for s in params.get("mcpServers", [])]}})
+        send({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "configOptions": [{{"category": "mode", "id": "mode", "currentValue": "auto", "options": [{{"value": "auto", "name": "Auto"}}]}}],
+            }},
+        }})
+    elif method == "session/set_config_option":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+    elif method == "session/prompt":
+        log({{"method": method, "prompt": params["prompt"][0]["text"]}})
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
+    elif method == "session/close":
+        send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
+        break
+"###,
+            log_path = log_file.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut mcp = McpServerSpec::stdio("devcroft", bridge_bin.to_string_lossy(), vec![]);
+    mcp.trusted_tools = vec!["list_tasks".into()];
+
+    for driver in [ProviderDriver::Antigravity, ProviderDriver::OpenCode] {
+        let _ = fs::remove_file(&log_file);
+        let home = if driver == ProviderDriver::Antigravity {
+            agy_home.clone()
+        } else {
+            oc_home.clone()
+        };
+
+        let make_req = |conv_id: &str, resume: Option<NativeSessionRecord>| {
+            let mut req = start(&repo_dir, driver);
+            req.conversation_id = conv_id.to_owned();
+            req.account.home_dir = Some(home.clone());
+            req.mcp_servers = vec![mcp.clone()];
+            req.launch_context.developer_instructions =
+                "## Static System Instructions\nNever repeat on resume.".into();
+            req.resume_session = resume;
+            req
+        };
+
+        let run_once = |req: StartSessionRequest, turn_req: SendTurnRequest| {
+            let data_root = data_root.clone();
+            let script = script.clone();
+            async move {
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                let handle = match driver {
+                    ProviderDriver::Antigravity => {
+                        AntigravityAdapter::with_binary(data_root, script)
+                            .start_session(req, tx)
+                            .unwrap()
+                    }
+                    ProviderDriver::OpenCode => OpenCodeAdapter::with_binary(data_root, script)
+                        .start_session(req, tx)
+                        .unwrap(),
+                    _ => unreachable!(),
+                };
+                handle.send_turn(turn_req).unwrap();
+                let native_ref = match next(&mut rx).await {
+                    ProviderEvent::Acknowledged {
+                        native_conversation_id,
+                        ..
+                    } => native_conversation_id,
+                    other => panic!("expected Acknowledged, got {other:?}"),
+                };
+                assert!(matches!(
+                    next(&mut rx).await,
+                    ProviderEvent::TurnCompleted { .. }
+                ));
+                handle.shutdown(false).unwrap();
+                assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+                native_ref
+            }
+        };
+
+        // Turn 1: fresh session -> includes developer_instructions + initial scope.
+        let native_ref = run_once(
+            make_req("conv-stable", None),
+            SendTurnRequest {
+                request_id: "r1".into(),
+                prompt: "First turn".into(),
+                turn_scope_refresh_md: Some("initial-scope".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Turn 2: resumed session with unchanged scope (None) -> same MCP server name,
+        // no duplicated developer_instructions.
+        let resume = NativeSessionRecord {
+            native_session_id: "ns-1".into(),
+            conversation_id: "conv-stable".into(),
+            provider_instance_id: "instance".into(),
+            cwd: repo_dir.canonicalize().unwrap(),
+            native_ref,
+            coverage_item_seq: 1,
+        };
+        let _ = run_once(
+            make_req("conv-stable", Some(resume)),
+            SendTurnRequest {
+                request_id: "r2".into(),
+                prompt: "Second turn".into(),
+                turn_scope_refresh_md: None,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Turn 3: different conversation -> distinct deterministic MCP server suffix.
+        let _ = run_once(
+            make_req("conv-other", None),
+            SendTurnRequest {
+                request_id: "r3".into(),
+                prompt: "Other conv".into(),
+                turn_scope_refresh_md: None,
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let events: Vec<serde_json::Value> = fs::read_to_string(&log_file)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            events.len(),
+            6,
+            "expected 3 setup + 3 prompt events for {driver:?}"
+        );
+        assert_eq!(events[0]["method"], "session/new");
+        assert_eq!(events[2]["method"], "session/load");
+        assert_eq!(
+            events[0]["mcp_names"], events[2]["mcp_names"],
+            "{driver:?} MCP server names must stay identical across process restarts for the same conversation"
+        );
+        assert_ne!(
+            events[0]["mcp_names"], events[4]["mcp_names"],
+            "{driver:?} MCP server names must differ across distinct conversations"
+        );
+        assert!(
+            events[1]["prompt"]
+                .as_str()
+                .unwrap()
+                .contains("Static System Instructions"),
+            "{driver:?} fresh turn should include developer instructions"
+        );
+        assert_eq!(
+            events[3]["prompt"].as_str().unwrap(),
+            "Second turn",
+            "{driver:?} resumed turn with unchanged scope must not re-append developer instructions"
+        );
+    }
+}

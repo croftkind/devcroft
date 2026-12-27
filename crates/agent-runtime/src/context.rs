@@ -82,6 +82,9 @@ pub struct MaterializedLaunchContext {
     pub developer_instructions: String,
     /// Optional bounded history handoff to append only on fresh native session creation.
     pub conversation_handoff: Option<String>,
+    /// Optional session scope + linked tasks fallback appended only if a provider falls back
+    /// to creating a fresh native session when per-turn scope refresh was omitted.
+    pub session_fallback_scope: Option<String>,
     pub skills: Vec<DiscoveredSkill>,
     pub skill_roots: Vec<PathBuf>,
     pub env_vars: BTreeMap<String, String>,
@@ -95,6 +98,15 @@ impl MaterializedLaunchContext {
         let mut parts = Vec::new();
         if !self.developer_instructions.trim().is_empty() {
             parts.push(self.developer_instructions.trim().to_owned());
+        }
+        if is_fresh_session
+            && let Some(scope) = self
+                .session_fallback_scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            parts.push(scope.to_owned());
         }
         if is_fresh_session
             && let Some(handoff) = self
@@ -126,14 +138,35 @@ impl LaunchContextMaterializer {
     pub fn materialize_session(
         input: &LaunchContextInput,
     ) -> Result<(MaterializedLaunchContext, String)> {
-        let mut scope = String::new();
-        let launch = Self::build(input, Some(&mut scope))?;
+        let (launch, exec_scope, linked_tasks) = Self::materialize_session_parts(input)?;
+        let mut scope = exec_scope;
+        if let Some(tasks) = linked_tasks
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !scope.is_empty() {
+                scope.push_str("\n\n");
+            }
+            scope.push_str(tasks);
+        }
         Ok((launch, scope))
+    }
+
+    /// Keep per-turn execution scope and linked tasks separate from the resident system prompt
+    /// so callers can hash-gate each section independently across turns.
+    pub fn materialize_session_parts(
+        input: &LaunchContextInput,
+    ) -> Result<(MaterializedLaunchContext, String, Option<String>)> {
+        let mut exec_scope = String::new();
+        let mut linked_tasks = None;
+        let launch = Self::build(input, Some((&mut exec_scope, &mut linked_tasks)))?;
+        Ok((launch, exec_scope, linked_tasks))
     }
 
     fn build(
         input: &LaunchContextInput,
-        mut turn_scope: Option<&mut String>,
+        mut turn_scope: Option<(&mut String, &mut Option<String>)>,
     ) -> Result<MaterializedLaunchContext> {
         let workspace_agents_md = match &input.workspace_dir {
             Some(ws_dir) => read_optional_text(&ws_dir.join("AGENTS.md"))?,
@@ -264,8 +297,8 @@ impl LaunchContextMaterializer {
                 }
                 lines
             };
-            if let Some(refresh) = turn_scope.as_deref_mut() {
-                *refresh = scope_lines.join("\n");
+            if let Some((exec_scope, _)) = turn_scope.as_mut() {
+                **exec_scope = scope_lines.join("\n");
             } else {
                 sections.push(scope_lines.join("\n"));
             }
@@ -294,11 +327,8 @@ impl LaunchContextMaterializer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Some(refresh) = turn_scope {
-                if !refresh.is_empty() {
-                    refresh.push_str("\n\n");
-                }
-                refresh.push_str(linked_tasks);
+            if let Some((_, tasks_slot)) = turn_scope {
+                *tasks_slot = Some(linked_tasks.to_owned());
             } else {
                 sections.push(linked_tasks.to_owned());
             }
@@ -331,7 +361,7 @@ impl LaunchContextMaterializer {
             );
         }
 
-        let repo_index = input.repo_index_md.trim();
+        let repo_index = stabilize_repo_index_for_prompt(input.repo_index_md.trim());
         if !repo_index.is_empty() {
             sections.push(format!("## Workspace Repository Index\n\n{repo_index}"));
         }
@@ -388,6 +418,7 @@ impl LaunchContextMaterializer {
         Ok(MaterializedLaunchContext {
             developer_instructions: sections.join("\n\n"),
             conversation_handoff,
+            session_fallback_scope: None,
             skills,
             skill_roots,
             env_vars,
@@ -396,78 +427,70 @@ impl LaunchContextMaterializer {
     }
 }
 
+/// Strips volatile `@ `<sha>`` commit suffixes from repository headings so the
+/// static system prompt prefix remains byte-identical across commits/fetches.
+/// Agents can call `query_repo_index` whenever they need live commit SHAs.
+fn stabilize_repo_index_for_prompt(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    raw.lines()
+        .map(|line| {
+            if let Some(rest) = line.strip_prefix("## ")
+                && let Some(at_pos) = rest.rfind("` @ `")
+                && rest.ends_with("`)")
+            {
+                let sha_part = &rest[at_pos + 5..rest.len() - 2];
+                if !sha_part.is_empty()
+                    && sha_part.len() <= 40
+                    && sha_part.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return format!("## {}`)", &rest[..at_pos]);
+                }
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn format_available_providers(input: &LaunchContextInput) -> Option<String> {
     if input.profile_providers.is_empty() {
         return None;
     }
 
-    let mut lines = vec!["## Available Providers and Models".to_owned()];
-
-    if let Some(current_pi) = input
-        .current_provider_instance_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let current_label = input
-            .profile_providers
-            .iter()
-            .find(|p| p.provider_instance_id == current_pi)
-            .map(|p| {
-                format!(
-                    "{} (`{}`, id `{}`)",
-                    p.display_name, p.provider, p.provider_instance_id
-                )
-            })
-            .unwrap_or_else(|| format!("`{current_pi}`"));
-        let model = input
-            .current_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("provider default");
-        let effort = input
-            .current_effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
+    let mut lines = vec![
+        "## Available Providers and Models".to_owned(),
+        String::new(),
+        "### Configured Providers".to_owned(),
+    ];
+    for provider in &input.profile_providers {
+        let current_tag = if input.current_provider_instance_id.as_deref()
+            == Some(provider.provider_instance_id.as_str())
+        {
+            " [current]"
+        } else {
+            ""
+        };
+        let default_summary = match (
+            provider.default_model.trim().is_empty(),
+            provider.default_effort.trim().is_empty(),
+        ) {
+            (false, false) => format!(
+                "default `{}` ({})",
+                provider.default_model.trim(),
+                provider.default_effort.trim()
+            ),
+            (false, true) => format!("default `{}`", provider.default_model.trim()),
+            (true, false) => format!("default effort {}", provider.default_effort.trim()),
+            (true, true) => "provider default".to_owned(),
+        };
         lines.push(format!(
-            "- Current main thread: {current_label}, model `{model}`, effort `{effort}`"
+            "- {}{current_tag} (provider: `{}`, id: `{}`, {default_summary})",
+            provider.display_name, provider.provider, provider.provider_instance_id
         ));
-    }
-
-    if !input.profile_providers.is_empty() {
-        lines.push(String::new());
-        lines.push("### Configured Providers".to_owned());
-        for provider in &input.profile_providers {
-            let current_tag = if input.current_provider_instance_id.as_deref()
-                == Some(provider.provider_instance_id.as_str())
-            {
-                " [current]"
-            } else {
-                ""
-            };
-            let default_summary = match (
-                provider.default_model.trim().is_empty(),
-                provider.default_effort.trim().is_empty(),
-            ) {
-                (false, false) => format!(
-                    "default `{}` ({})",
-                    provider.default_model.trim(),
-                    provider.default_effort.trim()
-                ),
-                (false, true) => format!("default `{}`", provider.default_model.trim()),
-                (true, false) => format!("default effort {}", provider.default_effort.trim()),
-                (true, true) => "provider default".to_owned(),
-            };
-            lines.push(format!(
-                "- {}{current_tag} (provider: `{}`, id: `{}`, {default_summary})",
-                provider.display_name, provider.provider, provider.provider_instance_id
-            ));
-            for model in &provider.models {
-                lines.push(format!("  - {model}"));
-            }
+        for model in &provider.models {
+            lines.push(format!("  - {model}"));
         }
     }
 
