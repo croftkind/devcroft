@@ -7,10 +7,10 @@ use devcroft_protocol::v1::{
     LinkSessionTaskRequest, LinkTaskArtifactRequest, LinkTaskPullRequestRequest, ListTasksRequest,
     ListWorkspacesRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest,
     RenameSessionRequest, RepoDiff, Session, SessionDiffMode, SessionLinkedTask, SessionRepo,
-    SessionSummary, TaskArtifactLink, TaskComment, TaskDetail, TaskProgress, TaskPullRequestLink,
-    TaskSessionLink, TaskSummary, UnlinkSessionTaskRequest, UnlinkTaskArtifactRequest,
-    UnlinkTaskPullRequestRequest, UpdateSessionRepoBaseRequest, UpdateTaskRequest,
-    UpdateWorkspaceRequest, Workspace, WorkspaceRepo, WorkspaceSummary,
+    SessionSummary, SetSessionPinnedRequest, TaskArtifactLink, TaskComment, TaskDetail,
+    TaskProgress, TaskPullRequestLink, TaskSessionLink, TaskSummary, UnlinkSessionTaskRequest,
+    UnlinkTaskArtifactRequest, UnlinkTaskPullRequestRequest, UpdateSessionRepoBaseRequest,
+    UpdateTaskRequest, UpdateWorkspaceRequest, Workspace, WorkspaceRepo, WorkspaceSummary,
 };
 use nsh_core::prelude::*;
 
@@ -64,6 +64,7 @@ fn linked_task_dto(task: SessionLinkedTask) -> SessionLinkedTaskDto {
 
 #[derive(JsObject)]
 pub struct SessionSummaryDto {
+    pub pinned: bool,
     pub latest_attempt_status: String,
     pub session_id: String,
     pub workspace_id: String,
@@ -254,6 +255,7 @@ fn workspace_repo(repo: WorkspaceRepo) -> WorkspaceRepoDto {
 
 fn session_summary(summary: SessionSummary) -> SessionSummaryDto {
     SessionSummaryDto {
+        pinned: summary.pinned,
         latest_attempt_status: summary.latest_attempt_status,
         session_id: summary.session_id,
         workspace_id: summary.workspace_id,

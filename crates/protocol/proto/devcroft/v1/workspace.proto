@@ -55,6 +55,7 @@ message SessionSummary {
   int64 created_at_ms = 14;
   int64 updated_at_ms = 15;
   string latest_attempt_status = 16;
+  bool pinned = 17;
 }
 
 message Workspace {
@@ -195,6 +196,12 @@ message GetSessionRequest {
   string session_id = 2;
 }
 
+message SetSessionPinnedRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  bool pinned = 3;
+}
+
 message RenameSessionRequest {
   string workspace_id = 2;
   string session_id = 3;
@@ -275,6 +282,7 @@ service WorkspaceService {
   rpc RefreshRepoIndex(RefreshRepoIndexRequest) returns (Workspace);
   rpc CreateSession(CreateSessionRequest) returns (Session);
   rpc GetSession(GetSessionRequest) returns (Session);
+  rpc SetSessionPinned(SetSessionPinnedRequest) returns (SessionSummary);
   rpc RenameSession(RenameSessionRequest) returns (Session);
   rpc CheckoutSessionRepos(CheckoutSessionReposRequest) returns (Session);
   rpc UpdateSessionRepoBase(UpdateSessionRepoBaseRequest) returns (Session);

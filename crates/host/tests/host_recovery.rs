@@ -1352,6 +1352,67 @@ fn m2_2_archive_and_delete_task_cleanup_warnings_and_crash_recovery() {
 }
 
 #[test]
+fn session_pinning_survives_restart_without_changing_activity_and_clears_on_archive() {
+    let h = HostHarness::new();
+    let workspace_id = h
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "pin-workspace".into(),
+            profile_id: h.create_profile("Work"),
+            name: "Pins".into(),
+            clone_urls: h.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let original = h
+        .session_with_checkouts(
+            workspace_id.clone(),
+            "pin-session".into(),
+            "Important".into(),
+        )
+        .summary
+        .unwrap();
+    assert!(!original.pinned);
+    let request = |pinned| devcroft_protocol::v1::SetSessionPinnedRequest {
+        workspace_id: workspace_id.clone(),
+        session_id: original.session_id.clone(),
+        pinned,
+    };
+    assert!(
+        h.workspaces
+            .set_session_pinned(request(true))
+            .unwrap()
+            .pinned
+    );
+    let h = h.restart();
+    let stored = h.workspaces.get(&workspace_id).unwrap().sessions.remove(0);
+    assert!(stored.pinned);
+    assert_eq!(stored.updated_at_ms, original.updated_at_ms);
+    assert!(
+        !h.workspaces
+            .set_session_pinned(request(false))
+            .unwrap()
+            .pinned
+    );
+    h.workspaces.set_session_pinned(request(true)).unwrap();
+    h.workspaces
+        .archive_session(CleanupSessionRequest {
+            workspace_id: workspace_id.clone(),
+            session_id: original.session_id.clone(),
+            delete_artifacts: false,
+        })
+        .unwrap();
+    assert!(!h.workspaces.get(&workspace_id).unwrap().sessions[0].pinned);
+    assert!(matches!(
+        h.workspaces.set_session_pinned(request(true)),
+        Err(HostError::FailedPrecondition(_))
+    ));
+}
+
+#[test]
 fn only_one_concurrent_delete_removes_the_session() {
     let h = HostHarness::new();
     let workspace_id = h

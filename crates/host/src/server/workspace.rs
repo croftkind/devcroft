@@ -131,6 +131,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn set_session_pinned(
+        &self,
+        request: Request<SetSessionPinnedRequest>,
+    ) -> Result<Response<SessionSummary>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.set_session_pinned(req))
+            .await
+    }
+
     async fn rename_session(
         &self,
         request: Request<RenameSessionRequest>,

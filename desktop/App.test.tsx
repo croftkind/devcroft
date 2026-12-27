@@ -168,7 +168,7 @@ function createFixtureState(): MockState {
         runningThreadCount: 1,
         pendingApprovalCount: 1,
         blockerCount: 0,
-        uncertainCount: 0, latestAttemptStatus: "",
+        uncertainCount: 0, latestAttemptStatus: "", pinned: false,
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -855,7 +855,7 @@ function buildNativeMocks(state: MockState) {
       const summary = {
         sessionId: id, workspaceId: wsId, title, linkedTasks, cleanupOp: "", cleanupPhase: "active",
         checkoutReadyCount: 0, checkoutTotalCount: 0, checkoutFailedCount: 0, runningThreadCount: 0,
-        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, latestAttemptStatus: "", createdAtMs: now, updatedAtMs: now,
+        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, latestAttemptStatus: "", pinned: false, createdAtMs: now, updatedAtMs: now,
       };
       const session: SessionDto = {
         summary, sessionRelPath: `sessions/${id}`, mainConversationId: conversationId,
@@ -881,6 +881,13 @@ function buildNativeMocks(state: MockState) {
     },
     "WorkspaceHost.getSession": async ({ workspaceId: _wsId, sessionId }: import("devcroft/native").WorkspaceGetSessionInput) => clone(state.sessions[sessionId]),
     "WorkspaceHost.retrySessionCheckouts": async ({ workspaceId: _wsId, sessionId }: import("devcroft/native").WorkspaceRetrySessionCheckoutsInput) => clone(state.sessions[sessionId]),
+    "WorkspaceHost.setSessionPinned": async ({ workspaceId, sessionId, pinned }: import("devcroft/native").WorkspaceSetSessionPinnedInput) => {
+      const session = state.sessions[sessionId];
+      session.summary.pinned = pinned;
+      const workspace = state.workspaces.find((entry) => entry.summary.workspaceId === workspaceId)!;
+      workspace.sessions = workspace.sessions.map((entry) => entry.sessionId === sessionId ? session.summary : entry);
+      return clone(session.summary);
+    },
     "WorkspaceHost.renameSession": async ({ workspaceId, sessionId, title }: import("devcroft/native").WorkspaceRenameSessionInput) => {
       record("WorkspaceHost.renameSession", [undefined, workspaceId, sessionId, title]);
       const session = state.sessions[sessionId];
@@ -4788,6 +4795,30 @@ test("ignores stale out-of-order model discovery response after forced refresh",
   expect(cached?.status).toBe("ready");
   expect(cached?.availability).toBe("authenticated");
   expect(cached?.models.map((m) => m.slug)).toEqual(["new-model"]);
+});
+
+test("session sidebar pins below Active, filters pins and restores unpinned sessions", async () => {
+  const state = createFixtureState();
+  const session = state.workspaces[0].sessions[1];
+  session.updatedAtMs = Date.now() - 10 * 86_400_000;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("ACTIVE");
+  await app.hover(`label:${session.title}`);
+  await app.press(`label:Pin ${session.title}`);
+  await app.waitFor("PINNED");
+  expect(app.layout("PINNED")!.y).toBeGreaterThan(app.layout("ACTIVE")!.y);
+  await app.press("label:Collapse Pinned sessions");
+  expect(app.shows(`label:${session.title}`)).toBe(false);
+  await app.type("label:Filter sessions", session.title);
+  await app.waitFor(`label:${session.title}`);
+  await app.hover(`label:${session.title}`);
+  await app.press(`label:Unpin ${session.title}`);
+  await app.waitFor("OLDER");
+  expect(app.shows("PINNED")).toBe(false);
+  expect(app.shows(`label:${session.title}`)).toBe(true);
 });
 
 test("session sidebar groups quiet sessions by local calendar day", async () => {

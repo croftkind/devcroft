@@ -108,6 +108,7 @@ CREATE TABLE sessions (
     cleanup_phase TEXT NOT NULL DEFAULT 'active' CHECK(cleanup_phase IN ('active', 'archived')),
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
     title_manually_set INTEGER NOT NULL DEFAULT 1,
     CHECK(
         (cleanup_phase = 'active' AND cleanup_op IS NULL)

@@ -180,7 +180,7 @@ Ok((phase,repos))
                 } else {
                     tx.execute(
                         "UPDATE main.sessions
-                         SET cleanup_op = 'archive', cleanup_phase = 'archived',
+                         SET cleanup_op = 'archive', cleanup_phase = 'archived', pinned = 0,
                              updated_at_ms = ?1
                          WHERE session_id = ?2",
                         params![now, session_id],

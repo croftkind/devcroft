@@ -36,15 +36,16 @@ pub(super) fn load_session_summary(
     workspace_id: &str,
     session_id: &str,
 ) -> Result<SessionSummary, HostError> {
-    let (title, cleanup_op, cleanup_phase, created_at_ms, updated_at_ms): (
+    let (title, cleanup_op, cleanup_phase, created_at_ms, updated_at_ms, pinned): (
         String,
         String,
         String,
         i64,
         i64,
+        bool,
     ) = conn
         .query_row(
-            "SELECT title, COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms
+            "SELECT title, COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms, pinned
              FROM sessions
              WHERE session_id = ?1",
             params![session_id],
@@ -55,6 +56,7 @@ pub(super) fn load_session_summary(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
@@ -120,6 +122,7 @@ pub(super) fn load_session_summary(
 
     Ok(SessionSummary {
         latest_attempt_status,
+        pinned,
         session_id: session_id.to_owned(),
         workspace_id: workspace_id.to_owned(),
         title,
@@ -687,6 +690,47 @@ impl WorkspaceManager {
             },
         )?;
         Ok(())
+    }
+
+    pub fn set_session_pinned(
+        &self,
+        req: SetSessionPinnedRequest,
+    ) -> Result<SessionSummary, HostError> {
+        let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
+        let session_id = require_text(&req.session_id, "session_id is required")?;
+        let ws_db = self.registry.open(workspace_id)?;
+        let (summary, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                let mut summary = load_session_summary(tx, workspace_id, session_id)?;
+                if summary.cleanup_phase != "active" {
+                    return Err(HostError::FailedPrecondition(
+                        "Only active sessions can be pinned".into(),
+                    ));
+                }
+                if summary.pinned == req.pinned {
+                    return Ok((summary, None));
+                }
+                tx.execute(
+                    "UPDATE main.sessions SET pinned = ?1 WHERE session_id = ?2",
+                    params![req.pinned, session_id],
+                )?;
+                summary.pinned = req.pinned;
+                let evt = append_stream_event(
+                    tx,
+                    &format!("workspace:{workspace_id}"),
+                    "session_pin_updated",
+                    &json!({ "session_id": session_id, "pinned": req.pinned }),
+                )?;
+                Ok((summary, Some(evt)))
+            },
+            |(_, evt)| {
+                if let Some(evt) = evt {
+                    self.events.publish_workspace(workspace_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(summary)
     }
 
     pub fn rename_session(&self, req: RenameSessionRequest) -> Result<Session, HostError> {
