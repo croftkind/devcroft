@@ -317,6 +317,87 @@ pub fn list_local_branches(repo_path: &Path) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// Lists linked git worktrees attached to `repo_path` as `(path, branch_name)` pairs.
+/// Returns immediately without spawning `git` when `.git/worktrees` does not exist or is empty.
+pub fn list_linked_worktrees(repo_path: &Path) -> Vec<(PathBuf, Option<String>)> {
+    let worktrees_dir = repo_path.join(".git").join("worktrees");
+    let has_entries = fs::read_dir(&worktrees_dir)
+        .ok()
+        .and_then(|mut entries| entries.next())
+        .is_some();
+    if !has_entries {
+        return Vec::new();
+    }
+    let Ok(out) = git_checked(
+        repo_path,
+        ["--no-optional-locks", "worktree", "list", "--porcelain"],
+    ) else {
+        return Vec::new();
+    };
+    let main_canonical = fs::canonicalize(repo_path).ok();
+    let mut linked = Vec::new();
+    let mut current_path: Option<PathBuf> = None;
+    let mut current_branch: Option<String> = None;
+    let mut skip = false;
+
+    let flush = |linked: &mut Vec<(PathBuf, Option<String>)>,
+                 path: &mut Option<PathBuf>,
+                 branch: &mut Option<String>,
+                 skip: &mut bool| {
+        if let Some(p) = path.take() {
+            let b = branch.take();
+            if !*skip && p.is_dir() {
+                let is_main = main_canonical
+                    .as_ref()
+                    .zip(fs::canonicalize(&p).ok())
+                    .is_some_and(|(m, c)| *m == c);
+                if !is_main {
+                    linked.push((p, b));
+                }
+            }
+        }
+        *branch = None;
+        *skip = false;
+    };
+
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            flush(
+                &mut linked,
+                &mut current_path,
+                &mut current_branch,
+                &mut skip,
+            );
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("worktree ") {
+            flush(
+                &mut linked,
+                &mut current_path,
+                &mut current_branch,
+                &mut skip,
+            );
+            current_path = Some(PathBuf::from(rest.trim()));
+        } else if let Some(rest) = trimmed.strip_prefix("branch ") {
+            if let Some(name) = rest.trim().strip_prefix("refs/heads/") {
+                if !name.is_empty() {
+                    current_branch = Some(name.to_owned());
+                }
+            }
+        } else if trimmed == "bare" || trimmed.starts_with("prunable") {
+            skip = true;
+        }
+    }
+    flush(
+        &mut linked,
+        &mut current_path,
+        &mut current_branch,
+        &mut skip,
+    );
+    linked
+}
+
 /// Resolves the effective base commit OID for diffing `target_rev` against `base_ref`:
 /// uses `merge-base(base_ref, target_rev)` when `base_ref` resolves in `repo_path` (excluding
 /// literal `"HEAD"`), falling back to `fallback_base_oid` when `base_ref` cannot be resolved.

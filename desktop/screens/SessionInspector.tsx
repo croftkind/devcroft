@@ -485,7 +485,7 @@ export function SessionInspector(props: {
   const checkoutBusy = signal(false);
   const additionalRepo = signal("");
   const branchDraft = signal("");
-  const alreadyCheckedOut = (id: string) => checkedOutRepos().some((r) => r.workspaceRepoId === id && r.checkoutPhase === "ready");
+  const alreadyCheckedOut = (id: string) => checkedOutRepos().some((r) => (r.sourceRepoId || r.workspaceRepoId) === id && r.checkoutPhase === "ready");
   const checkoutError = signal("");
   const linkChoices = signal<TaskSummaryDto[] | null>(null);
   const createOpen = signal(false);
@@ -970,22 +970,24 @@ export function SessionInspector(props: {
             class={sessionSectionClass}
             content={
               <View class="gap-0.5 py-1">
-                {checkedOutRepos().map((repo) => (
-                  <RepoCard
-                    repo={repo}
-                    sourceName={props.activeRepos.find((r) => r.workspaceRepoId === repo.sourceRepoId)?.repoName}
-                    owner={repo.writeLockAttemptId ? props.lockOwner(repo.writeLockAttemptId) : undefined}
-                    instances={props.instances}
-                    editable={editable()}
-                    cursor={isRowCursor(`repo:${repo.workspaceRepoId}`)}
-                    rowRef={bindRowRef(`repo:${repo.workspaceRepoId}`)}
-                    clipRef={() => inspectorContainerRef}
-                    onOpenDiff={props.onOpenRepoDiff}
-                    onTerminal={props.onRepoTerminal}
-                    onOpenEditor={props.onOpenRepoEditor}
-                    onUpdateBase={props.onUpdateRepoBase}
-                  />
-                ))}
+                <Each of={checkedOutRepos()} key={(repo) => repo.workspaceRepoId}>
+                  {(repo) => (
+                    <RepoCard
+                      repo={repo()}
+                      sourceName={props.activeRepos.find((r) => r.workspaceRepoId === repo().sourceRepoId)?.repoName}
+                      owner={repo().writeLockAttemptId ? props.lockOwner(repo().writeLockAttemptId) : undefined}
+                      instances={props.instances}
+                      editable={editable()}
+                      cursor={isRowCursor(`repo:${repo().workspaceRepoId}`)}
+                      rowRef={bindRowRef(`repo:${repo().workspaceRepoId}`)}
+                      clipRef={() => inspectorContainerRef}
+                      onOpenDiff={props.onOpenRepoDiff}
+                      onTerminal={props.onRepoTerminal}
+                      onOpenEditor={props.onOpenRepoEditor}
+                      onUpdateBase={props.onUpdateRepoBase}
+                    />
+                  )}
+                </Each>
               </View>
             }
           >

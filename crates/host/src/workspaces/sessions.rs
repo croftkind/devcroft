@@ -470,6 +470,142 @@ impl WorkspaceManager {
             .map(|s| s.cleanup_phase.as_str())
             .unwrap_or("active");
         if matches!(cleanup_phase, "active") {
+            let ws_dir = ws_db.workspace_dir().to_path_buf();
+            // Prune any previously discovered linked git worktree whose directory was removed.
+            let stale_worktree_ids: Vec<String> = session
+                .repos
+                .iter()
+                .filter(|r| {
+                    r.strategy == "git_worktree"
+                        && !fs::symlink_metadata(ws_dir.join(&r.canonical_rel_path))
+                            .is_ok_and(|m| m.is_dir())
+                })
+                .map(|r| r.workspace_repo_id.clone())
+                .collect();
+            if !stale_worktree_ids.is_empty() {
+                let _ = ws_db.with_tx(|tx| {
+                    for id in &stale_worktree_ids {
+                        tx.execute(
+                            "DELETE FROM main.session_repos WHERE session_id = ?1 AND workspace_repo_id = ?2",
+                            params![session_id, id],
+                        )?;
+                        let _ = tx.execute(
+                            "DELETE FROM main.checkout_sources WHERE checkout_id = ?1 AND session_id = ?2",
+                            params![id, session_id],
+                        );
+                    }
+                    Ok::<_, HostError>(())
+                });
+                session
+                    .repos
+                    .retain(|r| !stale_worktree_ids.contains(&r.workspace_repo_id));
+            }
+
+            // Discover linked git worktrees created inside this session directory.
+            if let (Ok(canonical_ws_dir), Ok(canonical_session_root)) = (
+                fs::canonicalize(&ws_dir),
+                fs::canonicalize(ws_dir.join(&session.session_rel_path)),
+            ) {
+                let mut known_rel_paths: HashSet<String> = session
+                    .repos
+                    .iter()
+                    .map(|r| r.canonical_rel_path.clone())
+                    .collect();
+                let mut known_names: HashSet<String> = session
+                    .repos
+                    .iter()
+                    .map(|r| r.repo_name.to_ascii_lowercase())
+                    .collect();
+                let mut discovered_worktrees = Vec::new();
+                for primary in &session.repos {
+                    if primary.checkout_phase != "ready" || primary.strategy == "git_worktree" {
+                        continue;
+                    }
+                    let primary_path = ws_dir.join(&primary.canonical_rel_path);
+                    for (wt_path, wt_branch) in list_linked_worktrees(&primary_path) {
+                        let Ok(canonical_wt) = fs::canonicalize(&wt_path) else {
+                            continue;
+                        };
+                        if !canonical_wt.starts_with(&canonical_session_root) {
+                            continue;
+                        }
+                        let Ok(rel) = canonical_wt.strip_prefix(&canonical_ws_dir) else {
+                            continue;
+                        };
+                        let rel_str = rel
+                            .components()
+                            .map(|c| c.as_os_str().to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        if !known_rel_paths.insert(rel_str.clone()) {
+                            continue;
+                        }
+                        let suffix = Uuid::new_v4().simple().to_string();
+                        let checkout_id = format!("checkout-{suffix}");
+                        let candidate_name = canonical_wt
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|n| !n.is_empty())
+                            .map(str::to_owned)
+                            .filter(|n| !known_names.contains(&n.to_ascii_lowercase()))
+                            .unwrap_or_else(|| format!("{}-{}", primary.repo_name, &suffix[..8]));
+                        known_names.insert(candidate_name.to_ascii_lowercase());
+                        discovered_worktrees.push(SessionRepo {
+                            source_repo_id: primary.source_repo_id.clone(),
+                            workspace_repo_id: checkout_id,
+                            repo_name: candidate_name,
+                            strategy: "git_worktree".to_owned(),
+                            canonical_rel_path: rel_str,
+                            branch_name: wt_branch.unwrap_or_default(),
+                            base_ref: primary.base_ref.clone(),
+                            base_oid: primary.base_oid.clone(),
+                            checkout_phase: "ready".to_owned(),
+                            checkout_error: String::new(),
+                            write_lock_attempt_id: String::new(),
+                            latest_checkpoint_oid: String::new(),
+                            modified: false,
+                            lines_added: 0,
+                            lines_deleted: 0,
+                            updated_at_ms: now_ms(),
+                            local_branches: Vec::new(),
+                        });
+                    }
+                }
+                if !discovered_worktrees.is_empty() {
+                    let now = now_ms();
+                    if ws_db
+                        .with_tx(|tx| {
+                            for wt in &discovered_worktrees {
+                                tx.execute(
+                                    "INSERT INTO main.checkout_sources (checkout_id, source_repo_id, checkout_name, session_id)
+                                     VALUES (?1, ?2, ?3, ?4)",
+                                    params![wt.workspace_repo_id, wt.source_repo_id, wt.repo_name, session_id],
+                                )?;
+                                tx.execute(
+                                    "INSERT INTO main.session_repos (
+                                         session_id, workspace_repo_id, strategy, canonical_rel_path,
+                                         branch_name, base_ref, base_oid, checkout_phase, checkout_error, updated_at_ms
+                                     ) VALUES (?1, ?2, 'git_worktree', ?3, ?4, ?5, ?6, 'ready', NULL, ?7)",
+                                    params![
+                                        session_id,
+                                        wt.workspace_repo_id,
+                                        wt.canonical_rel_path,
+                                        wt.branch_name,
+                                        wt.base_ref,
+                                        wt.base_oid,
+                                        now,
+                                    ],
+                                )?;
+                            }
+                            Ok::<_, HostError>(())
+                        })
+                        .is_ok()
+                    {
+                        session.repos.extend(discovered_worktrees);
+                    }
+                }
+            }
+
             let mut branch_updates: Vec<(String, String)> = Vec::new();
             for repo in &mut session.repos {
                 if repo.checkout_phase != "ready" {

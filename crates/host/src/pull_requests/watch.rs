@@ -1,5 +1,15 @@
 use super::*;
 
+fn normalize_branch_ref(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("refs/remotes/origin/")
+        .or_else(|| trimmed.strip_prefix("origin/"))
+        .or_else(|| trimmed.strip_prefix("refs/heads/"))
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
 pub(super) fn list_watch_rules_db(db: &WorkspaceDb) -> Result<Vec<PrWatchRuleRecord>, HostError> {
     db.with_conn(|conn| {
         let mut stmt = conn.prepare(&format!(
@@ -291,7 +301,7 @@ impl PullRequestManager {
                 }
                 let auto_watch = matching.iter().any(|r| r.auto_watch);
                 let (added, newly_watched) = self
-                    .upsert_discovered_pr(db, repo_id, repo_name, snapshot, auto_watch)
+                    .upsert_discovered_pr(db, repo_id, repo_name, snapshot, auto_watch, None)
                     .await?;
                 if added {
                     added_count += 1;
@@ -312,14 +322,67 @@ impl PullRequestManager {
         let db = self.registry.open(&req.workspace_id)?;
         let session_id = req.session_id.trim();
 
-        let branches: Vec<_> = db
-            .list_session_repos(session_id)?
-            .into_iter()
-            .filter(|repo| repo.checkout_phase == "ready" && !repo.branch_name.is_empty())
-            .map(|repo| (repo.source_repo_id, repo.branch_name))
-            .collect();
+        let (branches_by_repo, default_branches_by_repo): (
+            HashMap<String, Vec<String>>,
+            HashMap<String, String>,
+        ) = if session_id.is_empty() {
+            (HashMap::new(), HashMap::new())
+        } else {
+            let ready_repos: Vec<_> = db
+                .list_session_repos(session_id)?
+                .into_iter()
+                .filter(|repo| repo.checkout_phase == "ready")
+                .collect();
+            let ws_dir = db.workspace_dir().to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let mut by_repo: HashMap<String, Vec<String>> = HashMap::new();
+                let mut defaults: HashMap<String, String> = HashMap::new();
+                for repo in ready_repos {
+                    let default_branch = normalize_branch_ref(&repo.default_branch);
+                    if !default_branch.is_empty() {
+                        defaults
+                            .entry(repo.source_repo_id.clone())
+                            .or_insert_with(|| default_branch.clone());
+                    }
+                    let entry = by_repo.entry(repo.source_repo_id).or_default();
+                    let mut push_unique = |branch: String| {
+                        if !branch.is_empty() && !entry.contains(&branch) {
+                            entry.push(branch);
+                        }
+                    };
+                    let repo_path = ws_dir.join(&repo.canonical_rel_path);
+                    let live_branch = if repo_path.is_dir() {
+                        crate::checkouts::repo_current_branch(&repo_path)
+                    } else {
+                        None
+                    };
+                    if let Some(live) = live_branch {
+                        push_unique(live);
+                    } else if !repo.branch_name.is_empty() {
+                        push_unique(repo.branch_name.clone());
+                    }
+                    if !repo.branch_name.is_empty() && repo.branch_name != default_branch {
+                        push_unique(repo.branch_name.clone());
+                    }
+                    let base = normalize_branch_ref(&repo.base_ref);
+                    if !base.is_empty() && base != default_branch && base != "HEAD" {
+                        push_unique(base);
+                    }
+                    if repo_path.is_dir() {
+                        for local in crate::checkouts::list_local_branches(&repo_path) {
+                            if local != default_branch {
+                                push_unique(local);
+                            }
+                        }
+                    }
+                }
+                (by_repo, defaults)
+            })
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("session branch inspect: {err}")))?
+        };
 
-        let viewer = if session_id.is_empty() || !branches.is_empty() {
+        let viewer = if session_id.is_empty() || !branches_by_repo.is_empty() {
             self.viewer_login(&db).await.ok().filter(|v| !v.is_empty())
         } else {
             None
@@ -329,39 +392,64 @@ impl PullRequestManager {
             .filter(|r| r.enabled)
             .collect();
 
-        // Session sync also discovers PRs created outside the desktop, including via gh.
+        // Session sync also discovers PRs created outside the desktop, including via gh
+        // and stacked PRs whose branches live in the same session.
         let active_repos = list_active_workspace_repos(&db)?;
 
         let host = self.github_host_for_workspace(&db);
         let mut seen_keys: HashSet<(String, i64)> = HashSet::new();
         for (repo_id, repo_name, clone_url) in &active_repos {
-            let heads = if session_id.is_empty() {
-                vec![None]
-            } else {
-                branches
-                    .iter()
-                    .filter(|(id, _)| id == repo_id)
-                    .map(|(_, head)| Some(head.as_str()))
-                    .collect()
-            };
-            for head in heads {
+            let mut pending_heads: std::collections::VecDeque<Option<String>> =
+                std::collections::VecDeque::new();
+            let mut queried_heads: HashSet<String> = HashSet::new();
+            if session_id.is_empty() {
+                pending_heads.push_back(None);
+            } else if let Some(heads) = branches_by_repo.get(repo_id) {
+                for head in heads {
+                    if queried_heads.insert(head.clone()) {
+                        pending_heads.push_back(Some(head.clone()));
+                    }
+                }
+            }
+            let default_branch = default_branches_by_repo
+                .get(repo_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            let sync_session = (!session_id.is_empty()).then_some(session_id);
+            while let Some(head) = pending_heads.pop_front() {
                 let Ok(gh_repo) = GitHubRepo::from_origin(clone_url, &host) else {
                     continue;
                 };
                 let Ok(discovered) = self
-                    .list_repo_prs(&db, &gh_repo, viewer.as_deref(), head)
+                    .list_repo_prs(&db, &gh_repo, viewer.as_deref(), head.as_deref())
                     .await
                 else {
                     continue;
                 };
                 for snapshot in discovered {
                     seen_keys.insert((repo_id.clone(), snapshot.number));
+                    if !session_id.is_empty() && !snapshot.is_cross_repository {
+                        let base = normalize_branch_ref(&snapshot.base_ref);
+                        if !base.is_empty()
+                            && base != default_branch
+                            && queried_heads.insert(base.clone())
+                        {
+                            pending_heads.push_back(Some(base));
+                        }
+                    }
                     let auto_watch = enabled_rules.iter().any(|rule| {
                         rule.auto_watch
                             && rule_matches_snapshot(rule, repo_id, &snapshot, viewer.as_deref())
                     });
-                    self.upsert_discovered_pr(&db, repo_id, repo_name, snapshot, auto_watch)
-                        .await?;
+                    self.upsert_discovered_pr(
+                        &db,
+                        repo_id,
+                        repo_name,
+                        snapshot,
+                        auto_watch,
+                        sync_session,
+                    )
+                    .await?;
                 }
             }
         }

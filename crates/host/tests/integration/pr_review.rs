@@ -807,3 +807,283 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         inbox_after.items
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
+    use devcroft_protocol::v1::{
+        CheckoutRepoSpec, CheckoutSessionReposRequest, CreateSessionRequest, GetSessionRequest,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_root = tmp.path().join("data");
+    let source_repo = tmp.path().join("ledgercroft");
+    let base_oid = init_git_repo(&source_repo);
+
+    let fake_bin = tmp.path().join("bin");
+    let state_dir = tmp.path().join("gh-state");
+    let gh_cfg_dir = tmp.path().join("gh-config");
+    fs::create_dir_all(&gh_cfg_dir).unwrap();
+    install_fake_gh(&fake_bin, &state_dir);
+
+    let host_db = Arc::new(HostDb::open(&data_root).unwrap());
+    let registry = Arc::new(WorkspaceRegistry::new(
+        data_root.clone(),
+        Arc::clone(&host_db),
+    ));
+    let events = Arc::new(EventBus::new());
+    let profiles = Arc::new(ProfileManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&events),
+    ));
+    let inbox = Arc::new(InboxManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&events),
+    ));
+    let terminals = TerminalManager::new(data_root.clone(), Arc::clone(&registry));
+    let checkout_io_locks = CheckoutIoLocks::new();
+    let workspaces = Arc::new(WorkspaceManager::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&profiles),
+        Arc::clone(&terminals),
+        Arc::clone(&events),
+        Arc::clone(&checkout_io_locks),
+    ));
+    let content = ContentManager::new(
+        Arc::clone(&registry),
+        Arc::clone(&workspaces),
+        Arc::clone(&events),
+        Arc::clone(&checkout_io_locks),
+    );
+    let pull_requests = Arc::new(PullRequestManager::new(
+        Arc::clone(&registry),
+        Arc::clone(&profiles),
+        Arc::clone(&inbox),
+        Arc::clone(&events),
+    ));
+    pull_requests.set_test_hooks(Some(Arc::new(PullRequestTestHooks {
+        gh_binary: Some(fake_bin.join("gh")),
+        ..Default::default()
+    })));
+    let mcp = McpServer::new(
+        Arc::clone(&workspaces),
+        Arc::clone(&content),
+        WikiManager::new(data_root.join("wiki"), Arc::clone(&events)),
+        Arc::clone(&pull_requests),
+        Arc::new(devcroft_host::tasks::TaskManager::new(
+            Arc::clone(&registry),
+            Arc::clone(&events),
+        )),
+    );
+    let orchestrator = Orchestrator::new(
+        Arc::clone(&host_db),
+        Arc::clone(&registry),
+        Arc::clone(&profiles),
+        Arc::clone(&workspaces),
+        Arc::clone(&inbox),
+        Arc::clone(&events),
+        Arc::clone(&checkout_io_locks),
+        Arc::clone(&mcp),
+    );
+
+    let profile = profiles
+        .upsert(UpsertProfileRequest {
+            name: "Personal".to_owned(),
+            gh_config_dir: gh_cfg_dir.to_string_lossy().into_owned(),
+            provider_instances: vec![ProviderInstanceInput {
+                provider_instance_id: String::new(),
+                provider: ProviderKind::Scripted as i32,
+                display_name: "Scripted".to_owned(),
+                default_model: "scripted-1".to_owned(),
+                default_effort: String::new(),
+                config_json: "{}".to_owned(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let pi_id = profile.provider_instances[0].provider_instance_id.clone();
+
+    let ws = workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "cmd-stacked-ws".to_owned(),
+            profile_id: profile.profile_id.clone(),
+            name: "Ledgercroft".to_owned(),
+            clone_urls: vec![source_repo.to_string_lossy().into_owned()],
+            accent_color: String::new(),
+        })
+        .unwrap();
+    let ws_id = ws.summary.as_ref().unwrap().workspace_id.clone();
+    let repo_id = ws.repos[0].workspace_repo_id.clone();
+    let ws_db = registry.open(&ws_id).unwrap();
+    ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "UPDATE main.workspace_repos SET clone_url = 'https://github.com/example/ledgercroft.git' WHERE workspace_repo_id = ?1",
+                [&repo_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let created = orchestrator
+        .create_session(CreateSessionRequest {
+            command_id: "cmd-stacked-ses".to_owned(),
+            workspace_id: ws_id.clone(),
+            title: "Stacked PRs".to_owned(),
+            initial_prompt: "Implement stacked PRs".to_owned(),
+            provider_instance_id: pi_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let session_id = created.summary.as_ref().unwrap().session_id.clone();
+
+    let session = workspaces
+        .checkout_session_repos(CheckoutSessionReposRequest {
+            workspace_id: ws_id.clone(),
+            session_id: session_id.clone(),
+            repos: vec![CheckoutRepoSpec {
+                workspace_repo_id: repo_id.clone(),
+                base_ref: String::new(),
+                branch_name: String::new(),
+            }],
+        })
+        .unwrap();
+    let primary_repo = &session.repos[0];
+    let primary_branch = primary_repo.branch_name.clone();
+    let primary_path = ws_db.workspace_dir().join(&primary_repo.canonical_rel_path);
+    let head_oid_1 = commit_change(&primary_path, "pub fn answer() -> i32 { 42 }\n", "slice 1");
+
+    // Create a linked git worktree inside the same session on a stacked branch.
+    let wt_path = primary_path.parent().unwrap().join("ledgercroft-v2");
+    let wt_out = Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "feat/native-ledger-v2",
+            wt_path.to_str().unwrap(),
+            &primary_branch,
+        ])
+        .current_dir(&primary_path)
+        .output()
+        .unwrap();
+    assert!(
+        wt_out.status.success(),
+        "git worktree add failed: {}",
+        String::from_utf8_lossy(&wt_out.stderr)
+    );
+    let head_oid_2 = commit_change(&wt_path, "pub fn answer() -> i32 { 43 }\n", "slice 2");
+
+    // 1. get_session should discover the linked worktree and return both checkout cards.
+    let refreshed = workspaces
+        .get_session(&GetSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(refreshed.repos.len(), 2);
+    assert!(
+        refreshed
+            .repos
+            .iter()
+            .any(|r| r.branch_name == primary_branch)
+    );
+    assert!(
+        refreshed
+            .repos
+            .iter()
+            .any(|r| { r.branch_name == "feat/native-ledger-v2" && r.source_repo_id == repo_id })
+    );
+
+    // 2. Seed two stacked PRs (#23 on primary_branch -> main, #24 on feat/native-ledger-v2 -> primary_branch).
+    let make_stacked_pr = |num: i64, base_ref: &str, head_ref: &str, head_oid: &str| {
+        json!({
+            "number": num,
+            "url": format!("https://github.com/example/ledgercroft/pull/{num}"),
+            "title": format!("Slice PR #{num}"),
+            "body": "Stacked PR",
+            "author": { "login": "reviewer" },
+            "state": "OPEN",
+            "isDraft": false,
+            "reviewDecision": "",
+            "baseRefName": base_ref,
+            "headRefName": head_ref,
+            "baseRefOid": base_oid,
+            "headRefOid": head_oid,
+            "statusCheckRollup": [],
+            "assignees": [],
+            "reviewRequests": [],
+            "reviews": [],
+            "comments": []
+        })
+    };
+    let prs = vec![
+        make_stacked_pr(23, "main", &primary_branch, &head_oid_1),
+        make_stacked_pr(24, &primary_branch, "feat/native-ledger-v2", &head_oid_2),
+    ];
+    fs::write(
+        state_dir.join("pr_list.json"),
+        serde_json::to_vec(&prs).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        state_dir.join("pr_view.json"),
+        serde_json::to_vec(&prs).unwrap(),
+    )
+    .unwrap();
+
+    // Remove the linked worktree and switch the single checkout to feat/native-ledger-v2
+    // so we also verify that:
+    // (a) removing the worktree prunes the stale worktree card, and
+    // (b) session PR sync STILL discovers and links BOTH stacked PRs (#23 and #24)
+    //     even when only feat/native-ledger-v2 is currently checked out.
+    let rm_out = Command::new("git")
+        .args(["worktree", "remove", wt_path.to_str().unwrap()])
+        .current_dir(&primary_path)
+        .output()
+        .unwrap();
+    assert!(rm_out.status.success());
+    let co_out = Command::new("git")
+        .args(["checkout", "feat/native-ledger-v2"])
+        .current_dir(&primary_path)
+        .output()
+        .unwrap();
+    assert!(co_out.status.success());
+
+    let after_rm = workspaces
+        .get_session(&GetSessionRequest {
+            workspace_id: ws_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(after_rm.repos.len(), 1);
+    assert_eq!(after_rm.repos[0].branch_name, "feat/native-ledger-v2");
+
+    let synced = pull_requests
+        .sync(SyncPullRequestsRequest {
+            workspace_id: ws_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .await
+        .unwrap();
+    let mut pr_numbers: Vec<i64> = synced.pull_requests.iter().map(|p| p.pr_number).collect();
+    pr_numbers.sort();
+    assert_eq!(pr_numbers, vec![23, 24]);
+
+    let final_session = workspaces
+        .get_session(&GetSessionRequest {
+            workspace_id: ws_id,
+            session_id,
+        })
+        .unwrap();
+    let mut session_pr_numbers: Vec<i64> = final_session
+        .pull_requests
+        .iter()
+        .map(|p| p.pr_number)
+        .collect();
+    session_pr_numbers.sort();
+    assert_eq!(session_pr_numbers, vec![23, 24]);
+}

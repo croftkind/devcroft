@@ -354,6 +354,7 @@ impl PullRequestManager {
         repo_name: &str,
         snapshot: Snapshot,
         auto_watch_new: bool,
+        sync_session_id: Option<&str>,
     ) -> Result<(bool, bool), HostError> {
         let _guard = self.lock(db.workspace_id(), repo_id, snapshot.number).await;
         let new_fp = snapshot.fingerprint();
@@ -377,9 +378,30 @@ impl PullRequestManager {
                              JOIN checkout_sources cs ON cs.checkout_id = sr.workspace_repo_id
                              WHERE cs.source_repo_id = ?1 AND sr.branch_name = ?2
                                AND sr.checkout_phase = 'ready' AND s.cleanup_phase = 'active'
-                             HAVING COUNT(*) = 1",
+                             HAVING COUNT(DISTINCT sr.session_id) = 1",
                             params![repo_id, snapshot.head_ref], |row| row.get(0),
                         ).optional()?.unwrap_or_default();
+                    }
+                    if session_id.is_empty()
+                        && !snapshot.is_cross_repository
+                        && !snapshot.head_ref.is_empty()
+                        && let Some(target_session_id) = sync_session_id.filter(|s| !s.is_empty())
+                    {
+                        let claimed_by_other: bool = tx.query_row(
+                            "SELECT EXISTS(
+                                SELECT 1 FROM session_repos sr
+                                JOIN sessions s USING(session_id)
+                                JOIN checkout_sources cs ON cs.checkout_id = sr.workspace_repo_id
+                                WHERE cs.source_repo_id = ?1 AND sr.branch_name = ?2
+                                  AND sr.session_id != ?3
+                                  AND sr.checkout_phase = 'ready' AND s.cleanup_phase = 'active'
+                            )",
+                            params![repo_id, snapshot.head_ref, target_session_id],
+                            |row| row.get(0),
+                        )?;
+                        if !claimed_by_other {
+                            session_id = target_session_id.to_owned();
+                        }
                     }
                     let initial_watched = is_new && auto_watch_new;
                     tx.execute(

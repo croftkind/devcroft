@@ -148,9 +148,18 @@ export function SessionPullRequests(props: {
   ));
   const selectedRepo = () =>
     repos().find((repo) => repo.workspaceRepoId === chosenRepo()) ?? repos()[0];
+  const repoLabel = (repo?: SessionDto["repos"][number]) => {
+    if (!repo) return "";
+    const baseName = props.activeRepos.find((r) => r.workspaceRepoId === repo.sourceRepoId)?.repoName || repo.repoName;
+    return repo.branchName ? `${baseName} · ${repo.branchName}` : baseName;
+  };
+  const repoBranchKey = computed(() =>
+    repos().map((repo) => `${repo.workspaceRepoId}:${repo.branchName}`).join("|"),
+  );
   const canCreate = () => props.session.summary.cleanupPhase === "active" && !!repos().length;
 
   let currentScope = "";
+  let previousBranches = "";
   let initiallyRefreshed = false;
   let previousRunning = 0;
   let generation = 0;
@@ -161,9 +170,11 @@ export function SessionPullRequests(props: {
     const linked = hasLinks();
     const ready = canCreate();
     const running = props.session.summary.runningThreadCount;
+    const branches = repoBranchKey();
     untracked(() => {
       if (currentScope !== key) {
         currentScope = key;
+        previousBranches = branches;
         initiallyRefreshed = false;
         generation++;
         busy.set("");
@@ -174,6 +185,9 @@ export function SessionPullRequests(props: {
         prBase.set("");
         prDraft.set(false);
         chosenRepo.set("");
+      } else if (branches !== previousBranches) {
+        previousBranches = branches;
+        initiallyRefreshed = false;
       }
       if (running < previousRunning) initiallyRefreshed = false;
       previousRunning = running;
@@ -281,7 +295,7 @@ export function SessionPullRequests(props: {
               {repos().length > 1 ? (
                 <Select
                   accessibilityLabel="New PR repository"
-                  items={repos().map((repo) => ({ value: repo.workspaceRepoId, title: repo.repoName }))}
+                  items={repos().map((repo) => ({ value: repo.workspaceRepoId, title: repoLabel(repo) }))}
                   value={selectedRepo()?.workspaceRepoId ?? ""}
                   onChange={({ value }) => { if (value) chosenRepo.set(value); }}
                   cover={false}
@@ -290,12 +304,12 @@ export function SessionPullRequests(props: {
                   itemClass="rounded-md px-2 py-1.5 text-[11px] text-dev-body hover:bg-dev-hover"
                   trigger={(
                     <View class={`flex-row items-center justify-between ${actionClass}`}>
-                      <Text class={actionText}>{selectedRepo()?.repoName}</Text>
+                      <Text class={`min-w-0 flex-1 line-clamp-1 ${actionText}`}>{repoLabel(selectedRepo())}</Text>
                       <Icon name="chevron" size={10} color={token("dev-caption")} />
                     </View>
                   )}
                 />
-              ) : <Text class={detailText}>{selectedRepo()?.repoName} · {selectedRepo()?.branchName}</Text>}
+              ) : <Text class={detailText}>{repoLabel(selectedRepo())}</Text>}
               <Input
                 accessibilityLabel="Pull request title"
                 value={prTitle()}
