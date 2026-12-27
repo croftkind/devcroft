@@ -1084,7 +1084,7 @@ export function SessionInspector(props: {
                     </Button>
                   </View>
                 )}
-                {createOpen() && <CreateTaskDialog busy={taskBusy()} error={taskError()}
+                {createOpen() && <CreateTaskDialog workspaceId={props.workspaceId} busy={taskBusy()} error={taskError()}
                   onCancel={() => createOpen.set(false)} onCreate={createTask} />}
                 {!!taskError() && <Text role="alert" class="text-[11px] text-dev-error">{taskError()}</Text>}
                 {linkedTasks().map((task) => {

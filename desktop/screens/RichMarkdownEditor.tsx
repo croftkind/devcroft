@@ -1,17 +1,17 @@
 import { Buffer } from "buffer";
 import { Text, scaleFont, scaleLineHeight } from "./fontScale";
-import { View, cleanup, computed, effect, signal, type ViewRef } from "nsh";
+import { View, cleanup, computed, effect, signal, untracked, type ViewRef } from "nsh";
 import {
   Button, Highlight, RichEditor, RichImage, RichLink, StarterKit, TableKit,
   TaskItem, TaskList, Typography, command, createRichEditor, setSuggestionOpen, setTextSelection, suggestion,
   type RichEditorFile, type RichNodeJSON,
 } from "nsh/base";
-import { WikiHost, type WikiSummaryDto } from "devcroft/native";
+import type { WikiSummaryDto } from "devcroft/native";
 import { toolbarButtonClass } from "./workspaceUI";
 import { createRichVimController } from "./navigation/vimRichEditor";
 import { isNeovimPreset, navigationMode } from "./navigation/navigationStore";
 
-const assetName = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp)$/;
+export const assetName = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp)$/;
 const editorImageLimit = 2 * 1024 * 1024;
 
 export function wikiAssetPrefix(slug: string) {
@@ -33,26 +33,31 @@ export function WikiButton(props: {
   );
 }
 
-export function WikiEditor(props: {
+export function RichMarkdownEditor(props: {
   markdown: string;
-  slug: string;
-  entries: WikiSummaryDto[];
+  label: string;
+  placeholder: string;
+  autoFocus?: boolean;
+  imagePrefix: string;
+  loadImage: (name: string) => Promise<string>;
+  putImage: (data: string) => Promise<string>;
+  entries?: WikiSummaryDto[];
   editable: boolean;
   onChange: (markdown: string) => void;
   onPastePending: (pending: boolean) => void;
   onError: (error: string) => void;
   onFocusReady?: (focusFn: (() => void) | undefined) => void;
 }) {
-  const prefix = wikiAssetPrefix(props.slug);
+  const prefix = props.imagePrefix;
   const images = new Map<string, string>();
   const pending = signal(false);
-  const vim = createRichVimController({
+  const vim = props.entries && createRichVimController({
     paneId: "wiki-body",
     suggestionKey: "wiki",
     isEditable: () => props.editable && !pending(),
   });
   const editor = createRichEditor({
-    content: props.markdown,
+    content: untracked(() => props.markdown),
     format: "markdown",
     extensions: [
       StarterKit.configure({
@@ -63,14 +68,14 @@ export function WikiEditor(props: {
       RichImage.configure({ allowBase64: true }),
       Highlight, Typography,
     ],
-    plugins: [
+    plugins: vim ? [
       suggestion({ key: "wiki", char: "[[", anyPrefix: true, captureKeys: ["ArrowUp", "ArrowDown", "Enter"] }),
       vim.plugin,
-    ],
+    ] : [],
   });
-  vim.attachSession(editor);
+  vim?.attachSession(editor);
   props.onFocusReady?.(() => editor.focus());
-  effect(() => {
+  if (vim) effect(() => {
     isNeovimPreset();
     navigationMode();
     vim.syncCapturing();
@@ -92,7 +97,7 @@ export function WikiEditor(props: {
     const state = suggestionState();
     if (!state?.active || !state.open || state.query?.includes("]")) return [];
     const query = (state.query ?? "").toLowerCase();
-    return props.entries.filter((entry) =>
+    return (props.entries ?? []).filter((entry) =>
       entry.slug.toLowerCase().includes(query) || entry.title.toLowerCase().includes(query),
     ).slice(0, 6);
   });
@@ -109,7 +114,7 @@ export function WikiEditor(props: {
   };
   let lastKeyCount = 0;
   let lastQuery: string | null | undefined;
-  const off = editor.on("transaction", () => {
+  const off = vim && editor.on("transaction", () => {
     if (!active) return;
     const state = editor.suggestion("wiki");
     if (state?.query !== lastQuery) selected.set(0);
@@ -147,7 +152,7 @@ export function WikiEditor(props: {
     pending.set(true);
     void Promise.all([...assets].map(async ([name, nodes]) => {
       try {
-        const uri = await WikiHost.image(name);
+        const uri = await props.loadImage(name);
         images.set(uri, prefix + name);
         nodes.forEach((attrs) => { attrs.src = uri; });
       } catch {
@@ -170,20 +175,27 @@ export function WikiEditor(props: {
     const from = selection.anchor ?? 1;
     const to = selection.head ?? from;
     pending.set(true);
+    props.onError("");
     props.onPastePending(true);
     try {
       const nodes: RichNodeJSON[] = [];
       for (const file of imagesToPaste) {
-        if (file.data.length > editorImageLimit) throw new Error("Wiki images must be 2 MiB or smaller.");
         const data = Buffer.from(file.data).toString("base64");
-        const name = await WikiHost.putImage(data);
+        const name = await props.putImage(data);
+        if (!active) return;
         const uri = `data:${file.mime};base64,${data}`;
-        images.set(uri, wikiAssetPrefix(props.slug) + name);
+        images.set(uri, props.imagePrefix + name);
         nodes.push({ type: "image", attrs: { src: uri, alt: file.name } });
       }
       if (active) {
         editor.run(setTextSelection(from, to));
-        if (!editor.insertContent(nodes)) throw new Error("Could not insert the Wiki image at this selection.");
+        // Give each screenshot a paragraph so Markdown viewers lay it out at full size.
+        const content: RichNodeJSON[] = [
+          { type: "paragraph" },
+          ...nodes.map((image) => ({ type: "paragraph", content: [image] })),
+          { type: "paragraph" },
+        ];
+        if (!editor.insertContent(content)) throw new Error("Could not insert the image at this selection.");
         reportChange();
         editor.focus();
       }
@@ -202,10 +214,11 @@ export function WikiEditor(props: {
     editor.focus();
   };
   cleanup(() => {
+    if (pending() && !hydrating) props.onPastePending(false);
     active = false;
     props.onFocusReady?.(undefined);
-    vim.dispose();
-    off();
+    vim?.dispose();
+    off?.();
     editor.dispose();
   });
 
@@ -223,7 +236,7 @@ export function WikiEditor(props: {
         </View>
       )}
       <RichEditor class="min-h-0 flex-1" editor={editor} editable={props.editable && !pending()}
-        accessibilityLabel="Wiki rich editor" placeholder="Write your notes…"
+        accessibilityLabel={props.label} placeholder={props.placeholder} autoFocus={props.autoFocus} pasteMaxSize={editorImageLimit}
         classes={{
           content: "px-5 py-3", placeholder: "text-[#838392]",
           nodes: { paragraph: "text-[#dfdfe8]", heading: "text-[#eef0f9]" },
@@ -243,9 +256,12 @@ export function WikiEditor(props: {
         }}
         onSelectionChange={({ selection }) => hasSelection.set(!selection.empty)}
         onChange={reportChange}
-        onFocus={() => vim.onFocus()}
-        onBlur={() => vim.onBlur()}
-        onPasteFiles={({ paste }) => { void pasteImages(paste.files); }}
+        onFocus={() => vim?.onFocus()}
+        onBlur={() => vim?.onBlur()}
+        onPasteFiles={({ paste }) => {
+          if (paste.tooLarge.length) props.onError("Images must be 2 MiB or smaller.");
+          else void pasteImages(paste.files);
+        }}
         bubbleMenu={hasSelection() && props.editable && !pending() ? (
           <View class="flex-row items-center gap-1 rounded-lg border border-[#363641] bg-[#17171d] p-1 shadow-xl">
             <WikiButton label="Bold" onPress={() => style("toggleBold")} />

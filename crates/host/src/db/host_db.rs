@@ -67,6 +67,11 @@ impl HostDb {
             pr_checkout_idle_days INTEGER NOT NULL DEFAULT 14 CHECK (pr_checkout_idle_days >= 1),
             updated_at_ms INTEGER NOT NULL DEFAULT 0
         );")?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS task_images (
+            workspace_id TEXT NOT NULL DEFAULT (current_workspace()) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+            name TEXT NOT NULL, mime_type TEXT NOT NULL, content BLOB NOT NULL,
+            PRIMARY KEY (workspace_id, name)
+        );")?;
         tx.commit()?;
         migrate_provider_instances_opencode(&mut conn)?;
         super::configure_scope(&conn, None)?;

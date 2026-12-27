@@ -2598,6 +2598,63 @@ test("task inspector only shows populated link groups and hides the last unlinke
   await app.waitFor("label:Task inspector Pull Requests");
 });
 
+test("task edits preserve title selection and mid-line description typing with rich text and screenshots", async () => {
+  const state = createFixtureState();
+  const task = state.tickets[0];
+  task.title = "before after";
+  const detail: TaskDetailDto = {
+    summary: task, description: "", comments: [], sessions: [], subtasks: [], artifacts: [], pullRequests: [],
+  };
+  const name = "a".repeat(64) + ".png";
+  let imageData = "";
+  let reads = 0;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "TaskHost.get": async () => clone(detail),
+      "TaskHost.update": async ({ changes }: import("devcroft/native").TaskUpdateInput) => {
+        if (changes.title) task.title = changes.title;
+        if (changes.description != null) detail.description = changes.description;
+        return clone(detail);
+      },
+      "TaskHost.putImage": async (workspace: string, data: string) => {
+        expect(workspace).toBe("ws-1");
+        imageData = data;
+        return name;
+      },
+      "TaskHost.image": async (workspace: string, asset: string) => {
+        expect(workspace).toBe("ws-1");
+        expect(asset).toBe(name);
+        reads++;
+        return "data:image/png;base64," + imageData;
+      },
+    } },
+  });
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Edit task title");
+  await app.press("label:Edit task title");
+  for (const key of ["mod+a", "x", "y"]) await app.keyboard.press(key);
+  await app.press("Save title");
+  expect(task.title).toBe("xy");
+  await app.press("label:Edit description");
+  for (const key of ["a", "b", "left", "x", "y", "right", "mod+b", "z", "mod+b"]) await app.keyboard.press(key);
+  await app.paste("label:Task description", { files: ["fixtures/paste.png"] });
+  await app.waitUntil(() => !!imageData);
+  await app.press("Save description");
+  await app.waitUntil(() => !!detail.description);
+  expect(detail.description.includes("axyb**z**")).toBe(true);
+  expect(detail.description.includes("task-images/" + name)).toBe(true);
+  expect(detail.description.includes("base64")).toBe(false);
+  await app.waitFor("label:Enlarge paste.png");
+  await app.press("label:Enlarge paste.png");
+  await app.waitFor("label:Image preview paste.png");
+  await app.press("label:Close image preview");
+  const beforeEdit = reads;
+  await app.press("label:Edit description");
+  await app.waitUntil(() => reads > beforeEdit);
+});
+
 test("manages tasks and subtasks and opens a prelinked session draft", async () => {
   const state = createFixtureState();
   const parent = state.tickets[0];

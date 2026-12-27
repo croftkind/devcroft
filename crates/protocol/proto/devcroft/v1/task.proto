@@ -241,7 +241,25 @@ message UnlinkTaskPullRequestResponse {
   bool unlinked = 1;
 }
 
+message PutTaskImageRequest {
+  string workspace_id = 1;
+  bytes content = 2;
+}
+
+message GetTaskImageRequest {
+  string workspace_id = 1;
+  string name = 2;
+}
+
+message TaskImage {
+  string name = 1;
+  string mime_type = 2;
+  bytes content = 3;
+}
+
 service TaskService {
+  rpc PutTaskImage(PutTaskImageRequest) returns (TaskImage);
+  rpc GetTaskImage(GetTaskImageRequest) returns (TaskImage);
   rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
   rpc GetTask(GetTaskRequest) returns (TaskDetail);
   rpc CreateTask(CreateTaskRequest) returns (TaskDetail);

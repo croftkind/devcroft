@@ -1,4 +1,6 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use devcroft_protocol::v1::{GetTaskImageRequest, PutTaskImageRequest};
 
 #[derive(JsObject)]
 pub struct TaskListInput {
@@ -104,6 +106,41 @@ pub struct TaskHost;
 
 #[module]
 impl TaskHost {
+    /// Stores a screenshot separately from the task Markdown.
+    pub async fn put_image(workspace_id: String, data: String) -> Result<String, String> {
+        call_host(move |client| async move {
+            let content = STANDARD.decode(data).map_err(|e| e.to_string())?;
+            client
+                .task_service()
+                .put_task_image(PutTaskImageRequest {
+                    workspace_id,
+                    content,
+                })
+                .await
+                .map(|r| r.into_inner().name)
+                .map_err(|e| e.message().to_owned())
+        })
+        .await
+    }
+
+    /// Loads a workspace screenshot for inline display.
+    pub async fn image(workspace_id: String, name: String) -> Result<String, String> {
+        call_host(move |client| async move {
+            let image = client
+                .task_service()
+                .get_task_image(GetTaskImageRequest { workspace_id, name })
+                .await
+                .map_err(|e| e.message().to_owned())?
+                .into_inner();
+            Ok(format!(
+                "data:{};base64,{}",
+                image.mime_type,
+                STANDARD.encode(image.content)
+            ))
+        })
+        .await
+    }
+
     /// Lists workspace tasks, optionally including archived tasks.
     pub async fn list(input: TaskListInput) -> Result<Vec<TaskSummaryDto>, String> {
         let TaskListInput {
