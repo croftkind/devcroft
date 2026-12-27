@@ -396,7 +396,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sidebarDocked = computed(() => windowSize().width >= 1024);
   const inspectorDocked = sidebarDocked;
   const sidebarOverride = signal<boolean | undefined>();
-  const dockedInspectorOpen = signal(true);
+  const dockedInspectorOverride = signal<boolean | undefined>();
   const inspectorDrawerOpen = signal(false);
   const wikiScreen = signal<WorkspaceScreen | null>(null);
   const routedScreen = signal<WorkspaceScreen | null>(null);
@@ -653,9 +653,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     };
   });
   const hasConnection = computed(() => !!connection());
-  const inspectorOpen = computed(() => inspectorDocked() ? dockedInspectorOpen() : inspectorDrawerOpen());
+  const inspectorOpen = computed(() => inspectorDocked()
+    ? (dockedInspectorOverride() ?? windowSize().width >= 1600)
+    : inspectorDrawerOpen());
   const setInspectorOpen = (open: boolean) => {
-    if (inspectorDocked()) dockedInspectorOpen.set(open);
+    if (inspectorDocked()) dockedInspectorOverride.set(open);
     else {
       if (open) closeSidebarDrawer();
       inspectorDrawerOpen.set(open);
