@@ -1,4 +1,4 @@
-import { View, effect, keymap, signal } from "nsh";
+import { token, View, effect, keymap, signal } from "nsh";
 import { Text } from "./fontScale";
 import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
@@ -8,7 +8,7 @@ import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glas
 import { popupMotionProps } from "../ui/motion";
 
 const newWorkspaceShortcut = "shift+w";
-const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-[#2b6ef2] hover:bg-[#2b6ef2]";
+const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-dev-selected hover:bg-dev-selected";
 const sectionTitle = "text-[10px] font-semibold uppercase tracking-[0.8px] text-dev-subtle";
 
 export function WorkspaceSwitcher(props: {
@@ -68,7 +68,7 @@ export function WorkspaceSwitcher(props: {
         align="start"
         offset={2}
         popupClass={`${glassPopupClass} w-[276px] p-[5px]`}
-        popupStyle={glassStyle}
+        popupStyle={glassStyle()}
         popupMacos={popupMacosProps}
         {...popupMotionProps("bottom")}
         trigger={(
@@ -77,13 +77,13 @@ export function WorkspaceSwitcher(props: {
             accessibilityLabel="Workspace"
             class={props.inToolbar
               ? `${glassControlClass} h-8 w-[174px] min-w-0 max-w-full shrink justify-start pl-1.5 pr-2`
-              : `h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-[#ffffff0c] focus-visible:border-dev-focus ${open() ? "bg-dev-selected" : ""}`}
+              : `h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-dev-row-hover focus-visible:border-dev-focus ${open() ? "bg-dev-selected" : ""}`}
             style={props.inToolbar ? glassControlStyle : undefined}
           >
             {props.inToolbar && props.workspace && (
               <WorkspaceMark round initials={workspaceInitials(props.workspace.name)} color={props.workspace.accentColor || workspaceAccentColor(props.workspace.workspaceId)} />
             )}
-            <Text class={`min-w-0 line-clamp-1 text-[13px] text-[#e7e7ed] ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
+            <Text class={`min-w-0 line-clamp-1 text-[13px] text-dev-foreground ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
               {props.workspace?.name ?? "No workspace"}
             </Text>
             {!props.inToolbar && (() => {
@@ -92,7 +92,7 @@ export function WorkspaceSwitcher(props: {
                 <Text class="min-w-0 max-w-[72px] shrink line-clamp-1 text-[10px] text-dev-subtle">{profile}</Text>
               );
             })}
-            <Icon name={open() ? "chevronUp" : "chevron"} size={10} color={open() ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.54)"} />
+            <Icon name={open() ? "chevronUp" : "chevron"} size={10} color={open() ? token("dev-secondary") : token("dev-muted")} />
           </View>
         )}
       >
@@ -115,30 +115,30 @@ export function WorkspaceSwitcher(props: {
                 open.set(false);
                 props.onSelect(ws.workspaceId);
               }}
-              class={`${actionRow} min-h-[42px] py-1 checked:bg-[#6ac99926]`}
+              class={`${actionRow} min-h-[42px] py-1 checked:bg-dev-positive/16`}
             >
               <WorkspaceMark size="small" initials={workspaceInitials(ws.name)} color={ws.accentColor || workspaceAccentColor(ws.workspaceId)} />
               <View class="min-w-0 flex-1 gap-0.5">
                 <View class="min-w-0 flex-row items-center gap-1">
-                  <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-[#ededf3]">{ws.name}</Text>
-                  {needsAttention && <StatusDot color="#eaa745" />}
+                  <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">{ws.name}</Text>
+                  {needsAttention && <StatusDot color={token("dev-caution")} />}
                 </View>
                 <Text class="line-clamp-1 font-mono text-[10px] text-dev-subtle">{repos}</Text>
               </View>
               <WorkspaceBadge compact label={profile} />
-              {selected && <Icon name="check" size={15} color="#83e1b2" />}
+              {selected && <Icon name="check" size={15} color={token("dev-positive")} />}
             </MenuItem>
           );
         })}
-        <MenuSeparator class="my-1 h-px bg-[#ffffff19]" />
+        <MenuSeparator class="my-1 h-px bg-dev-divider" />
         {props.workspace && (
           <MenuItem
             accessibilityLabel="Workspace Settings"
             class={`${actionRow} min-h-7`}
             onSelect={() => { open.set(false); props.onSettings(); }}
           >
-            <View class="w-4 shrink-0 items-start"><Icon name="sliders" size={12} color="rgba(255, 255, 255, 0.58)" /></View>
-            <Text class="text-[12px] text-[#d4d4dd]">Workspace Settings</Text>
+            <View class="w-4 shrink-0 items-start"><Icon name="sliders" size={12} color={token("dev-muted")} /></View>
+            <Text class="text-[12px] text-dev-body">Workspace Settings</Text>
           </MenuItem>
         )}
         <MenuItem
@@ -147,10 +147,10 @@ export function WorkspaceSwitcher(props: {
           class={`${actionRow} min-h-7`}
           onSelect={createWorkspace}
         >
-          <View class="w-4 shrink-0 items-start"><Icon name="plus" size={12} color="rgba(255, 255, 255, 0.58)" /></View>
-          <Text class="text-[12px] text-[#d4d4dd]">New Workspace</Text>
+          <View class="w-4 shrink-0 items-start"><Icon name="plus" size={12} color={token("dev-muted")} /></View>
+          <Text class="text-[12px] text-dev-body">New Workspace</Text>
         </MenuItem>
-        <MenuSeparator class="my-1 h-px bg-[#ffffff19]" />
+        <MenuSeparator class="my-1 h-px bg-dev-divider" />
         <Text class={`${sectionTitle} px-1.5 pb-0.5 pt-0.5`}>Global</Text>
         {props.destinations.map(({ label, description, icon, onSelect }) => (
           <MenuItem
@@ -159,16 +159,16 @@ export function WorkspaceSwitcher(props: {
             class={`${actionRow} min-h-[44px] py-1`}
             onSelect={() => { open.set(false); onSelect(); }}
           >
-            <View class="h-4 w-4 shrink-0 items-center justify-center rounded-[5px] bg-[#ffffff0b]">
-              <Icon name={icon} size={11} color="#c3c3ce" />
+            <View class="h-4 w-4 shrink-0 items-center justify-center rounded-[5px] bg-dev-row">
+              <Icon name={icon} size={11} color={token("dev-secondary")} />
             </View>
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[13px] font-medium text-[#ededf3]">{label}</Text>
+              <Text class="text-[13px] font-medium text-dev-foreground">{label}</Text>
               <Text class="text-[10.5px] text-dev-subtle">{description}</Text>
             </View>
           </MenuItem>
         ))}
-        <MenuSeparator class="my-1 h-px bg-[#ffffff19]" />
+        <MenuSeparator class="my-1 h-px bg-dev-divider" />
         <MenuItem accessibilityLabel="Settings" class={`${actionRow} h-7`}
           onSelect={() => { open.set(false); props.onGlobalSettings(); }}>
           <Icon name="settings" size={13} />

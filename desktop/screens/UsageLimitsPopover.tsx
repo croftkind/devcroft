@@ -150,7 +150,7 @@ export function UsageLimitsPopover(props: {
       }}
       placement="bottom" align="end"
       offset={10}
-      popupStyle={{ ...glassStyle, width: Math.min(380, windowSize().width - 16) }}
+      popupStyle={{ ...glassStyle(), width: Math.min(380, windowSize().width - 16) }}
       trigger={
         <Button variant="ghost" size="xs" accessibilityLabel="Usage & Limits" selected={open()}
           class="rounded-full selected:bg-accent">

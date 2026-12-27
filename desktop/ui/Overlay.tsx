@@ -36,7 +36,7 @@ export function Menu(props: MenuProps) {
       {...rest}
       offset={local.offset ?? 4}
       popupClass={local.popupClass ?? `${glassPopupClass} ${popupTransitionClass} min-w-[180px] gap-0.5 p-1`}
-      popupStyle={local.popupStyle ?? glassStyle}
+      popupStyle={local.popupStyle ?? glassStyle()}
       popupMacos={local.popupMacos ?? popupMacosProps}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
       popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}
@@ -74,7 +74,7 @@ export function Popover(props: PopoverProps) {
       {...rest}
       offset={local.offset ?? 6}
       popupClass={local.popupClass ?? `${glassPopupClass} ${popupTransitionClass} p-1.5`}
-      popupStyle={local.popupStyle ?? glassStyle}
+      popupStyle={local.popupStyle ?? glassStyle()}
       popupMacos={local.popupMacos ?? popoverMacosProps}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
       popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}

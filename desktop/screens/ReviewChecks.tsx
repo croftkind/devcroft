@@ -1,4 +1,4 @@
-import { Scroll, View } from "nsh";
+import { Scroll, View, token } from "nsh";
 import { Text } from "./fontScale";
 import { Button, Popover } from "nsh/base";
 import { type PullRequestDto } from "devcroft/native";
@@ -9,9 +9,9 @@ export type CheckStatus = "pending" | "passed" | "failed";
 export type CheckEntry = { name: string; status: CheckStatus; durationSeconds?: number };
 
 export const checkColors: Record<CheckStatus, string> = {
-  pending: "#d9a441",
-  passed: "#58b78f",
-  failed: "#e16764",
+  get pending() { return token("dev-caution"); },
+  get passed() { return token("dev-positive"); },
+  get failed() { return token("dev-negative"); },
 };
 
 export const checkLabels: Record<CheckStatus, string> = {
@@ -55,12 +55,12 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
         align="start"
         offset={2}
         popupClass={glassPopupClass}
-        popupStyle={{ ...glassStyle, width: Math.min(270, props.width - 24) }}
+        popupStyle={{ ...glassStyle(), width: Math.min(270, props.width - 24) }}
         popupMacos={popoverMacosProps}
         trigger={
           <Button accessibilityLabel="Toggle PR CI checks" selected={props.open}
             class="h-5 shrink-0 flex-row items-center gap-1 rounded-md border px-1.5"
-            style={{ borderColor: checkColors[rollup] + "55", backgroundColor: checkColors[rollup] + "14" }}>
+            style={{ borderColor: checkColors[rollup].slice(0, 7) + "55", backgroundColor: checkColors[rollup].slice(0, 7) + "14" }}>
             {rollup === "pending"
               ? <View class="h-1 w-1 rounded-full" style={{ backgroundColor: checkColors[rollup] }} />
               : <Icon name={rollup === "passed" ? "check" : "close"} size={11} color={checkColors[rollup]} />}
@@ -73,16 +73,16 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
       >
         <View class="px-3 pb-1">
           <View class="h-[28px] flex-row items-center justify-between">
-            <Text class="text-[10px] uppercase tracking-[0.6px] text-[#777785]">GitHub checks</Text>
-            <Text class="font-mono text-[10px] text-[#777785]">{shortSha(pr.headOid).toUpperCase()}</Text>
+            <Text class="text-[10px] uppercase tracking-[0.6px] text-dev-caption">GitHub checks</Text>
+            <Text class="font-mono text-[10px] text-dev-caption">{shortSha(pr.headOid).toUpperCase()}</Text>
           </View>
           <Scroll class="max-h-[224px]">
             {checks.map((check) => (
               <View class="h-7 flex-row items-center gap-1.5" accessibilityLabel={`${check.name} · ${checkLabels[check.status]}`}>
                 {check.status === "pending"
-                  ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-[#e9a43e]" />
+                  ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-dev-caution" />
                   : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-[#d3d3dd]">{check.name}</Text>
+                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-body">{check.name}</Text>
                 <Text class="shrink-0 font-mono text-[11px] text-dev-caption">
                   {check.status === "pending" ? "running" : check.durationSeconds != null
                     ? `${check.durationSeconds}s` : check.status}

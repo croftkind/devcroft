@@ -1,5 +1,5 @@
 import { hasBackgroundWork } from "./threadUiHelpers";
-import { Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
+import { token, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { Text, Input } from "./fontScale";
@@ -66,14 +66,14 @@ function defaultSelectionForProfile(
 }
 
 function statusDotColor(chat: ConversationSummaryDto): string | undefined {
-  if (chat.activeAttemptStatus === "uncertain") return "#eb6f6f";
-  if (chat.pendingRequestCount > 0 || chat.activeAttemptStatus === "waiting_for_input") return "#f0b649";
+  if (chat.activeAttemptStatus === "uncertain") return token("dev-negative");
+  if (chat.pendingRequestCount > 0 || chat.activeAttemptStatus === "waiting_for_input") return token("dev-caution");
   if (
     chat.activeAttemptStatus === "dispatching"
     || chat.activeAttemptStatus === "running"
     || chat.activeAttemptStatus === "cancelling"
   ) {
-    return "#62a0ff";
+    return token("dev-link");
   }
   return undefined;
 }
@@ -628,15 +628,15 @@ export function createGeneralChatsView(props: {
   if (props.profiles.length === 0) {
     return { render: () => (
       <View class="flex-1 items-center justify-center gap-3 p-6">
-        <Text class="text-[14px] font-medium text-[#ececf4]">No profiles configured</Text>
-        <Text class="text-[12.5px] text-[#9696a1]">
+        <Text class="text-[14px] font-medium text-dev-foreground">No profiles configured</Text>
+        <Text class="text-[12.5px] text-dev-muted">
           Create a profile and connect a provider to start a General Chat.
         </Text>
         <Button
-          class="rounded-md bg-[#2a3b5c] px-3 py-1.5 hover:bg-[#334870]"
+          class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
           onPress={props.onOpenProfiles}
         >
-          <Text class="text-[12.5px] font-medium text-[#e7efff]">Open Profiles &amp; Providers</Text>
+          <Text class="text-[12.5px] font-medium text-dev-foreground">Open Profiles &amp; Providers</Text>
         </Button>
       </View>
     )};
@@ -688,16 +688,16 @@ export function createGeneralChatsView(props: {
       <>
         <View class="gap-2 px-2 pb-1">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-semibold uppercase tracking-wide text-[#8b8b99]">
+            <Text class="text-[11px] font-semibold uppercase tracking-wide text-dev-muted">
               Profile
             </Text>
             <Button
               accessibilityLabel="New General Chat"
-              class="rounded-full bg-[#ffffff12] px-2.5 py-1 hover:bg-[#ffffff1c]"
+              class="rounded-full bg-dev-row px-2.5 py-1 hover:bg-dev-row-selected"
               disabled={actionBusy()}
               onPress={() => void createNewChat()}
             >
-              <Text class="text-[12px] font-medium text-[#dce8ff]">+ New Chat</Text>
+              <Text class="text-[12px] font-medium text-dev-link">+ New Chat</Text>
             </Button>
           </View>
           <View class="flex-row flex-wrap gap-1">
@@ -707,8 +707,8 @@ export function createGeneralChatsView(props: {
                 <Button
                   class={`rounded-md px-2 py-1 ${
                     isSelected
-                      ? "bg-[#26324d]"
-                      : "bg-[#191920] hover:bg-[#21212a]"
+                      ? "bg-dev-link/10"
+                      : "bg-dev-card hover:bg-dev-hover"
                   }`}
                   onPress={() => {
                     if (selectedProfileId() !== profile.profileId) {
@@ -717,7 +717,7 @@ export function createGeneralChatsView(props: {
                     }
                   }}
                 >
-                  <Text class={`text-[12px] ${isSelected ? "font-medium text-[#e7efff]" : "text-[#9d9dab]"}`}>
+                  <Text class={`text-[12px] ${isSelected ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                     {profile.name}
                   </Text>
                 </Button>
@@ -727,7 +727,7 @@ export function createGeneralChatsView(props: {
           <Input
             ref={(node) => { filterInput = node; }}
             accessibilityLabel="Filter general chats"
-            class="h-[30px] rounded-[9px] bg-[#ffffff10] px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
+            class="h-[30px] rounded-[9px] bg-dev-row px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
             placeholder="Filter chats…"
             value={filterQuery()}
             onChange={(e) => filterQuery.set(e.value)}
@@ -753,8 +753,8 @@ export function createGeneralChatsView(props: {
                     isCursor
                       ? "border-dev-cursor bg-dev-cursor-fill"
                       : selected
-                        ? "border-transparent bg-[#202430]"
-                        : "border-transparent hover:bg-[#191a22]"
+                        ? "border-transparent bg-dev-link/10"
+                        : "border-transparent hover:bg-dev-hover"
                   }`}
                 >
                   <Button
@@ -770,11 +770,11 @@ export function createGeneralChatsView(props: {
                     {dotColor ? (
                       <StatusDot color={dotColor} />
                     ) : (
-                      <Icon name="chat" color="#787887" size={13} />
+                      <Icon name="chat" color={token("dev-caption")} size={13} />
                     )}
                     <Text
                       class={`min-w-0 flex-1 truncate text-[12.5px] ${
-                        selected ? "font-medium text-[#f0f0f8]" : "text-[#b6b6c4]"
+                        selected ? "font-medium text-dev-foreground" : "text-dev-secondary"
                       }`}
                     >
                       {chat.title || "New general chat"}{hasBackgroundWork(chat) ? " · Background" : ""}
@@ -782,7 +782,7 @@ export function createGeneralChatsView(props: {
                   </Button>
                   <Button
                     accessibilityLabel={`Delete ${chat.title || "New general chat"}`}
-                    class="shrink-0 rounded px-1.5 py-0.5 hover:bg-[#2c2226]"
+                    class="shrink-0 rounded px-1.5 py-0.5 hover:bg-dev-hover"
                     disabled={actionBusy()}
                     onPress={() => deleting.set(chat)}
                   >
@@ -792,7 +792,7 @@ export function createGeneralChatsView(props: {
               );
             })}
             {!loadingList() && filteredChats().length === 0 && (
-              <Text class="px-2 py-4 text-[12px] text-[#80808f]">
+              <Text class="px-2 py-4 text-[12px] text-dev-caption">
                 No general chats in this profile yet.
               </Text>
             )}
@@ -825,47 +825,47 @@ export function createGeneralChatsView(props: {
               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                 <Input
                   accessibilityLabel="Rename general chat"
-                  class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-[#3a4a6b] bg-[#111218] px-2 text-[13px] text-[#ececf4]"
+                  class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-dev-link/35 bg-dev-panel px-2 text-[13px] text-dev-foreground"
                   value={renamingTitle()}
                   onChange={(e) => renamingTitle.set(e.value)}
                   onSubmit={() => void commitRename()}
                 />
                 <Button
                   accessibilityLabel="Save chat name"
-                  class="rounded-md bg-[#2a3b5c] px-2 py-1 hover:bg-[#334870]"
+                  class="rounded-md bg-dev-link/10 px-2 py-1 hover:bg-dev-link/16"
                   disabled={actionBusy()}
                   onPress={() => void commitRename()}
                 >
-                  <Text class="text-[11.5px] font-medium text-[#e7efff]">Save</Text>
+                  <Text class="text-[11.5px] font-medium text-dev-foreground">Save</Text>
                 </Button>
                 <Button
                   accessibilityLabel="Cancel rename"
-                  class="rounded-md bg-dev-hover px-2 py-1 hover:bg-[#282832]"
+                  class="rounded-md bg-dev-hover px-2 py-1 hover:bg-dev-hover"
                   onPress={() => isRenaming.set(false)}
                 >
-                  <Text class="text-[11.5px] text-[#a8a8b7]">Cancel</Text>
+                  <Text class="text-[11.5px] text-dev-muted">Cancel</Text>
                 </Button>
               </View>
             ) : (
               <View class="min-w-0 flex-row items-center gap-2">
-                <Text class="truncate text-[13.5px] font-medium text-[#ececf4]">
+                <Text class="truncate text-[13.5px] font-medium text-dev-foreground">
                   {activeSnapshot()?.summary.title || "General Chats"}
                 </Text>
                 {activeSnapshot() && (
                   <Button
                     accessibilityLabel="Rename chat"
-                    class="shrink-0 rounded px-1.5 py-0.5 hover:bg-[#22222c]"
+                    class="shrink-0 rounded px-1.5 py-0.5 hover:bg-dev-hover"
                     disabled={actionBusy()}
                     onPress={() => {
                       renamingTitle.set(activeSnapshot()?.summary.title || "New general chat");
                       isRenaming.set(true);
                     }}
                   >
-                    <Text class="text-[11px] text-[#8f8fa0]">Rename</Text>
+                    <Text class="text-[11px] text-dev-muted">Rename</Text>
                   </Button>
                 )}
                 {selectedProfile() && (
-                  <Text class="rounded bg-[#1f222d] px-1.5 py-0.5 text-[11px] text-[#9fb2d4]">
+                  <Text class="rounded bg-dev-card px-1.5 py-0.5 text-[11px] text-dev-link">
                     {selectedProfile()!.name}
                   </Text>
                 )}
@@ -874,10 +874,10 @@ export function createGeneralChatsView(props: {
           </View>
           <View
             accessibilityLabel="Host access (unsandboxed)"
-            class="flex-row items-center gap-1.5 rounded-md border border-[#5b4622] bg-[#2a2112] px-2 py-0.5"
+            class="flex-row items-center gap-1.5 rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2 py-0.5"
           >
-            <StatusDot color="#f0b649" />
-            <Text class="text-[11px] font-medium text-[#f4c977]">
+            <StatusDot color={token("dev-caution")} />
+            <Text class="text-[11px] font-medium text-dev-caution">
               Host access (unsandboxed)
             </Text>
           </View>
@@ -942,18 +942,18 @@ export function createGeneralChatsView(props: {
         ) : (
           <View class="flex-1 items-center justify-center gap-3 p-6">
             {actionError() && (
-              <Text class="text-[12.5px] text-[#f08b8b]">{actionError()}</Text>
+              <Text class="text-[12.5px] text-dev-negative">{actionError()}</Text>
             )}
-            <Text class="text-[14px] font-medium text-[#ececf4]">General Chats</Text>
-            <Text class="max-w-[420px] text-center text-[12.5px] text-[#9696a1]">
+            <Text class="text-[14px] font-medium text-dev-foreground">General Chats</Text>
+            <Text class="max-w-[420px] text-center text-[12.5px] text-dev-muted">
               Unsandboxed machine assistant scoped to a profile. Great for investigating system issues, scripts, or general notes with Wiki access.
             </Text>
             <Button
-              class="rounded-md bg-[#2a3b5c] px-3 py-1.5 hover:bg-[#334870]"
+              class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
               disabled={actionBusy()}
               onPress={() => void createNewChat()}
             >
-              <Text class="text-[12.5px] font-medium text-[#e7efff]">New General Chat</Text>
+              <Text class="text-[12.5px] font-medium text-dev-foreground">New General Chat</Text>
             </Button>
           </View>
         )}
