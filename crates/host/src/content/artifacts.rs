@@ -8,7 +8,7 @@ use devcroft_protocol::v1::{
     ArchiveArtifactRequest, ArtifactRecord, ArtifactRevisionAuthor, ArtifactRevisionRecord,
     ArtifactRevisionSummary, CleanupArtifact, GetArtifactRequest, GetArtifactResponse,
     ListArtifactRevisionsRequest, ListArtifactRevisionsResponse, ListArtifactsRequest,
-    ListArtifactsResponse, UpsertArtifactRequest,
+    ListArtifactsResponse, RestoreArtifactRevisionRequest, UpsertArtifactRequest,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::json;
@@ -32,7 +32,8 @@ pub(crate) use anchors::{
 use assets::{UploadedAsset, load_manifest};
 pub(crate) use assets::{prepare_artifact_assets, receive_artifact_upload};
 
-const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+use devcroft_protocol::artifact_limits::MAX_FILE_BYTES as MAX_BODY_BYTES;
+use prost::Message;
 const MAX_METADATA_BYTES: usize = 4096;
 const STAGING_PREFIX: &str = ".stage-";
 const ARTIFACT_COLUMNS: &str = "artifact_id, title, mime_type, latest_rev,
@@ -156,6 +157,7 @@ impl ContentManager {
                 ..Default::default()
             },
             None,
+            None,
         )
     }
 
@@ -181,6 +183,84 @@ impl ContentManager {
                 attempt_id: attempt_id.to_owned(),
             },
             session_id,
+            None,
+        )
+    }
+
+    pub(crate) fn restore_artifact_revision(
+        &self,
+        req: RestoreArtifactRevisionRequest,
+        agent: Option<(&str, &str, &str)>,
+    ) -> Result<GetArtifactResponse, HostError> {
+        let command = require_text(&req.command_id, "command_id is required")?;
+        if req.rev < 1 || req.expected_rev <= req.rev || command.len() > 512 {
+            return Err(HostError::InvalidArgument(
+                "restore requires an older positive revision and a bounded command ID".into(),
+            ));
+        }
+        let session = agent.map(|(session, _, _)| session);
+        let fingerprint =
+            crate::error::hash_payload(&json!([req.artifact_id, req.rev, req.expected_rev, agent]));
+        let ws = self.registry.open(&req.workspace_id)?;
+        let (source, replay) = ws.with_conn(|conn| {
+            if let Some(session) = session {
+                require_session_artifact(
+                    conn,
+                    session,
+                    &req.artifact_id,
+                    Some(SessionArtifactRelation::Produced),
+                )?;
+            }
+            if let Some(result) = replay_restore(&ws, conn, command, &fingerprint)? {
+                return Ok((result, true));
+            }
+            Ok((read_artifact(&ws, conn, &req.artifact_id, req.rev)?, false))
+        })?;
+        if replay {
+            return Ok(source);
+        }
+        let revision = source.revision.unwrap();
+        let mut assets = Vec::new();
+        for asset in revision.assets {
+            let bytes = self
+                .get_scoped_artifact_asset(
+                    &devcroft_protocol::v1::GetArtifactAssetRequest {
+                        workspace_id: req.workspace_id.clone(),
+                        artifact_id: req.artifact_id.clone(),
+                        rev: req.rev,
+                        logical_path: asset.logical_path.clone(),
+                    },
+                    session,
+                )?
+                .content;
+            assets.push((asset, bytes));
+        }
+        let author = match agent {
+            Some((_, conversation, attempt)) => ArtifactRevisionAuthor {
+                kind: "agent".into(),
+                conversation_id: conversation.into(),
+                attempt_id: attempt.into(),
+            },
+            None => ArtifactRevisionAuthor {
+                kind: "user".into(),
+                ..Default::default()
+            },
+        };
+        self.publish_artifact(
+            UpsertArtifactRequest {
+                workspace_id: req.workspace_id,
+                artifact_id: req.artifact_id,
+                expected_rev: req.expected_rev,
+                title: revision.title,
+                mime_type: source.artifact.unwrap().mime_type,
+                content: revision.content,
+                summary: format!("Restored from revision {}", req.rev),
+                ..Default::default()
+            },
+            prepare_artifact_assets(assets)?,
+            author,
+            session,
+            Some((command, &fingerprint)),
         )
     }
 
@@ -190,6 +270,7 @@ impl ContentManager {
         assets: Vec<UploadedAsset>,
         author: ArtifactRevisionAuthor,
         session_id: Option<&str>,
+        receipt: Option<(&str, &str)>,
     ) -> Result<GetArtifactResponse, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let title = require_text(&req.title, "title is required")?;
@@ -197,9 +278,18 @@ impl ContentManager {
         let artifact_id = req.artifact_id.trim();
         let producer_id = req.created_by_conversation_id.trim();
         let creating = artifact_id.is_empty();
-        if !matches!(mime_type, "text/markdown" | "text/html") {
+        if !matches!(
+            mime_type,
+            "text/markdown"
+                | "text/html"
+                | "image/png"
+                | "image/jpeg"
+                | "image/webp"
+                | "image/gif"
+                | "image/svg+xml"
+        ) {
             return Err(HostError::InvalidArgument(
-                "artifact MIME type must be text/markdown or text/html".to_owned(),
+                "unsupported artifact MIME type".to_owned(),
             ));
         }
         if title.len() > MAX_METADATA_BYTES || req.summary.len() > MAX_METADATA_BYTES {
@@ -207,9 +297,11 @@ impl ContentManager {
                 "artifact title and summary must fit in 4096 bytes each".to_owned(),
             ));
         }
-        if req.content.len() > MAX_BODY_BYTES || std::str::from_utf8(&req.content).is_err() {
+        if req.content.len() > MAX_BODY_BYTES
+            || (mime_type.starts_with("text/") && std::str::from_utf8(&req.content).is_err())
+        {
             return Err(HostError::InvalidArgument(
-                "artifact body must be UTF-8 and fit in 2 MiB".to_owned(),
+                "artifact bodies must fit in 2 MiB and text must be UTF-8".to_owned(),
             ));
         }
         if (creating && req.expected_rev != 0) || (!creating && req.expected_rev < 1) {
@@ -251,6 +343,10 @@ impl ContentManager {
                 } else {
                     if let Some(session_id) = session_id {
                         require_session_artifact(tx, session_id, artifact_id, Some(SessionArtifactRelation::Produced))?;
+                    }
+                    if let Some((command, fingerprint)) = receipt
+                        && let Some(result) = replay_restore(&ws, tx, command, fingerprint)? {
+                        return Ok((result, None));
                     }
                     let existing = load_artifact(tx, workspace_id, artifact_id)?;
                     if existing.latest_rev != req.expected_rev {
@@ -303,11 +399,16 @@ impl ContentManager {
                 }
                 tx.execute(
                     "INSERT INTO main.artifact_revisions (artifact_id, rev, storage_rel_path, summary,
-                         created_at_ms, author_kind, author_conversation_id, author_attempt_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                         created_at_ms, author_kind, author_conversation_id, author_attempt_id, title)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![artifact.artifact_id, rev, storage_rel_path, req.summary, now,
-                        author.kind, author.conversation_id, author.attempt_id],
+                        author.kind, author.conversation_id, author.attempt_id, title],
                 )?;
+                if let Some((command, fingerprint)) = receipt {
+                    tx.execute("INSERT INTO main.command_receipts (command_id, fingerprint, artifact_id, rev, artifact_snapshot)
+                                VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![command, fingerprint, artifact_id, rev, artifact.encode_to_vec()])?;
+                }
                 for (slot, asset) in assets.iter().enumerate() {
                     asset.insert_manifest_entry(tx, &artifact.artifact_id, rev, slot as u32)?;
                 }
@@ -330,6 +431,8 @@ impl ContentManager {
                     content: req.content,
                     created_at_ms: now,
                     author: Some(author),
+                    title: title.to_owned(),
+                    asset_sha256: assets.iter().map(|a| (a.metadata.logical_path.clone(), a.sha256.clone())).collect(),
                     assets: assets.into_iter().map(|asset| asset.metadata).collect(),
                 };
                 Ok((
@@ -565,6 +668,41 @@ fn load_artifact(
     .ok_or_else(|| HostError::NotFound(format!("artifact '{artifact_id}' was not found")))
 }
 
+// Store only the small, mutable metadata snapshot. The revision itself is immutable.
+fn replay_restore(
+    ws: &WorkspaceDb,
+    conn: &Connection,
+    command: &str,
+    fingerprint: &str,
+) -> Result<Option<GetArtifactResponse>, HostError> {
+    let row = conn
+        .query_row(
+            "SELECT fingerprint, rev, artifact_snapshot FROM command_receipts WHERE command_id=?1",
+            [command],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i32>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((saved, rev, snapshot)) = row else {
+        return Ok(None);
+    };
+    if saved != fingerprint {
+        return Err(HostError::CommandConflict(
+            "restore command_id reused with different arguments".into(),
+        ));
+    }
+    let artifact = ArtifactRecord::decode(snapshot.as_slice())
+        .map_err(|_| HostError::FailedPrecondition("invalid restore receipt".into()))?;
+    let mut response = read_artifact(ws, conn, &artifact.artifact_id, rev)?;
+    response.artifact = Some(artifact);
+    Ok(Some(response))
+}
+
 fn read_artifact(
     ws: &WorkspaceDb,
     conn: &Connection,
@@ -573,13 +711,27 @@ fn read_artifact(
 ) -> Result<GetArtifactResponse, HostError> {
     let artifact = load_artifact(conn, ws.workspace_id(), artifact_id)?;
     let rev = if rev == 0 { artifact.latest_rev } else { rev };
-    let (storage_rel_path, summary, created_at_ms, author): (String, String, i64, _) = conn
+    let (storage_rel_path, summary, created_at_ms, author, title): (
+        String,
+        String,
+        i64,
+        _,
+        String,
+    ) = conn
         .query_row(
             "SELECT storage_rel_path, summary, created_at_ms, author_kind, author_conversation_id,
-                    author_attempt_id FROM artifact_revisions
+                    author_attempt_id, title FROM artifact_revisions
              WHERE artifact_id = ?1 AND rev = ?2",
             params![artifact_id, rev],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, map_author(row, 3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    map_author(row, 3)?,
+                    row.get(6)?,
+                ))
+            },
         )
         .optional()?
         .ok_or_else(|| {
@@ -593,11 +745,14 @@ fn read_artifact(
     open_regular_file_nofollow(&path)?
         .take((MAX_BODY_BYTES + 1) as u64)
         .read_to_end(&mut content)?;
-    if content.len() > MAX_BODY_BYTES || std::str::from_utf8(&content).is_err() {
+    if content.len() > MAX_BODY_BYTES
+        || (artifact.mime_type.starts_with("text/") && std::str::from_utf8(&content).is_err())
+    {
         return Err(HostError::FailedPrecondition(
             "stored artifact body is oversized or invalid UTF-8".to_owned(),
         ));
     }
+    let (assets, asset_sha256) = load_manifest(conn, artifact_id, rev)?;
     Ok(GetArtifactResponse {
         artifact: Some(artifact),
         revision: Some(ArtifactRevisionRecord {
@@ -608,7 +763,9 @@ fn read_artifact(
             content,
             created_at_ms,
             author: Some(author),
-            assets: load_manifest(conn, artifact_id, rev)?,
+            assets,
+            asset_sha256,
+            title,
         }),
     })
 }

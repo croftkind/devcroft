@@ -33,6 +33,23 @@ impl HostDb {
         if !tx.table_exists(None, "workspaces")? {
             tx.execute_batch(SCHEMA)?;
         }
+        // Older databases kept only the current title. Freeze that value for legacy revisions.
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifact_revisions') WHERE name='title')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE artifact_revisions ADD COLUMN title TEXT;
+                UPDATE artifact_revisions SET title = (SELECT title FROM artifacts a
+                    WHERE a.artifact_id = artifact_revisions.artifact_id);")?;
+        }
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS command_receipts (
+            workspace_id TEXT NOT NULL DEFAULT (current_workspace()) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+            command_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+            artifact_id TEXT NOT NULL, rev INTEGER NOT NULL, artifact_snapshot BLOB NOT NULL,
+            PRIMARY KEY (workspace_id, command_id),
+            FOREIGN KEY (artifact_id, rev) REFERENCES artifact_revisions(artifact_id, rev) ON DELETE CASCADE
+        );")?;
         tx.commit()?;
         migrate_provider_instances_opencode(&mut conn)?;
         super::configure_scope(&conn, None)?;
@@ -229,6 +246,29 @@ fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freezes_artifact_titles_during_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_sqlite(&dir.path().join("host.db")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch("
+            INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','P',1,1);
+            INSERT INTO workspaces(workspace_id,profile_id,name,created_at_ms,updated_at_ms) VALUES ('w','p','W',1,1);
+            INSERT INTO artifacts(workspace_id,artifact_id,title,mime_type,created_at_ms,updated_at_ms)
+                VALUES ('w','a','Original','text/html',1,1);
+            INSERT INTO artifact_revisions(workspace_id,artifact_id,rev,storage_rel_path,created_at_ms)
+                VALUES ('w','a',1,'body',1);
+        ").unwrap();
+        drop(HostDb::open(dir.path()).unwrap());
+        conn.execute("UPDATE artifacts SET title='Edited'", [])
+            .unwrap();
+        drop(HostDb::open(dir.path()).unwrap());
+        let title: String = conn
+            .query_row("SELECT title FROM artifact_revisions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(title, "Original");
+    }
 
     #[test]
     fn migrates_legacy_provider_instances_check_constraint_for_opencode() {

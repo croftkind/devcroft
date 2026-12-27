@@ -242,8 +242,7 @@ where
     background(async move {
         let (client, generation) = client_with_generation_async().await?;
         let result =
-            match tokio::time::timeout(devcroft_client::DEFAULT_RPC_TIMEOUT, request(client))
-                .await
+            match tokio::time::timeout(devcroft_client::DEFAULT_RPC_TIMEOUT, request(client)).await
             {
                 Ok(res) => res,
                 Err(_) => {
@@ -272,18 +271,16 @@ where
     background(async move {
         for attempt in 0..2 {
             let (client, generation) = client_with_generation_async().await?;
-            let result = match tokio::time::timeout(
-                devcroft_client::DEFAULT_RPC_TIMEOUT,
-                request(client),
-            )
-            .await
-            {
-                Ok(res) => res,
-                Err(_) => {
-                    invalidate_cached_client_if_generation(generation).await;
-                    Err("Host request timed out".to_owned())
-                }
-            };
+            let result =
+                match tokio::time::timeout(devcroft_client::DEFAULT_RPC_TIMEOUT, request(client))
+                    .await
+                {
+                    Ok(res) => res,
+                    Err(_) => {
+                        invalidate_cached_client_if_generation(generation).await;
+                        Err("Host request timed out".to_owned())
+                    }
+                };
             match result {
                 Ok(val) => return Ok(val),
                 Err(err) if is_transport_error(&err) => {
@@ -722,7 +719,17 @@ pub struct ArtifactBodyDto {
     pub artifact: ArtifactSummaryDto,
     pub rev: i32,
     pub content: String,
-    pub asset_paths: Vec<String>,
+    pub assets: Vec<ArtifactManifestEntryDto>,
+    pub size_bytes: u32,
+    pub title: String,
+}
+
+#[derive(JsObject)]
+pub struct ArtifactManifestEntryDto {
+    pub path: String,
+    pub mime_type: String,
+    pub size_bytes: u32,
+    pub sha256: String,
 }
 
 #[derive(JsObject)]

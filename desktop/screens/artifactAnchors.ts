@@ -154,21 +154,28 @@ export function markdownPreviewRange(source: string, rendered: string, text: str
   // Source-only selections handle markup and layout where a preview range is ambiguous.
   if (start == null || rendered.slice(start, start + text.length) !== text || !text.trim()
       || text.length > maxQuoteBytes) return null;
+  // Keep UTF-16 offsets stable while excluding diagram code omitted from the preview.
+  // Otherwise a label in a diagram can consume the first character of the next paragraph.
+  const searchable = source.replace(/^ {0,3}(`{3,}|~{3,})[ \t]*mermaid\b[^\n]*\n([\s\S]*?)^ {0,3}\1[ \t]*$/gim,
+    (block: string, _fence: string, code: string) =>
+      rendered.includes(code.trim()) ? block : " ".repeat(block.length));
   const stop = start + text.length - 1;
   let first = 0;
   let last = 0;
   for (let i = 0; i <= stop; i++) {
-    last = source.indexOf(rendered[i]!, i === 0 ? 0 : last + 1);
+    last = searchable.indexOf(rendered[i]!, i === 0 ? 0 : last + 1);
     if (last < 0) return null;
     if (i === start) first = last;
   }
   let reverse = source.length;
   for (let i = rendered.length - 1; i >= start; i--) {
     if (!reverse) return null;
-    reverse = source.lastIndexOf(rendered[i]!, reverse - 1);
+    reverse = searchable.lastIndexOf(rendered[i]!, reverse - 1);
     if (reverse < 0 || (i === stop && reverse !== last)) return null;
   }
-  return first === reverse ? markdownRange(source, first, last + 1) : null;
+  // A rendered diagram can collapse an entire fenced block into a selection boundary.
+  if (first !== reverse || /(?:`{3,}|~{3,})\s*mermaid\b/i.test(source.slice(first, last + 1))) return null;
+  return markdownRange(source, first, last + 1);
 }
 
 export function revealMarkdownRange(source: string, range: MarkdownRange): EditorSelection | null {

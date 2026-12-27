@@ -4,9 +4,12 @@ import { ContentHost, type ArtifactBodyDto, type ArtifactPreviewAssetDto } from 
 import { isHtmlLocator, type HtmlLocator } from "./artifactAnchors";
 import { nextCommandId } from "./hostUtils";
 
+export type ReviewMode = "annotate" | "interact";
+
 type PreviewDocument = {
   token: string;
   content: string;
+  initialMode: ReviewMode;
   assets: ArtifactPreviewAssetDto[];
   reveal: HtmlLocator | null;
 };
@@ -17,13 +20,14 @@ type PreviewMessage =
   | { token: string; kind: "reveal"; found: boolean };
 
 const NativePreview = nativeComponent<
-  { document: PreviewDocument; reveal: HtmlLocator | null },
+  { mode: ReviewMode; document: PreviewDocument; reveal: HtmlLocator | null },
   { message: PreviewMessage; error: { token: string; message: string } }
->("devcroft/artifact", { props: ["document", "reveal"], events: ["message", "error"] });
+>("devcroft/artifact", { props: ["document", "reveal", "mode"], events: ["message", "error"] });
 
 export function ArtifactHtmlPreview(props: {
   workspaceId: string;
   body: ArtifactBodyDto;
+  mode: ReviewMode;
   reveal: HtmlLocator | null;
   onSelection: (locator: HtmlLocator | null) => void;
 }) {
@@ -36,7 +40,7 @@ export function ArtifactHtmlPreview(props: {
     const artifactId = body.artifact.artifactId;
     const rev = body.rev;
     const content = body.content;
-    const paths = body.assetPaths;
+    const paths = body.assets.map(asset => asset.path);
     const token = nextCommandId("artifact-preview");
     let active = true;
     document.set(null);
@@ -48,9 +52,10 @@ export function ArtifactHtmlPreview(props: {
       artifactId,
       rev,
       paths,
+      rasterizeSvg: false,
     }) : Promise.resolve([]);
     void assets.then(
-      (assets) => { if (active) document.set({ token, content, assets, reveal: null }); },
+      (assets) => { if (active) document.set({ token, content, assets, initialMode: props.mode, reveal: null }); },
       (errorValue) => { if (active) error.set(`Could not load revision assets. ${String(errorValue)}`); },
     );
     return () => { active = false; };
@@ -78,12 +83,13 @@ export function ArtifactHtmlPreview(props: {
                 class="min-h-0 flex-1"
                 accessibilityLabel="HTML artifact preview"
                 document={activeDocument}
+                mode={ready() ? props.mode : activeDocument.initialMode}
                 reveal={props.reveal}
                 onMessage={(message) => {
                   if (document()?.token !== message.token) return;
                   if (message.kind === "ready") ready.set(true);
                   if (message.kind === "reveal" && typeof message.found === "boolean") missing.set(!message.found);
-                  if (message.kind === "selection" && (message.selection === null || isHtmlLocator(message.selection))) {
+                  if (props.mode === "annotate" && message.kind === "selection" && (message.selection === null || isHtmlLocator(message.selection))) {
                     props.onSelection(message.selection);
                   }
                 }}

@@ -19,7 +19,7 @@ let nextRichMessageId = 0;
 
 const maxBase64Length = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
-const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mermaid" }];
+export const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mermaid" }];
 
 const bodyType = "text-[14px]";
 const paragraphType = `m-0 ${bodyType} leading-[22px]`;
@@ -191,7 +191,7 @@ function instrumentRichDocument(doc: TextViewDocument, richId: string): TextView
   };
 }
 
-type PreviewImage = { src: string; alt: string; trigger?: ViewRef | null };
+export type PreviewImage = { src: string; alt: string; trigger?: ViewRef | null };
 type OpenPreview = (image: PreviewImage) => void;
 
 function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
@@ -243,7 +243,7 @@ function cacheMermaidRender(source: string, image: string | null) {
   mermaidRenderCache.set(source, image);
 }
 
-function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onPreview: OpenPreview }) {
+export function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onPreview: OpenPreview }) {
   const asset = signal<{ request: string; src: string }>();
   const src = computed(() => props.image.src);
   effect(() => {
@@ -263,6 +263,7 @@ function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onP
       artifactId: target.artifactId,
       rev: target.rev,
       paths: [target.path],
+      rasterizeSvg: true,
     }).then(([entry]) => {
       if (!current || entry?.path !== target.path) return;
       const uri = `data:${entry.mimeType};base64,${entry.contentBase64}`;
@@ -278,7 +279,7 @@ function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onP
   return <>{imageSource() ? <MessageImage onPreview={props.onPreview} alt={alt()} src={imageSource()!} /> : <Text>{alt()}</Text>}</>;
 }
 
-function MermaidDiagram(props: { source: string; streaming: boolean; onPreview: OpenPreview }) {
+export function MermaidDiagram(props: { source: string; streaming: boolean; onPreview: OpenPreview }) {
   const rendered = signal<{ source: string; image: string }>();
   effect(() => {
     const { source, streaming } = props;

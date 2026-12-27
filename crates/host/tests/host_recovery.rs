@@ -4856,6 +4856,37 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         lease_b.attempt_id
     );
 
+    let restore = json!({"artifact_id":artifact_id,"rev":1,"expected_rev":2});
+    let other = harness
+        .mcp
+        .register_attempt(McpAttemptContext {
+            session_id: Some("another-session".into()),
+            conversation_id: "other-conversation".into(),
+            attempt_id: "other-attempt".into(),
+            ..context.clone()
+        })
+        .unwrap();
+    let (_, denial) = mcp_post_json(
+        addr,
+        &other.token,
+        call(14, "restore_artifact_revision", restore.clone()),
+    )
+    .await;
+    assert_eq!(denial["result"]["isError"], true);
+    let (_, restored) = mcp_post_json(
+        addr,
+        &lease_b.token,
+        call(15, "restore_artifact_revision", restore),
+    )
+    .await;
+    let revision = &restored["result"]["structuredContent"]["revision"];
+    assert_eq!(revision["rev"], 3);
+    assert_eq!(revision["author"]["kind"], "agent");
+    assert_eq!(revision["assets"][1], assets[1]);
+    assert_eq!(
+        revision["assets"][0]["chat_markdown"],
+        format!("![chart.png](devcroft:artifact/{artifact_id}/3/img/chart.png)")
+    );
     let unlinked_id = harness
         .content
         .upsert_artifact(UpsertArtifactRequest {
@@ -4925,6 +4956,69 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     );
     let (_, denied) = mcp_post_json(addr, &review.token, call(11, "update_artifact", revise)).await;
     assert_eq!(denied["error"]["code"], -32601);
+
+    let root = ws
+        .workspace_dir()
+        .join("sessions")
+        .join(&session_id)
+        .join("repos");
+    let pixel = [0x89, b'P', b'N', b'G', 0xff];
+    fs::write(root.join("chart.png"), pixel).unwrap();
+    fs::write(root.join("bad.jpg"), pixel).unwrap();
+    fs::write(root.join("big.png"), vec![0; 2 * 1024 * 1024 + 1]).unwrap();
+    fs::create_dir(root.join("folder.png")).unwrap();
+    std::os::unix::fs::symlink(ws.workspace_dir(), root.join("escape")).unwrap();
+    fs::write(ws.workspace_dir().join("private.png"), pixel).unwrap();
+    for (i, path) in [
+        "../repos/chart.png",
+        "escape/private.png",
+        "bad.jpg",
+        "big.png",
+        "folder.png",
+        "/tmp/private.png",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (_, invalid) = mcp_post_json(
+            addr,
+            &lease_b.token,
+            call(
+                20 + i as i32,
+                "create_artifact",
+                json!({
+                    "title":"Invalid","mime_type":"image/png","file_path":path
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(invalid["result"]["isError"], true, "{path}: {invalid}");
+    }
+    let (_, image) = mcp_post_json(addr,&lease_b.token,call(30,"create_artifact",json!({
+        "title":"Chart","mime_type":"image/png","file_path":"chart.png",
+        "assets":[{"logical_path":"copy.png","mime_type":"image/png","file_path":root.join("chart.png")}]
+    }))).await;
+    let id = image["result"]["structuredContent"]["artifact"]["artifact_id"]
+        .as_str()
+        .unwrap();
+    let (_, updated) = mcp_post_json(addr,&lease_b.token,call(31,"update_artifact",json!({
+        "artifact_id":id,"expected_rev":1,"title":"Chart","mime_type":"image/png","content_base64":"/w=="
+    }))).await;
+    assert_eq!(updated["result"]["structuredContent"]["revision"]["rev"], 2);
+    let (_, original) = mcp_post_json(
+        addr,
+        &lease_b.token,
+        call(32, "read_artifact", json!({"artifact_id":id,"rev":1})),
+    )
+    .await;
+    assert_eq!(
+        original["result"]["structuredContent"]["revision"]["content_base64"],
+        "iVBOR/8="
+    );
+    assert_eq!(
+        original["result"]["structuredContent"]["revision"]["assets"][0]["size_bytes"],
+        5
+    );
 }
 
 fn git_in(repo: &Path, args: &[&str]) -> String {

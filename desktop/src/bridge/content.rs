@@ -174,6 +174,15 @@ pub struct ContentListArtifactsInput {
 }
 
 #[derive(JsObject)]
+pub struct ContentRestoreArtifactInput {
+    pub workspace_id: String,
+    pub artifact_id: String,
+    pub rev: i32,
+    pub expected_rev: i32,
+    pub command_id: String,
+}
+
+#[derive(JsObject)]
 pub struct ContentGetArtifactInput {
     pub workspace_id: String,
     pub artifact_id: String,
@@ -182,6 +191,7 @@ pub struct ContentGetArtifactInput {
 
 #[derive(JsObject)]
 pub struct ContentGetArtifactAssetsInput {
+    pub rasterize_svg: bool,
     pub workspace_id: String,
     pub artifact_id: String,
     pub rev: i32,
@@ -888,6 +898,28 @@ impl ContentHost {
         Ok(resp.artifacts.into_iter().map(Into::into).collect())
     }
 
+    /// Copies an immutable revision to the head, guarded by the observed latest revision.
+    pub async fn restore_artifact_revision(
+        input: ContentRestoreArtifactInput,
+    ) -> Result<ArtifactSummaryDto, String> {
+        call_host(move |client| async move {
+            let result = client
+                .artifact_service()
+                .restore_artifact_revision(devcroft_protocol::v1::RestoreArtifactRevisionRequest {
+                    workspace_id: input.workspace_id,
+                    artifact_id: input.artifact_id,
+                    rev: input.rev,
+                    expected_rev: input.expected_rev,
+                    command_id: input.command_id,
+                })
+                .await
+                .map_err(|e| e.message().to_owned())?
+                .into_inner();
+            Ok(result.artifact.ok_or("missing restored artifact")?.into())
+        })
+        .await
+    }
+
     /// Reads a revision body, including revisions of archived artifacts.
     pub async fn get_artifact(input: ContentGetArtifactInput) -> Result<ArtifactBodyDto, String> {
         let ContentGetArtifactInput {
@@ -910,15 +942,42 @@ impl ContentHost {
         .await?;
         let artifact = resp.artifact.ok_or("missing artifact metadata")?;
         let revision = resp.revision.ok_or("missing artifact revision")?;
+        let size_bytes = revision.content.len() as u32;
+        let content = if artifact.mime_type == "image/svg+xml" {
+            let png = background(async move { crate::mermaid::rasterize_svg(&revision.content) })
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("Invalid SVG image")?;
+            format!("data:image/png;base64,{png}")
+        } else if artifact.mime_type.starts_with("image/") {
+            format!(
+                "data:{};base64,{}",
+                artifact.mime_type,
+                STANDARD.encode(revision.content)
+            )
+        } else {
+            String::from_utf8(revision.content)
+                .map_err(|_| "artifact contains non-UTF-8 content".to_owned())?
+        };
         Ok(ArtifactBodyDto {
             artifact: artifact.into(),
             rev: revision.rev,
-            content: String::from_utf8(revision.content)
-                .map_err(|_| "artifact contains non-UTF-8 content".to_owned())?,
-            asset_paths: revision
+            content,
+            size_bytes,
+            title: revision.title,
+            assets: revision
                 .assets
                 .into_iter()
-                .map(|asset| asset.logical_path)
+                .map(|asset| ArtifactManifestEntryDto {
+                    sha256: revision
+                        .asset_sha256
+                        .get(&asset.logical_path)
+                        .cloned()
+                        .unwrap_or_default(),
+                    path: asset.logical_path,
+                    mime_type: asset.mime_type,
+                    size_bytes: asset.size_bytes,
+                })
                 .collect(),
         })
     }
@@ -932,8 +991,9 @@ impl ContentHost {
             artifact_id,
             rev,
             paths,
+            rasterize_svg,
         } = input;
-        if paths.len() > 16 || rev < 1 {
+        if paths.len() > devcroft_protocol::artifact_limits::MAX_ASSETS || rev < 1 {
             return Err("Artifact assets require a bounded list and an exact revision".to_owned());
         }
         call_host_retryable(move |client| {
@@ -958,6 +1018,14 @@ impl ContentHost {
                             .map_err(|error| error.message().to_owned())?
                             .into_inner();
                         let asset = response.asset.ok_or("Missing artifact asset metadata")?;
+                        if rasterize_svg && asset.mime_type == "image/svg+xml" {
+                            return Ok(ArtifactPreviewAssetDto {
+                                path: asset.logical_path,
+                                mime_type: "image/png".into(),
+                                content_base64: crate::mermaid::rasterize_svg(&response.content)
+                                    .ok_or("Invalid SVG image")?,
+                            });
+                        }
                         Ok::<_, String>(ArtifactPreviewAssetDto {
                             path: asset.logical_path,
                             mime_type: asset.mime_type,

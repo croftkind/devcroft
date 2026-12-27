@@ -74,6 +74,7 @@ fn install_views(conn: &Connection) -> Result<()> {
         "runtime_requests",
         "artifacts",
         "artifact_revisions",
+        "command_receipts",
         "artifact_revision_assets",
         "session_artifacts",
         "task_artifacts",

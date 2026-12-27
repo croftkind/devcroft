@@ -3811,6 +3811,7 @@ async fn grpc_artifact_asset_transfer_is_bounded_and_revision_scoped() {
     let update = UpsertArtifactRequest {
         artifact_id: first.artifact_id.clone(),
         expected_rev: first.rev,
+        title: "Renamed".into(),
         content: b"<p>Next revision</p>".to_vec(),
         ..publish
     };
@@ -3890,11 +3891,70 @@ async fn grpc_artifact_asset_transfer_is_bounded_and_revision_scoped() {
         .unwrap();
     assert_eq!(second.rev, first.rev + 1);
     assert!(second.assets.is_empty());
+    let restore = devcroft_protocol::v1::RestoreArtifactRevisionRequest {
+        workspace_id: read.workspace_id.clone(),
+        artifact_id: first.artifact_id.clone(),
+        rev: 1,
+        expected_rev: 2,
+        command_id: "restore-first".into(),
+    };
+    let restored = content
+        .restore_artifact_revision(restore.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(restored.artifact.as_ref().unwrap().title, first.title);
+    let revision = restored.revision.as_ref().unwrap();
+    assert_eq!(revision.rev, 3);
+    let conflict = content
+        .restore_artifact_revision(devcroft_protocol::v1::RestoreArtifactRevisionRequest {
+            rev: 2,
+            expected_rev: 3,
+            ..restore.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), tonic::Code::InvalidArgument);
+    assert_eq!(revision.author.as_ref().unwrap().kind, "user");
+    assert_eq!(revision.content, first.content);
+    assert_eq!(revision.assets, first.assets);
+    assert_eq!(revision.asset_sha256, first.asset_sha256);
+    assert_eq!(
+        content
+            .get_artifact_asset(GetArtifactAssetRequest {
+                rev: 3,
+                ..read.clone()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .content,
+        large
+    );
+    assert_eq!(
+        content
+            .restore_artifact_revision(devcroft_protocol::v1::RestoreArtifactRevisionRequest {
+                command_id: "stale-restore".into(),
+                ..restore.clone()
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
     drop(guard);
 
     let (child, client) = fixture.start_and_connect().await;
     let _guard = ChildGuard(Some(child));
     let mut content = client.artifact_service();
+    assert_eq!(
+        content
+            .restore_artifact_revision(restore)
+            .await
+            .unwrap()
+            .into_inner(),
+        restored
+    );
     let stored = content
         .get_artifact_asset(read.clone())
         .await

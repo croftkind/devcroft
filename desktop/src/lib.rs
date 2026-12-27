@@ -12,14 +12,14 @@ pub use bridge::{
     AgentSessionDto, AgentSessionsDto, InboxCursorDto, InboxHost, InboxItemDto, InboxPageDto,
 };
 pub use bridge::{
-    ArtifactBodyDto, ArtifactPreviewAssetDto, ArtifactPublicationDto, ArtifactRevisionDto,
-    ArtifactSummaryDto, AttemptDto, BackgroundTaskDto, CancelAttemptResultDto, ConnectionDto,
-    ContentHost, ConversationSnapshotDto, ConversationSummaryDto, DataDirectoryInfoDto,
-    DelegationDto, EnqueueWorkResultDto, EnvironmentInfoDto, EventEnvelopeDto, EventSubscription,
-    FileEntryDto, HostBridge, ListFilesResultDto, ProfileDto, ProviderInstanceDto,
-    ProviderInstanceInputDto, ReadFileResultDto, ResolveUncertainResultDto, RetryAttemptResultDto,
-    RuntimeRequestDto, SaveFileResultDto, TerminalHost, TerminalInfoDto, ThreadHost,
-    TimelineItemDto, WorkRequestDto,
+    ArtifactBodyDto, ArtifactManifestEntryDto, ArtifactPreviewAssetDto, ArtifactPublicationDto,
+    ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto, BackgroundTaskDto, CancelAttemptResultDto,
+    ConnectionDto, ContentHost, ConversationSnapshotDto, ConversationSummaryDto,
+    DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto, EnvironmentInfoDto,
+    EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge, ListFilesResultDto, ProfileDto,
+    ProviderInstanceDto, ProviderInstanceInputDto, ReadFileResultDto, ResolveUncertainResultDto,
+    RetryAttemptResultDto, RuntimeRequestDto, SaveFileResultDto, TerminalHost, TerminalInfoDto,
+    ThreadHost, TimelineItemDto, WorkRequestDto,
 };
 pub use terminal::{GhosttyEmulator, GhosttyTerminal, GhosttyTerminalApi, GhosttyTerminalEvent};
 pub use workspaces::{

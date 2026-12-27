@@ -919,6 +919,7 @@ impl McpServer {
                             | "acquire_repo_write_lock"
                             | "create_artifact"
                             | "update_artifact"
+                            | "restore_artifact_revision"
                             | "create_task"
                             | "update_task"
                             | "add_task_comment"
@@ -1186,6 +1187,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_artifact_asset",
             "create_artifact",
             "update_artifact",
+            "restore_artifact_revision",
         ],
         "session_child" => tools![
             write_task,
@@ -1201,6 +1203,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_artifact_asset",
             "create_artifact",
             "update_artifact",
+            "restore_artifact_revision",
         ],
         "session_review" => tools![
             review_task,
@@ -1235,6 +1238,7 @@ fn requires_attempt(name: &str) -> bool {
         name,
         "create_artifact"
             | "update_artifact"
+            | "restore_artifact_revision"
             | wiki::UPSERT
             | wiki::DELETE
             | pull_requests::DRAFT_COMMENT
@@ -1276,7 +1280,8 @@ fn tool_schema(name: &str) -> Value {
         | "read_artifact"
         | "read_artifact_asset"
         | "create_artifact"
-        | "update_artifact" => artifacts::tool_schema(name),
+        | "update_artifact"
+        | "restore_artifact_revision" => artifacts::tool_schema(name),
         "query_repo_index" => json!({
             "name": "query_repo_index",
             "description": "Read the workspace Repository Index markdown, staleness status, and live branch/commit head for each active workspace repository.",
@@ -1639,7 +1644,10 @@ fn execute_mcp_tool(
         | "read_artifact"
         | "read_artifact_asset"
         | "create_artifact"
-        | "update_artifact" => artifacts::execute(content, ctx, tool_name, args, shared_command_id),
+        | "update_artifact"
+        | "restore_artifact_revision" => {
+            artifacts::execute(content, ctx, tool_name, args, shared_command_id)
+        }
         "query_repo_index" => {
             let result = workspaces.query_repo_index(&ctx.workspace_id)?;
             serde_json::to_value(result).map_err(|err| HostError::Internal(err.into()))

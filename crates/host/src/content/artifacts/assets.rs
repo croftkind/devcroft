@@ -16,15 +16,14 @@ use crate::{
     error::{HostError, require_text},
 };
 
-const MAX_ASSETS: usize = 16;
-const MAX_ASSET_BYTES: u32 = 2 * 1024 * 1024;
-const MAX_TOTAL_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+use devcroft_protocol::artifact_limits::{MAX_ASSETS, MAX_FILE_BYTES, MAX_TOTAL_ASSET_BYTES};
+const MAX_ASSET_BYTES: u32 = MAX_FILE_BYTES as u32;
 const MAX_CHUNK_BYTES: usize = 256 * 1024;
 
 pub(crate) struct UploadedAsset {
     pub(super) metadata: ArtifactAsset,
     pub(super) content: Vec<u8>,
-    sha256: String,
+    pub(super) sha256: String,
 }
 
 pub(crate) async fn receive_artifact_upload(
@@ -94,10 +93,10 @@ fn validate_manifest(assets: &[ArtifactAsset]) -> Result<(), HostError> {
             .iter()
             .map(|asset| u64::from(asset.size_bytes))
             .sum::<u64>()
-            > MAX_TOTAL_ASSET_BYTES
+            > MAX_TOTAL_ASSET_BYTES as u64
     {
         return Err(HostError::InvalidArgument(
-            "artifact assets must fit within 16 files and 8 MiB total".to_owned(),
+            "artifact assets must fit within 64 files and 24 MiB total".to_owned(),
         ));
     }
     let mut paths = std::collections::HashSet::new();
@@ -113,24 +112,7 @@ fn validate_manifest(assets: &[ArtifactAsset]) -> Result<(), HostError> {
                 "each artifact asset must fit in 2 MiB".to_owned(),
             ));
         }
-        let extension = asset
-            .logical_path
-            .rsplit_once('.')
-            .map(|(_, suffix)| suffix.to_ascii_lowercase());
-        if !matches!(
-            (extension.as_deref(), asset.mime_type.as_str()),
-            (Some("png"), "image/png")
-                | (Some("jpg" | "jpeg"), "image/jpeg")
-                | (Some("gif"), "image/gif")
-                | (Some("webp"), "image/webp")
-                | (Some("avif"), "image/avif")
-                | (Some("svg"), "image/svg+xml")
-                | (Some("css"), "text/css")
-                | (Some("js" | "mjs"), "text/javascript")
-                | (Some("json"), "application/json")
-                | (Some("woff"), "font/woff")
-                | (Some("woff2"), "font/woff2")
-        ) {
+        if !matches_extension(&asset.logical_path, &asset.mime_type) {
             return Err(HostError::InvalidArgument(format!(
                 "unsupported MIME type or extension for artifact asset '{}'",
                 asset.logical_path
@@ -138,6 +120,26 @@ fn validate_manifest(assets: &[ArtifactAsset]) -> Result<(), HostError> {
         }
     }
     Ok(())
+}
+
+fn matches_extension(path: &str, mime: &str) -> bool {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, suffix)| suffix.to_ascii_lowercase());
+    matches!(
+        (extension.as_deref(), mime),
+        (Some("png"), "image/png")
+            | (Some("jpg" | "jpeg"), "image/jpeg")
+            | (Some("gif"), "image/gif")
+            | (Some("webp"), "image/webp")
+            | (Some("avif"), "image/avif")
+            | (Some("svg"), "image/svg+xml")
+            | (Some("css"), "text/css")
+            | (Some("js" | "mjs"), "text/javascript")
+            | (Some("json"), "application/json")
+            | (Some("woff"), "font/woff")
+            | (Some("woff2"), "font/woff2")
+    )
 }
 
 fn validate_logical_path(path: &str) -> Result<(), HostError> {
@@ -186,23 +188,104 @@ pub(super) fn load_manifest(
     conn: &Connection,
     artifact_id: &str,
     rev: i32,
-) -> Result<Vec<ArtifactAsset>, HostError> {
+) -> Result<
+    (
+        Vec<ArtifactAsset>,
+        std::collections::HashMap<String, String>,
+    ),
+    HostError,
+> {
     let mut statement = conn.prepare(
-        "SELECT logical_path, mime_type, size_bytes FROM artifact_revision_assets
+        "SELECT logical_path, mime_type, size_bytes, content_sha256 FROM artifact_revision_assets
          WHERE artifact_id = ?1 AND rev = ?2 ORDER BY logical_path",
     )?;
-    Ok(statement
+    let mut hashes = std::collections::HashMap::new();
+    let assets = statement
         .query_map(params![artifact_id, rev], |row| {
+            hashes.insert(row.get(0)?, row.get(3)?);
             Ok(ArtifactAsset {
                 logical_path: row.get(0)?,
                 mime_type: row.get(1)?,
                 size_bytes: row.get(2)?,
             })
         })?
-        .collect::<Result<_, _>>()?)
+        .collect::<Result<_, _>>()?;
+    Ok((assets, hashes))
 }
 
 impl ContentManager {
+    pub(crate) fn artifact_file(
+        &self,
+        workspace: &str,
+        session: &str,
+        path: &str,
+        mime: &str,
+        body: bool,
+    ) -> Result<Vec<u8>, HostError> {
+        let ws = self.registry.open(workspace)?;
+        let root = ws
+            .workspace_dir()
+            .join("sessions")
+            .join(session)
+            .join("repos");
+        let mirrors = ws.workspace_dir().join("repos");
+        let input = std::path::Path::new(path);
+        let (root, relative) = if let Ok(relative) = input.strip_prefix(&mirrors) {
+            (mirrors, relative)
+        } else {
+            let relative = input.strip_prefix(&root).unwrap_or(input);
+            (root, relative)
+        };
+        let parts = parse_safe_rel_path(relative.to_str().unwrap_or_default())?;
+        let ext = input
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !(matches_extension(path, mime)
+            || body
+                && matches!(
+                    (ext.as_str(), mime),
+                    ("md" | "markdown", "text/markdown") | ("html" | "htm", "text/html")
+                ))
+        {
+            return Err(HostError::InvalidArgument(
+                "file extension does not match artifact MIME type".into(),
+            ));
+        }
+        let path = resolve_existing_file_path(&ws, &root, &parts)?;
+        // The checkout can change between validation and open. On macOS ask the kernel
+        // to reject symlinks in every component, including swapped parent directories.
+        #[cfg(target_os = "macos")]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let relative = path
+                .strip_prefix(ws.workspace_dir())
+                .expect("resolved workspace path");
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+                .open(ws.workspace_dir().canonicalize()?.join(relative))?;
+            if !file.metadata()?.is_file() {
+                return Err(HostError::InvalidArgument(
+                    "artifact input must be a regular file".into(),
+                ));
+            }
+            file
+        };
+        #[cfg(not(target_os = "macos"))]
+        let file = open_regular_file_nofollow(&path)?;
+        let mut bytes = Vec::new();
+        file.take(u64::from(MAX_ASSET_BYTES) + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_ASSET_BYTES as usize {
+            return Err(HostError::InvalidArgument(
+                "artifact file exceeds 2 MiB".into(),
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub fn get_artifact_asset(
         &self,
         req: &GetArtifactAssetRequest,
@@ -276,5 +359,32 @@ impl ContentManager {
                 content,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_file_bundles_have_count_and_aggregate_limits() {
+        let mut files: Vec<_> = (0..MAX_ASSETS)
+            .map(|i| ArtifactAsset {
+                logical_path: format!("scripts/{i}.js"),
+                mime_type: "text/javascript".into(),
+                size_bytes: (MAX_TOTAL_ASSET_BYTES / MAX_ASSETS) as u32,
+            })
+            .collect();
+        validate_manifest(&files).unwrap();
+        files[0].size_bytes += 1;
+        assert!(validate_manifest(&files).is_err());
+        for file in &mut files {
+            file.size_bytes = 1;
+        }
+        files.push(ArtifactAsset {
+            logical_path: "extra.js".into(),
+            ..files[0].clone()
+        });
+        assert!(validate_manifest(&files).is_err());
     }
 }

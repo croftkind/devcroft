@@ -1,6 +1,13 @@
 pub const CHANNEL: &str = "stable";
 pub const PROTOCOL_MAJOR: u32 = 7;
 
+/// Publication limits shared by the daemon, desktop bridge and offline preview.
+pub mod artifact_limits {
+    pub const MAX_ASSETS: usize = 64;
+    pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+    pub const MAX_TOTAL_ASSET_BYTES: usize = 24 * 1024 * 1024;
+}
+
 pub mod v1 {
     tonic::include_proto!("devcroft.v1");
 }

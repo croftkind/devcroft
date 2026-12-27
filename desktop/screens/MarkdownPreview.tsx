@@ -1,6 +1,9 @@
 import { Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
 import { Button, type TextViewDocument } from "nsh/base";
 import { Text, TextView } from "./fontScale";
+import type { ArtifactBodyDto } from "devcroft/native";
+import { AttachmentImage, MermaidDiagram, mermaidExtension, type PreviewImage } from "./RichMessage";
+import { ImagePreview } from "./ImagePreview";
 import { Icon } from "./workspaceUI";
 
 type Heading = { title: string; level: number };
@@ -9,8 +12,11 @@ type Section = { document: TextViewDocument; heading?: Heading };
 const outlineWidth = 224;
 const minimumReadingWidth = 404;
 
-function markdownSections(markdown: string): Section[] {
-  const parsed = TextView.parse(markdown, { html: false, images: false });
+function parsePreview(markdown: string, artifact = false) {
+  return TextView.parse(markdown, { html: false, images: artifact }, artifact ? mermaidExtension : []);
+}
+
+function markdownSections(parsed: TextViewDocument): Section[] {
   const sections: Section[] = [];
   let section: Section = { document: { blocks: [] } };
   for (const block of parsed.blocks) {
@@ -30,26 +36,28 @@ function markdownSections(markdown: string): Section[] {
 
 interface PreviewProps {
   markdown: string;
-  artifact?: boolean;
+  artifact?: ArtifactBodyDto;
+  workspaceId?: string;
   scrollRef?: (node: ScrollRef | undefined) => void;
   onScroll?: (y: number) => void;
-  onSelection?: (text: string, start?: number | null) => void;
+  onSelection?: (text: string, start: number | null, rendered: string) => void;
 }
 
 export function MarkdownPreview(props: PreviewProps) {
   return <>{() => {
-    const sections = markdownSections(props.markdown);
-    return <MarkdownDocument sections={sections} preview={props} />;
+    const parsed = parsePreview(props.markdown, !!props.artifact);
+    const rendered = props.onSelection ? TextView.plainText(parsed) : "";
+    return <MarkdownDocument sections={markdownSections(parsed)} rendered={rendered} preview={props} />;
   }}</>;
 }
 
-function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps }) {
+function MarkdownDocument(props: { sections: Section[]; rendered: string; preview: PreviewProps }) {
   const sections = props.sections;
   const headings = sections.flatMap(({ heading }, index) => heading ? [{ ...heading, index }] : []);
   // Selection offsets reported by each TextView are local to its section.
   const offsets: number[] = [];
   if (props.preview.onSelection) {
-    const full = TextView.plainText(TextView.parse(props.preview.markdown, { html: false, images: false }));
+    const full = props.rendered;
     let cursor = 0;
     for (const { document } of sections) {
       const text = TextView.plainText(document);
@@ -59,6 +67,10 @@ function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps })
     }
   }
   const artifact = props.preview.artifact;
+  const preview = signal<PreviewImage>();
+  const openPreview = (value: PreviewImage) => preview.set(value);
+  const prefix = artifact ? `devcroft:artifact/${artifact.artifact.artifactId}/${artifact.rev}/` : "";
+  const images = new Set(artifact?.assets.filter(asset => asset.mimeType.startsWith("image/")).map(asset => asset.path));
   if (artifact && headings[0]?.level === 1 && headings.slice(1).every((heading) => heading.level > 1)) {
     headings.shift();
   }
@@ -104,13 +116,22 @@ function MarkdownDocument(props: { sections: Section[]; preview: PreviewProps })
               onLayout={heading ? ({ bounds }) => headingPositions.set(index, bounds.origin.y) : undefined}
             >
               <TextView document={document} selectable links="report"
+                extensions={artifact ? mermaidExtension : []}
+                renderCustom={artifact ? node => <MermaidDiagram source={node.text ?? ""} streaming={false} onPreview={openPreview} /> : undefined}
+                renderImage={artifact ? image => {
+                  const path = image.src.startsWith(prefix) ? image.src.slice(prefix.length) : image.src.replace(/^\.\//, "");
+                  return images.has(path)
+                    ? <AttachmentImage image={{ ...image, src: prefix + path }} workspaceId={props.preview.workspaceId!} onPreview={openPreview} />
+                    : <Text>{image.alt || "Image unavailable"}</Text>;
+                } : undefined}
                 onSelectionChange={props.preview.onSelection ? ({ text, start }) =>
-                  props.preview.onSelection?.(text, start == null || offsets[index] < 0 ? null : offsets[index] + start)
+                  props.preview.onSelection?.(text, start == null || offsets[index] < 0 ? null : offsets[index] + start, props.rendered)
                   : undefined} />
             </View>
           ))}
         </View>
       </Scroll>
+      {preview() && <ImagePreview src={preview()!.src} alt={preview()!.alt} onClose={() => preview.set(undefined)} />}
       {headings.length > 0 && (
         <View class={wide()
           ? "min-h-0 shrink-0 bg-dev-canvas px-1 pt-2"

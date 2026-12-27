@@ -1,21 +1,22 @@
-import { View, batch, cleanup, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import { Image, View, batch, keymap, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane } from "./navigation/navigationStore";
-import { Text, TextView, scaleFont } from "./fontScale";
-import { Button, Editor, MenuButton, Popover, type EditorRef } from "nsh/base";
+import { Text, scaleFont } from "./fontScale";
+import { Button, Dialog, Editor, MenuButton, Popover, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft/native";
+import { ArtifactDiff } from "./ArtifactDiff";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { ArtifactHtmlPreview } from "./ArtifactHtmlPreview";
+import { ArtifactHtmlPreview, type ReviewMode } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
-import { formatRelativeTime } from "./hostUtils";
+import { formatRelativeTime, nextCommandId } from "./hostUtils";
 import {
   Icon, glassControlStyle, headerPillButtonClass,
   toolbarButtonClass, type CenterHeaderSlot,
 } from "./workspaceUI";
 
 export function artifactFormat(mimeType: string) {
-  return mimeType === "text/markdown" ? "Markdown" : "HTML";
+  return mimeType === "text/markdown" ? "Markdown" : mimeType === "text/html" ? "HTML" : "Image";
 }
 
 export type ArtifactLocation = { artifactId: string; rev: number; anchor?: ArtifactAnchor };
@@ -24,7 +25,7 @@ export function createArtifactView(props: {
   tab: {
     body: Signal<ArtifactBodyDto | null>;
     history: Signal<ArtifactRevisionDto[]>;
-    mode: Signal<"preview" | "source">;
+    mode: Signal<"preview" | "source" | "diff">;
     location?: ArtifactLocation;
   };
   workspaceId: string;
@@ -38,6 +39,13 @@ export function createArtifactView(props: {
 }) {
   const { body, mode, history } = props.tab;
   const actionsOpen = signal(false);
+  const reviewMode = signal<ReviewMode>("annotate");
+  const confirmation = signal<{ artifactId: string; rev: number; expectedRev: number; commandId: string }>();
+  const restoring = signal(false);
+  const setReviewMode = (next: ReviewMode) => batch(() => {
+    reviewMode.set(next);
+    if (next === "interact") selected.set(null);
+  });
   const bodyError = signal("");
   const historyError = signal("");
   const bodyRetry = signal(0);
@@ -72,11 +80,14 @@ export function createArtifactView(props: {
       bottom: () => {
         bodyScroll?.scrollToEnd({ animated: false });
       },
-      itemShortcutLabels: { p: "Preview/Source" },
-      canItemAction: { p: () => Boolean(currentBody() && canPreview()) },
+      itemShortcutLabels: { p: "Preview/Source", a: "Annotate/Interact" },
+      canItemAction: { p: () => Boolean(currentBody() && canPreview() && !image()), a: () => htmlPreview() },
       itemActions: {
+        a: () => {
+          if (htmlPreview()) setReviewMode(reviewMode() === "annotate" ? "interact" : "annotate");
+        },
         p: () => {
-          if (currentBody() && canPreview()) {
+          if (currentBody() && canPreview() && !image()) {
             changeMode(sourceVisible() ? "preview" : "source");
           }
         },
@@ -101,6 +112,7 @@ export function createArtifactView(props: {
         mode.set(selection?.kind === "markdown" ? "source" : "preview");
       }
       actionsOpen.set(false);
+      confirmation.set(undefined);
       selected.set(null);
       attachError.set("");
       previewRangeUnavailable.set(false);
@@ -152,17 +164,41 @@ export function createArtifactView(props: {
   });
   const metadata = () => props.metadata() ?? currentBody()?.artifact;
   const markdown = () => metadata()?.mimeType === "text/markdown";
-  const canPreview = () => markdown() || platform.os === "macos";
-  const sourceVisible = () => !canPreview() || mode() === "source";
-  const document = computed(() => {
-    const content = currentBody()?.content;
-    return content === undefined || !markdown() ? null : { markdown: content, options: { html: false, images: false } };
+  const image = () => metadata()?.mimeType.startsWith("image/") ?? false;
+  const canPreview = () => markdown() || image() || platform.os === "macos";
+  const htmlPreview = () => currentBody()?.artifact.mimeType === "text/html" && canPreview() && mode() === "preview";
+  effect(() => {
+    if (!htmlPreview() || confirmation()) return;
+    return keymap.bind("mod+alt+a", () => setReviewMode(reviewMode() === "annotate" ? "interact" : "annotate"),
+      { when: "notEditing", overFocused: true });
   });
-  const renderedText = computed(() => {
-    const value = document();
-    return value ? TextView.plainText(TextView.parse(value.markdown, value.options)) : "";
-  });
-  const changeMode = (next: "preview" | "source") => batch(() => {
+  const latest = () => Math.max(history()[0]?.rev ?? 0, metadata()?.latestRev ?? 0, currentBody()?.artifact.latestRev ?? 0);
+  const restore = async () => {
+    const request = confirmation();
+    if (!request || restoring()) return;
+    const workspaceId = props.workspaceId;
+    restoring.set(true);
+    attachError.set("");
+    try {
+      const restored = await ContentHost.restoreArtifactRevision({ workspaceId, ...request });
+      if (confirmation() !== request) return;
+      batch(() => {
+        props.onMetadataLoaded(restored);
+        historyRetry.update(n => n + 1);
+        props.onOpenRevision(workspaceId, request.artifactId, restored.latestRev);
+      });
+    } catch (error) {
+      if (confirmation() === request) {
+        attachError.set(String(error));
+        historyRetry.update(n => n + 1);
+      }
+    } finally {
+      restoring.set(false);
+      if (confirmation() === request) confirmation.set(undefined);
+    }
+  };
+  const sourceVisible = () => !image() && (!canPreview() || mode() === "source");
+  const changeMode = (next: "preview" | "source" | "diff") => batch(() => {
     if (mode() === next) return;
     mode.set(next);
     selected.set(null);
@@ -171,7 +207,7 @@ export function createArtifactView(props: {
   const attach = () => {
     const value = currentBody();
     if (!value) return;
-    const selection = selected() ?? { kind: "document" as const, quote: value.artifact.title || value.artifact.artifactId };
+    const selection = selected() ?? { kind: "document" as const, quote: value.title || value.artifact.title || value.artifact.artifactId };
     attachError.set(props.onAttach({ kind: "artifact", artifact_id: value.artifact.artifactId, rev: value.rev, selection }) ?? "");
   };
   const selectedRevision = () => history().find((revision) => revision.rev === rev());
@@ -203,7 +239,7 @@ export function createArtifactView(props: {
           }}
         >
           <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? "#34d399" : "#aa92ff"} />
-          <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-dev-foreground">{metadata()?.title ?? "Artifact"}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-dev-foreground">{currentBody()?.title || metadata()?.title || "Artifact"}</Text>
           <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>
           {metadata()?.archived ? (
             <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-muted">
@@ -220,18 +256,21 @@ export function createArtifactView(props: {
       <View role="toolbar" accessibilityLabel="Artifact display mode" class="shrink-0 flex-row items-center rounded-md border border-dev-divider bg-[#ffffff08] p-px">
         <Button
           class="h-5 justify-center rounded px-2 hover:bg-[#ffffff0a] selected:bg-[#ffffff24]"
-          selected={!sourceVisible()}
+          selected={mode() === "preview"}
           onPress={() => changeMode("preview")}
         >
           <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
         </Button>
-        <Button
+        {!image() && <Button
           class="h-5 justify-center rounded px-2 hover:bg-[#ffffff0a] selected:bg-[#ffffff24]"
           selected={sourceVisible()}
           onPress={() => changeMode("source")}
         >
           <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
-        </Button>
+        </Button>}
+        {latest() > 1 && <Button class={toolbarButtonClass} selected={mode() === "diff"} onPress={() => changeMode("diff")}>
+          <Text class="text-xs text-dev-body">Diff</Text>
+        </Button>}
       </View>
     ) : null),
     trailing: () => (
@@ -253,6 +292,14 @@ export function createArtifactView(props: {
               <Icon name="clip" size={12} color="#69a7ff" />
               <Text class="text-[11px] text-dev-body">{selected() ? "Reference selection in chat" : "Reference in chat"}</Text>
             </Button>
+            {currentBody() && currentBody()!.rev < latest() && (
+              <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => {
+                actionsOpen.set(false);
+                confirmation.set({ artifactId: artifactId()!, rev: rev()!, expectedRev: latest(), commandId: nextCommandId("restore-artifact") });
+              }}>
+                <Text class="text-xs text-dev-body">Restore this revision</Text>
+              </Button>
+            )}
             {metadata() && !metadata()?.archived && (
               <TaskLinkMenu workspaceId={props.workspaceId} entityId={artifactId() ?? ""} kind="artifact" />
             )}
@@ -271,6 +318,27 @@ export function createArtifactView(props: {
       style={paneBorderStyle("center")}
       onFocusIn={() => setActivePane("center")}
     >
+      {htmlPreview() && <View role="toolbar" accessibilityLabel="HTML review mode" class="flex-row items-center gap-1 border-b border-dev-divider px-3 py-1">
+        <Button class={toolbarButtonClass} selected={reviewMode() === "annotate"} onPress={() => setReviewMode("annotate")}>
+          <Text class="text-xs text-dev-body">Annotate</Text>
+        </Button>
+        <Button class={toolbarButtonClass} selected={reviewMode() === "interact"} onPress={() => setReviewMode("interact")}>
+          <Text class="text-xs text-dev-body">Interact</Text>
+        </Button>
+        <Text class="text-xs text-dev-caption">{keymap.label("mod+alt+a")}</Text>
+        <Text class="text-xs text-dev-caption">{reviewMode() === "annotate" ? "Select content to attach to chat" : "Use the prototype"}</Text>
+      </View>}
+      {confirmation() && <Dialog accessibilityLabel="Confirm artifact restore" class="absolute inset-0 items-center justify-center"
+        onOpenChange={({ open }) => { if (!open && !restoring()) confirmation.set(undefined); }}>
+        <View class="gap-3 rounded-lg border border-dev-divider bg-dev-canvas p-4">
+          <Text class="text-sm font-semibold text-dev-foreground">Restore revision {confirmation()?.rev}?</Text>
+          <Text class="text-xs text-dev-body">This creates a new revision and keeps all earlier versions.</Text>
+          <View class="flex-row justify-end gap-2">
+            <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => confirmation.set(undefined)}><Text>Cancel</Text></Button>
+            <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => void restore()}><Text>Restore</Text></Button>
+          </View>
+        </View>
+      </Dialog>}
       {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">{attachError()}</Text>}
       {previewRangeUnavailable() && (
         <Text class="px-3 py-2 text-[12px] text-[#9696a3]">Select this passage in Source to attach it.</Text>
@@ -299,6 +367,14 @@ export function createArtifactView(props: {
             </View>
           );
         }
+        if (mode() === "diff") return <ArtifactDiff workspaceId={props.workspaceId} body={value} history={history()} />;
+        if (image()) return <View class="min-h-0 flex-1 gap-2 p-3">
+          <Image class="min-h-0 flex-1 object-contain" accessibilityLabel="Artifact image" src={value.content} />
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-xs text-dev-caption">{value.artifact.mimeType} · {value.sizeBytes} B · v{value.rev}</Text>
+            <Button class={toolbarButtonClass} onPress={attach}><Text class="text-xs text-dev-body">Reference in chat</Text></Button>
+          </View>
+        </View>;
         const target = requested();
         if (sourceVisible()) {
           const reveal = target?.kind === "markdown" ? revealMarkdownRange(value.content, target) : null;
@@ -338,21 +414,22 @@ export function createArtifactView(props: {
           return <ArtifactHtmlPreview
             workspaceId={props.workspaceId}
             body={value}
+            mode={reviewMode()}
             reveal={target?.kind === "html" ? { path: target.path, quote: target.quote } : null}
             onSelection={(locator) => {
-              if (currentBody() === value && !sourceVisible()) {
+              if (currentBody() === value && htmlPreview() && reviewMode() === "annotate") {
                 selected.set(locator ? { kind: "html", ...locator } : null);
               }
             }}
           />;
         }
         return (
-          <MarkdownPreview artifact markdown={value.content}
+          <MarkdownPreview artifact={value} workspaceId={props.workspaceId} markdown={value.content}
             scrollRef={(node) => { bodyScroll = node; }}
             onScroll={(y) => { bodyScrollY = y; scrolled.set(y > 44); }}
-            onSelection={(text, start) => {
-              if (currentBody() !== value || sourceVisible()) return;
-              const range = markdownPreviewRange(value.content, renderedText(), text, start);
+            onSelection={(text, start, rendered) => {
+              if (currentBody() !== value || mode() !== "preview") return;
+              const range = markdownPreviewRange(value.content, rendered, text, start);
               selected.set(range);
               previewRangeUnavailable.set(!!text.trim() && !range);
             }} />

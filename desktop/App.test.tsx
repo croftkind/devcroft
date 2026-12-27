@@ -3927,6 +3927,9 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
 test("pins repeated Markdown selections by UTF-8 source range and refuses stale quotes", () => {
   const source = "# 🧪 Canary\n\nCafé **first** and Café **second**.";
   const view = "🧪 Canary\nCafé first and Café second.";
+  const diagram = "Before\n```mermaid\nflowchart LR\n A --> B\n```\nAfter";
+  expect(markdownPreviewRange(diagram, "Before\nAfter", "Before\nAfter", 0)).toBe(null);
+  expect(markdownPreviewRange(diagram, "Before\nAfter", "After", 7)?.quote).toBe("After");
   const start = view.lastIndexOf("Café");
   const selection = markdownPreviewRange(source, view, "Café", start);
   expect(selection).toEqual({ kind: "markdown", start: 35, end: 40, quote: "Café" });
@@ -3963,7 +3966,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     "ContentHost.listArtifactRevisions": async () => [...revisions],
     "ContentHost.getArtifact": async ({ workspaceId, artifactId, rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
       state.calls.push({ name: "ContentHost.getArtifact", args: [workspaceId, artifactId, rev] });
-      return { artifact: { ...artifact }, rev, assetPaths: [], content: rev === 1 ? "# Original rollout\n\n## Goals\n\n### Milestones" : "# Revised rollout" };
+      return { artifact: { ...artifact }, rev, assets: [], title: "", sizeBytes: 0, content: rev === 1 ? "# Original rollout\n\n## Goals\n\n### Milestones" : "# Revised rollout" };
     },
   };
   const app = await open("./App.tsx", {
@@ -4031,8 +4034,8 @@ test("keeps an artifact selection scoped to its revision and retries the first c
     "ContentHost.listArtifactRevisions": async () => [{ rev: 1, summary: "", createdAtMs: 1, authorKind: "user" }],
     "ContentHost.getArtifact": async ({ workspaceId: _ws, artifactId: id, rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> =>
       id === first.artifactId
-        ? { artifact: first, rev, content: firstBody, assetPaths: [] }
-        : { artifact: second, rev, content: secondBody, assetPaths: [] },
+        ? { artifact: first, rev, content: firstBody, assets: [], title: "", sizeBytes: 0 }
+        : { artifact: second, rev, content: secondBody, assets: [], title: "", sizeBytes: 0 },
   };
 
   const createSession = mocks["WorkspaceHost.createSession"];
@@ -4136,7 +4139,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
       ...buildNativeMocks(state),
       "ContentHost.listArtifacts": async () => [artifact],
       "ContentHost.listArtifactRevisions": async () => [{ rev: 1, summary: "", createdAtMs: 1, authorKind: "user" }],
-      "ContentHost.getArtifact": async (): Promise<ArtifactBodyDto> => ({ artifact, rev: 1, content, assetPaths: [] }),
+      "ContentHost.getArtifact": async (): Promise<ArtifactBodyDto> => ({ artifact, rev: 1, content, assets: [], title: "", sizeBytes: 0 }),
     } },
   });
 
@@ -4215,7 +4218,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
       "ContentHost.listArtifactRevisions": async () => [],
       "ContentHost.getArtifact": async ({ workspaceId: _ws, artifactId: id, rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
         const artifact = artifacts.find((item) => item.artifactId === id)!;
-        return { artifact, rev, content: `Preview of ${artifact.title}`, assetPaths: [] };
+        return { artifact, rev, content: `Preview of ${artifact.title}`, assets: [], title: "", sizeBytes: 0 };
       },
     } },
   });
@@ -7721,7 +7724,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
         "ContentHost.getArtifact": async () => ({
           artifact: { ...artSummary },
           rev: 1,
-          assetPaths: [],
+          assets: [], title: "", sizeBytes: 0,
           content: "# Unique artifact body marker",
         }),
         "WikiHost.list": async () => [
@@ -8602,7 +8605,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
         "ContentHost.getArtifact": async ({ workspaceId: _ws, artifactId: id, rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
           requestedArtifacts.push(id);
           const artifact = artifacts.find((item) => item.artifactId === id)!;
-          return { artifact, rev, content: `Preview of ${artifact.title}`, assetPaths: [] };
+          return { artifact, rev, content: `Preview of ${artifact.title}`, assets: [], title: "", sizeBytes: 0 };
         },
       },
     },
@@ -10569,7 +10572,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
           artifact: { ...artifactSummary },
           rev: 1,
           content: "# TitleBar Verification\n\nHeader controls stay accessible.",
-          assetPaths: [],
+          assets: [], title: "", sizeBytes: 0,
         }),
       },
     },
@@ -11623,3 +11626,103 @@ function inboxEventJson(payload: { item: object; unreadCount: number }) {
   ]));
   return JSON.stringify({ item, unread_count: payload.unreadCount });
 }
+
+const artifactPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
+
+async function openReviewArtifact(mimeType: string, content: string, latestRev = 1) {
+  const state = createFixtureState();
+  const artifact = {
+    artifactId: `art-${"c".repeat(32)}`, title: "Design review", mimeType, latestRev,
+    updatedAtMs: Date.now(), archived: false, createdByConversationId: "",
+  };
+  const requests: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "ContentHost.listArtifacts": async () => [{ ...artifact }],
+        "ContentHost.listArtifactRevisions": async () => Array.from({ length: artifact.latestRev }, (_, i) => ({
+          rev: artifact.latestRev - i, summary: "", authorKind: "user", createdAtMs: Date.now(),
+        })),
+        "ContentHost.getArtifact": async ({ rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => ({
+          artifact: { ...artifact }, rev, title: artifact.title, content: rev === 2 ? "Changed body" : content, sizeBytes: 68,
+          assets: [
+            { path: "chart.png", mimeType: "image/png", sizeBytes: 68, sha256: String(rev) },
+            ...(latestRev > 1 ? [{ path: `v${rev}.css`, mimeType: "text/css", sizeBytes: 12, sha256: "css" }] : []),
+          ],
+        }),
+        "ContentHost.restoreArtifactRevision": async (input: import("devcroft/native").ContentRestoreArtifactInput) => {
+          requests.push(`restore ${input.rev} at ${input.expectedRev}`);
+          artifact.latestRev++;
+          return { ...artifact };
+        },
+        "ContentHost.getArtifactAssets": async ({ paths, rev }: import("devcroft/native").ContentGetArtifactAssetsInput) => {
+          requests.push(`v${rev}/${paths.join(",")}`);
+          return [{ path: "chart.png", mimeType: "image/png", contentBase64: artifactPixel }];
+        },
+        "DiagramRenderer.renderMermaid": async () => `data:image/png;base64,${artifactPixel}`,
+      },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace Artifacts");
+  await app.waitFor("label:Artifact viewer");
+  return { app, requests, state };
+}
+
+test("artifact HTML switches review mode without reloading the document", async () => {
+  const { app, requests } = await openReviewArtifact("text/html", "<button>Run</button>");
+  await app.waitFor("Select content to attach to chat");
+  await app.press("Interact");
+  await app.waitFor("Use the prototype");
+  await app.keyboard.press("mod+alt+a");
+  await app.waitFor("Select content to attach to chat");
+  expect(requests).toEqual(["v1/chart.png"]);
+});
+
+test("artifact Markdown renders local images and Mermaid, blocks external images", async () => {
+  const { app, requests } = await openReviewArtifact("text/markdown",
+    "![Chart](chart.png)\n\n![Remote](https://example.org/chart.png)\n\n```mermaid\nflowchart LR\n A --> B\n```");
+  await app.waitFor("label:Mermaid diagram");
+  await app.waitFor("label:Chart");
+  await app.waitFor("Remote");
+  expect(requests).toEqual(["v1/chart.png"]);
+});
+
+test("artifact image preview attaches a document without source mode", async () => {
+  const { app, state } = await openReviewArtifact("image/png", `data:image/png;base64,${artifactPixel}`);
+  await app.waitFor("label:Artifact image");
+  expect(app.shows("Source")).toBe(false);
+  await app.press("Reference in chat");
+  await app.press("label:Discuss in new session");
+  await app.type("label:Artifact question", "Review the chart");
+  await app.press("label:Send artifact question");
+  await app.waitFor("label:Open artifact selection, revision 1");
+  const request = state.calls.find(call => call.name === "WorkspaceHost.createSession")!;
+  expect(parseArtifactAnchors(String(request.args[8]))).toEqual([{
+    kind: "artifact", artifact_id: `art-${"c".repeat(32)}`, rev: 1,
+    selection: { kind: "document", quote: "Design review" },
+  }]);
+});
+
+test("artifact diff compares manifests and restores an older revision after confirmation", async () => {
+  const { app, requests } = await openReviewArtifact("text/markdown", "First body", 2);
+  await app.waitFor("Changed body");
+  await app.press("Diff");
+  await app.waitFor("label:Artifact body diff");
+  await app.waitFor("Modified chart.png · image/png · 68 B → image/png · 68 B");
+  await app.waitFor("Added v2.css · text/css · 12 B");
+  await app.waitFor("Removed v1.css · text/css · 12 B");
+  await app.press("label:Revision history");
+  await app.chooseMenuItem("Revision 1 · User · just now");
+  await app.waitFor("First body");
+  await app.press("label:Artifact actions");
+  await app.press("Restore this revision");
+  await app.waitFor("label:Confirm artifact restore");
+  expect(requests.length).toBe(0);
+  await app.press("Restore");
+  await app.waitFor("v3");
+  expect(requests).toEqual(["restore 1 at 2"]);
+});
