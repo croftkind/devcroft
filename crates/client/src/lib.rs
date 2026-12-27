@@ -37,7 +37,8 @@ pub use paths::{DataDirResolution, Paths, save_data_dir_selection, save_data_dir
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
-const START_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HOST_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -224,7 +225,7 @@ pub async fn stop_async(paths: &Paths) -> Result<Option<HostInfo>> {
     };
     let info = client.stop().await?;
     drop(client);
-    let deadline = Instant::now() + START_TIMEOUT;
+    let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
         match fs::symlink_metadata(&paths.socket) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => break,
@@ -263,11 +264,12 @@ pub async fn connect_or_start_async(paths: &Paths) -> Result<(HostClient, HostIn
         .process_group(0)
         .spawn()
         .with_context(|| format!("start host at {}", helper.display()))?;
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
+    let child_wait = thread::spawn(move || child.wait());
 
-    let deadline = Instant::now() + START_TIMEOUT;
+    // Recovery runs before the socket is bound. Keep following this launch
+    // while it is alive. A competing startup can also win the host lock.
+    let started = Instant::now();
+    let deadline = started + START_TIMEOUT;
     loop {
         if let Some(client) = HostClient::connect_existing(paths).await? {
             match client.hello().await {
@@ -279,7 +281,8 @@ pub async fn connect_or_start_async(paths: &Paths) -> Result<(HostClient, HostIn
             }
         }
         ensure!(
-            Instant::now() < deadline,
+            Instant::now() < deadline
+                && (!child_wait.is_finished() || started.elapsed() < Duration::from_secs(5)),
             "host did not become ready; run devcroft-host serve to diagnose startup"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

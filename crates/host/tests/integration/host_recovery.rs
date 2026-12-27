@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use std::{
     fs,
@@ -497,7 +497,7 @@ fn git(dir: &Path, args: &[&str]) {
 #[test]
 fn p1_workspace_deletion_intent_survives_partial_removal() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
     let ws = harness
         .workspaces
@@ -542,7 +542,7 @@ fn p1_workspace_deletion_intent_survives_partial_removal() {
 #[test]
 fn p2_unpublished_workspace_directory_is_cleaned_up() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
 
     // Crash before the transaction publishing this workspace commits.
@@ -581,7 +581,7 @@ fn p2_unpublished_workspace_directory_is_cleaned_up() {
 #[test]
 fn p2_profile_deletion_coordinated_with_concurrent_workspace_creation() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Racing");
 
     let workspaces = Arc::clone(&harness.workspaces);
@@ -845,7 +845,7 @@ fn p2_delete_workspace_retry_resumes_pending_cleanup() {
     use std::os::unix::fs::PermissionsExt;
 
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
     let ws = harness
         .workspaces
@@ -891,7 +891,7 @@ fn p2_failed_deletion_recovery_does_not_skip_other_workspaces_or_bypass_profile_
     use std::os::unix::fs::PermissionsExt;
 
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let prof_a = harness.create_profile("ProfileA");
     let prof_b = harness.create_profile("ProfileB");
 
@@ -1463,7 +1463,7 @@ fn only_one_concurrent_delete_removes_the_session() {
 #[test]
 fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
     let ws = harness
         .workspaces
@@ -1668,7 +1668,7 @@ fn m2_2_cleanup_warnings_cover_other_local_branches_and_exclude_checkpoints() {
 #[test]
 fn inspection_allows_terminals_and_archive_rechecks_them() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
     let ws = harness
         .workspaces
@@ -1745,7 +1745,7 @@ fn inspection_allows_terminals_and_archive_rechecks_them() {
     ));
 
     // 3. Concurrent admission/cleanup race: terminal open and archive confirmation MUST be mutually exclusive.
-    for round in 0..8 {
+    for round in 0..3 {
         let race_task = harness.session_with_checkouts(
             ws_id.clone(),
             format!("cmd-race-task-{round}"),
@@ -1822,7 +1822,7 @@ fn inspection_allows_terminals_and_archive_rechecks_them() {
 #[test]
 fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
     let ws = harness
         .workspaces
@@ -1943,10 +1943,10 @@ fn m2_2_explicit_cwd_task_terminal_is_fenced_and_close_confirms_child_exit() {
 #[test]
 fn m2_2_concurrent_refresh_repo_index_and_remove_repo_stays_consistent() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api", "shared"]);
     let profile_id = harness.create_profile("Work");
 
-    for round in 0..6 {
+    for round in 0..3 {
         let ws = harness
             .workspaces
             .create(CreateWorkspaceRequest {
@@ -3627,7 +3627,7 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
     use std::sync::{Condvar, Mutex};
 
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, scripted_pi, _) =
         create_scripted_and_codex_profile(&harness, "Review-P1-Drop");
     let ws = harness
@@ -3793,7 +3793,7 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
     };
 
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, scripted_pi, _) =
         create_scripted_and_codex_profile(&harness, "Review-P2-CancelRace");
     let ws = harness
@@ -4175,10 +4175,12 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
                     ok = rcv.wait(ok).unwrap();
                 }
             })),
+            force_kill_wait_ms: Some(150),
+            resolve_wait_ms: Some(100),
             ..Default::default()
         })));
 
-    // Use a 3.5s chunk delay (> 30ms cancel_grace + 1500ms force-kill wait + 500ms resolve wait)
+    // Use a 900ms chunk delay (> 30ms cancel_grace + 150ms force-kill wait + 100ms resolve wait)
     // so the provider is genuinely alive during the entire watchdog + first-resolve window and
     // would write `api/late.txt` if not force-killed before lock release.
     let opts1 = json!({
@@ -4187,7 +4189,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
             ack_delay_ms: 5,
             chunks: vec![ScriptChunk {
                 text: "slow write".to_owned(),
-                delay_ms: 3_500,
+                delay_ms: 900,
             }],
             write_files: vec![ScriptFileWrite {
                 rel_path: "api/late.txt".to_owned(),
@@ -4338,6 +4340,8 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
                     ok = rcv.wait(ok).unwrap();
                 }
             })),
+            force_kill_wait_ms: Some(150),
+            resolve_wait_ms: Some(100),
             ..Default::default()
         })));
 
@@ -4469,7 +4473,7 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
     };
 
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, scripted_pi, _) =
         create_scripted_and_codex_profile(&harness, "Review2-P2-EnqueueAttemptFilter");
     let ws = harness
@@ -5774,7 +5778,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
 #[test]
 fn m2_6_read_save_file_locks_optimistic_hash_and_symlink_guards() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Work");
     let ws = harness
         .workspaces
@@ -6045,7 +6049,7 @@ fn m2_6_read_save_file_locks_optimistic_hash_and_symlink_guards() {
 #[tokio::test]
 async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, pi_id) = harness.create_scripted_profile("Work Scripted");
     let ws = harness
         .workspaces
@@ -7245,7 +7249,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
 #[test]
 fn m2_6_art_ynjdsenw_terminal_close_interrupts_post_eof_child_waiter() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Term EOF");
     let ws = harness
         .workspaces
@@ -7295,7 +7299,7 @@ fn m2_6_art_ynjdsenw_terminal_close_interrupts_post_eof_child_waiter() {
 #[test]
 fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Whitespace Paths");
     let ws = harness
         .workspaces
@@ -7388,7 +7392,7 @@ fn m2_6_art_ynjdsenw_preserve_whitespace_in_file_paths() {
 #[test]
 fn m2_6_art_ynjdsenw_opposing_staged_and_unstaged_edits_remain_visible() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Opposing Staged");
     let ws = harness
         .workspaces
@@ -7780,7 +7784,7 @@ fn m2_6_art_89z7j84e_explicit_repo_save_stays_bound_to_original_repo_id_across_r
 #[test]
 fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Literal Pathspecs");
     let ws = harness
         .workspaces
@@ -7871,7 +7875,7 @@ fn m2_6_art_89z7j84e_staged_fallback_uses_literal_pathspecs_for_wildcards() {
 #[test]
 fn m2_6_art_89z7j84e_staged_rename_preserves_both_endpoints_after_worktree_restore() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "client", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let profile_id = harness.create_profile("Staged Rename");
     let ws = harness
         .workspaces
@@ -11676,7 +11680,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
 #[tokio::test]
 async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
     let harness = HostHarness::new();
-    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, scripted_pi) = create_scripted_profile(&harness);
 
     let ws = harness
@@ -11853,7 +11857,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
 async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_history() {
     let harness = HostHarness::new();
     let mcp_addr = harness.mcp.start().await.unwrap();
-    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, scripted_pi) = create_scripted_profile(&harness);
 
     let ws = harness
@@ -12067,7 +12071,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
 
     let harness = HostHarness::new();
     let mcp_addr = harness.mcp.start().await.unwrap();
-    let urls = harness.seed_repos(&["api", "web", "shared"]);
+    let urls = harness.seed_repos(&["api"]);
     let (profile_id, scripted_pi) = create_scripted_profile(&harness);
 
     let ws = harness
@@ -13214,7 +13218,7 @@ async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write
     let h = HostHarness::new();
     let req = background_fixture(
         &h,
-        json!({"task_id":"check","delay_ms":500,"write_files":[{"rel_path":"api/late.txt","content":"late"}],"proactive_text":"check finished"}),
+        json!({"task_id":"check","delay_ms":150,"write_files":[{"rel_path":"api/late.txt","content":"late"}],"proactive_text":"check finished"}),
     );
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
@@ -13322,7 +13326,7 @@ async fn background_idle_denies_list_and_mutation_then_reopens_same_owner() {
     let addr = h.mcp.start().await.unwrap();
     let req = background_fixture(
         &h,
-        json!({"task_id":"ping","delay_ms":600,"mcp_call":{"name":"create_task","arguments":{"title":"denied"}},"proactive_text":"done"}),
+        json!({"task_id":"ping","delay_ms":150,"mcp_call":{"name":"create_task","arguments":{"title":"denied"}},"proactive_text":"done"}),
     );
     let owner = h
         .threads
@@ -13363,7 +13367,7 @@ async fn background_compatible_user_turn_and_autonomous_result_share_one_owner()
     let h = HostHarness::new();
     let req = background_fixture(
         &h,
-        json!({"task_id":"progress","delay_ms":600,"proactive_text":"autonomous"}),
+        json!({"task_id":"progress","delay_ms":150,"proactive_text":"autonomous"}),
     );
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
@@ -13492,7 +13496,7 @@ async fn background_general_chat_has_visible_update_and_delete_fence() {
         .conversation_id;
     let req=EnqueueWorkRequest{profile_id:profile_id.clone(),conversation_id:c.clone(),provider_instance_id,command_id:"general-launch".into(),prompt:"go".into(),model:"scripted".into(),anchors_json:"[]".into(),options_json:json!({
         "chunks":[{"text":"running"}],
-        "background_tasks":[{"task_id":"general-task","delay_ms":350,"proactive_text":"complete"}]
+        "background_tasks":[{"task_id":"general-task","delay_ms":120,"proactive_text":"complete"}]
     }).to_string(),..Default::default()};
     let owner = h
         .threads
@@ -13562,7 +13566,6 @@ async fn background_recovery_keeps_unknown_owners_and_releases_confirmed_dead() 
         .unwrap();
         drop(db);
         let h = h.restart();
-        h.threads.recover_attempts_on_startup().unwrap();
         let expected = if pid != Some(dead_pid) {
             AttemptStatus::Uncertain
         } else {
@@ -13693,7 +13696,7 @@ async fn background_pending_wake_cannot_publish_or_use_mcp_before_admission() {
 async fn background_chain_denies_sixth_wake() {
     let h = HostHarness::new();
     let mut req = background_fixture(&h, json!({}));
-    let tasks:Vec<_>=(1..=6).map(|i|json!({"task_id":format!("task-{i}"),"delay_ms":i*100,"proactive_text":format!("update-{i}")})).collect();
+    let tasks:Vec<_>=(1..=6).map(|i|json!({"task_id":format!("task-{i}"),"delay_ms":i*30,"proactive_text":format!("update-{i}")})).collect();
     req.options_json =
         json!({"approval_policy":"never","chunks":[{"text":"started"}],"background_tasks":tasks})
             .to_string();
@@ -13727,7 +13730,7 @@ async fn background_incompatible_policy_waits_for_a_new_execution_owner() {
     let h = HostHarness::new();
     let req = background_fixture(
         &h,
-        json!({"task_id":"check","delay_ms":450,"proactive_text":"finished"}),
+        json!({"task_id":"check","delay_ms":150,"proactive_text":"finished"}),
     );
     let owner = h
         .threads

@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
 [dependencies]
 devcroft-checklist = { path = "../checklist" }
 anyhow.workspace = true
@@ -12,9 +15,8 @@ base64.workspace = true
 bytes.workspace = true
 devcroft-agent-runtime.workspace = true
 devcroft-client.workspace = true
-devcroft-protocol.workspace = true
+devcroft-protocol = { workspace = true, features = ["server"] }
 futures-core.workspace = true
-futures-util.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util.workspace = true
@@ -28,9 +30,9 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "signal"] }
 tokio-stream.workspace = true
-tonic.workspace = true
+tonic = { workspace = true, features = ["router", "server", "transport"] }
 uuid.workspace = true
 yaml-rust = "0.4"
 

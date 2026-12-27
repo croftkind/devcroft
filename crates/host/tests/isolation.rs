@@ -68,13 +68,26 @@ impl Fixture {
     }
 
     fn wait_until_online(&self, root: &Path) -> String {
+        let paths = Paths::resolve(root).unwrap();
         let cutoff = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(id) = self.status(root)["host_id"].as_str() {
-                return id.to_owned();
+            if let Ok(Some(info)) = devcroft_client::probe(&paths) {
+                return info.host_id;
             }
             assert!(Instant::now() < cutoff, "host never became ready");
-            thread::sleep(Duration::from_millis(25));
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    async fn wait_until_online_async(&self, root: &Path) -> String {
+        let paths = Paths::resolve(root).unwrap();
+        let cutoff = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(Some(info)) = devcroft_client::probe_async(&paths).await {
+                return info.host_id;
+            }
+            assert!(Instant::now() < cutoff, "host never became ready");
+            tokio::time::sleep(Duration::from_millis(15)).await;
         }
     }
 
@@ -151,15 +164,22 @@ fn restart_replaces_the_host_for_the_selected_sandbox_root() {
 }
 
 #[tokio::test]
-async fn sandbox_shutdown_checks_the_channel_without_requiring_a_matching_major() {
+async fn sandbox_shutdown_checks_channel_and_ignores_partial_client() {
     let fixture = Fixture::new();
     let root = &fixture.sandbox;
     let mut host = fixture.start(root);
-    let host_id = fixture.wait_until_online(root);
+    let host_id = fixture.wait_until_online_async(root).await;
     let paths = Paths::resolve(root).unwrap();
-    let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
-    let mut service = client.host_service();
 
+    // Open a raw partial HTTP/2 client that writes incomplete preface bytes and stalls.
+    let mut stalled = UnixStream::connect(&paths.socket).unwrap();
+    stalled.write_all(b"PRI * HTTP/2.0").unwrap();
+
+    let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
+    let info = client.hello().await.unwrap();
+    assert_eq!(info.host_id, host_id);
+
+    let mut service = client.host_service();
     let other_major = ProtocolVersion {
         protocol_major: PROTOCOL_MAJOR + 1,
         channel: CHANNEL.to_owned(),
@@ -177,6 +197,7 @@ async fn sandbox_shutdown_checks_the_channel_without_requiring_a_matching_major(
     assert_eq!(info.host_id, host_id);
     drop(service);
     drop(client);
+    drop(stalled);
     assert!(host.0.wait().unwrap().success());
 }
 
@@ -211,120 +232,37 @@ fn concurrent_launch_and_canonical_alias() {
 }
 
 #[test]
-fn a_partial_client_does_not_block_other_requests() {
+fn auto_start_waits_for_slow_host_recovery() {
+    use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new();
-    let root = &fixture.sandbox;
-    let mut host = fixture.start(root);
-    let host_id = fixture.wait_until_online(root);
-    let paths = Paths::resolve(root).unwrap();
-
-    // Open a raw partial HTTP/2 client that writes incomplete preface bytes and stalls.
-    let mut stalled = UnixStream::connect(&paths.socket).unwrap();
-    stalled.write_all(b"PRI * HTTP/2.0").unwrap();
-
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let helper = fixture.temporary.path().join("slow-host");
+    fs::write(&helper, "#!/bin/sh\nsleep 6\nexec \"$REAL_HOST\" \"$@\"\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = fixture
+        .command(&fixture.sandbox)
+        .arg("restart")
+        .env("DEVCROFT_HOST", helper)
+        .env("REAL_HOST", HOST)
+        .output()
         .unwrap();
-    rt.block_on(async {
-        let client = HostClient::connect_existing(&paths).await.unwrap().unwrap();
-        let info = client.hello().await.unwrap();
-        assert_eq!(info.host_id, host_id);
-
-        let err = client
-            .host_service()
-            .hello(ProtocolVersion {
-                protocol_major: PROTOCOL_MAJOR + 1,
-                channel: CHANNEL.to_owned(),
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
-    });
-
-    drop(stalled);
-    fixture.stop(root);
-    assert!(host.0.wait().unwrap().success());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fixture.stop(&fixture.sandbox);
 }
 
 #[test]
-fn saved_custom_data_directory_is_resolved_by_cli_and_overridden_by_env() {
+fn saved_custom_data_directory_auto_start_logging_and_env_override() {
     let fixture = Fixture::new();
     let saved_root = fixture.temporary.path().join("custom-devcroft");
     let config_file = fixture.config_dir.join("settings.json");
 
     devcroft_client::save_data_dir_selection_at(&config_file, Some(&saved_root)).unwrap();
 
-    // Launch host WITHOUT DEVCROFT_DATA_DIR — must resolve the saved custom root.
-    let mut host = RunningHost(
-        Command::new(HOST)
-            .arg("serve")
-            .env("HOME", &fixture.home)
-            .env_remove("DEVCROFT_DATA_DIR")
-            .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let host_id = loop {
-        let out = Command::new(HOST)
-            .args(["status", "--json"])
-            .env("HOME", &fixture.home)
-            .env_remove("DEVCROFT_DATA_DIR")
-            .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        if let Some(id) = json["host_id"].as_str() {
-            assert_eq!(json["data_dir_overridden_by_env"], false);
-            assert_eq!(
-                PathBuf::from(json["data_dir"].as_str().unwrap()),
-                saved_root.canonicalize().unwrap()
-            );
-            break id.to_owned();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "host never came online on saved root"
-        );
-        thread::sleep(Duration::from_millis(25));
-    };
-
-    // DEVCROFT_DATA_DIR takes precedence over saved selection.
-    let env_status = fixture.status(&fixture.sandbox);
-    assert_eq!(env_status["connected"], false);
-    assert_eq!(env_status["data_dir_overridden_by_env"], true);
-    assert_ne!(env_status["host_id"], host_id);
-
-    // Stop host via saved selection.
-    let stop_out = Command::new(HOST)
-        .arg("stop")
-        .env("HOME", &fixture.home)
-        .env_remove("DEVCROFT_DATA_DIR")
-        .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
-        .output()
-        .unwrap();
-    assert!(stop_out.status.success());
-    assert!(host.0.wait().unwrap().success());
-    assert!(saved_root.join("host.db").is_file());
-}
-
-#[test]
-fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_override() {
-    let fixture = Fixture::new();
-    let saved_root = fixture.temporary.path().join("autostart-devcroft");
-    let config_file = fixture.config_dir.join("settings.json");
-
-    devcroft_client::save_data_dir_selection_at(&config_file, Some(&saved_root)).unwrap();
-
-    // `restart` uses `connect_or_start_async` internally without `DEVCROFT_DATA_DIR`.
+    // `restart` uses `connect_or_start_async` internally without `DEVCROFT_DATA_DIR`,
+    // resolving the saved custom root, writing `host.log`, and reporting `host_binary_sha256`.
     let out = Command::new(HOST)
         .arg("restart")
         .env("HOME", &fixture.home)
@@ -346,10 +284,19 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
         .env("DEVCROFT_CONFIG_DIR", &fixture.config_dir)
         .output()
         .unwrap();
-    assert!(status_out.status.success());
+    assert!(
+        status_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
     let json: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
     assert_eq!(json["connected"], true);
     assert_eq!(json["data_dir_overridden_by_env"], false);
+    assert_eq!(
+        PathBuf::from(json["data_dir"].as_str().unwrap()),
+        saved_root.canonicalize().unwrap()
+    );
+    let host_id = json["host_id"].as_str().unwrap().to_owned();
     let expected_sha = devcroft_client::file_sha256_hex(Path::new(HOST)).unwrap();
     assert_eq!(json["host_binary_sha256"], expected_sha);
 
@@ -365,6 +312,13 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
         "unexpected host log contents: {log_contents}"
     );
 
+    // DEVCROFT_DATA_DIR takes precedence over saved selection.
+    let env_status = fixture.status(&fixture.sandbox);
+    assert_eq!(env_status["connected"], false);
+    assert_eq!(env_status["data_dir_overridden_by_env"], true);
+    assert_ne!(env_status["host_id"], host_id);
+
+    // Stop host via saved selection.
     let stop_out = Command::new(HOST)
         .arg("stop")
         .env("HOME", &fixture.home)
@@ -373,6 +327,7 @@ fn auto_start_writes_host_log_and_reports_binary_sha256_without_false_env_overri
         .output()
         .unwrap();
     assert!(stop_out.status.success());
+    assert!(saved_root.join("host.db").is_file());
 }
 
 #[test]

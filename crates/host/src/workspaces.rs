@@ -8,14 +8,16 @@ use std::{
 
 use anyhow::{Context, ensure};
 use devcroft_protocol::v1::{
-    AddWorkspaceRepoRequest, CheckoutRepoSpec, CheckoutSessionReposRequest,
+    AddWorkspaceRepoRequest, BulkCleanupAction, BulkCleanupWorkspaceRequest,
+    BulkCleanupWorkspaceResponse, CheckoutRepoSpec, CheckoutSessionReposRequest,
     CleanupDirtyRepoWarning, CleanupSessionRequest, CleanupSessionResponse, CreateWorkspaceRequest,
     DeleteWorkspaceRequest, DeleteWorkspaceResponse, DiscardSessionChangesRequest,
     DiscardSessionChangesResponse, EventEnvelope, GetSessionDiffRequest, GetSessionDiffResponse,
-    GetSessionRequest, RefreshRepoIndexRequest, RemoveWorkspaceRepoRequest, RenameSessionRequest,
-    RepoDiff, Session, SessionDiffMode, SessionRepo, SessionSummary, SetSessionPinnedRequest,
-    UpdateSessionRepoBaseRequest, UpdateWorkspaceRequest, Workspace, WorkspaceRepo,
-    WorkspaceSummary,
+    GetSessionRequest, InspectWorkspaceStorageRequest, RefreshRepoIndexRequest,
+    RemoveWorkspaceRepoRequest, RenameSessionRequest, RepoDiff, Session, SessionDiffMode,
+    SessionRepo, SessionStorageEntry, SessionSummary, SetSessionPinnedRequest,
+    UpdateSessionRepoBaseRequest, UpdateWorkspaceCleanupPolicyRequest, UpdateWorkspaceRequest,
+    Workspace, WorkspaceCleanupPolicy, WorkspaceRepo, WorkspaceStorageReport, WorkspaceSummary,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -927,3 +929,5 @@ mod sessions;
 use sessions::load_session_summary;
 mod cleanup;
 mod diff;
+mod storage;
+pub(crate) use storage::measure_dir_bytes;

@@ -149,28 +149,49 @@ impl ProfileGitIdentity {
     }
 
     pub fn apply_to_repo(&self, repo_dir: &Path) -> Result<(), HostError> {
-        let config_path = repo_dir.join(".git").join("config");
-        if !config_path.is_file() {
-            return Ok(());
-        }
-        self.apply_to_git_config(&config_path)
+        self.apply_to_git_config(&repo_dir.join(".git/config"))
     }
 
     pub fn apply_to_git_config(&self, config_path: &Path) -> Result<(), HostError> {
         if !config_path.is_file() {
             return Ok(());
         }
-        set_or_unset_git_config(config_path, "user.name", self.author_name.as_deref())?;
-        set_or_unset_git_config(config_path, "user.email", self.author_email.as_deref())?;
-        set_or_unset_git_config(config_path, "core.sshCommand", self.ssh_command.as_deref())?;
-        if let Some(key) = self.signing_key.as_deref() {
-            set_or_unset_git_config(config_path, "user.signingkey", Some(key))?;
-            set_or_unset_git_config(config_path, "commit.gpgsign", Some("true"))?;
-            set_or_unset_git_config(config_path, "gpg.format", self.signing_format.as_deref())?;
-        } else {
-            set_or_unset_git_config(config_path, "user.signingkey", None)?;
-            set_or_unset_git_config(config_path, "commit.gpgsign", None)?;
-            set_or_unset_git_config(config_path, "gpg.format", self.signing_format.as_deref())?;
+        // Startup reconciles every checkout. Let Git parse the file once and avoid
+        // launching a writer (and taking config.lock) for each unchanged setting.
+        let config = Command::new("git")
+            .args(["config", "--null", "--list", "--file"])
+            .arg(config_path)
+            .output()?;
+        if !config.status.success() {
+            return Err(HostError::Internal(anyhow::anyhow!(
+                "read Git config {}: {}",
+                config_path.display(),
+                String::from_utf8_lossy(&config.stderr).trim()
+            )));
+        }
+        for (key, desired) in [
+            ("user.name", self.author_name.as_deref()),
+            ("user.email", self.author_email.as_deref()),
+            ("core.sshcommand", self.ssh_command.as_deref()),
+            ("user.signingkey", self.signing_key.as_deref()),
+            ("commit.gpgsign", self.signing_key.as_ref().map(|_| "true")),
+            ("gpg.format", self.signing_format.as_deref()),
+        ] {
+            // --null emits key LF value NUL, or just key NUL for a bare flag.
+            let mut entries = config.stdout.split(|b| *b == 0).filter_map(|entry| {
+                let mut parts = entry.splitn(2, |b| *b == b'\n');
+                (parts.next()? == key.as_bytes()).then(|| parts.next())
+            });
+            let matches = match (entries.next(), desired) {
+                (None, None) => true,
+                (Some(Some(value)), Some(expected)) => {
+                    value == expected.as_bytes() && entries.next().is_none()
+                }
+                _ => false,
+            };
+            if !matches {
+                set_or_unset_git_config(config_path, key, desired)?;
+            }
         }
         Ok(())
     }
@@ -572,6 +593,30 @@ fn optional(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_git_identity_needs_no_write_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let identity = ProfileGitIdentity {
+            author_name: Some("A Developer".into()),
+            ssh_command: Some("ssh -i /example".into()),
+            ..Default::default()
+        };
+        fs::write(
+            &config,
+            "[user]\n name = A Developer\n[core]\n sshCommand = ssh -i /example\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("config.lock"), "").unwrap();
+        identity.apply_to_git_config(&config).unwrap();
+        fs::write(&config, "[commit]\n gpgsign\n").unwrap();
+        assert!(
+            ProfileGitIdentity::default()
+                .apply_to_git_config(&config)
+                .is_err()
+        );
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
