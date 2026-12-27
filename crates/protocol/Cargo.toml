@@ -5,6 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+doctest = false
+
+[features]
+server = ["tonic/server"]
+
 [dependencies]
 prost.workspace = true
 serde.workspace = true

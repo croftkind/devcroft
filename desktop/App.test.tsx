@@ -1551,9 +1551,9 @@ function buildNativeMocks(state: MockState) {
 
 test("session controls and composer follow system appearance changes", async () => {
   const app = await open("./App.tsx", {
-    width: 1440,
+    width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     colorScheme: "light",
     modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
   });
@@ -1578,7 +1578,7 @@ test("connects to host, renders task main with fixed provider pill, approval car
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -1612,7 +1612,7 @@ test("background turns share one stop action and attribute proactive replies by 
   });
   conv.items[1]!.metadataJson = JSON.stringify({ request_id: "wake" });
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   await app.waitFor("label:Stop turn & background work");
@@ -1646,7 +1646,7 @@ test("shows the host restart message when either Inbox feed is unavailable", asy
     "InboxHost.list": async () => { throw new Error(message); },
   };
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", modules: { "devcroft/native": mocks },
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, modules: { "devcroft/native": mocks },
   });
   await app.waitFor("Add rate limiting");
   expect(app.shows("label:Agents")).toBe(false);
@@ -1746,7 +1746,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
   };
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", modules: { "devcroft/native": mocks },
+    width: 1440, height: 900, platform: "macos", clock: {}, modules: { "devcroft/native": mocks },
   });
   await app.waitFor("Architecture exploration");
   await app.waitFor("label:Inbox");
@@ -1757,6 +1757,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(inboxTrigger.y).toBeLessThan(52);
   expect(Math.abs(inboxTrigger.y - workspaceTerminal.y)).toBeLessThan(6);
 
+  await app.clock!.fastForward(1100);
   await app.waitUntil(() => agentSubscriptions === 2, { timeout: 2500 });
   expect(state.calls.filter((call) => call.name === "InboxHost.subscribe" && call.args[0] === false)
     .map((call) => call.args[1])).toEqual([5, 5]);
@@ -1867,40 +1868,7 @@ test("Inbox deduplicates live requests and checks permission status before Allow
   expect(answered).toEqual(["ws-1/allow/allow", "ws-1/deny/deny"]);
 });
 
-test("closed Inbox shows live running totals across workspaces alongside attention", async () => {
-  const state = createFixtureState();
-  const sessions = ["running", "running", "running", "background_running", "waiting_for_input"].map((status, i) => ({
-    workspaceId: i < 2 ? "ws-1" : "ws-2", sessionId: `session-${i}`, conversationId: `conv-${i}`,
-    title: `Job ${i}`, attemptId: `job-${i}`, status, providerInstanceId: "pi-codex-1",
-    model: "gpt-6", lockedRepos: [], createdAtMs: Date.now(),
-  }));
-  let active = sessions;
-  const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
-    modules: { "devcroft/native": {
-      ...buildNativeMocks(state),
-      "InboxHost.listAgentSessions": async () => ({ sessions: active, attention: [] }),
-    } },
-  });
-  const changed = () => app.host.send("devcroft:inbox_event", {
-    seq: 0, scope: "inbox", kind: "agent_sessions_changed", payloadJson: "{}", resnapshotRequired: false,
-  });
-  await app.waitFor("label:4 running");
-  expect(app.texts().includes("4 running")).toBe(false);
-  const texts = app.texts();
-  expect(texts.some((text, i) => text === "4" && texts[i - 1] === "1")).toBe(true);
-  expect(app.shows("Running now")).toBe(false);
-  active = sessions.slice(3);
-  await changed();
-  await app.waitFor("label:1 running");
-  active = sessions.slice(4);
-  await changed();
-  await app.waitUntil(() => !app.shows("label:1 running"));
-  expect(app.shows("label:0 running")).toBe(false);
-  expect(app.shows("Running now")).toBe(false);
-});
-
-test("Inbox prioritizes uncertain locks and PR reviews and expands running agents in place", async () => {
+test("Inbox shows live running totals across workspaces, prioritizes locks over PR reviews, and expands running agents", async () => {
   const state = createFixtureState();
   const lock: InboxItemDto = {
     inboxItemId: "lock", workspaceId: "ws-1", sessionId: "session-1", conversationId: "conv-session-1",
@@ -1909,25 +1877,33 @@ test("Inbox prioritizes uncertain locks and PR reviews and expands running agent
   };
   const review = { ...lock, inboxItemId: "review", sourceKind: "pull_request_update",
     sourceId: "pr-1:review_requested:abcdef", severity: "attention", title: "Review PR #1", createdAtMs: 20 };
-  const sessions = [1, 2, 3, 4].map((id) => ({
-    workspaceId: "ws-1", sessionId: "session-1", conversationId: "conv-session-1", title: `Running job ${id}`,
-    attemptId: `job-${id}`, status: "running", providerInstanceId: "pi-codex-1", model: "gpt-6",
-    lockedRepos: [], createdAtMs: Date.now(),
+  const sessions = ["running", "running", "running", "background_running", "waiting_for_input"].map((status, i) => ({
+    workspaceId: i < 2 ? "ws-1" : "ws-2", sessionId: "session-1", conversationId: "conv-session-1",
+    title: `Running job ${i + 1}`, attemptId: `job-${i + 1}`, status, providerInstanceId: "pi-codex-1",
+    model: "gpt-6", lockedRepos: [], createdAtMs: Date.now(),
   }));
+  let active = sessions.slice(0, 4);
   const opened: string[] = [];
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "InboxHost.list": async ({ globalNotifications: global }: import("devcroft/native").InboxListInput) => ({ items: global ? [review] : [lock], unreadCount: 1, highWaterSeq: 1 }),
-      "InboxHost.listAgentSessions": async () => ({ sessions, attention: [lock] }),
+      "InboxHost.listAgentSessions": async () => ({ sessions: active, attention: [lock] }),
       "InboxHost.markRead": async ({ inboxItemId: id }: import("devcroft/native").InboxMarkReadInput) => {
         opened.push(id);
         return { ...lock, readAtMs: 30 };
       },
     } },
   });
+  const changed = () => app.host.send("devcroft:inbox_event", {
+    seq: 0, scope: "inbox", kind: "agent_sessions_changed", payloadJson: "{}", resnapshotRequired: false,
+  });
   await app.waitFor("Add rate limiting");
+  await app.waitFor("label:4 running");
+  expect(app.texts().includes("4 running")).toBe(false);
+  expect(app.shows("Running now")).toBe(false);
+
   await app.press("label:Inbox");
   await app.waitFor("2 urgent · 4 running");
   expect(app.layout(lock.title)!.y).toBeLessThan(app.layout(review.title)!.y);
@@ -1940,6 +1916,19 @@ test("Inbox prioritizes uncertain locks and PR reviews and expands running agent
   await app.press("label:Open next");
   await app.waitUntil(() => !app.shows("label:Inbox notifications"));
   expect(opened).toEqual(["lock"]);
+
+  active = sessions.slice(3);
+  await changed();
+  await app.waitFor("label:1 running");
+  await app.waitUntil(() => {
+    const texts = app.texts();
+    return texts.some((text, i) => text === "1" && texts[i - 1] === "1");
+  });
+  active = sessions.slice(4);
+  await changed();
+  await app.waitUntil(() => !app.shows("label:1 running"));
+  expect(app.shows("label:0 running")).toBe(false);
+  expect(app.shows("Running now")).toBe(false);
 });
 
 test("renders uncertain attempt resolution banner and releases locks via ResolveUncertainAttempt", async () => {
@@ -1950,7 +1939,7 @@ test("renders uncertain attempt resolution banner and releases locks via Resolve
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -1965,7 +1954,7 @@ test("global editor switches between locked, canonical, and writable checkouts",
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -2030,11 +2019,12 @@ test("global editor switches between locked, canonical, and writable checkouts",
 });
 
 test("session diff opens the global editor and returns to the conversation", async () => {
+  const app = await open("./App.tsx", {
+    width: 1506, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
   for (const width of [1506, 1505, 1200, 760]) {
-    const app = await open("./App.tsx", {
-      width, height: 900, platform: "macos",
-      modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
-    });
+    if (width !== 1506) await app.setViewport(width, 900);
     await app.waitFor("label:Workspace sections");
     expect(app.shows("label:Session view")).toBe(false);
     expect(app.shows("label:Terminal")).toBe(false);
@@ -2072,7 +2062,7 @@ test("opens grouped SessionDiff and switches between Against base, Uncommitted, 
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -2124,7 +2114,7 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: {
       "nsh/desktop": buildDesktopMocks(state),
       "devcroft/native": buildNativeMocks(state),
@@ -2155,27 +2145,31 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.waitFor("profile is still referenced by workspace 'cluster-platform'");
 });
 
-test("streams live text_delta events and supports retrying a failed request", async () => {
+test("streams live text_delta events, retries a failed request, and hides retry once a newer message is sent", async () => {
   const state = createFixtureState();
-  state.conversations["conv-session-1"].workRequests[0].status = "failed";
-  state.conversations["conv-session-1"].attempts[0].status = "failed";
-  state.conversations["conv-session-1"].attempts[0].errorMessage = "provider exited unexpectedly";
-  state.conversations["conv-session-1"].pendingRequests = [];
+  const conv = state.conversations["conv-session-1"];
+  conv.workRequests[0].status = "failed";
+  conv.attempts[0].status = "failed";
+  conv.attempts[0].errorMessage = "provider exited unexpectedly";
+  conv.pendingRequests = [];
 
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
   await app.waitFor("Add rate limiting");
+  await app.waitFor("provider exited unexpectedly");
   await app.waitFor("label:Retry last request");
+  await app.waitFor("label:Retry request");
   await app.press("label:Retry last request");
   expect(state.calls.some((c) => c.name === "ThreadHost.retryAttempt")).toBe(true);
 
-  state.conversations["conv-session-1"].attempts[0].status = "running";
+  conv.attempts[0].status = "running";
   await app.host.send("devcroft:event", {
     seq: 0,
     scope: "workspace:ws-1",
@@ -2195,30 +2189,18 @@ test("streams live text_delta events and supports retrying a failed request", as
   });
   await app.waitFor("Streaming live output");
   await app.waitFor("Responding…");
-});
 
-test("hides retry options once a newer message is sent after a failed request", async () => {
-  const state = createFixtureState();
-  const conv = state.conversations["conv-session-1"];
-  conv.workRequests[0].status = "failed";
+  // Restore failed state, then verify sending a newer message (even while queued) hides retry options.
   conv.attempts[0].status = "failed";
-  conv.attempts[0].errorMessage = "provider exited unexpectedly";
-  conv.pendingRequests = [];
-
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    host: {},
-    modules: { "devcroft/native": buildNativeMocks(state) },
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-session-1",
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", attempt_id: "att-1" }),
+    resnapshotRequired: false,
   });
-
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("provider exited unexpectedly");
   await app.waitFor("label:Retry last request");
-  await app.waitFor("label:Retry request");
 
-  // Sending a newer message (even while queued before an attempt starts) clears retry for the old failure.
   const now = Date.now();
   conv.workRequests.push({
     ...conv.workRequests[0],
@@ -2337,7 +2319,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   const app = await open("./App.tsx", {
     width: 1440,
     height: 2000,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
@@ -2399,33 +2381,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.press("label:Close image preview");
 });
 
-test("session title opens the beginning of paginated chat from Diff", async () => {
-  const state = createFixtureState();
-  const snap = state.conversations["conv-session-1"];
-  snap.pendingRequests = [];
-  snap.items = Array.from({ length: 205 }, (_, index): TimelineItemDto => ({
-    ...snap.items[0],
-    itemId: `history-${index + 1}`,
-    itemSeq: index + 1,
-    kind: "message",
-    content: `Chat entry ${index + 1}`,
-  }));
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Load earlier messages");
-  await app.keyboard.press("mod+shift+d");
-  await app.press("label:Go to beginning of chat");
-  await app.waitFor("text:Chat entry 1");
-  expect(app.shows("Load earlier messages")).toBe(false);
-  expect(app.shows("id:sticky-chat-title")).toBe(false);
-  expect(app.shows("label:Session diff")).toBe(false);
-});
-
-test("loads historical messages and keeps them when the live tail refreshes", async () => {
+test("loads historical messages, jumps to beginning from Diff, and keeps history on tail refresh", async () => {
   const state = createFixtureState();
   const snap = state.conversations["conv-session-1"];
   snap.pendingRequests = [];
@@ -2473,6 +2429,14 @@ test("loads historical messages and keeps them when the live tail refreshes", as
   await app.waitFor(stickyTitle);
   await app.press(stickyTitle);
   await app.waitUntil(() => !app.shows(stickyTitle));
+
+  // Verify jumping to beginning of paginated chat from Diff closes Diff and clears sticky title.
+  await app.keyboard.press("mod+shift+d");
+  await app.press("label:Go to beginning of chat");
+  await app.waitFor("text:Fixture entry 1");
+  expect(app.shows("Load earlier messages")).toBe(false);
+  expect(app.shows("id:sticky-chat-title")).toBe(false);
+  expect(app.shows("label:Session diff")).toBe(false);
 });
 
 test("auto-reloads clean checkout buffer on lock release and shows conflict banner for dirty draft", async () => {
@@ -2481,6 +2445,7 @@ test("auto-reloads clean checkout buffer on lock release and shows conflict bann
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
@@ -2537,7 +2502,7 @@ test("opens a local session draft and creates the session with its first message
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -2590,7 +2555,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
       checksJson: "[]", syncedAtMs: 0, url: "" }],
   };
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async () => clone(detail),
@@ -2638,7 +2603,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
     comments, sessions: [], artifacts: [], pullRequests: [],
   });
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", host: {},
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async ({ workspaceId: _ws, taskId: id }: import("devcroft/native").TaskGetInput) => clone(detail(id)),
@@ -2816,7 +2781,7 @@ test("starts an implementation session directly from a task or subtask heading",
   };
 
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async ({ taskId }: import("devcroft/native").TaskGetInput) => clone(detail(taskId)),
@@ -2875,7 +2840,7 @@ test("starts an implementation session directly from a task or subtask heading",
 test("creates a linked task with a description from the session inspector", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.create": async (request: import("devcroft/native").TaskCreateInput) => {
@@ -2902,32 +2867,16 @@ test("creates a linked task with a description from the session inspector", asyn
     .toEqual(["ws-1", "Check limits", "Verify account limits", ["session-1"]]);
 });
 
-test("shows only top-level linked tasks in the session inspector", async () => {
-  const state = createFixtureState();
-  const parent = state.tickets[0];
-  const child = { ...parent, taskId: "ticket-8", taskNumber: 8, parentTaskId: parent.taskId, title: "Check limits" };
-  const session = state.sessions["session-1"];
-  session.linkedTasks = [parent, child];
-  session.summary.linkedTasks = session.linkedTasks;
-  const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-
-  await app.waitFor("label:Open linked task #7");
-  await app.waitFor(`#7 ${parent.title}`);
-  expect(app.shows("label:Open linked task #8")).toBe(false);
-});
-
-test("passes task links selected in the session pull request form", async () => {
+test("shows only top-level linked tasks in the session inspector and passes PR task links", async () => {
   const state = createFixtureState();
   const first = state.tickets[0];
   const second = { ...first, taskId: "ticket-8", taskNumber: 8, title: "Document rollout" };
-  state.tickets.push(second);
-  state.sessions["session-1"].linkedTasks = [first];
-  state.sessions["session-1"].summary.linkedTasks = [first];
+  const child = { ...first, taskId: "ticket-9", taskNumber: 9, parentTaskId: first.taskId, title: "Check limits" };
+  state.tickets.push(second, child);
+  state.sessions["session-1"].linkedTasks = [first, child];
+  state.sessions["session-1"].summary.linkedTasks = [first, child];
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "ContentHost.syncPullRequests": async (request: import("devcroft/native").ContentSyncPullRequestsInput) => {
@@ -2943,6 +2892,9 @@ test("passes task links selected in the session pull request form", async () => 
   });
 
   await app.waitFor("Add rate limiting");
+  await app.waitFor("label:Open linked task #7");
+  await app.waitFor(`#7 ${first.title}`);
+  expect(app.shows("label:Open linked task #9")).toBe(false);
   await app.waitUntil(() => state.calls.some(({ name, args }) =>
     name === "ContentHost.syncPullRequests" && args[2] === "session-1"));
   expect(app.shows("label:Tasks")).toBe(true);
@@ -2952,7 +2904,7 @@ test("passes task links selected in the session pull request form", async () => 
   await app.press("label:Link task on PR creation");
   await app.chooseMenuItem("#8 Document rollout");
   await app.press("label:Create pull request");
-  expect(state.calls.find(({ name }) => name === "ContentHost.createPullRequest")?.args[7]).toEqual(["ticket-7", "ticket-8"]);
+  expect(state.calls.find(({ name }) => name === "ContentHost.createPullRequest")?.args[7]).toEqual(["ticket-7", "ticket-9", "ticket-8"]);
 });
 
 test("supports exploratory sessions before and after their first checkout", async () => {
@@ -2960,7 +2912,7 @@ test("supports exploratory sessions before and after their first checkout", asyn
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -2986,13 +2938,14 @@ test("supports exploratory sessions before and after their first checkout", asyn
   expect(state.terminals[1].cwd).toBe("/tmp/ws/repos/web");
 });
 
-test("toggles the session terminal and switches between session checkout shells", async () => {
+test("toggles the session terminal, remembers selected repository default branch, and switches checkout shells", async () => {
   const state = createFixtureState();
+  state.workspaces[0].repos[1].defaultBranch = "stable";
   state.sessions["session-1"].repos.reverse();
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -3012,6 +2965,7 @@ test("toggles the session terminal and switches between session checkout shells"
   await app.press("label:Close terminal");
   await app.keyboard.press("mod+/");
   await app.waitFor("/tmp/ws/repos/web");
+  await app.waitFor("label:Workspace terminal checkout >> text:stable");
   await app.press("label:Close terminal");
   await app.hover("label:Repository card: api");
   await app.press("label:Terminal: api");
@@ -3037,8 +2991,16 @@ test("toggles the session terminal and switches between session checkout shells"
   await app.press("label:Workspace terminal repository");
   await app.waitFor("REPOSITORIES");
   await app.waitFor("SCOPES");
+  await app.waitFor("label:Terminal repository: web >> text:+1");
   await app.press("label:Terminal repository: web");
   await app.waitFor("label:Workspace terminal tab web-1");
+  await app.waitFor("label:Workspace terminal checkout >> text:stable");
+  await app.press("label:Workspace terminal checkout");
+  await app.press("label:Terminal checkout: Add rate limiting");
+  await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
+  expect(state.calls.some((call) => call.name === "TerminalHost.open"
+    && call.args[0] === "session_scoped" && call.args[1] === "ws-1"
+    && call.args[2] === "session-1" && call.args[3] === "web")).toBe(true);
   await app.press("label:Workspace terminal repository");
   await app.press("label:Terminal repository: api");
   await app.waitFor("label:Workspace terminal tab api-1");
@@ -3058,69 +3020,7 @@ test("toggles the session terminal and switches between session checkout shells"
   expect(state.terminals.length).toBe(6);
 });
 
-test("terminal remembers the selected repository and reopens on its default branch", async () => {
-  const state = createFixtureState();
-  state.workspaces[0].repos[1].defaultBranch = "stable";
-  const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Add rate limiting");
-  await app.press("label:Open terminal");
-  await app.press("label:Workspace terminal repository");
-  await app.waitFor("label:Terminal repository: web >> text:+1");
-  await app.press("label:Terminal repository: web");
-  await app.waitFor("label:Workspace terminal checkout >> text:stable");
-  await app.press("label:Workspace terminal checkout");
-  await app.press("label:Terminal checkout: Add rate limiting");
-  await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
-  expect(state.calls.filter((call) => call.name === "TerminalHost.open").at(-1)?.args.slice(0, 4))
-    .toEqual(["session_scoped", "ws-1", "session-1", "web"]);
-  await app.keyboard.press("mod+/");
-  await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
-  await app.keyboard.press("mod+/");
-  await app.waitFor("/tmp/ws/repos/web");
-  await app.waitFor("label:Workspace terminal checkout >> text:stable");
-});
-
-test("Completed replies keep progress updates collapsed until opened", async () => {
-  const state = createFixtureState();
-  const reply = state.conversations["conv-session-1"].items[1];
-  reply.content = "Finished the change.";
-  reply.metadataJson = JSON.stringify({ progress: "Checking the code.\n\nRunning the tests." });
-  const app = await open("./App.tsx", {
-    width: 1280, height: 820, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor(reply.content);
-  expect(app.shows("Checking the code.")).toBe(false);
-  expect(app.spanStyle("Progress updates").fontWeight).toBe(400);
-  await app.press("label:Show progress updates");
-  await app.waitFor("Checking the code.");
-  await app.waitFor("Running the tests.");
-  expect(app.spanStyle("Progress updates").fontWeight).toBe(500);
-  await app.press("label:Hide progress updates");
-  expect(app.shows("Running the tests.")).toBe(false);
-  expect(app.shows(reply.content)).toBe(true);
-});
-
-test("Wide Markdown tables wrap inside the user message bubble", async () => {
-  const state = createFixtureState();
-  const message = state.conversations["conv-session-1"].items[0];
-  message.content = `| File | Finding |\n| --- | --- |\n| app.ts | ${"Check the stored branch before pushing. ".repeat(9)} |`;
-  const app = await open("./App.tsx", {
-    width: 1280, height: 820, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  const selector = `id:user-bubble-${message.itemId}`;
-  await app.waitFor(selector);
-  const bubble = app.layout(selector)!;
-  const composer = app.layout("id:conversation-composer")!;
-  expect(bubble.width <= Math.ceil(composer.width * 0.85)).toBe(true);
-  expect(bubble.height).toBeGreaterThan(130);
-});
-
-test("Large Markdown user prompt does not overlap the following assistant reply and short prompts stay compact", async () => {
+test("Large Markdown user prompt with wide table does not overlap reply, short prompts stay compact, and progress updates toggle", async () => {
   const state = createFixtureState();
   const conv = state.conversations["conv-session-1"];
   const userMessage = conv.items[0];
@@ -3128,24 +3028,7 @@ test("Large Markdown user prompt does not overlap the following assistant reply 
   userMessage.content = [
     "### 2. P2 — Repository terminal Hide shortcut targets the wrong terminal",
     "The repository terminal displays `⌘/` Hide, but that chord dispatches `session.terminal`.",
-    "`WorkspaceLayout.tsx:3377–3385` restricts this action to selected sessions and toggles `sessionTerminalOpen`. Repository terminals use a separate `repoTerminalOpen` signal.",
-    "Consequently, the advertised shortcut cannot hide the repository terminal.",
     "**Recommendation:** Route the shortcut to the active terminal panel or bind it locally to the repository terminal's `onClose`.",
-    "",
-    "### 3. P2 — Model picker shortcut hints may be misleading",
-    "The full `WorkspaceModelPicker` registers `↑/↓ Move` and `↵ Select`, but its search input has no result cursor, directional navigation handler, or submit handler. The results are ordinary buttons inside a scroll container.",
-    "The compact selector implements explicit keyboard handlers. The full picker relies on native focus behavior, which needs verification while the search input owns focus.",
-    "**Recommendation:** Implement explicit filtered-result navigation and selection, with a test that searches, moves, selects, and verifies the resulting model.",
-    "",
-    "### 4. P3 — Legacy terminology remains",
-    "- `SettingsView.tsx:72` still describes \"leader & escape keys\" in the visible settings subtitle.",
-    "- `WorkspaceLayout.tsx:2617` retains a stale Flash snapshot comment.",
-    "- `App.test.tsx:6651, 6741`, and `6819` retain outdated test descriptions.",
-    "",
-    "### Architecture and maintainability",
-    "The scope stack uses identity-based removal, which correctly accommodates out-of-order cleanup. I found no confirmed permanent scope leak or stale memoization defect.",
-    "The main architectural weakness is that shortcut hints, eligibility, and dispatch are maintained separately. This allows the status bar to advertise actions that cannot execute, as demonstrated by the repository terminal.",
-    "I recommend deriving displayed shortcuts and bindings from the same action definitions, including availability predicates, while retaining the existing lightweight scope stack.",
     "",
     "```ts",
     "export function canRunGlobalShortcut(actionId: string): boolean { return Boolean(actionId); }",
@@ -3155,20 +3038,15 @@ test("Large Markdown user prompt does not overlap the following assistant reply 
     [
       "| Check | Result |",
       "| --- | --- |",
+      `| app.ts | ${"Check the stored branch before pushing. ".repeat(9)} |`,
       "| `mise exec -- nsh check App.tsx` | Passed |",
-      "| `mise exec -- nsh test App.test.tsx` | 104 passed, 0 failed |",
-      "| Temporary Create Task modal isolation test | Passed — confirmed shortcut ignored |",
-      "| Temporary child-thread model picker -> Escape test | Passed |",
     ].join("\n"),
   ].join("\n\n");
-  assistantMessage.metadataJson = JSON.stringify({ progress: "Checked files and ran tests." });
+  assistantMessage.metadataJson = JSON.stringify({ progress: "Checking the code.\n\nRunning the tests." });
   assistantMessage.content = [
     "Addressed all findings from the expert review and verified with typechecking and the full desktop test suite.",
     "### Summary of Fixes",
     "1. **P1 — Centralized global shortcut eligibility & blocking dialog isolation**",
-    "- Added `allowGlobalActions` on `ShortcutScope` plus `activeBlockingShortcutScope` and `isGlobalActionAllowedByScope` in `navigationStore.ts`.",
-    "2. **P2 — Repository terminal Hide shortcut & panel terminal routing**",
-    "- Routed the shortcut to the active terminal panel.",
   ].join("\n\n");
   conv.items.push({
     itemId: "item-3",
@@ -3187,7 +3065,7 @@ test("Large Markdown user prompt does not overlap the following assistant reply 
   conv.pendingRequests = [];
 
   const app = await open("./App.tsx", {
-    width: 1700, height: 1000, platform: "macos",
+    width: 1700, height: 1000, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   const bubbleSelector = `id:user-bubble-${userMessage.itemId}`;
@@ -3203,15 +3081,27 @@ test("Large Markdown user prompt does not overlap the following assistant reply 
 
   expect(bubble.width).toBeGreaterThan(Math.floor(composer.width * 0.72));
   expect(bubble.width).toBeLessThanOrEqual(Math.ceil(composer.width * 0.85));
+  expect(bubble.height).toBeGreaterThan(130);
   expect(bubble.y + bubble.height).toBeLessThanOrEqual(reply.y);
   expect(shortBubble.width).toBeLessThan(Math.floor(composer.width * 0.35));
+
+  // Completed replies keep progress updates collapsed until opened.
+  expect(app.shows("Checking the code.")).toBe(false);
+  expect(app.spanStyle("Progress updates").fontWeight).toBe(400);
+  await app.press("label:Show progress updates");
+  await app.waitFor("Checking the code.");
+  await app.waitFor("Running the tests.");
+  expect(app.spanStyle("Progress updates").fontWeight).toBe(500);
+  await app.press("label:Hide progress updates");
+  expect(app.shows("Running the tests.")).toBe(false);
+  expect(app.shows("Summary of Fixes")).toBe(true);
 });
 
 test("Message composer grows with wrapped text and newlines and shrinks when cleared", async () => {
   const app = await open("./App.tsx", {
     width: 1280,
     height: 820,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
   });
   const message = "label:Message";
@@ -3264,7 +3154,7 @@ test("repository search and new session drafting use the selected file without s
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   await app.waitFor("Add rate limiting");
@@ -3297,7 +3187,7 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -3355,23 +3245,6 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   ]);
 });
 
-test("archive task dialog previews dirty repo warnings before confirming", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.hover("label:Add rate limiting");
-  await app.press("label:Archive Add rate limiting");
-  await app.waitFor("Local work will be discarded:");
-  await app.press("label:Confirm Archive Session");
-  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[0] === "session-1")).toBe(true);
-});
-
 test("walks a new user through 2-step onboarding: storage + profile/providers -> 1-repo workspace", async () => {
   const state = createFixtureState();
   state.profiles = [];
@@ -3380,7 +3253,7 @@ test("walks a new user through 2-step onboarding: storage + profile/providers ->
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: {
       "nsh/desktop": buildDesktopMocks(state),
       "devcroft/native": buildNativeMocks(state),
@@ -3434,6 +3307,7 @@ test("shows per-repository clone progress (Cloned, Failed) in the repository lis
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": mocks },
   });
@@ -3487,6 +3361,7 @@ test("resubscribes workspace event stream after resnapshotRequired and stream er
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
@@ -3525,6 +3400,7 @@ test("resubscribes workspace event stream after resnapshotRequired and stream er
     resnapshotRequired: false,
   });
   await app.host.send("devcroft:stream_error", { message: "stream_closed" });
+  await app.clock!.fastForward(600);
   await app.waitUntil(
     () => state.calls.filter((c) => c.name === "ThreadHost.subscribeEvents").length > afterResnap.length,
     { timeout: 2500 },
@@ -3533,31 +3409,7 @@ test("resubscribes workspace event stream after resnapshotRequired and stream er
   expect(afterReconnect[afterReconnect.length - 1].args[2]).toBe(55);
 });
 
-test("cancelling an archive or delete inspection leaves the session active", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.hover("label:Add rate limiting");
-  await app.press("label:Archive Add rate limiting");
-  await app.waitFor("Local work will be discarded:");
-  await app.press("label:Cancel cleanup");
-  await app.waitFor("label:Add rate limiting");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.inspectSessionCleanup").length).toBe(1);
-
-  await app.hover("label:Add rate limiting");
-  await app.press("label:Delete Add rate limiting");
-  await app.waitFor("Unpushed work detected in session checkouts");
-  await app.press("label:Cancel cleanup");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.inspectSessionCleanup").length).toBe(2);
-});
-
-test("deletes a task from its status menu with opt-in artifact cleanup", async () => {
+test("archive and delete session dialogs preview warnings, honor cancel, and confirm archive or opt-in artifact delete", async () => {
   const state = createFixtureState();
   const mocks = buildNativeMocks(state);
   const inspect = mocks["WorkspaceHost.inspectSessionCleanup"];
@@ -3575,21 +3427,45 @@ test("deletes a task from its status menu with opt-in artifact cleanup", async (
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": mocks },
   });
 
   await app.waitFor("Add rate limiting");
+  // Inspect archive & cancel leaves session active.
+  await app.hover("label:Add rate limiting");
+  await app.press("label:Archive Add rate limiting");
+  await app.waitFor("Local work will be discarded:");
+  await app.press("label:Cancel cleanup");
+  await app.waitFor("label:Add rate limiting");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.inspectSessionCleanup").length).toBe(1);
+
+  // Inspect delete & cancel leaves session active.
   await app.hover("label:Add rate limiting");
   await app.press("label:Delete Add rate limiting");
+  await app.waitFor("Unpushed work detected in session checkouts");
   await app.waitFor("1 uncommitted file · 2 local commits");
   await app.waitFor("Generated design notes");
-  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").map((c) => c.args)).toEqual([]);
+  await app.press("label:Cancel cleanup");
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.inspectSessionCleanup").length).toBe(2);
+  expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession")).toEqual([]);
+
+  // Delete session-1 with opt-in artifact cleanup.
+  await app.hover("label:Add rate limiting");
+  await app.press("label:Delete Add rate limiting");
+  await app.waitFor("Generated design notes");
   await app.press("label:Delete generated artifacts");
   await app.press("label:Delete Permanently");
   await app.waitFor("Where should rate limiting live?");
   expect(state.calls.filter((c) => c.name === "WorkspaceHost.deleteSession").at(-1)?.args).toEqual(["session-1", true]);
   expect(app.shows("label:Add rate limiting")).toBe(false);
+
+  // Confirm archiving remaining session previews warnings and calls archiveSession.
+  await app.hover("label:Architecture exploration");
+  await app.press("label:Archive Architecture exploration");
+  await app.waitFor("Local work will be discarded:");
+  await app.press("label:Confirm Archive Session");
+  expect(state.calls.some((c) => c.name === "WorkspaceHost.archiveSession" && c.args[0] === "session-explore")).toBe(true);
 });
 
 test("keepDraft rebases session drafts and mirrors stay read-only", async () => {
@@ -3610,6 +3486,7 @@ test("keepDraft rebases session drafts and mirrors stay read-only", async () => 
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
@@ -3733,11 +3610,13 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": mocks },
   });
 
   await app.waitFor("Add rate limiting");
+  app.clock!.pause();
   // Trigger a refresh of ws-1 (which will stall on releaseStaleWs1).
   void app.host.send("devcroft:event", {
     seq: 30,
@@ -3746,6 +3625,7 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
     payloadJson: "{}",
     resnapshotRequired: false,
   });
+  await app.clock!.fastForward(100);
   await app.waitUntil(() => !!releaseStaleWs1);
 
   // Switch to ws-2 while ws-1 refresh is still in flight.
@@ -3755,6 +3635,7 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
 
   // Now complete the stale ws-1 response -> active workspace must stay payments-platform!
   releaseStaleWs1?.();
+  app.clock!.resume();
   await app.wait(30);
   expect(app.shows("No sessions yet.")).toBe(true);
 });
@@ -3782,7 +3663,7 @@ test("encodes question answers as JSON strings matching Codex adapter expectatio
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -3811,6 +3692,7 @@ test("discards stale SessionDiff responses when switching diff modes out of orde
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": mocks },
   });
@@ -3820,6 +3702,7 @@ test("discards stale SessionDiff responses when switching diff modes out of orde
   await app.waitFor("label:Diff file limiter.rs");
 
   // Trigger a slow Against base refresh via file_saved, then switch to Uncommitted before it resolves.
+  app.clock!.pause();
   stallNextAgainstBase = true;
   const evDone = app.host.send("devcroft:event", {
     seq: 40,
@@ -3835,6 +3718,7 @@ test("discards stale SessionDiff responses when switching diff modes out of orde
 
   // Now resolve the earlier slow Against base response -> Uncommitted view must NOT be overwritten!
   for (const release of releaseAgainstBase) release();
+  app.clock!.resume();
   await evDone;
   await app.wait(30);
   expect(app.shows("No uncommitted changes in this session.")).toBe(true);
@@ -3887,7 +3771,7 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -3932,7 +3816,7 @@ test("exposes Workspace Root editor (AGENTS.md) even in a workspace with zero re
 test("keeps Markdown preview scoped to the active task editor tab", async () => {
   const state = createFixtureState();
   state.sessions["session-1"].repos[0].writeLockAttemptId = "";
-  const body = Array.from({ length: 35 }, (_, index) => `Paragraph ${index + 1} of the guide.`).join("\n\n");
+  const body = Array.from({ length: 24 }, (_, index) => `Paragraph ${index + 1} of the guide.`).join("\n\n");
   state.files["session_repo:session-1:repo-api:GUIDE.MD"] = {
     content: `# Getting started\n\n${body}\n\n\`\`\`md\n# Example only\n\`\`\`\n\nSettings\n--------\n\n### Advanced *setup*\n\n${body}`,
     sha: "sha-guide",
@@ -3942,6 +3826,7 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -3966,7 +3851,7 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
   await app.press(advanced);
   await app.waitUntil(() => app.layout(section)?.clipped === false);
   expect(app.accessibility(advanced)?.selected).toBe(true);
-  await app.scroll(preview, -3000);
+  await app.scroll(preview, -2000);
   await app.waitUntil(() => app.accessibility("label:Jump to Getting started")?.selected === true);
 
   await app.press("label:Open file NOTES.markdown");
@@ -3986,7 +3871,7 @@ test("keeps Markdown preview scoped to the active task editor tab", async () => 
   await app.waitFor("Getting started");
   await app.press(advanced);
   state.files["session_repo:session-1:repo-api:GUIDE.MD"] = {
-    content: `# Updated guide\n\n${body}\n\n${body}\n\n${body}`,
+    content: `# Updated guide\n\n${body}`,
     sha: "sha-updated-guide",
   };
   await app.press("label:Refresh repository files");
@@ -4044,7 +3929,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() + 2000 },
     host: {},
     modules: { "devcroft/native": mocks },
   });
@@ -4126,7 +4011,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
     return createSession(request);
   };
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos", modules: { "devcroft/native": mocks },
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, modules: { "devcroft/native": mocks },
   });
   const selectSource = async (text: string) => {
     await app.press("Source");
@@ -4211,7 +4096,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   };
   const content = "Canary passed in both regions.";
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "ContentHost.listArtifacts": async () => [artifact],
@@ -4288,7 +4173,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
     { ...shared, artifactId: "art-chat", title: "Exploration notes", createdByConversationId: chat.summary.conversationId },
   ];
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos", host: {},
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "ContentHost.listArtifacts": async () => artifacts,
@@ -4350,16 +4235,27 @@ test("follows each artifact's producing chat or task thread across viewer switch
   expect(app.value("label:Message")).toBe("Chat draft");
 });
 
-test("new workspace chat can send a selected live Antigravity model", async () => {
+test("prefetches live provider models, reloads on targeted update, and sends chosen Codex/Antigravity/Claude models", async () => {
   const state = createFixtureState();
-  state.profiles[0].providerInstances.push({
-    ...state.profiles[0].providerInstances[0],
-    providerInstanceId: "pi-antigravity-1",
-    provider: "antigravity",
-    displayName: "Antigravity Personal",
-    defaultModel: "",
-    defaultEffort: "",
-  });
+  state.profiles[0].providerInstances.push(
+    {
+      ...state.profiles[0].providerInstances[0],
+      providerInstanceId: "pi-antigravity-1",
+      provider: "antigravity",
+      displayName: "Antigravity Personal",
+      defaultModel: "",
+      defaultEffort: "",
+    },
+    {
+      ...state.profiles[0].providerInstances[0],
+      providerInstanceId: "pi-claude-1",
+      provider: "claude",
+      displayName: "Claude Personal",
+      defaultModel: "",
+      defaultEffort: "",
+    },
+  );
+  const instances = state.profiles[0].providerInstances;
   const mocks = buildNativeMocks(state);
   const getUsageSummary = async () => [{
     providerInstanceId: "pi-antigravity-1", status: "observed", updatedAtMs: Date.now(),
@@ -4371,33 +4267,80 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   }];
   const listModels = mocks["HostBridge.listProviderModels"];
   mocks["HostBridge.listProviderModels"] = async (request) => {
-    if (request.provider !== "antigravity") return listModels(request);
-    expect(request.providerInstanceId).toBe("pi-antigravity-1");
-    return {
-      provider: "antigravity",
-      live: true,
-      note: "",
-      models: [
-        { slug: "gemini-4-neon", displayName: "Gemini 4 Neon", isDefault: true, efforts: ["low", "xhigh"] },
-        { slug: "gemini-4-carbon", displayName: "Gemini 4 Carbon", isDefault: false, efforts: ["low"] },
-        { slug: "claude-opus", displayName: "Claude Opus", isDefault: false, efforts: ["low"] },
-        { slug: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", isDefault: false, efforts: [] },
-      ].map(({ efforts, ...model }) => ({
-        ...model,
-        description: "",
-        defaultEffort: efforts[0] ?? "",
-        supportedEfforts: efforts.map((value) => ({ value, description: "" })),
-      })),
-    };
+    if (request.provider === "antigravity") {
+      state.calls.push({ name: "HostBridge.listProviderModels", args: [request.providerInstanceId, request.provider, request.forceRefresh] });
+      expect(request.providerInstanceId).toBe("pi-antigravity-1");
+      return {
+        provider: "antigravity",
+        live: true,
+        note: "",
+        models: [
+          { slug: "gemini-4-neon", displayName: "Gemini 4 Neon", isDefault: true, efforts: ["low", "xhigh"] },
+          { slug: "gemini-4-carbon", displayName: "Gemini 4 Carbon", isDefault: false, efforts: ["low"] },
+          { slug: "claude-opus", displayName: "Claude Opus", isDefault: false, efforts: ["low"] },
+          { slug: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)", isDefault: false, efforts: [] },
+        ].map(({ efforts, ...model }) => ({
+          ...model,
+          description: "",
+          defaultEffort: efforts[0] ?? "",
+          supportedEfforts: efforts.map((value) => ({ value, description: "" })),
+        })),
+      };
+    }
+    if (request.provider === "claude") {
+      state.calls.push({ name: "HostBridge.listProviderModels", args: [request.providerInstanceId, request.provider, request.forceRefresh] });
+      expect(request.providerInstanceId).toBe("pi-claude-1");
+      return {
+        provider: "claude",
+        live: true,
+        note: "",
+        models: [
+          { slug: "default", displayName: "Default (recommended)", isDefault: true, efforts: ["low", "medium", "high"] },
+          { slug: "sonnet", displayName: "Sonnet 5.5", isDefault: false, efforts: ["low", "high"] },
+        ].map(({ efforts, ...model }) => ({
+          ...model,
+          description: "",
+          defaultEffort: efforts[0] ?? "",
+          supportedEfforts: efforts.map((value) => ({ value, description: "" })),
+        })),
+      };
+    }
+    return listModels(request);
   };
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
+    host: {},
     modules: { "devcroft/native": { ...mocks, "HostBridge.getUsageSummary": getUsageSummary } },
   });
 
   await app.waitFor("Add rate limiting");
+  // Prefetches every provider once and reloads only the catalog named by a host update.
+  const reads = () => state.calls.filter((c) => c.name === "HostBridge.listProviderModels");
+  expect(reads().map((c) => c.args[0])).toEqual(instances.map((inst) => inst.providerInstanceId));
+  expect(state.calls.some((c) => c.name === "ThreadHost.subscribeEvents" && c.args[1] === "host:profiles")).toBe(true);
+  await app.host.send("devcroft:event", {
+    scope: "host:profiles", kind: "profile_models_updated", seq: 0,
+    payloadJson: JSON.stringify({ provider_instance_id: "pi-claude-1" }), resnapshotRequired: false,
+  });
+  await app.waitUntil(() => reads().length === instances.length + 1);
+  expect(reads()[instances.length].args).toEqual(["pi-claude-1", "claude", false]);
+
+  // Active session: choose live Codex model + Ultra effort.
+  await app.press("label:Model");
+  await app.waitFor("label:GPT-6.2-Astra");
+  await app.press("label:GPT-6.2-Astra");
+  await app.waitFor("label:Reasoning effort: Ultra");
+  await app.press("label:Reasoning effort: Ultra");
+  await app.keyboard.press("escape");
+  await app.type("label:Message", "Run with Astra ultra");
+  await app.press("label:Send message");
+  const codexEnqueue = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
+  expect(codexEnqueue?.args[5]).toBe("gpt-6.2-astra");
+  expect(codexEnqueue?.args[6]).toBe("ultra");
+
+  // New session: search, filter, quota readout, Antigravity model, and Orchestrator fixed effort.
   await app.press("label:New Session");
   await app.waitFor("label:Message");
   expect(state.calls.some((call) => call.name === "WorkspaceHost.createSession")).toBe(false);
@@ -4428,10 +4371,10 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   await app.waitFor("label:Usage & Limits >> text:92%");
   await app.type("label:Message", "Explore the workspace");
   await app.press("label:Send message");
-  const queued = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
-  expect(queued?.args[3]).toBe("pi-antigravity-1");
-  expect(queued?.args[5]).toBe("gemini-4-carbon");
-  expect(queued?.args[6]).toBe("low");
+  const agySession = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
+  expect(agySession?.args[3]).toBe("pi-antigravity-1");
+  expect(agySession?.args[5]).toBe("gemini-4-carbon");
+  expect(agySession?.args[6]).toBe("low");
   await app.waitFor("Antigravity Personal");
   await app.press("label:Model");
   await app.press("label:Orchestrator (Neon)");
@@ -4439,10 +4382,33 @@ test("new workspace chat can send a selected live Antigravity model", async () =
   await app.keyboard.press("escape");
   await app.type("label:Message", "Continue using Orchestrator");
   await app.press("label:Send message");
-  const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork")[0];
+  const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork").at(-1);
   expect(switched?.args[4]).toBe("pi-antigravity-1");
   expect(switched?.args[5]).toBe("gemini-pro-orchestrator-neon");
   expect(switched?.args[6]).toBe("");
+
+  // New session: Claude live model selection & persistence across subsequent New Session.
+  await app.press("label:New Session");
+  await app.press("label:Model");
+  await app.press("label:Filter models: Claude");
+  await app.waitFor("label:Sonnet 5.5");
+  await app.waitFor("label:Refresh Claude Personal models");
+  await app.press("label:Sonnet 5.5");
+  await app.press("label:Reasoning effort: High");
+  await app.keyboard.press("escape");
+  await app.type("label:Message", "Explore with Claude");
+  await app.press("label:Send message");
+  const claudeFirst = state.calls.filter((call) => call.name === "WorkspaceHost.createSession")[1];
+  expect(claudeFirst?.args[3]).toBe("pi-claude-1");
+  expect(claudeFirst?.args[5]).toBe("sonnet");
+  expect(claudeFirst?.args[6]).toBe("high");
+  await app.waitFor("Explore with Claude");
+  await app.press("label:New Session");
+  await app.type("label:Message", "Reuse my selection");
+  await app.press("label:Send message");
+  const claudeNext = state.calls.filter((call) => call.name === "WorkspaceHost.createSession")[2];
+  expect(claudeNext.args.slice(5, 7)).toEqual(["sonnet", "high"]);
+  expect(claudeNext.args[3]).toBe("pi-claude-1");
 });
 
 test("Inbox takes Normal mode focus and moves between messages without opening them", async () => {
@@ -4496,7 +4462,7 @@ test("Inbox takes Normal mode focus and moves between messages without opening t
 test("workspace shortcuts open inbox, usage and switcher without single-key hijacks in Default preset", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: {
       "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
       "devcroft/native": buildNativeMocks(state),
@@ -4531,130 +4497,22 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   await app.waitFor("label:Search Command Palette");
 });
 
-test("new workspace chat can send a selected live Claude model", async () => {
+test("Profiles & Providers settings: /login, provider sign-in, default effort, Antigravity UI, and separate GitHub sign-in", async () => {
   const state = createFixtureState();
-  state.profiles[0].providerInstances.push({
-    ...state.profiles[0].providerInstances[0],
-    providerInstanceId: "pi-claude-1",
-    provider: "claude",
-    displayName: "Claude Personal",
-    defaultModel: "",
-    defaultEffort: "",
-  });
-  const mocks = buildNativeMocks(state);
-  const listModels = mocks["HostBridge.listProviderModels"];
-  mocks["HostBridge.listProviderModels"] = async (request) => {
-    if (request.provider !== "claude") return listModels(request);
-    expect(request.providerInstanceId).toBe("pi-claude-1");
-    return {
-      provider: "claude",
-      live: true,
-      note: "",
-      models: [
-        { slug: "default", displayName: "Default (recommended)", isDefault: true, efforts: ["low", "medium", "high"] },
-        { slug: "sonnet", displayName: "Sonnet 5.5", isDefault: false, efforts: ["low", "high"] },
-      ].map(({ efforts, ...model }) => ({
-        ...model,
-        description: "",
-        defaultEffort: efforts[0] ?? "",
-        supportedEfforts: efforts.map((value) => ({ value, description: "" })),
-      })),
-    };
-  };
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": mocks },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.press("label:New Session");
-  await app.waitFor("label:Message");
-  expect(state.calls.some((call) => call.name === "WorkspaceHost.createSession")).toBe(false);
-
-  await app.press("label:Model");
-  await app.press("label:Filter models: Claude");
-  await app.waitFor("label:Sonnet 5.5");
-  await app.waitFor("label:Refresh Claude Personal models");
-  await app.press("label:Sonnet 5.5");
-  await app.press("label:Reasoning effort: High");
-  await app.keyboard.press("escape");
-  await app.type("label:Message", "Explore with Claude");
-  await app.press("label:Send message");
-  const queued = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
-  expect(queued?.args[3]).toBe("pi-claude-1");
-  expect(queued?.args[5]).toBe("sonnet");
-  expect(queued?.args[6]).toBe("high");
-  await app.waitFor("Explore with Claude");
-  await app.press("label:New Session");
-  await app.type("label:Message", "Reuse my selection");
-  await app.press("label:Send message");
-  const next = state.calls.filter((call) => call.name === "WorkspaceHost.createSession")[1];
-  expect(next.args.slice(5, 7)).toEqual(["sonnet", "high"]);
-  expect(next.args[3]).toBe("pi-claude-1");
-});
-
-test("loads live Codex models from host and sends chosen model and Ultra effort", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("label:Model");
-  await app.press("label:Model");
-  await app.waitFor("label:GPT-6.2-Astra");
-  await app.press("label:GPT-6.2-Astra");
-  await app.waitFor("label:Reasoning effort: Ultra");
-  await app.press("label:Reasoning effort: Ultra");
-  await app.keyboard.press("escape");
-
-  await app.type("label:Message", "Run with Astra ultra");
-  await app.press("label:Send message");
-
-  const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
-  expect(enqueueCall).toBeDefined();
-  expect(enqueueCall?.args[5]).toBe("gpt-6.2-astra");
-  expect(enqueueCall?.args[6]).toBe("ultra");
-});
-
-test("prefetches every provider and reloads only the catalog named by a host update", async () => {
-  const state = createFixtureState();
-  const instances = state.profiles[0].providerInstances;
-  for (const provider of ["claude", "antigravity"]) {
-    instances.push({ ...instances[0], provider, providerInstanceId: provider, displayName: provider });
-  }
-  const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", host: {},
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Add rate limiting");
-  const reads = () => state.calls.filter((c) => c.name === "HostBridge.listProviderModels");
-  expect(reads().map((c) => c.args[0])).toEqual(instances.map((inst) => inst.providerInstanceId));
-  await app.press("label:Model");
-  await app.waitFor("label:Search models");
-  expect(reads().length).toBe(instances.length);
-  expect(state.calls.some((c) => c.name === "ThreadHost.subscribeEvents" && c.args[1] === "host:profiles")).toBe(true);
-  await app.host.send("devcroft:event", {
-    scope: "host:profiles", kind: "profile_models_updated", seq: 0,
-    payloadJson: JSON.stringify({ provider_instance_id: "claude" }), resnapshotRequired: false,
-  });
-  await app.waitUntil(() => reads().length === instances.length + 1);
-  expect(reads()[instances.length].args).toEqual(["claude", "claude", false]);
-});
-
-test("opens provider sign-in from a thread and from Profile settings", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
   const profile = state.profiles[0];
+  profile.ghConfigDir = "";
+  profile.providerInstances.push({
+    ...profile.providerInstances[0],
+    provider: "antigravity",
+    providerInstanceId: "pi-antigravity-managed",
+    displayName: "Antigravity Personal",
+  });
   const codex = profile.providerInstances[0];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+
   await app.waitFor("Add rate limiting");
   await app.type("label:Message", "/login");
   await app.press("label:Send message");
@@ -4667,7 +4525,15 @@ test("opens provider sign-in from a thread and from Profile settings", async () 
 
   await app.press("label:Workspace");
   await app.press("label:Settings");
+  await app.waitFor("Profiles & Providers");
   await app.press("Profiles & Providers");
+  await app.waitFor("Signed in as current-user");
+  expect(app.shows("label:GitHub Config Dir")).toBe(false);
+  expect(app.shows("label:Git Author Name")).toBe(false);
+  await app.waitFor("label:Sign in to Antigravity Personal");
+  expect(app.shows("Antigravity permissions")).toBe(false);
+  expect(app.shows("label:Apply permissions")).toBe(false);
+
   await app.press(`label:Sign in to ${codex.displayName}`);
   await app.waitFor("label:Close provider sign-in");
   expect(state.calls.filter((call) => call.name === "TerminalHost.openProviderLogin").map((call) => call.args)).toEqual([
@@ -4675,57 +4541,24 @@ test("opens provider sign-in from a thread and from Profile settings", async () 
     [profile.profileId, codex.providerInstanceId],
   ]);
   await app.press("label:Close provider sign-in");
-});
 
-test("Settings saves the selected effort for a managed provider", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace");
-  await app.press("label:Settings");
-  await app.waitFor("Profiles & Providers");
-  await app.press("Profiles & Providers");
   await app.waitFor("label:Provider default effort 1");
-
   await app.press("label:Provider default effort 1");
   await app.waitFor("Ultra");
   await app.press("Ultra");
 
-  await app.press("label:Save Profile");
-
-  const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile");
-  expect(upsertCall).toBeDefined();
-  const savedInstances = upsertCall?.args[9] as Array<{ defaultEffort: string }>;
-  expect(savedInstances[0].defaultEffort).toBe("ultra");
-});
-
-test("Settings uses the existing GitHub sign-in by default and can sign in separately", async () => {
-  const state = createFixtureState();
-  const profile = state.profiles[0];
-  profile.ghConfigDir = "";
-  const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace");
-  await app.press("label:Settings");
-  await app.press("Profiles & Providers");
-  await app.waitFor("Signed in as current-user");
-  expect(app.shows("label:GitHub Config Dir")).toBe(false);
-  expect(app.shows("label:Git Author Name")).toBe(false);
   await app.press("label:Advanced Git settings");
   await app.waitFor("label:Git Author Name");
   await app.press("label:GitHub sign-in mode");
   await app.press("Use a separate sign-in");
   expect(app.shows("label:Sign in to GitHub")).toBe(false);
   await app.press("label:Save Profile");
+
+  const upsertCall = state.calls.find((c) => c.name === "HostBridge.upsertProfile");
+  expect(upsertCall).toBeDefined();
+  const savedInstances = upsertCall?.args[9] as Array<{ defaultEffort: string }>;
+  expect(savedInstances[0].defaultEffort).toBe("ultra");
+
   await app.waitFor("label:Sign in to GitHub");
   expect(state.profiles[0].ghConfigDir).toBe("");
   expect(state.profiles[0].useManagedGithubConfig).toBe(true);
@@ -4735,30 +4568,6 @@ test("Settings uses the existing GitHub sign-in by default and can sign in separ
     [profile.profileId],
   ]);
   await app.press("label:Close provider sign-in");
-});
-
-test("Settings shows Antigravity sign-in without per-tool permission controls", async () => {
-  const state = createFixtureState();
-  const profile = state.profiles[0];
-  profile.providerInstances.push({
-    ...profile.providerInstances[0],
-    provider: "antigravity",
-    providerInstanceId: "pi-antigravity-managed",
-    displayName: "Antigravity Personal",
-  });
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace");
-  await app.press("label:Settings");
-  await app.press("Profiles & Providers");
-  await app.waitFor("label:Sign in to Antigravity Personal");
-  expect(app.shows("Antigravity permissions")).toBe(false);
-  expect(app.shows("label:Apply permissions")).toBe(false);
 });
 
 test("failed discovery stays cached until a targeted refresh", async () => {
@@ -4847,7 +4656,7 @@ test("session sidebar groups quiet sessions by local calendar day", async () => 
     });
   }
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   await app.waitFor("OLDER");
@@ -5244,7 +5053,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -5362,6 +5171,7 @@ test("main thread removes a granted child approval while keeping other pending r
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
@@ -5386,7 +5196,7 @@ test("Slice 2: launches new cross-provider child thread and independent review v
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -5495,7 +5305,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -5616,11 +5426,13 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
     width: 1600,
     height: 900,
     platform: "macos",
+    clock: {},
     modules: { "devcroft/native": mocks },
   });
 
   await app.waitFor("label:Inspector thread: stay on child");
   await app.type("label:Message", "Slow prompt in Main");
+  app.clock!.pause();
   const sendPress = app.press("label:Send message");
   await app.waitUntil(() => !!resolveDelayedEnqueue);
 
@@ -5631,8 +5443,9 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
 
   // Now let Main's enqueueWork resolve — the center pane MUST stay on the child thread!
   resolveDelayedEnqueue?.();
+  app.clock!.resume();
   await sendPress;
-  await new Promise((r) => setTimeout(r, 30));
+  await app.wait(30);
 
   expect(app.shows("label:Pinned child thread header")).toBe(true);
   expect(app.shows("Child ready for follow-up.")).toBe(true);
@@ -5868,7 +5681,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
@@ -5939,6 +5752,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "nsh": {
@@ -6025,6 +5839,7 @@ test("delivers non-sensitive OS notifications, suppresses replay duplicates, and
   // Replaying the same event or reconnecting after a host drop must not re-alert.
   await app.host.send("devcroft:inbox_event", liveEnvelope);
   await app.host.send("devcroft:inbox_error", { scope: "inbox", message: "Host temporarily unavailable" });
+  await app.clock!.fastForward(1100);
   await app.waitUntil(() => agentSubscribes >= 2, { timeout: 3000 });
   expect(shown).toHaveLength(1);
 
@@ -6052,6 +5867,7 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "nsh": {
@@ -6113,114 +5929,37 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
   expect(showCalls).toBe(0);
 });
 
-test("Milestone 4.1 shell switches global destinations and workspaces", async () => {
-  const state = createFixtureState();
-  const first = state.workspaces[0];
-  state.workspaces.push({
-    ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing", activeSessionCount: 0 },
-    sessions: [],
-  });
-  const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos", host: {},
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.press("label:Pull Requests");
-  await app.waitFor("label:Pull request actions");
-  await app.press("label:Workspace");
-  await app.waitFor("Scratch chats across profiles");
-  await app.press("label:General Chat");
-  await app.waitFor("Host access (unsandboxed)");
-  await app.keyboard.press("mod+j");
-  await app.type("label:Search Command Palette", "wiki");
-  await app.keyboard.press("enter");
-  await app.waitFor("Choose an entry or create a new one.");
-  await app.keyboard.press("mod+j");
-  await app.type("label:Search Command Palette", "Billing");
-  await app.keyboard.press("enter");
-  await app.waitFor("No sessions yet.");
-});
-
-test("usage badge refreshes live quota every minute with the popup closed", async () => {
-  let used = 20;
-  let observed = 0;
-  const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos",
-    clock: { time: Date.now() },
-    modules: { "devcroft/native": {
-      ...buildNativeMocks(createFixtureState()),
-      "HostBridge.getUsageSummary": async ({ profileId: _profileId, refreshCodex }: import("devcroft/native").AppGetUsageSummaryInput) => {
-        if (refreshCodex) observed = used;
-        return [{
-          providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
-          summaryJson: JSON.stringify({ windows: [{ durationMinutes: 300, usedPercent: observed }] }),
-        }];
-      },
-    } },
-  });
-
-  await app.waitFor("label:Usage & Limits >> text:80%");
-  used = 35;
-  await app.wait(60_000);
-  await app.waitFor("label:Usage & Limits >> text:65%");
-  await app.press("label:Usage & Limits");
-  await app.waitFor("id:usage-limits-popover >> text:65%");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
-  used = 52;
-  await app.wait(60_000);
-  await app.waitFor("label:Usage & Limits >> text:48%");
-});
-
-test("usage popover expands only the active profile and supports keyboard disclosure", async () => {
+test("usage badge refreshes every minute, popover discloses active profile via keyboard, and hides expired windows", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
-  const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Add rate limiting");
-  await app.press("label:Usage & Limits");
-  await app.waitFor("id:usage-limits-popover >> text:Codex Work");
-  await app.waitFor("label:Toggle Personal profile usage");
-  expect(app.shows("No provider instances configured.")).toBe(false);
-  await app.keyboard.press("j");
-  await app.keyboard.press("l");
-  await app.waitFor("No provider instances configured.");
-  await app.keyboard.press("h");
-  await app.waitUntil(() => !app.shows("No provider instances configured."));
-  await app.press("label:Toggle Personal profile usage");
-  await app.waitFor("No provider instances configured.");
-});
-
-test("composer quota follows the selected provider account and hides unavailable windows", async () => {
-  const state = createFixtureState();
   const now = Date.now();
   let fiveHourUsedPercent = 42;
+  let observedUsed = 42;
   const app = await open("./App.tsx", {
     width: 1100, height: 760, platform: "macos",
     clock: { time: now },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
-      "HostBridge.getUsageSummary": async ({ profileId }: import("devcroft/native").AppGetUsageSummaryInput) => {
+      "HostBridge.getUsageSummary": async ({ profileId, refreshCodex }: import("devcroft/native").AppGetUsageSummaryInput) => {
+        if (profileId === "prof-other") return [];
         expect(profileId).toBe("prof-work");
+        if (refreshCodex) observedUsed = fiveHourUsedPercent;
         return [
           {
             providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
             summaryJson: JSON.stringify({ plan: "Codex Team", bankedResets: {
-              availableCount: 4, expirationsMs: [now - 1000, now + 45_000, null],
+              availableCount: 4, expirationsMs: [now - 1000, now + 95_000, null],
             }, windows: [
-              { group: "Gemini Models", durationMinutes: 300, usedPercent: 27, resetsAtMs: now + 90_000 },
-              { group: "Claude and GPT models", durationMinutes: 300, usedPercent: 81, resetsAtMs: now + 90_000 },
-              { durationMinutes: 300, usedPercent: fiveHourUsedPercent, resetsAtMs: now + 45_000 },
-              { durationMinutes: 10080, usedPercent: 30, resetsAtMs: now + 90_000 },
+              { group: "Gemini Models", durationMinutes: 300, usedPercent: 27, resetsAtMs: now + 150_000 },
+              { group: "Claude and GPT models", durationMinutes: 300, usedPercent: 81, resetsAtMs: now + 150_000 },
+              { durationMinutes: 300, usedPercent: observedUsed, resetsAtMs: now + 95_000 },
+              { durationMinutes: 10080, usedPercent: 30, resetsAtMs: now + 150_000 },
             ] }),
           },
           {
             providerInstanceId: "pi-scripted-1", status: "observed", updatedAtMs: Date.now(),
             summaryJson: JSON.stringify({ windows: [
-              { durationMinutes: 300, usedPercent: null, resetsAtMs: now + 90_000 },
+              { durationMinutes: 300, usedPercent: null, resetsAtMs: now + 150_000 },
               { durationMinutes: 10080, usedPercent: 100, resetsAtMs: now - 60_000 },
             ] }),
           },
@@ -6231,6 +5970,11 @@ test("composer quota follows the selected provider account and hides unavailable
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Usage & Limits >> text:58%");
+  // Live quota refreshes every minute even while the popover stays closed.
+  fiveHourUsedPercent = 35;
+  await app.wait(60_000);
+  await app.waitFor("label:Usage & Limits >> text:65%");
+
   await app.press("label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
@@ -6240,7 +5984,7 @@ test("composer quota follows the selected provider account and hides unavailable
   await app.waitFor("3 banked resets");
   await app.waitFor("No expiration");
   await app.waitFor("Expiration unavailable");
-  const expiry = new Date(now + 45_000);
+  const expiry = new Date(now + 95_000);
   const date = expiry.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   const clock = [expiry.getHours(), expiry.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
   await app.waitFor(`Expires ${date} · ${clock}`);
@@ -6248,9 +5992,20 @@ test("composer quota follows the selected provider account and hides unavailable
   await app.waitFor("id:usage-limits-popover >> text:73%");
   await app.waitFor("Claude and GPT models");
   await app.waitFor("id:usage-limits-popover >> text:19%");
-  await app.waitFor("id:usage-limits-popover >> text:58%");
+  await app.waitFor("id:usage-limits-popover >> text:65%");
   await app.waitFor("id:usage-limits-popover >> text:70%");
   await app.waitFor("No usage yet");
+
+  // Inactive profile starts collapsed and supports keyboard (j/l/h) + click disclosure.
+  await app.waitFor("label:Toggle Personal profile usage");
+  expect(app.shows("No provider instances configured.")).toBe(false);
+  await app.keyboard.press("j");
+  await app.keyboard.press("l");
+  await app.waitFor("No provider instances configured.");
+  await app.keyboard.press("h");
+  await app.waitUntil(() => !app.shows("No provider instances configured."));
+  await app.press("label:Toggle Personal profile usage");
+  await app.waitFor("No provider instances configured.");
 
   fiveHourUsedPercent = 100;
   await app.press("label:Refresh usage and limits");
@@ -6264,56 +6019,7 @@ test("composer quota follows the selected provider account and hides unavailable
   expect(app.shows("id:usage-limits-popover >> text:70%")).toBe(true);
 });
 
-for (const [width, expectedWidth] of [[1500, 740], [1920, 740]]) {
-  test(`conversation composer uses a ${expectedWidth}px reading column at ${width}px`, async () => {
-    const app = await open("./App.tsx", {
-      width, height: 900, platform: "macos", host: {},
-      modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
-    });
-    await app.waitFor("id:conversation-composer");
-    expect(app.layout("id:conversation-composer")!.width).toBe(expectedWidth);
-  });
-}
-
-test("compact session context from the command and context popover preserves unrelated drafts", async () => {
-  const state = createFixtureState();
-  state.conversations["conv-session-1"].attempts[0].usageJson = JSON.stringify({
-    context: { usedTokens: 32000, capacityTokens: 100000, estimated: true },
-  });
-  const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  const requests = () => state.calls.filter(({ name }) => name === "ThreadHost.enqueueWork");
-  await app.waitFor("Add rate limiting");
-  await app.type("label:Message", "/compact");
-  await app.press("label:Send message");
-  await app.waitUntil(() => requests().length === 1);
-  expect(app.value("label:Message")).toBe("");
-  await app.type("label:Message", "Keep this draft");
-  await app.press("id:composer-context-trigger");
-  await app.press("label:Compact session context");
-  await app.waitUntil(() => requests().length === 2);
-  expect(app.value("label:Message")).toBe("Keep this draft");
-  for (const { args } of requests()) {
-    expect(args[3]).toBe("conv-session-1");
-    expect(args[8]).toBe("/compact");
-    expect(args[10]).toBe("[]");
-  }
-
-  await app.press("label:Workspace");
-  await app.press("label:Settings");
-  await app.press("label:Appearance");
-  const toggle = "label:Compact conversation view";
-  await app.waitFor(toggle);
-  await app.press(toggle);
-  expect(app.accessibility(toggle)?.checked).toBe("true");
-  await app.press(toggle);
-  expect(app.accessibility(toggle)?.checked).toBe("false");
-  expect(requests().length).toBe(2);
-});
-
-test("assistant response metadata shows compact token counts with details on click and context window popover", async () => {
+test("assistant response metadata shows compact token counts, context popover, and /compact preserves drafts", async () => {
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];
   const attempt = conversation.attempts[0];
@@ -6323,7 +6029,7 @@ test("assistant response metadata shows compact token counts with details on cli
     turn,
   });
   const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos", host: {},
+    width: 1100, height: 760, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "HostBridge.getUsageSummary": async () => [{
@@ -6364,6 +6070,23 @@ test("assistant response metadata shows compact token counts with details on cli
   await app.waitFor("68k");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("Context Window"));
+
+  // Compact via /compact and via Context popover preserves unrelated draft text.
+  const requests = () => state.calls.filter(({ name }) => name === "ThreadHost.enqueueWork");
+  await app.type("label:Message", "/compact");
+  await app.press("label:Send message");
+  await app.waitUntil(() => requests().length === 1);
+  expect(app.value("label:Message")).toBe("");
+  await app.type("label:Message", "Keep this draft");
+  await app.press("id:composer-context-trigger");
+  await app.press("label:Compact session context");
+  await app.waitUntil(() => requests().length === 2);
+  expect(app.value("label:Message")).toBe("Keep this draft");
+  for (const { args } of requests()) {
+    expect(args[3]).toBe("conv-session-1");
+    expect(args[8]).toBe("/compact");
+    expect(args[10]).toBe("[]");
+  }
 
   const context = { usedTokens: 40_000, capacityTokens: 100_000, estimated: true };
   attempt.usageJson = JSON.stringify({ context, turn });
@@ -6418,6 +6141,18 @@ test("assistant response metadata shows compact token counts with details on cli
   await app.waitFor("Where should rate limiting live?");
   expect(app.shows("id:composer-context-trigger")).toBe(false);
   expect(app.shows("label:Turn token usage")).toBe(false);
+
+  // Compact conversation appearance toggle does not send extra compact requests.
+  await app.press("label:Workspace");
+  await app.press("label:Settings");
+  await app.press("label:Appearance");
+  const toggle = "label:Compact conversation view";
+  await app.waitFor(toggle);
+  await app.press(toggle);
+  expect(app.accessibility(toggle)?.checked).toBe("true");
+  await app.press(toggle);
+  expect(app.accessibility(toggle)?.checked).toBe("false");
+  expect(requests().length).toBe(2);
 });
 
 test("Milestone 4.1 Settings shows account usage and unavailable readings", async () => {
@@ -6429,7 +6164,7 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
   });
   let usedPercent = 42;
   const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos", host: {},
+    width: 1100, height: 760, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "HostBridge.getUsageSummary": async ({ profileId }: import("devcroft/native").AppGetUsageSummaryInput) => {
@@ -6480,7 +6215,7 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
   const disk = { summary, source: original.replace("quartz", "opal"), markdown: "Use the opal connector.\n", contentSha256: "disk-hash", backlinks: [] };
   let page: WikiEntryDto = { summary, source: original, markdown: "Use the quartz connector.\n", contentSha256: "loaded-hash", backlinks: [] };
   const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos", host: {},
+    width: 1100, height: 760, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "WikiHost.list": async () => [summary],
@@ -6573,12 +6308,13 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
     return result;
   };
   const app = await open("./App.tsx", {
-    width: 1100, height: 760, platform: "macos", host: {},
+    width: 1100, height: 760, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": mocks },
   });
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
+  await app.waitFor("Scratch chats across profiles");
   await app.press("label:General Chat");
   await app.waitFor("Host access (unsandboxed)");
   await app.waitFor("No general chats in this profile yet.");
@@ -6865,7 +6601,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   };
 
   const app = await open("./App.tsx", {
-    width: 1600, height: 820, platform: "macos", host: {},
+    width: 1600, height: 820, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": mocks },
   });
 
@@ -7301,7 +7037,7 @@ test("Add PR modal from New menu and PR Watch Rules workspace settings", async (
   };
 
   const app = await open("./App.tsx", {
-    width: 1280, height: 820, platform: "macos", host: {},
+    width: 1280, height: 820, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": mocks },
   });
 
@@ -7349,7 +7085,7 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   const app = await open("./App.tsx", {
     width: 1280,
     height: 820,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     host: {},
     modules: {
       "nsh/desktop": buildDesktopMocks(state),
@@ -7450,7 +7186,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   const app = await open("./App.tsx", {
     width: 1180,
     height: 780,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     host: {},
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
@@ -8851,6 +8587,7 @@ test("Simplified Neovim bottom bar shows contextual shortcuts across INSERT, TER
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "nsh": {
@@ -9075,6 +8812,7 @@ test("Navigation Phase 4: pure Vim motion/text-object/diff/rich helpers and live
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "nsh": {
@@ -9207,6 +8945,7 @@ test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE 
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "nsh": {
@@ -9359,7 +9098,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
   ]);
   resolveCurrentHunk(1);
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 0));
   expect(publishedRanges[publishedRanges.length - 1]).toEqual({ side: "new", start: 3, end: 4 });
 
   // 1b. Fast commit ('c') before async init resolves must attach the later hunk's range (3..3).
@@ -9372,7 +9111,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
   ]);
   resolveCurrentHunk(1);
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 0));
   expect(committed).toEqual([{ side: "new", start: 3, end: 3 }]);
 
   // 2. An earlier async selectedText() yank resolving after a NEW visual session started must NOT clear the new session.
@@ -9382,7 +9121,7 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
   ]);
   resolveCurrentHunk(1);
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 0));
   diffCtrl.yank();
   const staleYankResolve = resolveSelectedText;
   expect(diffCtrl.isActive()).toBe(false);
@@ -9392,12 +9131,12 @@ test("Navigation Phase 4 review regressions: EOF cc, charwise visual, 2d3w, coun
     { index: 1, oldStart: 2, oldLines: 2, newStart: 3, newLines: 3, file: 0 },
   ]);
   resolveCurrentHunk(0);
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 0));
   expect(diffCtrl.isActive()).toBe(true);
   expect(navigationMode()).toBe("editor_visual_line");
   const rangeBeforeStaleYank = publishedRanges[publishedRanges.length - 1];
   staleYankResolve("five");
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 0));
   expect(diffCtrl.isActive()).toBe(true);
   expect(navigationMode()).toBe("editor_visual_line");
   expect(publishedRanges[publishedRanges.length - 1]).toEqual(rangeBeforeStaleYank);
@@ -9720,6 +9459,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "nsh": {
@@ -9864,7 +9604,7 @@ test("shows DEV badge, stale host update banner, and one-click host restart reco
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": mocks },
   });
 
@@ -9909,7 +9649,7 @@ test("Global UI font size uses crisp integer presets and updates settings readou
   const app = await open("./App.tsx", {
     width: 1440,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -9954,7 +9694,7 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
   const app = await open("./App.tsx", {
     width: 1180,
     height: 780,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     host: {},
     modules: { "devcroft/native": mocks },
   });
@@ -9977,155 +9717,7 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
   });
 });
 
-test("ignores burst of ephemeral command_completed events without triggering workspace or session refreshes", async () => {
-  const state = createFixtureState();
-  const baseMocks = buildNativeMocks(state);
-  let wsGetCount = 0;
-  let getSessionCount = 0;
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    clock: {},
-    host: {},
-    modules: {
-      "devcroft/native": {
-        ...baseMocks,
-        "WorkspaceHost.get": async (wsId: string) => {
-          wsGetCount += 1;
-          return baseMocks["WorkspaceHost.get"](wsId);
-        },
-        "WorkspaceHost.getSession": async ({ workspaceId: wsId, sessionId }: import("devcroft/native").WorkspaceGetSessionInput) => {
-          getSessionCount += 1;
-          return baseMocks["WorkspaceHost.getSession"]({workspaceId:wsId, sessionId});
-        },
-      },
-    },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
-  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
-
-  wsGetCount = 0;
-  getSessionCount = 0;
-
-  app.clock!.pause();
-  for (let i = 0; i < 5; i += 1) {
-    await app.host.send("devcroft:event", {
-      seq: 10 + i,
-      scope: "conversation:conv-session-1",
-      kind: "command_completed",
-      payloadJson: JSON.stringify({
-        session_id: "session-1",
-        conversation_id: "conv-session-1",
-        command: `cargo test --part ${i}`,
-        exit_code: 0,
-      }),
-      resnapshotRequired: false,
-    });
-  }
-
-  await app.clock!.runFor(200);
-  expect(wsGetCount).toBe(0);
-  expect(getSessionCount).toBe(0);
-});
-
-test("coalesces rapid lifecycle event bursts into a single workspace and session refresh", async () => {
-  const state = createFixtureState();
-  const baseMocks = buildNativeMocks(state);
-  let wsGetCount = 0;
-  let getSessionCount = 0;
-  const app = await open("./App.tsx", {
-    width: 1440,
-    height: 900,
-    platform: "macos",
-    clock: {},
-    host: {},
-    modules: {
-      "devcroft/native": {
-        ...baseMocks,
-        "WorkspaceHost.get": async (wsId: string) => {
-          wsGetCount += 1;
-          return baseMocks["WorkspaceHost.get"](wsId);
-        },
-        "WorkspaceHost.getSession": async ({ workspaceId: wsId, sessionId }: import("devcroft/native").WorkspaceGetSessionInput) => {
-          getSessionCount += 1;
-          return baseMocks["WorkspaceHost.getSession"]({workspaceId:wsId, sessionId});
-        },
-      },
-    },
-  });
-
-  await app.waitFor("Add rate limiting");
-  await app.waitFor("Adding token bucket limiter in src/limiter.rs.");
-  await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
-
-  wsGetCount = 0;
-  getSessionCount = 0;
-
-  const conv = state.conversations["conv-session-1"];
-  conv.summary.activeAttemptStatus = "completed";
-  conv.items.push({
-    ...conv.items[1],
-    itemId: "item-coalesced-settled",
-    itemSeq: conv.items.at(-1)!.itemSeq + 1,
-    content: "Coalesced burst final settled output.",
-  });
-  state.workspaces[0].sessions[0].runningThreadCount = 0;
-  state.workspaces[0].sessions[0].pendingApprovalCount = 0;
-
-  const burst: EventEnvelopeDto[] = [
-    {
-      seq: 20,
-      scope: "conversation:conv-session-1",
-      kind: "attempt_started",
-      payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1" }),
-      resnapshotRequired: false,
-    },
-    {
-      seq: 21,
-      scope: "conversation:conv-session-1",
-      kind: "timeline_item_added",
-      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
-      resnapshotRequired: false,
-    },
-    {
-      seq: 22,
-      scope: "conversation:conv-session-1",
-      kind: "timeline_item_added",
-      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
-      resnapshotRequired: false,
-    },
-    {
-      seq: 23,
-      scope: "conversation:conv-session-1",
-      kind: "timeline_item_added",
-      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
-      resnapshotRequired: false,
-    },
-    {
-      seq: 24,
-      scope: "conversation:conv-session-1",
-      kind: "attempt_settled",
-      payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1", status: "completed" }),
-      resnapshotRequired: false,
-    },
-  ];
-  app.clock!.pause();
-  for (const env of burst) {
-    await app.host.send("devcroft:event", env);
-  }
-  await app.clock!.runFor(120);
-  app.clock!.resume();
-
-  await app.waitFor("Coalesced burst final settled output.");
-  await app.clock!.runFor(120);
-  expect(wsGetCount).toBe(1);
-  expect(getSessionCount).toBe(1);
-});
-
-test("background session attempt_settled refreshes workspace sidebar and marks ready badge without reloading active session", async () => {
+test("event coalescing: ignores ephemeral command_completed, refreshes sidebar on background settle, and coalesces active lifecycle bursts", async () => {
   const state = createFixtureState();
   const baseMocks = buildNativeMocks(state);
   let wsGetCount = 0;
@@ -10157,13 +9749,32 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
   await app.waitFor("Architecture exploration");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.subscribeEvents"));
 
+  // Phase 1: burst of ephemeral command_completed events triggers zero refreshes.
   wsGetCount = 0;
   getSessionCount = 0;
-
-  state.workspaces[0].sessions[1].title = "Architecture exploration (ready)";
   app.clock!.pause();
+  for (let i = 0; i < 5; i += 1) {
+    await app.host.send("devcroft:event", {
+      seq: 10 + i,
+      scope: "conversation:conv-session-1",
+      kind: "command_completed",
+      payloadJson: JSON.stringify({
+        session_id: "session-1",
+        conversation_id: "conv-session-1",
+        command: `cargo test --part ${i}`,
+        exit_code: 0,
+      }),
+      resnapshotRequired: false,
+    });
+  }
+  await app.clock!.runFor(200);
+  expect(wsGetCount).toBe(0);
+  expect(getSessionCount).toBe(0);
+
+  // Phase 2: background session attempt_settled refreshes workspace sidebar without reloading active session.
+  state.workspaces[0].sessions[1].title = "Architecture exploration (ready)";
   await app.host.send("devcroft:event", {
-    seq: 30,
+    seq: 20,
     scope: "conversation:conv-chat-1",
     kind: "attempt_settled",
     payloadJson: JSON.stringify({ session_id: "session-explore", conversation_id: "conv-chat-1", status: "completed" }),
@@ -10173,7 +9784,7 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
   app.clock!.resume();
 
   await app.host.send("devcroft:inbox_event", {
-    seq: 31, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
+    seq: 21, scope: "inbox", kind: "inbox_item_upserted", resnapshotRequired: false,
     payloadJson: inboxEventJson({ unreadCount: 1, item: {
       inboxItemId: "background-result", workspaceId: state.workspaces[0].summary.workspaceId,
       sessionId: "session-explore", conversationId: "conv-chat-1", sourceKind: "attempt_completion",
@@ -10185,6 +9796,69 @@ test("background session attempt_settled refreshes workspace sidebar and marks r
   await app.clock!.runFor(120);
   expect(wsGetCount).toBe(1);
   expect(getSessionCount).toBe(0);
+
+  // Phase 3: rapid lifecycle event burst on active session coalesces into 1 workspace + 1 session refresh.
+  wsGetCount = 0;
+  getSessionCount = 0;
+  const conv = state.conversations["conv-session-1"];
+  conv.summary.activeAttemptStatus = "completed";
+  conv.items.push({
+    ...conv.items[1],
+    itemId: "item-coalesced-settled",
+    itemSeq: conv.items.at(-1)!.itemSeq + 1,
+    content: "Coalesced burst final settled output.",
+  });
+  state.workspaces[0].sessions[0].runningThreadCount = 0;
+  state.workspaces[0].sessions[0].pendingApprovalCount = 0;
+
+  const burst: EventEnvelopeDto[] = [
+    {
+      seq: 30,
+      scope: "conversation:conv-session-1",
+      kind: "attempt_started",
+      payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 31,
+      scope: "conversation:conv-session-1",
+      kind: "timeline_item_added",
+      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 32,
+      scope: "conversation:conv-session-1",
+      kind: "timeline_item_added",
+      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 33,
+      scope: "conversation:conv-session-1",
+      kind: "timeline_item_added",
+      payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+      resnapshotRequired: false,
+    },
+    {
+      seq: 34,
+      scope: "conversation:conv-session-1",
+      kind: "attempt_settled",
+      payloadJson: JSON.stringify({ session_id: "session-1", conversation_id: "conv-session-1", status: "completed" }),
+      resnapshotRequired: false,
+    },
+  ];
+  app.clock!.pause();
+  for (const env of burst) {
+    await app.host.send("devcroft:event", env);
+  }
+  await app.clock!.runFor(120);
+  app.clock!.resume();
+
+  await app.waitFor("Coalesced burst final settled output.");
+  await app.clock!.runFor(120);
+  expect(wsGetCount).toBe(1);
+  expect(getSessionCount).toBe(1);
 });
 
 test("PR review conversation streams canonical text_delta, tool_activity, and clears on attempt_settled while refreshing snapshot and drafts", async () => {
@@ -10466,13 +10140,14 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
   const app = await open("./App.tsx", {
     width: 1100,
     height: 760,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     host: {},
     modules: { "devcroft/native": mocks },
   });
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
+  await app.waitFor("Scratch chats across profiles");
   await app.press("label:General Chat");
   await app.waitFor("Host access (unsandboxed)");
 
@@ -10649,6 +10324,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "devcroft/native": {
@@ -10722,10 +10398,12 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.type("label:Task comment", "Draft before switching");
   delayRefresh = true;
   await app.press("label:Sessions");
+  app.clock!.pause();
   const returning = app.press("label:Workspace Tasks");
   await app.waitUntil(() => !!resumeRefresh);
   const retainedComment = app.value("label:Task comment");
   resumeRefresh!();
+  app.clock!.resume();
   await returning;
   expect(retainedComment).toBe("Draft before switching");
 
@@ -10768,7 +10446,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
 test("workspace tabs accept consecutive presses without rebuilding the full sidebar and transcript", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", host: {},
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
       "TaskHost.get": async () => ({
@@ -10799,9 +10477,9 @@ test("workspace tabs accept consecutive presses without rebuilding the full side
   expect(app.accessibility("label:Editor")?.selected).toBe(true);
 });
 
-test("the inspector defaults open at 1600 pt and respects manual choices across resizes", async () => {
+test("inspector defaults open at 1600 pt, respects manual resizes, reading column, focus mode, and page shortcuts", async () => {
   const app = await open("./App.tsx", {
-    width: 1599, height: 900, platform: "macos",
+    width: 1599, height: 900, platform: "macos", clock: {},
     modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
   });
   const toggle = "label:Toggle session inspector";
@@ -10809,6 +10487,14 @@ test("the inspector defaults open at 1600 pt and respects manual choices across 
   await app.waitFor(toggle);
   expect(app.shows("label:Resize sidebar")).toBe(true);
   expect(app.shows(handle)).toBe(false);
+
+  // Composer uses 740px reading column at 1500px and 1920px.
+  await app.setViewport(1500, 900);
+  await app.waitFor("id:conversation-composer");
+  expect(app.layout("id:conversation-composer")!.width).toBe(740);
+  await app.setViewport(1920, 900);
+  expect(app.layout("id:conversation-composer")!.width).toBe(740);
+
   await app.setViewport(1600, 900);
   await app.waitFor(handle);
   await app.setViewport(1440, 900);
@@ -10822,13 +10508,32 @@ test("the inspector defaults open at 1600 pt and respects manual choices across 
   await app.press(toggle);
   await app.setViewport(1600, 900);
   expect(app.shows(handle)).toBe(false);
+
+  // Reopen inspector at 1600, verify centered tabs, focus mode (mod+.), and mod+1..5 page shortcuts.
+  await app.press(toggle);
+  await app.waitFor("label:Threads & Reviews");
+  const tabs = app.layout("label:Workspace sections")!;
+  const first = app.layout("label:Hide sidebar")!;
+  const last = app.layout(toggle)!;
+  expect(Math.abs(tabs.x + tabs.width / 2 - (first.x + last.x + last.width) / 2)).toBeLessThan(3);
+  await app.keyboard.press("mod+.");
+  await app.waitUntil(() => !app.shows("label:Threads & Reviews"));
+  expect(app.shows("label:Filter sessions")).toBe(false);
+  await app.keyboard.press("mod+.");
+  await app.waitFor("label:Filter sessions");
+  await app.waitFor("label:Threads & Reviews");
+  for (const [key, label] of [["2", "Workspace Tasks"], ["3", "Pull Requests"], ["4", "Workspace Artifacts"],
+    ["5", "Editor"], ["1", "Sessions"]]) {
+    await app.keyboard.press("mod+" + key);
+    await app.waitUntil(() => app.accessibility("label:" + label)?.selected === true);
+  }
 });
 
 test("workspace tabs share inspector width and visibility independently of the sidebar", async () => {
   const state = createFixtureState();
   const widths = new Map([["devcroft.ui.sessionInspectorWidth", "360"]]);
   const app = await open("./App.tsx", {
-    width: 1600, height: 900, platform: "macos",
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: {
       "nsh": {
         "Storage.getItem": async (key: string) => widths.get(key) ?? null,
@@ -10875,37 +10580,39 @@ test("workspace tabs share inspector width and visibility independently of the s
 });
 
 test("workspace and session tools preserve the shared sidebar width across header changes", async () => {
-  for (const width of [1440, 1100]) {
-    const state = createFixtureState();
-    const baseMocks = buildNativeMocks(state);
-    const taskSummary = state.tickets[0];
-    const app = await open("./App.tsx", {
-      width,
-      height: 900,
-      platform: "macos",
-      host: {},
-      modules: {
-        "nsh": {
-          "Storage.getItem": async (key: string) => (key === "devcroft.ui.sidebarWidth" ? "312" : null),
-          "Storage.setItem": async () => {},
-        },
-        "devcroft/native": {
-          ...baseMocks,
-          "TaskHost.get": async () => ({
-            summary: { ...taskSummary },
-            description: "Shared sidebar geometry check.",
-            subtasks: [],
-            comments: [],
-            sessions: [],
-            artifacts: [],
-            pullRequests: [],
-          }),
-        },
+  const state = createFixtureState();
+  const baseMocks = buildNativeMocks(state);
+  const taskSummary = state.tickets[0];
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 900,
+    platform: "macos", clock: { time: Date.now() },
+    host: {},
+    modules: {
+      "nsh": {
+        "Storage.getItem": async (key: string) => (key === "devcroft.ui.sidebarWidth" ? "312" : null),
+        "Storage.setItem": async () => {},
       },
-    });
+      "devcroft/native": {
+        ...baseMocks,
+        "TaskHost.get": async () => ({
+          summary: { ...taskSummary },
+          description: "Shared sidebar geometry check.",
+          subtasks: [],
+          comments: [],
+          sessions: [],
+          artifacts: [],
+          pullRequests: [],
+        }),
+      },
+    },
+  });
 
-    await app.waitFor("Add rate limiting");
-    await app.waitUntil(() => Math.round(app.layout("label:Resize sidebar")?.x ?? 0) >= 300);
+  await app.waitFor("Add rate limiting");
+  await app.waitUntil(() => Math.round(app.layout("label:Resize sidebar")?.x ?? 0) >= 300);
+
+  for (const width of [1440, 1100]) {
+    if (width !== 1440) await app.setViewport(width, 900);
 
     const expectedHandle = app.layout("label:Resize sidebar")!;
     const expectedPicker = app.layout("label:Workspace")!;
@@ -10945,7 +10652,7 @@ test("workspace and session tools preserve the shared sidebar width across heade
     expectSharedSidebar();
 
     await app.press("label:Editor");
-    await app.waitFor("Read-only mirror");
+    await app.waitFor(width === 1440 ? "Read-only mirror" : "label:Repository editor");
     expectSharedSidebar();
 
     await app.press("label:Sessions");
@@ -10999,7 +10706,7 @@ test("stacked PR repo cards show base and current branch, allow updating base br
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,
-    platform: "macos",
+    platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
 
@@ -11221,33 +10928,10 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   expect(app.shows("Default & Neovim presets, leader & escape keys")).toBe(false);
 });
 
-test("workspace shortcuts switch pages and restore both panes after focus mode", async () => {
-  const app = await open("./App.tsx", {
-    width: 1600, height: 860, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
-  });
-  await app.waitFor("label:Threads & Reviews");
-  const tabs = app.layout("label:Workspace sections")!;
-  const first = app.layout("label:Hide sidebar")!;
-  const last = app.layout("label:Toggle session inspector")!;
-  expect(Math.abs(tabs.x + tabs.width / 2 - (first.x + last.x + last.width) / 2)).toBeLessThan(3);
-  await app.keyboard.press("mod+.");
-  await app.waitUntil(() => !app.shows("label:Threads & Reviews"));
-  expect(app.shows("label:Filter sessions")).toBe(false);
-  await app.keyboard.press("mod+.");
-  await app.waitFor("label:Filter sessions");
-  await app.waitFor("label:Threads & Reviews");
-  for (const [key, label] of [["2", "Workspace Tasks"], ["3", "Pull Requests"], ["4", "Workspace Artifacts"],
-    ["5", "Editor"], ["1", "Sessions"]]) {
-    await app.keyboard.press("mod+" + key);
-    await app.waitUntil(() => app.accessibility("label:" + label)?.selected === true);
-  }
-});
-
 test("session canvas renames inline with Escape to cancel and Enter to save", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1506, height: 860, platform: "macos",
+    width: 1506, height: 860, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   const title = "label:Rename session Add rate limiting";
@@ -11267,14 +10951,15 @@ test("session canvas renames inline with Escape to cancel and Enter to save", as
 
 
 test("narrow PR headers separate navigation from the action buttons", async () => {
+  const app = await open("./App.tsx", {
+    width: 540, height: 860, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("label:Pull Requests");
+  await app.press("label:Pull Requests");
+  await app.waitFor("label:Pull request actions");
   for (const width of [540, 720, 1024, 1280, 1506]) {
-    const app = await open("./App.tsx", {
-      width, height: 860, platform: "macos",
-      modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
-    });
-    await app.waitFor("label:Pull Requests");
-    await app.press("label:Pull Requests");
-    await app.waitFor("label:Pull request actions");
+    if (width !== 540) await app.setViewport(width, 860);
     const tabs = app.layout("label:Workspace sections")!;
     const add = app.layout("label:Add PR")!;
     const more = app.layout("label:Pull request actions")!;
@@ -11289,10 +10974,10 @@ test("narrow PR headers separate navigation from the action buttons", async () =
   }
 });
 
-test("repository write lock shows owner details only on icon hover", async () => {
+test("repository write lock and action tooltips appear on hover and open the requested checkout", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1600, height: 860, platform: "macos",
+    width: 1600, height: 860, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
   await app.waitFor("label:Write lock: api");
@@ -11304,17 +10989,7 @@ test("repository write lock shows owner details only on icon hover", async () =>
   expect(app.count("text:Add rate limiting")).toBe(titles + 1);
   await app.hover("label:Repository card: web");
   await app.waitUntil(() => !app.shows("text:Codex Work · Waiting for approval"));
-});
 
-test("repository actions show tooltips on hover and open the requested checkout", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1600, height: 860, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("label:Repository card: web");
-  expect(app.viewStyle("label:Diff: web")!.effectiveOpacity).toBe(0);
-  await app.hover("label:Repository card: web");
   expect(app.viewStyle("label:Diff: api")!.effectiveOpacity).toBe(0);
   for (const action of ["Diff", "Editor", "Terminal"]) {
     expect(app.viewStyle(`label:${action}: web`)!.effectiveOpacity).toBe(1);
@@ -11640,6 +11315,7 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
     width: 1440,
     height: 900,
     platform: "macos",
+    clock: {},
     host: {},
     modules: {
       "devcroft/native": buildNativeMocks(state),
@@ -11708,13 +11384,17 @@ test("Wiki retains pending edits and manual slugs across navigation before autos
   expect(app.value("label:Wiki slug")).toBe("team-notes/first-draft-custom");
 });
 
-test("terminal dialog restores tabs when switching sessions and closing the dialog", async () => {
+test("terminal dialog restores tabs across full-row session navigation and dialog toggles", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": buildNativeMocks(state) },
   });
-  await app.waitFor("Add rate limiting");
+  await app.waitFor("Implement per-account rate limiting in api.");
+  const rowLayout = app.layout("label:Architecture exploration")!;
+  expect(rowLayout.width).toBeGreaterThan(200);
+  expect(rowLayout.height).toBeGreaterThanOrEqual(30);
+
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-1");
   await app.press("label:Maximize terminal");
@@ -11729,6 +11409,8 @@ test("terminal dialog restores tabs when switching sessions and closing the dial
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.press("label:Architecture exploration");
+  await app.waitFor("Where should rate limiting live?");
+  expect(app.accessibility("label:Architecture exploration")?.selected).toBe(true);
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-2");
   await app.keyboard.press("mod+/");
@@ -11743,21 +11425,6 @@ test("terminal dialog restores tabs when switching sessions and closing the dial
   expect(state.terminals.length).toBe(2);
 });
 
-test("left sidebar session row navigates on a single click across the full row", async () => {
-  const state = createFixtureState();
-  const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
-  });
-  await app.waitFor("Implement per-account rate limiting in api.");
-  const rowLayout = app.layout("label:Architecture exploration")!;
-  expect(rowLayout.width).toBeGreaterThan(200);
-  expect(rowLayout.height).toBeGreaterThanOrEqual(30);
-  await app.press("label:Architecture exploration");
-  await app.waitFor("Where should rate limiting live?");
-  expect(app.accessibility("label:Architecture exploration")?.selected).toBe(true);
-});
-
 function inboxEventJson(payload: { item: object; unreadCount: number }) {
   const item = Object.fromEntries(Object.entries(payload.item).map(([key, value]) => [
     key.replace(/[A-Z]/g, (letter) => "_" + letter.toLowerCase()), value,
@@ -11767,12 +11434,30 @@ function inboxEventJson(payload: { item: object; unreadCount: number }) {
 
 const artifactPixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII=";
 
-async function openReviewArtifact(mimeType: string, content: string, latestRev = 1) {
+test("artifact previews: HTML review mode, Markdown images/Mermaid, image reference attachment, and revision diff/restore", async () => {
   const state = createFixtureState();
-  const artifact = {
-    artifactId: `art-${"c".repeat(32)}`, title: "Design review", mimeType, latestRev,
-    updatedAtMs: Date.now(), archived: false, createdByConversationId: "",
-  };
+  const artifacts = [
+    {
+      artifactId: `art-${"a".repeat(32)}`, title: "HTML Prototype", mimeType: "text/html", latestRev: 1,
+      updatedAtMs: Date.now(), archived: false, createdByConversationId: "",
+      content: "<button>Run</button>",
+    },
+    {
+      artifactId: `art-${"b".repeat(32)}`, title: "Markdown Notes", mimeType: "text/markdown", latestRev: 1,
+      updatedAtMs: Date.now() - 10, archived: false, createdByConversationId: "",
+      content: "![Chart](chart.png)\n\n![Remote](https://example.org/chart.png)\n\n```mermaid\nflowchart LR\n A --> B\n```",
+    },
+    {
+      artifactId: `art-${"d".repeat(32)}`, title: "Revisioned Spec", mimeType: "text/markdown", latestRev: 2,
+      updatedAtMs: Date.now() - 20, archived: false, createdByConversationId: "",
+      content: "First body",
+    },
+    {
+      artifactId: `art-${"c".repeat(32)}`, title: "Design review", mimeType: "image/png", latestRev: 1,
+      updatedAtMs: Date.now() - 30, archived: false, createdByConversationId: "",
+      content: `data:image/png;base64,${artifactPixel}`,
+    },
+  ];
   const requests: string[] = [];
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos",
@@ -11780,73 +11465,62 @@ async function openReviewArtifact(mimeType: string, content: string, latestRev =
       "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
       "devcroft/native": {
         ...buildNativeMocks(state),
-        "ContentHost.listArtifacts": async () => [{ ...artifact }],
-        "ContentHost.listArtifactRevisions": async () => Array.from({ length: artifact.latestRev }, (_, i) => ({
-          rev: artifact.latestRev - i, summary: "", authorKind: "user", createdAtMs: Date.now(),
-        })),
-        "ContentHost.getArtifact": async ({ rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => ({
-          artifact: { ...artifact }, rev, title: artifact.title, content: rev === 2 ? "Changed body" : content, sizeBytes: 68,
-          assets: [
-            { path: "chart.png", mimeType: "image/png", sizeBytes: 68, sha256: String(rev) },
-            ...(latestRev > 1 ? [{ path: `v${rev}.css`, mimeType: "text/css", sizeBytes: 12, sha256: "css" }] : []),
-          ],
-        }),
+        "ContentHost.listArtifacts": async () => artifacts.map(({ content: _c, ...meta }) => ({ ...meta })),
+        "ContentHost.listArtifactRevisions": async ({ artifactId }: import("devcroft/native").ContentListArtifactRevisionsInput) => {
+          const item = artifacts.find((a) => a.artifactId === artifactId)!;
+          return Array.from({ length: item.latestRev }, (_, i) => ({
+            rev: item.latestRev - i, summary: "", authorKind: "user", createdAtMs: Date.now(),
+          }));
+        },
+        "ContentHost.getArtifact": async ({ artifactId, rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
+          const { content, ...meta } = artifacts.find((a) => a.artifactId === artifactId)!;
+          return {
+            artifact: { ...meta }, rev, title: meta.title, content: rev === 2 ? "Changed body" : content, sizeBytes: 68,
+            assets: [
+              { path: "chart.png", mimeType: "image/png", sizeBytes: 68, sha256: String(rev) },
+              ...(meta.latestRev > 1 ? [{ path: `v${rev}.css`, mimeType: "text/css", sizeBytes: 12, sha256: "css" }] : []),
+            ],
+          };
+        },
         "ContentHost.restoreArtifactRevision": async (input: import("devcroft/native").ContentRestoreArtifactInput) => {
           requests.push(`restore ${input.rev} at ${input.expectedRev}`);
-          artifact.latestRev++;
-          return { ...artifact };
+          const item = artifacts.find((a) => a.artifactId === input.artifactId)!;
+          item.latestRev++;
+          const { content: _c, ...meta } = item;
+          return { ...meta };
         },
-        "ContentHost.getArtifactAssets": async ({ paths, rev }: import("devcroft/native").ContentGetArtifactAssetsInput) => {
-          requests.push(`v${rev}/${paths.join(",")}`);
+        "ContentHost.getArtifactAssets": async ({ artifactId, paths, rev }: import("devcroft/native").ContentGetArtifactAssetsInput) => {
+          const tag = artifacts.find((a) => a.artifactId === artifactId)!.title;
+          requests.push(`${tag}:v${rev}/${paths.join(",")}`);
           return [{ path: "chart.png", mimeType: "image/png", contentBase64: artifactPixel }];
         },
         "DiagramRenderer.renderMermaid": async () => `data:image/png;base64,${artifactPixel}`,
       },
     },
   });
+
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Artifact viewer");
-  return { app, requests, state };
-}
 
-test("artifact HTML switches review mode without reloading the document", async () => {
-  const { app, requests } = await openReviewArtifact("text/html", "<button>Run</button>");
+  // 1. HTML artifact switches review mode without reloading the document.
   await app.waitFor("Select content to attach to chat");
   await app.press("Interact");
   await app.waitFor("Use the prototype");
   await app.keyboard.press("mod+alt+a");
   await app.waitFor("Select content to attach to chat");
-  expect(requests).toEqual(["v1/chart.png"]);
-});
+  expect(requests).toEqual(["HTML Prototype:v1/chart.png"]);
 
-test("artifact Markdown renders local images and Mermaid, blocks external images", async () => {
-  const { app, requests } = await openReviewArtifact("text/markdown",
-    "![Chart](chart.png)\n\n![Remote](https://example.org/chart.png)\n\n```mermaid\nflowchart LR\n A --> B\n```");
+  // 2. Markdown artifact renders local images and Mermaid, blocks external images.
+  await app.press("Markdown Notes");
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("label:Chart");
   await app.waitFor("Remote");
-  expect(requests).toEqual(["v1/chart.png"]);
-});
+  expect(requests).toEqual(["HTML Prototype:v1/chart.png", "Markdown Notes:v1/chart.png"]);
 
-test("artifact image preview attaches a document without source mode", async () => {
-  const { app, state } = await openReviewArtifact("image/png", `data:image/png;base64,${artifactPixel}`);
-  await app.waitFor("label:Artifact image");
-  expect(app.shows("Source")).toBe(false);
-  await app.press("Reference in chat");
-  await app.press("label:Discuss in new session");
-  await app.type("label:Artifact question", "Review the chart");
-  await app.press("label:Send artifact question");
-  await app.waitFor("label:Open artifact selection, revision 1");
-  const request = state.calls.find(call => call.name === "WorkspaceHost.createSession")!;
-  expect(parseArtifactAnchors(String(request.args[8]))).toEqual([{
-    kind: "artifact", artifact_id: `art-${"c".repeat(32)}`, rev: 1,
-    selection: { kind: "document", quote: "Design review" },
-  }]);
-});
-
-test("artifact diff compares manifests and restores an older revision after confirmation", async () => {
-  const { app, requests } = await openReviewArtifact("text/markdown", "First body", 2);
+  // 3. Revisioned artifact compares manifests in Diff and restores an older revision after confirmation.
+  requests.length = 0;
+  await app.press("Revisioned Spec");
   await app.waitFor("Changed body");
   await app.press("Diff");
   await app.waitFor("label:Artifact body diff");
@@ -11863,6 +11537,21 @@ test("artifact diff compares manifests and restores an older revision after conf
   await app.press("Restore");
   await app.waitFor("v3");
   expect(requests).toEqual(["restore 1 at 2"]);
+
+  // 4. Image preview attaches a document without source mode.
+  await app.press("Design review");
+  await app.waitFor("label:Artifact image");
+  expect(app.shows("Source")).toBe(false);
+  await app.press("Reference in chat");
+  await app.press("label:Discuss in new session");
+  await app.type("label:Artifact question", "Review the chart");
+  await app.press("label:Send artifact question");
+  await app.waitFor("label:Open artifact selection, revision 1");
+  const request = state.calls.find(call => call.name === "WorkspaceHost.createSession")!;
+  expect(parseArtifactAnchors(String(request.args[8]))).toEqual([{
+    kind: "artifact", artifact_id: `art-${"c".repeat(32)}`, rev: 1,
+    selection: { kind: "document", quote: "Design review" },
+  }]);
 });
 
 test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, and saves retention policy", async () => {

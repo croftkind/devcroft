@@ -217,14 +217,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
     fs::create_dir_all(&data_root).unwrap();
     fs::create_dir_all(&gh_cfg_dir).unwrap();
     install_fake_gh(&bin_dir, &state_dir);
-
-    let orig_path = std::env::var_os("PATH").unwrap_or_default();
-    let mut new_paths = vec![bin_dir.clone()];
-    new_paths.extend(std::env::split_paths(&orig_path));
-    // Safe: this integration test runs in its own single-test binary process.
-    unsafe {
-        std::env::set_var("PATH", std::env::join_paths(new_paths).unwrap());
-    }
+    let gh_bin = bin_dir.join("gh");
 
     // Seed a local Git repo and create two commits (base + head1 + head2).
     let origin_repo = temp.path().join("origin-api");
@@ -279,6 +272,10 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         Arc::clone(&inbox),
         Arc::clone(&events),
     ));
+    pull_requests.set_test_hooks(Some(Arc::new(PullRequestTestHooks {
+        gh_binary: Some(gh_bin.clone()),
+        ..Default::default()
+    })));
     let mcp = McpServer::new(
         Arc::clone(&workspaces),
         Arc::clone(&content),
@@ -701,6 +698,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         after_github_submit_before_commit: Some(Arc::new(|_, _| {
             Err(HostError::FailedPrecondition("simulated host crash".into()))
         })),
+        gh_binary: Some(gh_bin.clone()),
     })));
     let crash_res = pull_requests
         .submit_review(SubmitPrReviewRequest {
@@ -714,7 +712,10 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         })
         .await;
     assert!(crash_res.is_err());
-    pull_requests.set_test_hooks(None);
+    pull_requests.set_test_hooks(Some(Arc::new(PullRequestTestHooks {
+        gh_binary: Some(gh_bin),
+        ..Default::default()
+    })));
 
     // Draft is still `'submitting'` in SQLite, while GitHub already recorded comment 9001.
     let mid_drafts = pull_requests
