@@ -494,7 +494,7 @@ impl Orchestrator {
                 let mut lock_stmt = conn.prepare(
                     "SELECT wr.repo_name
                      FROM session_repos tr
-                     JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+                     JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
                      JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
                      JOIN work_requests req ON req.request_id = a.request_id
                      WHERE tr.session_id = ?1 AND req.conversation_id = ?2
@@ -925,7 +925,7 @@ impl Orchestrator {
                         "SELECT ac.workspace_repo_id, wr.repo_name, ac.canonical_rel_path,
                                 ac.before_oid, ac.after_oid, ac.head_oid
                          FROM attempt_checkpoints ac
-                         JOIN workspace_repos wr ON wr.workspace_repo_id = ac.workspace_repo_id
+                         JOIN checkout_repos wr ON wr.workspace_repo_id = ac.workspace_repo_id
                          WHERE ac.attempt_id = ?1
                          ORDER BY wr.repo_name ASC",
                     )?;

@@ -144,7 +144,7 @@ export function SessionPullRequests(props: {
   const scope = computed(() => `${props.workspaceId}/${sessionId()}`);
   const hasLinks = computed(() => props.session.pullRequests.length > 0);
   const repos = computed(() => props.session.repos.filter((repo) =>
-    repo.checkoutPhase === "ready" && props.activeRepos.some((active) => active.workspaceRepoId === repo.workspaceRepoId),
+    repo.checkoutPhase === "ready" && props.activeRepos.some((active) => active.workspaceRepoId === (repo.sourceRepoId || repo.workspaceRepoId)),
   ));
   const selectedRepo = () =>
     repos().find((repo) => repo.workspaceRepoId === chosenRepo()) ?? repos()[0];

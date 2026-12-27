@@ -254,7 +254,7 @@ fn load_active_sessions_for_storage(
         "SELECT sr.session_id, sr.workspace_repo_id, wr.repo_name,
                 sr.canonical_rel_path, sr.base_oid, sr.checkout_phase
          FROM session_repos sr
-         JOIN workspace_repos wr ON wr.workspace_repo_id = sr.workspace_repo_id
+         JOIN checkout_repos wr ON wr.workspace_repo_id = sr.workspace_repo_id
          ORDER BY wr.repo_name ASC",
     )?;
     let mut repos_by_session: HashMap<String, Vec<SessionRepoStorageRow>> = HashMap::new();

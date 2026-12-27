@@ -709,15 +709,16 @@ fn load_session_repos_conn(
         "SELECT tr.session_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
                 wr.default_branch, tr.strategy, tr.canonical_rel_path, tr.branch_name,
                 tr.base_ref, tr.base_oid, tr.checkout_phase, tr.checkout_error,
-                tr.write_lock_attempt_id, tr.updated_at_ms
+                tr.write_lock_attempt_id, tr.updated_at_ms, wr.source_repo_id
          FROM session_repos tr
-         JOIN workspace_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+         JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
          WHERE tr.session_id = ?1
          ORDER BY wr.repo_name ASC",
     )?;
     let rows = stmt
         .query_map(params![session_id], |row| {
             Ok(SessionRepoRow {
+                source_repo_id: row.get(14)?,
                 session_id: row.get(0)?,
                 workspace_repo_id: row.get(1)?,
                 repo_name: row.get(2)?,

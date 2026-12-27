@@ -106,7 +106,7 @@ pub(super) fn settle_delegation_in_tx(
 
             let mut repo_names_by_id: HashMap<String, String> = HashMap::new();
             let mut rn_stmt =
-                tx.prepare("SELECT workspace_repo_id, repo_name FROM workspace_repos")?;
+                tx.prepare("SELECT workspace_repo_id, repo_name FROM checkout_repos")?;
             let rn_rows =
                 rn_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for pair in rn_rows {
