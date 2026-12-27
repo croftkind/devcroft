@@ -159,6 +159,7 @@ import {
   Spinner,
   appSidebarWidth,
   centerPaneSurfaceClass,
+  floatingWorkspaceMarginClass,
   chromePaneSurfaceClass,
   continuousCornerStyle,
   glassControlClass,
@@ -5790,8 +5791,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           {showStartupStatus() && <Text class="text-xs text-dev-muted">Opening Devcroft…</Text>}
         </View>
       ) : (
-        <View class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? "m-3 overflow-hidden rounded-[18px] corner-squircle border border-dev-divider bg-dev-canvas shadow-2xl" : ""}`}
-          style={{ filter: headerDialogBlur(), marginTop: sessionSurfaceOpen() && platform.os === "macos" ? Math.max(52, titleBar().height) : undefined }}>
+        <View testID="workspace-frame"
+          class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? `${floatingWorkspaceMarginClass} overflow-hidden rounded-[18px] corner-squircle border border-dev-divider bg-dev-canvas shadow-2xl` : ""}`}
+          style={{ filter: headerDialogBlur() }}>
           {() => sessionSurfaceOpen() && sidebarSlot()?.surfaceToolbar?.()}
           {sessionSurfaceOpen() && workspaceMenuOpen() && (sidebarDocked() || !sidebarOpen()) && (
             <View class="absolute left-2 top-2 z-30"><WorkspacePicker inToolbar /></View>

@@ -14,7 +14,7 @@ import {
   type WorkspaceDto,
   type WorkspaceRepoDto,
 } from "devcroft/native";
-import { Icon, StatusDot, glassStyle, popupMacosProps } from "./workspaceUI";
+import { Icon, StatusDot, floatingWorkspaceMarginClass, glassStyle, popupMacosProps } from "./workspaceUI";
 import {
   activePane,
   escapeTerminalToNormal,
@@ -331,15 +331,15 @@ export function TerminalDrawer(props: {
       backdropClass="bg-black/40"
       closeOnEscape={false}
       class="absolute inset-x-0 top-0"
-      style={{ bottom: navigationPreset() === "neovim" ? 24 : 0 }}
+      style={{ bottom: maximized() && navigationPreset() === "neovim" ? 24 : 0 }}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
         accessibilityLabel="Workspace Terminal"
-        class={`min-h-0 flex-1 overflow-hidden border border-terminal-border bg-terminal-background ${maximized() ? "" : "m-3 rounded-lg corner-squircle shadow-xl"}`}
+        class={`min-h-0 flex-1 overflow-hidden border border-terminal-border bg-terminal-background ${maximized() ? "" : `${floatingWorkspaceMarginClass} rounded-lg corner-squircle shadow-xl`}`}
         style={{
           ...(isNeovimPreset() && navigationMode() !== "terminal" ? paneBorderStyle("terminal") : undefined),
-          marginTop: platform.os === "macos" ? Math.max(maximized() ? 0 : 52, titleBar().height) : undefined,
+          marginTop: maximized() && platform.os === "macos" ? titleBar().height : undefined,
         }}
       >
         <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-terminal-border bg-terminal-toolbar px-2">

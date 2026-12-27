@@ -2044,8 +2044,8 @@ test("session diff opens the global editor and returns to the conversation", asy
       await app.waitFor(view === "Chat" ? "label:Conversation messages" : view === "Editor" ? "label:Repository editor" : "label:Session diff");
       if (view === "Diff") {
         await app.waitFor("label:Session diff toolbar");
-        const bar = app.layout("label:Session diff toolbar")!;
-        expect(bar.y).toBeGreaterThan(51);
+        const popup = app.layout("id:workspace-frame")!;
+        expect([popup.x, popup.y, width - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([44, 44, 44, 44]);
         expect(app.shows("label:Workspace sections")).toBe(false);
         expect(app.layout("label:Against base")!.x).toBeLessThan(width / 2);
         expect(app.layout("label:Uncommitted")!.x).toBeGreaterThan(width / 2 - 12);
@@ -3214,9 +3214,9 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   await app.press(toggle);
   await app.waitFor(apiPath);
   const dialogLayout = app.layout(panel)!;
-  expect(dialogLayout.y).toBe(52);
-  expect(dialogLayout.width).toBeGreaterThan(1400);
-  expect(dialogLayout.height).toBeGreaterThan(800);
+  expect(dialogLayout.y).toBe(44);
+  expect(dialogLayout.width).toBe(1440 - 2 * 44);
+  expect(dialogLayout.height).toBe(900 - 2 * 44);
   expect(app.shows("label:Workspace Terminal")).toBe(true);
   expect(app.shows("label:Resize terminal")).toBe(false);
 
@@ -10780,7 +10780,7 @@ test("workspace and session tools preserve the shared sidebar width across heade
     // Switch across Session sub-tabs (Diff, Editor, Chat)
     await app.keyboard.press("mod+shift+d");
     await app.waitFor("label:Diff changed files");
-    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + 13);
+    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + app.layout("id:workspace-frame")!.x + 1);
     expect(app.layout("label:Filter changed files")!.y).toBeGreaterThan(app.layout("label:Session diff toolbar")!.y);
     await app.waitFor("label:Search in Files");
 
@@ -11287,6 +11287,8 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Workspace terminal checkout");
+  const terminalLayout = app.layout("label:Workspace Terminal")!;
+  expect(terminalLayout.y + terminalLayout.height).toBe(900 - 44);
   await app.keyboard.press("mod+shift+b");
   await app.waitFor("devcroft/session-1");
   await app.press("label:Workspace terminal repository");
@@ -11516,10 +11518,14 @@ test("terminal dialog restores tabs across full-row session navigation and dialo
 
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-1");
+  const popup = app.layout("label:Workspace Terminal")!;
+  expect([popup.x, popup.y, 1440 - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([44, 44, 44, 44]);
   await app.press("label:Maximize terminal");
   await app.waitFor("label:Restore terminal");
+  expect(app.layout("label:Workspace Terminal")!.width).toBe(1440);
   await app.press("label:Restore terminal");
   await app.waitFor("label:Maximize terminal");
+  expect(app.layout("label:Workspace Terminal")).toEqual(popup);
   await app.press("label:Clear terminal screen");
   await app.waitFor("label:Workspace terminal tab api-1");
   expect(state.terminals.length).toBe(1);
