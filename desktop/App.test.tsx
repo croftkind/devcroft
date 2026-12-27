@@ -3977,8 +3977,9 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     archived: false,
     createdByConversationId: "conv-session-1",
   };
+  const summary = "Initial plan with rollout milestones and verification steps. ".repeat(4).trim();
   const revisions: ArtifactRevisionDto[] = [
-    { rev: 1, summary: "Initial plan", createdAtMs: Date.now(), authorKind: "user" },
+    { rev: 1, summary, createdAtMs: Date.now(), authorKind: "user" },
   ];
   const mocks = {
     ...buildNativeMocks(state),
@@ -4003,6 +4004,11 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   await app.waitFor("Original rollout");
   await app.waitFor("label:Jump to Goals");
   expect(app.shows("label:Jump to Original rollout")).toBe(false);
+  const history = app.layout("label:Revision history")!;
+  const origin = app.layout("label:Back to session")!;
+  const mode = app.layout("label:Artifact display mode")!;
+  expect(history.x + history.width).toBeLessThanOrEqual(origin.x);
+  expect(origin.x + origin.width).toBeLessThan(mode.x);
   await app.press("label:Jump to Milestones");
   await app.press("label:Artifact actions");
   await app.waitFor("Reference in chat");
@@ -4034,7 +4040,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   expect(!!previous).toBe(true);
   await app.chooseMenuItem(previous!.label);
   await app.waitFor("Original rollout");
-  await app.waitFor("Markdown · Archived · Initial plan");
+  await app.waitFor(`Markdown · Archived · ${summary}`);
   expect(state.calls.filter((call) => call.name === "ContentHost.getArtifact").map((call) => call.args))
     .toEqual([["ws-1", "art-rollout", 1], ["ws-1", "art-rollout", 2], ["ws-1", "art-rollout", 1]]);
 });
