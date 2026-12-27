@@ -1826,8 +1826,11 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(committed.readAtMs).toBe(30);
 
   await app.press("label:Inbox");
-  expect(app.shows("label:Jump to thread: Turn completed")).toBe(false);
-  expect(app.shows("The result is ready.")).toBe(false);
+  // Switching workspaces does not hide a result whose response has not been seen.
+  await app.waitFor(`label:Jump to thread: ${task.summary.title}`);
+  await app.hover(`label:Jump to thread: ${task.summary.title}`);
+  await app.press(`label:Mark ${task.summary.title} as read`);
+  await app.waitUntil(() => completion.readAtMs === 31 && !app.shows(`label:Jump to thread: ${task.summary.title}`));
 });
 
 test("Inbox deduplicates live requests and checks permission status before Allow or Deny", async () => {
@@ -4830,8 +4833,11 @@ test("session sidebar keeps viewed results Active until uncommitted changes clea
   await app.waitFor("ACTIVE");
   await app.waitFor("TODAY");
   await app.waitFor("uncommitted changes");
+  // This result is only in latestCompletions, outside the loaded inbox page.
+  await app.press("label:Inbox");
+  await app.waitFor(`label:Jump to thread: ${title}`);
   await app.setLifecycle("inactive");
-  await app.press(`label:${title}`);
+  await app.press(`label:Jump to thread: ${title}`);
   await app.clock!.runFor(500);
   expect(result.readAtMs).toBe(0);
   expect(app.shows("ACTIVE")).toBe(true);
