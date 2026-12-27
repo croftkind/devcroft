@@ -11304,7 +11304,7 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
       type: "tool_call",
       tool_call_id: "tc-live-cmd",
       kind: "shell",
-      title: "Run tests",
+      title: "cargo test --workspace",
       target: "/bin/zsh -lc 'cd devcroft && cargo test --workspace'",
       status: "running",
       started_at_ms: now - 4000,
@@ -11331,11 +11331,12 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
   // 2. Live trace hydrated: grouped read/search exploration + running command.
   await app.waitFor("Explored 1 file, 1 search");
   await app.waitFor("text:cargo test --workspace");
+  expect(app.count("text:cargo test --workspace")).toBe(1);
   const invocation = "/bin/zsh -lc 'cd devcroft && cargo test --workspace'";
   expect(app.shows(`text:$ ${invocation}`)).toBe(false);
-  await app.press(`label:Run tests: ${invocation}`);
+  await app.press(`label:cargo test --workspace: ${invocation}`);
   await app.waitFor(`text:$ ${invocation}`);
-  await app.press(`label:Run tests: ${invocation}`);
+  await app.press(`label:cargo test --workspace: ${invocation}`);
 
   // 3. Persisted turn summary + checkpoint diff pill on completed assistant message.
   await app.waitFor("1 command · 1 update");
