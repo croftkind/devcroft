@@ -2046,7 +2046,7 @@ test("session diff opens the global editor and returns to the conversation", asy
       if (view === "Diff") {
         await app.waitFor("label:Session diff toolbar");
         const popup = app.layout("id:workspace-frame")!;
-        expect([popup.x, popup.y, width - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([44, 44, 44, 44]);
+        expect([popup.x, popup.y, width - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([24, 44, 24, 24]);
         expect(app.shows("label:Workspace sections")).toBe(false);
         expect(app.layout("label:Against base")!.x).toBeLessThan(width / 2);
         expect(app.layout("label:Uncommitted")!.x).toBeGreaterThan(width / 2 - 12);
@@ -3216,8 +3216,8 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   await app.waitFor(apiPath);
   const dialogLayout = app.layout(panel)!;
   expect(dialogLayout.y).toBe(44);
-  expect(dialogLayout.width).toBe(1440 - 2 * 44);
-  expect(dialogLayout.height).toBe(900 - 2 * 44);
+  expect(dialogLayout.width).toBe(1440 - 2 * 24);
+  expect(dialogLayout.height).toBe(900 - 44 - 24);
   expect(app.shows("label:Workspace Terminal")).toBe(true);
   expect(app.shows("label:Resize terminal")).toBe(false);
 
@@ -11315,7 +11315,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Workspace terminal checkout");
   const terminalLayout = app.layout("label:Workspace Terminal")!;
-  expect(terminalLayout.y + terminalLayout.height).toBe(900 - 44);
+  expect(terminalLayout.y + terminalLayout.height).toBe(900 - 24);
   await app.keyboard.press("mod+shift+b");
   await app.waitFor("devcroft/session-1");
   await app.press("label:Workspace terminal repository");
@@ -11546,7 +11546,7 @@ test("terminal dialog restores tabs across full-row session navigation and dialo
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-1");
   const popup = app.layout("label:Workspace Terminal")!;
-  expect([popup.x, popup.y, 1440 - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([44, 44, 44, 44]);
+  expect([popup.x, popup.y, 1440 - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([24, 44, 24, 24]);
   await app.press("label:Maximize terminal");
   await app.waitFor("label:Restore terminal");
   expect(app.layout("label:Workspace Terminal")!.width).toBe(1440);
