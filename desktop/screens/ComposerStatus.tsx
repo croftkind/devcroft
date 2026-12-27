@@ -1,4 +1,4 @@
-import { Canvas, View, computed, signal, windowSize } from "nsh";
+import { token, Canvas, View, computed, signal, windowSize } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { Text } from "./fontScale";
 import { formatCompactTokens, type ContextUsage } from "./providerUsage";
@@ -17,12 +17,12 @@ function ContextRing(props: { percent: number; size?: number }) {
         const pct = Math.min(100, Math.max(0, props.percent));
         ctx.lineWidth = 2;
         ctx.lineCap = "round";
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+        ctx.strokeStyle = token("dev-glass-edge");
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.stroke();
         if (pct > 0) {
-          ctx.strokeStyle = pct >= 90 ? "#e56b73" : pct >= 75 ? "#eab854" : "#9c9caa";
+          ctx.strokeStyle = pct >= 90 ? token("dev-negative") : pct >= 75 ? token("dev-caution") : token("dev-muted");
           ctx.beginPath();
           ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + (pct / 100) * Math.PI * 2);
           ctx.stroke();
@@ -86,45 +86,45 @@ export function ComposerStatus(props: {
         align="end"
         offset={8}
         popupClass={glassPopupClass}
-        popupStyle={{ ...glassStyle, width: Math.min(312, windowSize().width - 24) }}
+        popupStyle={{ ...glassStyle(), width: Math.min(312, windowSize().width - 24) }}
         popupMacos={popoverMacosProps}
         trigger={
           <Button
             testID="composer-context-trigger"
             accessibilityLabel={data.accessibilityLabel}
             selected={open()}
-            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-[#343440] selected:bg-[#1b1b22] focus-visible:border-dev-focus"
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
           >
             <ContextRing percent={data.pct ?? 0} size={14} />
-            {!props.ringOnly && <Text class="font-mono text-[11.5px] text-[#9b9ba8]">{data.triggerText}</Text>}
+            {!props.ringOnly && <Text class="font-mono text-[11.5px] text-dev-muted">{data.triggerText}</Text>}
           </Button>
         }
       >
         <View>
-          <View class="flex-row items-center justify-between gap-2 border-b border-[#24242d] px-3.5 py-2.5">
-            <Text class="text-[12px] font-medium text-[#dcdce5]">Context Window</Text>
-            <Text class="font-mono text-[11.5px] text-[#dcdce5]">{data.headerValue}</Text>
+          <View class="flex-row items-center justify-between gap-2 border-b border-dev-divider px-3.5 py-2.5">
+            <Text class="text-[12px] font-medium text-dev-body">Context Window</Text>
+            <Text class="font-mono text-[11.5px] text-dev-body">{data.headerValue}</Text>
           </View>
 
           <View class="gap-3 px-3.5 py-3">
-            <View class="h-1.5 w-full flex-row overflow-hidden rounded-full bg-[#24242d]">
+            <View class="h-1.5 w-full flex-row overflow-hidden rounded-full bg-dev-selected">
               {data.hasBreakdown ? (
                 <>
                   {data.systemTokens > 0 && (
-                    <View class="h-full bg-[#6ca4f8]" style={{ width: segmentPct(data.systemTokens) }} />
+                    <View class="h-full bg-dev-link" style={{ width: segmentPct(data.systemTokens) }} />
                   )}
                   {data.filesTokens > 0 && (
-                    <View class="h-full bg-[#a78bfa]" style={{ width: segmentPct(data.filesTokens) }} />
+                    <View class="h-full bg-dev-violet" style={{ width: segmentPct(data.filesTokens) }} />
                   )}
                   {data.historyTokens > 0 && (
-                    <View class="h-full bg-[#44c797]" style={{ width: segmentPct(data.historyTokens) }} />
+                    <View class="h-full bg-dev-positive" style={{ width: segmentPct(data.historyTokens) }} />
                   )}
                 </>
               ) : (
                 data.pct != null && data.pct > 0 && (
                   <View
                     class={`h-full rounded-full ${
-                      data.pct >= 90 ? "bg-[#e56b73]" : data.pct >= 75 ? "bg-[#eab854]" : "bg-[#6ca4f8]"
+                      data.pct >= 90 ? "bg-dev-negative" : data.pct >= 75 ? "bg-dev-caution" : "bg-dev-link"
                     }`}
                     style={{ width: `${data.pct}%` }}
                   />
@@ -136,28 +136,28 @@ export function ComposerStatus(props: {
               <View class="gap-2">
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-2">
-                    <View class="h-2 w-2 rounded-[2px] bg-[#6ca4f8]" />
-                    <Text class="font-mono text-[11.5px] text-[#9b9ba8]">System & tools</Text>
+                    <View class="h-2 w-2 rounded-[2px] bg-dev-link" />
+                    <Text class="font-mono text-[11.5px] text-dev-muted">System & tools</Text>
                   </View>
-                  <Text class="font-mono text-[12px] text-[#e2e2ea]">
+                  <Text class="font-mono text-[12px] text-dev-body">
                     {formatCompactTokens(data.systemTokens)}
                   </Text>
                 </View>
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-2">
-                    <View class="h-2 w-2 rounded-[2px] bg-[#a78bfa]" />
-                    <Text class="font-mono text-[11.5px] text-[#9b9ba8]">Files & references</Text>
+                    <View class="h-2 w-2 rounded-[2px] bg-dev-violet" />
+                    <Text class="font-mono text-[11.5px] text-dev-muted">Files & references</Text>
                   </View>
-                  <Text class="font-mono text-[12px] text-[#e2e2ea]">
+                  <Text class="font-mono text-[12px] text-dev-body">
                     {formatCompactTokens(data.filesTokens)}
                   </Text>
                 </View>
                 <View class="flex-row items-center justify-between gap-2">
                   <View class="flex-row items-center gap-2">
-                    <View class="h-2 w-2 rounded-[2px] bg-[#44c797]" />
-                    <Text class="font-mono text-[11.5px] text-[#9b9ba8]">Conversation history</Text>
+                    <View class="h-2 w-2 rounded-[2px] bg-dev-positive" />
+                    <Text class="font-mono text-[11.5px] text-dev-muted">Conversation history</Text>
                   </View>
-                  <Text class="font-mono text-[12px] text-[#e2e2ea]">
+                  <Text class="font-mono text-[12px] text-dev-body">
                     {formatCompactTokens(data.historyTokens)}
                   </Text>
                 </View>
@@ -165,25 +165,25 @@ export function ComposerStatus(props: {
             ) : (
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
-                  <View class="h-2 w-2 rounded-[2px] bg-[#6ca4f8]" />
-                  <Text class="font-mono text-[11.5px] text-[#9b9ba8]">
+                  <View class="h-2 w-2 rounded-[2px] bg-dev-link" />
+                  <Text class="font-mono text-[11.5px] text-dev-muted">
                     {data.estimated ? "Estimated context" : "Used context"}
                   </Text>
                 </View>
-                <Text class="font-mono text-[12px] text-[#e2e2ea]">{data.usedText}</Text>
+                <Text class="font-mono text-[12px] text-dev-body">{data.usedText}</Text>
               </View>
             )}
           </View>
 
-          <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
+          <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider px-3.5 py-2.5">
             <Text class="font-mono text-[11.5px] text-dev-caption">Remaining headroom</Text>
-            <Text class="font-mono text-[12px] text-[#e2e2ea]">
+            <Text class="font-mono text-[12px] text-dev-body">
               {formatCompactTokens(data.remaining)}
             </Text>
           </View>
 
           {props.onCompact && (
-            <View class="flex-row items-center justify-between gap-2 border-t border-[#24242d] px-3.5 py-2.5">
+            <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider px-3.5 py-2.5">
               <Text class="text-[11.5px] text-dev-subtle">Summarize older turns</Text>
               <Button
                 accessibilityLabel="Compact session context"
@@ -191,9 +191,9 @@ export function ComposerStatus(props: {
                   open.set(false);
                   props.onCompact?.();
                 }}
-                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#32323d] bg-dev-card px-2.5 hover:bg-[#24242f] selected:border-[#444452] selected:bg-[#272733]"
+                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected"
               >
-                <Icon name="compact" size={12} color="#b4b4c2" />
+                <Icon name="compact" size={12} color={token("dev-secondary")} />
                 <Text class="text-[11.5px] font-medium text-dev-foreground">Compact</Text>
               </Button>
             </View>

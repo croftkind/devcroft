@@ -323,7 +323,7 @@ export function TerminalDrawer(props: {
         }}
       >
         <View class="h-12 shrink-0 flex-row items-center gap-1.5 border-b border-[#24252a] bg-[#111217] px-3">
-          <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle, width: 264 }} popupMacos={popupMacosProps}
+          <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle(), width: 264 }} popupMacos={popupMacosProps}
             onOpenChange={({ open }) => menu.set(open ? "repo" : null)}
             trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class={triggerClass}>
               <Icon name={globalShell() ? "terminal" : "folder"} size={12} color="#60a5fa" />
@@ -359,7 +359,7 @@ export function TerminalDrawer(props: {
             </MenuItem>
           </Menu>
           {repo() && (
-            <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle, width: 310 }} popupMacos={popupMacosProps}
+            <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle(), width: 310 }} popupMacos={popupMacosProps}
               onOpenChange={({ open }) => menu.set(open ? "branch" : null)}
               trigger={<View role="button" accessibilityLabel="Workspace terminal checkout" class={triggerClass}>
                 <Icon name="branch" size={12} color="#34d399" />
