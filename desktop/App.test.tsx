@@ -3151,7 +3151,7 @@ test("Backspace edits the composer and palette while using Neovim navigation", a
   await app.waitFor("label:Workspace Terminal");
   await app.keyboard.press("mod+/");
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.type("label:Search Command Palette", "Terminalx");
   await app.keyboard.press("backspace");
   expect(app.value("label:Search Command Palette")).toBe("Terminal");
@@ -3970,7 +3970,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   await app.waitFor("35m");
   expect(app.shows("Original rollout")).toBe(true);
 
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.type("label:Search Command Palette", "Rollout notes");
   await app.keyboard.press("enter");
   await app.waitFor("Revised rollout");
@@ -4568,7 +4568,7 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   await app.waitFor("WORKSPACES");
   expect(app.shows("label:Search Command Palette")).toBe(false);
   await app.keyboard.press("escape");
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
 });
 
@@ -6340,7 +6340,7 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
     } },
   });
 
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.type("label:Search Command Palette", "quartz");
   await app.waitFor("WIKI PAGES");
   await app.press("label:Install");
@@ -6444,7 +6444,7 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   expect(state.calls.some((c) => c.name === "ThreadHost.renameConversation")).toBe(true);
 
   await app.press("label:Delete New general chat — Diagnostics");
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   expect(app.shows("label:Search Command Palette")).toBe(false);
   await app.press("label:Cancel chat deletion");
   expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(false);
@@ -7471,11 +7471,11 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
 
   await app.waitFor("Add rate limiting");
 
-  // 1. Default preset: zero modal chrome, Cmd+K sidebar search, Space / ':' do not intercept.
+  // 1. Default preset: zero modal chrome, Cmd+F sidebar search, Space / ':' do not intercept.
   expect(app.shows("label:Navigation mode: NORMAL")).toBe(false);
   expect(app.shows("id:navigation-status-bar")).toBe(false);
   expect(app.shows("label:Command Palette")).toBe(false);
-  await app.keyboard.press("mod+k");
+  await app.keyboard.press("mod+f");
   await app.type("label:Filter sessions", "rate");
   await app.press("label:Clear search");
   await app.keyboard.press("escape");
@@ -7484,8 +7484,8 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.keyboard.press("shift+;");
   expect(app.shows("label:Search Command Palette")).toBe(false);
 
-  // 2. Unified Command Palette prefix filters (@, #, /, >) via Cmd+J.
-  await app.keyboard.press("mod+j");
+  // 2. Unified Command Palette prefix filters (@, #, /, >) via Cmd+K.
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
 
   await app.type("label:Search Command Palette", "# token");
@@ -7553,8 +7553,8 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.press("label:Knowledge Wiki");
   await app.waitFor("Choose an entry or create a new one.");
 
-  // 5. Cmd+J opens the palette and ':' opens the status bar command line.
-  await app.keyboard.press("mod+j");
+  // 5. Cmd+K opens the palette and ':' opens the status bar command line.
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
   await app.waitFor("label:Shortcut esc: Close");
   await app.keyboard.press("escape");
@@ -7711,7 +7711,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
   ).length;
   expect(checkpointCallsBefore).toBeGreaterThan(0);
 
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
   await app.type("label:Search Command Palette", "@ Architecture exploration");
   await app.keyboard.press("enter");
@@ -7745,7 +7745,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
   // Finding 3: Clear stale Wiki results immediately when Command Palette query changes (and on failed search).
   wikiGetCalls.length = 0;
   wikiSearchCalls = 0;
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
   await app.type("label:Search Command Palette", "/ old");
   await app.waitFor("Stale Wiki Match");
@@ -7769,7 +7769,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
   await app.keyboard.press("escape");
 
   // Finding 2: Prevent an older async cross-workspace jump from overwriting a newer jump.
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
   await app.type("label:Search Command Palette", "Billing");
   await app.keyboard.press("enter");
@@ -10557,7 +10557,7 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
   await app.waitFor("label:Hide pull request views");
   await app.waitFor("All Pull Requests");
   checkTabBounds("label:Hide pull request views");
-  await app.keyboard.press("mod+k");
+  await app.keyboard.press("mod+f");
   await app.keyboard.press("z");
   expect(app.value("label:Search pull requests")).toBe("z");
   await app.press("label:Sessions");
@@ -10943,7 +10943,7 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 1. P1: Inline task form must block global chords (Cmd+J, Cmd+Shift+P, Cmd+Shift+/, Cmd+/, Cmd+[/], Cmd+Alt+Left/Right).
+  // 1. P1: Inline task form must block global chords (Cmd+K, Cmd+Shift+P, Cmd+Shift+/, Cmd+/, Cmd+[/], Cmd+Alt+Left/Right).
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Shortcut n: New task");
   await app.keyboard.press("n");
@@ -10951,7 +10951,7 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("label:Shortcut ⌘↩: Create task");
   await app.waitFor("label:Shortcut esc: Cancel");
 
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   expect(app.shows("label:Search Command Palette")).toBe(false);
   await app.keyboard.press("mod+shift+p");
   expect(app.shows("label:Search Command Palette")).toBe(false);
@@ -10972,9 +10972,9 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // Explicit self-toggle exceptions still work for Command Palette, Keybindings Help, and Workspace Terminal.
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 
   await app.keyboard.press("mod+shift+/");
@@ -10995,13 +10995,13 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("label:Shortcut ⌘↩: Create thread");
   await app.waitFor("label:Shortcut esc: Cancel");
 
-  // Open full model picker inside child thread dialog; verify nested scope replaces status bar and blocks Cmd+J.
+  // Open full model picker inside child thread dialog; verify nested scope replaces status bar and blocks Cmd+K.
   await app.press("label:New Child Thread >> label:Model");
   await app.waitFor("label:Search models");
   await app.waitFor("label:Shortcut ↑/↓: Move");
   await app.waitFor("label:Shortcut ↵: Select");
   await app.waitFor("label:Shortcut esc: Close");
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   expect(app.shows("label:Search Command Palette")).toBe(false);
 
   // Esc closes only the model picker popover and restores the parent dialog's shortcut scope.
@@ -11250,7 +11250,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.waitFor("label:Navigation mode: NORMAL");
 
   // 1. Command Palette indexes Tasks and jumps directly to a task.
-  await app.keyboard.press("mod+j");
+  await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
   await app.type("label:Search Command Palette", "Document quota");
   await app.waitFor("#2 Document quota headers");
@@ -11885,4 +11885,118 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
   expect(savedInput.autoArchiveMergedPrs).toBe(true);
   expect(savedInput.autoArchiveIdleEnabled).toBe(true);
   expect(savedInput.idleDays).toBe(14);
+});
+
+test("Cmd+K command bar navigates workspaces, tabs, general chats, wiki, and tools; Cmd+F focuses sidebar search", async () => {
+  const state = createFixtureState();
+  state.conversations["conv-gen-cmdbar"] = {
+    backgroundTasks: [],
+    summary: {
+      conversationId: "conv-gen-cmdbar",
+      workspaceId: "",
+      profileId: "prof-work",
+      sessionId: "",
+      parentConversationId: "",
+      pullRequestId: "",
+      kind: "general",
+      title: "Architecture Q&A",
+      providerInstanceId: "pi-codex",
+      pinnedRefsJson: "",
+      activeBackgroundTaskCount: 0,
+      activeAttemptStatus: "idle",
+      queuedCount: 0,
+      pendingRequestCount: 0,
+      blocked: false,
+      revision: 1,
+      createdAtMs: 1710000000000,
+      updatedAtMs: 1710000009000,
+    },
+    highWaterSeq: 0,
+    items: [],
+    workRequests: [],
+    attempts: [],
+    pendingRequests: [],
+    pendingChildRequestIds: [],
+    delegations: [],
+    artifactPublications: [],
+    liveTraceJson: "",
+  };
+
+  const baseMocks = buildNativeMocks(state);
+  const app = await open("./App.tsx", {
+    width: 1280,
+    height: 820,
+    platform: "macos",
+    host: {},
+    modules: {
+      nsh: {
+        "Storage.getItem": async () => null,
+        "Storage.setItem": async () => {},
+      },
+      "devcroft/native": {
+        ...baseMocks,
+        "WikiHost.search": async () => [
+          { slug: "guides/command-bar", title: "Command Bar Guide", tags: ["keyboard"], updatedAtMs: Date.now() },
+        ],
+        "WikiHost.get": async (slug: string) => ({
+          summary: { slug, title: "Command Bar Guide", tags: ["keyboard"], updatedAtMs: Date.now() },
+          source: "# Command Bar Guide\n\nPress Cmd+K to jump anywhere.",
+          markdown: "# Command Bar Guide\n\nPress Cmd+K to jump anywhere.",
+          frontmatterYaml: "",
+          contentSha256: "sha-cmdbar",
+          backlinks: [],
+          outlinks: [],
+        }),
+      },
+    },
+  });
+
+  await app.waitFor("Add rate limiting");
+
+  // 1. Sidebar search shows ⌘F and Cmd+F focuses it.
+  expect(app.shows("⌘F")).toBe(true);
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("r");
+  expect(app.value("label:Filter sessions")).toBe("r");
+  await app.press("label:Clear search");
+
+  // 2. Cmd+K opens Command Bar and toggles it closed.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.waitFor("TABS & VIEWS");
+  await app.waitFor("WORKSPACES");
+  await app.waitFor("TOOLS");
+  await app.keyboard.press("mod+k");
+  await app.waitUntil(() => !app.shows("label:Search Command Palette"));
+
+  // 3. Navigate to a workspace tab (Tasks) via Cmd+K.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "Tasks");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Search tasks");
+  expect(app.shows("⌘F")).toBe(true);
+
+  // 4. Navigate directly to a General Chat via Cmd+K (@ filter).
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "@ Architecture Q&A");
+  await app.waitFor("Architecture Q&A");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Filter general chats");
+
+  // 5. Navigate to a Wiki page via Cmd+K (/ filter).
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "/ Command Bar");
+  await app.waitFor("Command Bar Guide");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Wiki rich editor");
+
+  // 6. Invoke a tool (Toggle Terminal) via Cmd+K.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "Toggle Terminal");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Workspace Terminal");
 });

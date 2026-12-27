@@ -1,5 +1,6 @@
 import { effect, keymap, signal } from "nsh";
 import type { ActionRegistry } from "./actionRegistry";
+import { commandPaletteShortcut } from "./CommandPalette";
 import {
   activeDiffVisual,
   activePane,
@@ -368,8 +369,7 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
     if (isRecordingShortcut()) return;
     return keymap.bind(
       {
-        "mod+k": () => runGlobalShortcut("search.filterPane"),
-        "mod+j": () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
+        [commandPaletteShortcut]: () => runGlobalShortcut("palette.open", { toggleHeaderDialog: "switcher" }),
         "mod+shift+p": () => runGlobalShortcut("palette.commands", { toggleHeaderDialog: "switcher" }),
         [terminalShortcut]: () => runGlobalShortcut("workspace.terminal"),
         [keybindingsHelpShortcut]: () => runGlobalShortcut("help.keybindings", { toggleHeaderDialog: "keybindingsHelp" }),
