@@ -1804,17 +1804,18 @@ test("Inbox deduplicates live requests and checks permission status before Allow
   });
   await app.waitFor("Add rate limiting");
   await app.press("label:Inbox");
-  await app.waitFor("5 urgent · 0 running");
+  await app.waitFor("5 urgent");
+  expect(app.shows("5 urgent · 0 running")).toBe(false);
   await app.waitFor("label:Allow: Request allow");
   expect(app.shows("label:Allow: Request question")).toBe(false);
   await app.press("label:Allow: Request allow");
-  await app.waitFor("4 urgent · 0 running");
+  await app.waitFor("4 urgent");
   await app.press("label:Deny: Request deny");
-  await app.waitFor("3 urgent · 0 running");
+  await app.waitFor("3 urgent");
   snapshot.pendingRequests = snapshot.pendingRequests.filter(r => r.runtimeRequestId !== "stale");
   await app.press("label:Allow: Request stale");
   await app.waitFor("This permission is no longer pending.");
-  await app.waitFor("2 urgent · 0 running");
+  await app.waitFor("2 urgent");
   await app.press("label:Deny: Request error");
   await app.waitUntil(() => app.texts().some(text => text.includes("Cannot submit decision")));
   expect(answered).toEqual(["ws-1/allow/allow", "ws-1/deny/deny"]);
@@ -4450,7 +4451,10 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   const state = createFixtureState();
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos",
-    modules: { "devcroft/native": buildNativeMocks(state) },
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
+      "devcroft/native": buildNativeMocks(state),
+    },
   });
   await app.waitFor("Add rate limiting");
   // Bare single letters must not hijack in Default (non-modal) preset.
@@ -4464,9 +4468,14 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   // Modified chords open Inbox, Usage, and Workspace Switcher in Default preset.
   await app.keyboard.press("mod+shift+i");
   await app.waitFor("label:Inbox notifications");
+  const inbox = app.layout("id:inbox-popover")!;
+  expect(inbox.height).toBeLessThan(400);
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+shift+u");
   await app.waitFor("id:usage-limits-popover");
+  const usage = app.layout("id:usage-limits-popover")!;
+  expect(inbox.width).toBe(usage.width);
+  expect(inbox.y).toBe(usage.y);
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+shift+o");
   await app.waitFor("WORKSPACES");
