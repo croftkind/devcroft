@@ -4520,11 +4520,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     });
   };
 
-  const WorkspacePicker = (picker: { inToolbar?: boolean }) => (
-    <View class="min-w-0 shrink flex-row items-center gap-1">
+  const WorkspacePicker = (picker: { placement?: "toolbar" | "sidebar" }) => (
+    <View class={`min-w-0 flex-row items-center gap-1 ${picker.placement === "sidebar" ? "flex-1 justify-between" : "shrink"}`}>
       <WorkspaceSwitcher
         openState={workspaceMenuOpen}
-        inToolbar={picker.inToolbar}
+        inToolbar={picker.placement === "toolbar"}
         general={!workspacePage()}
         workspace={workspacePage() ? activeWorkspace()?.summary ?? null : null}
         workspaces={workspaces()}
@@ -4534,6 +4534,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onGeneral={() => { if (workspacePage()) navigate(lastGeneral); }}
         onNew={() => createWorkspaceOpen.set(true)}
       />
+      {picker.placement === "sidebar" && <DevBadge />}
       <IconButton
         label="Settings"
         icon="settings"
@@ -4546,8 +4547,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const WorkspaceSidebarHeader = () => (
     <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-2" style={{ paddingLeft: Math.max(8, windowControlInset()) }}>
-      <WorkspacePicker />
-      <View class="h-8 items-center justify-center"><DevBadge /></View>
+      <WorkspacePicker placement="sidebar" />
     </TitleBar>
   );
 
@@ -5302,7 +5302,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
           style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : Math.max(12, windowControlInset()) }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-            {!sidebarOpen() && <WorkspacePicker inToolbar />}
+            {!sidebarOpen() && <WorkspacePicker placement="toolbar" />}
             <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
             {page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={compactHeader()} />}
             {!workspacePage() && sidebarSlot()?.create && (
@@ -6055,7 +6055,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           style={{ filter: headerDialogBlur() }}>
           {() => sessionSurfaceOpen() && sidebarSlot()?.surfaceToolbar?.()}
           {sessionSurfaceOpen() && workspaceMenuOpen() && (sidebarDocked() || !sidebarOpen()) && (
-            <View class="absolute left-2 top-2 z-30"><WorkspacePicker inToolbar /></View>
+            <View class="absolute left-2 top-2 z-30"><WorkspacePicker placement="toolbar" /></View>
           )}
           {sessionSurfaceOpen() && (headerDialog() === "usage" || headerDialog() === "inbox") && (
             <View class="absolute right-2 top-2 z-30"><WorkspaceUtilities /></View>
@@ -6078,7 +6078,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 return pane ? <PaneFocusRing pane={pane} /> : null;
               }}
               <View class="h-[52px] flex-row items-center justify-between pr-2" style={{ paddingLeft: Math.max(12, windowControlInset()) }}>
-                <WorkspacePicker /><IconButton icon="close" label="Close sidebar" onPress={() => { animateLayout("pane"); sidebarOverride.set(false); }} />
+                <WorkspacePicker placement="sidebar" />
+                <IconButton icon="close" label="Close sidebar" onPress={() => { animateLayout("pane"); sidebarOverride.set(false); }} />
               </View>
               <SidebarContent docked={false} />
             </View>
