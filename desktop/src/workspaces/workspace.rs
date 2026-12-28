@@ -1,4 +1,13 @@
+use std::time::Duration;
+
 use super::*;
+use crate::bridge::call_host_with_timeout;
+
+// The host clones sequentially before publishing the workspace. Dropping the
+// RPC does not stop Git, so budget for every clone as well as normal host work.
+fn clone_timeout(repo_count: usize) -> Duration {
+    devcroft_client::DEFAULT_RPC_TIMEOUT + Duration::from_secs(15 * 60 * repo_count as u64)
+}
 
 #[derive(JsObject)]
 pub struct WorkspaceCreateInput {
@@ -207,7 +216,8 @@ impl WorkspaceHost {
             clone_urls,
             accent_color,
         } = input;
-        let ws = call_host(move |client| async move {
+        let timeout = clone_timeout(clone_urls.len());
+        let ws = call_host_with_timeout(timeout, move |client| async move {
             client
                 .workspace_service()
                 .create_workspace(CreateWorkspaceRequest {
@@ -271,7 +281,7 @@ impl WorkspaceHost {
             workspace_id,
             clone_url,
         } = input;
-        let ws = call_host(move |client| async move {
+        let ws = call_host_with_timeout(clone_timeout(1), move |client| async move {
             client
                 .workspace_service()
                 .add_workspace_repo(AddWorkspaceRepoRequest {
@@ -718,5 +728,18 @@ impl WorkspaceHost {
         })
         .await?;
         Ok(bulk_cleanup_dto(resp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clone_deadline_covers_slow_single_and_sequential_clones() {
+        let base = devcroft_client::DEFAULT_RPC_TIMEOUT;
+        let single = clone_timeout(1);
+        assert!(single > Duration::from_secs(10 * 60));
+        assert_eq!(clone_timeout(6), base + (single - base) * 6);
     }
 }

@@ -239,17 +239,26 @@ where
     T: Send + 'static,
     F: Future<Output = Result<T, String>> + Send + 'static,
 {
+    call_host_with_timeout(devcroft_client::DEFAULT_RPC_TIMEOUT, request).await
+}
+
+pub(crate) async fn call_host_with_timeout<T, F>(
+    timeout: std::time::Duration,
+    request: impl FnOnce(HostClient) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
     background(async move {
         let (client, generation) = client_with_generation_async().await?;
-        let result =
-            match tokio::time::timeout(devcroft_client::DEFAULT_RPC_TIMEOUT, request(client)).await
-            {
-                Ok(res) => res,
-                Err(_) => {
-                    invalidate_cached_client_if_generation(generation).await;
-                    Err("Host request timed out".to_owned())
-                }
-            };
+        let result = match tokio::time::timeout(timeout, request(client)).await {
+            Ok(res) => res,
+            Err(_) => {
+                invalidate_cached_client_if_generation(generation).await;
+                Err("Host request timed out".to_owned())
+            }
+        };
         if let Err(ref err) = result
             && is_transport_error(err)
         {
