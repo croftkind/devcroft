@@ -1,3 +1,5 @@
+import { Switch } from "../ui";
+import { autoRollover, toggleAutoRollover } from "./coldWake";
 import { type EditableMcpServer, makeEditableMcpServer, parseMcpServersJson, serializeMcpServersJson, type EditableInstance, type GitHubConfigMode, githubConfigOptions, githubConfigMode, makeInstance } from "./profileSetup";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { DataDirectorySettings } from "./DataDirectorySettings";
@@ -1320,6 +1322,16 @@ export function SettingsView(props: {
                         <Text class="font-mono text-[11px] text-dev-subtle">ID: {ws.summary.workspaceId}</Text>
                       </View>
                       {boundProfile && <WorkspaceBadge label={boundProfile.name} />}
+                    </View>
+
+                    <View class="flex-row items-center gap-3 border-t border-border pt-3">
+                      <View class="min-w-0 flex-1 gap-1">
+                        <Text class="text-xs font-semibold text-foreground">Automatic context rollover</Text>
+                        <Text class="text-xs text-muted-foreground">Start fresh with a handoff on send after an hour idle with 50,000 or more tokens in a session thread.</Text>
+                      </View>
+                      <Switch accessibilityLabel="Automatic context rollover"
+                        checked={autoRollover(ws.summary.workspaceId)}
+                        onChange={() => toggleAutoRollover(ws.summary.workspaceId)} />
                     </View>
 
                     <View class="gap-3 border-t border-[#22222a] pt-3">

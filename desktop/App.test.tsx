@@ -1,3 +1,4 @@
+import { isColdWake } from "./screens/coldWake";
 import { providerTabLayout } from "./screens/providerTabLayout";
 import { expect, open, test } from "nsh/test";
 import {
@@ -6234,6 +6235,106 @@ test("usage badge refreshes every minute, popover discloses active profile via k
   expect(app.shows("label:Usage & Limits >> text:70%")).toBe(false);
   expect(app.shows("id:usage-limits-popover >> text:70%")).toBe(true);
 });
+
+test("cold wake requires a large context and strictly exceeds the provider idle estimate", () => {
+  const wake = {
+    lastActivityAtMs: 1000, lastContextUsedTokens: 50_000, lastContextCapacityTokens: 200_000,
+    cacheTtlMs: 300_000, cacheLikelyExpired: false,
+  };
+  expect(isColdWake(wake, 301_000)).toBe(false);
+  expect(isColdWake(wake, 301_001)).toBe(true);
+  expect(isColdWake({ ...wake, cacheTtlMs: 3_600_000 }, 301_001)).toBe(false);
+  expect(isColdWake({ ...wake, lastContextUsedTokens: 49_999, cacheLikelyExpired: true }, 301_001)).toBe(false);
+});
+
+async function openColdSession(idle = 7_200_000, fail = false) {
+  const state = createFixtureState();
+  const conversation = state.conversations["conv-session-1"];
+  const now = Date.now();
+  conversation.coldWake = {
+    lastActivityAtMs: now - idle, lastContextUsedTokens: 142_000, lastContextCapacityTokens: 200_000,
+    cacheTtlMs: 3_600_000, cacheLikelyExpired: idle > 3_600_000,
+  };
+  conversation.summary.activeAttemptStatus = conversation.attempts[0].status = "completed";
+  conversation.workRequests[0].status = "completed";
+  conversation.pendingRequests = [];
+  conversation.summary.pendingRequestCount = 0;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", clock: { time: now }, host: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ThreadHost.rolloverConversationContext": async ({ conversationId }: import("devcroft/native").ThreadRolloverInput) => {
+        expect(conversationId).toBe("conv-session-1");
+        state.calls.push({ name: "rollover", args: [conversationId] });
+        if (fail) throw new Error("Handoff unavailable");
+        delete conversation.coldWake;
+      },
+    } },
+  });
+  await app.waitFor("label:Message");
+  const actions = () => state.calls.filter((c) => ["rollover", "ThreadHost.enqueueWork"].includes(c.name)).map((c) => c.name);
+  return { app, actions };
+}
+
+test("cold wake appears as an open session expires and Resume Full Context keeps the draft", async () => {
+  const { app, actions } = await openColdSession(3_595_000);
+  expect(app.shows("id:cold-wake")).toBe(false);
+  await app.clock!.fastForward(6000);
+  await app.waitFor("id:cold-wake");
+  await app.type("label:Message", "fix the typo");
+  await app.press("label:Resume Full Context");
+  expect(app.shows("id:cold-wake")).toBe(false);
+  expect(app.value("label:Message")).toBe("fix the typo");
+  expect(actions()).toEqual([]);
+  await app.press("label:Send message");
+  await app.waitUntil(() => actions().length > 0);
+  expect(actions()).toEqual(["ThreadHost.enqueueWork"]);
+});
+
+test("cold wake handoff rolls over without sending the draft", async () => {
+  const { app, actions } = await openColdSession();
+  await app.waitFor("label:Continue Fresh with Handoff");
+  await app.type("label:Message", "fix the typo");
+  await app.press("label:Continue Fresh with Handoff");
+  await app.waitUntil(() => actions().length > 0 && !app.shows("id:cold-wake"));
+  expect(app.value("label:Message")).toBe("fix the typo");
+  expect(actions()).toEqual(["rollover"]);
+});
+
+test("cold wake Resume Full Context overrides workspace automation for the current wake", async () => {
+  const { app, actions } = await openColdSession();
+  await app.press("label:Workspace");
+  await app.press("label:Workspace Settings");
+  await app.waitFor("label:Automatic context rollover");
+  await app.press("label:Automatic context rollover");
+  await app.keyboard.press("escape");
+  await app.press("label:Resume Full Context");
+  await app.type("label:Message", "keep this context");
+  await app.press("label:Send message");
+  await app.waitUntil(() => actions().length > 0);
+  expect(actions()).toEqual(["ThreadHost.enqueueWork"]);
+});
+
+for (const fail of [false, true]) {
+  test(`cold wake workspace opt-in ${fail ? "keeps the draft on failure" : "rolls over before sending"}`, async () => {
+    const { app, actions } = await openColdSession(7_200_000, fail);
+    await app.press("label:Workspace");
+    await app.press("label:Workspace Settings");
+    await app.waitFor("label:Automatic context rollover");
+    await app.press("label:Automatic context rollover");
+    await app.keyboard.press("escape");
+    await app.type("label:Message", "fix the typo");
+    await app.press("label:Send message");
+    if (fail) {
+      await app.waitUntil(() => actions().length > 0 && app.shows("id:cold-wake"));
+      expect(app.value("label:Message")).toBe("fix the typo");
+      expect(actions()).toEqual(["rollover"]);
+    } else {
+      await app.waitUntil(() => actions().length === 2);
+      expect(actions()).toEqual(["rollover", "ThreadHost.enqueueWork"]);
+    }
+  });
+}
 
 test("rollover keeps earlier messages and inserts a context divider without submitting a prompt", async () => {
   const state = createFixtureState();

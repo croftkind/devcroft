@@ -550,7 +550,17 @@ pub struct BackgroundTaskDto {
 }
 
 #[derive(JsObject)]
+pub struct ColdWakeDto {
+    pub last_activity_at_ms: i64,
+    pub last_context_used_tokens: i64,
+    pub last_context_capacity_tokens: i64,
+    pub cache_ttl_ms: i64,
+    pub cache_likely_expired: bool,
+}
+
+#[derive(JsObject)]
 pub struct ConversationSnapshotDto {
+    pub cold_wake: Option<ColdWakeDto>,
     pub background_tasks: Vec<BackgroundTaskDto>,
     pub summary: ConversationSummaryDto,
     pub high_water_seq: i64,
@@ -1585,6 +1595,13 @@ fn conversation_snapshot_to_dto(
         .map(conversation_summary_to_dto)
         .ok_or_else(|| "host omitted conversation summary".to_owned())?;
     Ok(ConversationSnapshotDto {
+        cold_wake: snap.cold_wake.map(|wake| ColdWakeDto {
+            last_activity_at_ms: wake.last_activity_at_ms,
+            last_context_used_tokens: wake.last_context_used_tokens as i64,
+            last_context_capacity_tokens: wake.last_context_capacity_tokens as i64,
+            cache_ttl_ms: wake.cache_ttl_ms,
+            cache_likely_expired: wake.cache_likely_expired,
+        }),
         background_tasks: snap
             .background_tasks
             .into_iter()

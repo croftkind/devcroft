@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
-use devcroft_agent_runtime::usage::ContextUsage;
+use devcroft_agent_runtime::usage::{ContextUsage, ProviderUsage};
 use devcroft_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
     CancelAttemptRequest, CancelAttemptResponse, CancelQueuedWorkRequest, CancelQueuedWorkResponse,
-    ConversationKind, ConversationSnapshot, ConversationSummary, CreateConversationRequest,
-    DelegateChildRequest, DelegateChildResponse, DelegationRecord, DelegationStatus,
-    DeleteGeneralChatRequest, DeleteGeneralChatResponse, EnqueueWorkRequest, EnqueueWorkResponse,
-    EventEnvelope, GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
-    RenameConversationRequest, ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse,
-    RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind, RuntimeRequestRecord,
-    RuntimeRequestStatus, StartReviewRequest, StartReviewResponse, SubscribeEventsRequest,
-    TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
+    ColdWake, ConversationKind, ConversationSnapshot, ConversationSummary,
+    CreateConversationRequest, DelegateChildRequest, DelegateChildResponse, DelegationRecord,
+    DelegationStatus, DeleteGeneralChatRequest, DeleteGeneralChatResponse, EnqueueWorkRequest,
+    EnqueueWorkResponse, EventEnvelope, GetConversationRequest, ListConversationsRequest,
+    ListConversationsResponse, RenameConversationRequest, ResolveUncertainAttemptRequest,
+    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
+    RuntimeRequestRecord, RuntimeRequestStatus, StartReviewRequest, StartReviewResponse,
+    SubscribeEventsRequest, TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -1054,6 +1054,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
     }
 
     Ok(ConversationSnapshot {
+        cold_wake: cold_wake(conn, &summary, &attempts, now_ms())?,
         background_tasks: load_background_tasks(conn, conversation_id)?,
         summary: Some(summary),
         high_water_seq,
@@ -1066,6 +1067,52 @@ pub(crate) fn load_workspace_conversation_snapshot(
         artifact_publications,
         live_trace_json: String::new(),
     })
+}
+
+fn cold_wake(
+    conn: &Connection,
+    summary: &ConversationSummary,
+    attempts: &[AttemptRecord],
+    now: i64,
+) -> Result<Option<ColdWake>, HostError> {
+    // Rollover clears native sessions but retains historical attempt usage.
+    let native = conn
+        .query_row(
+            "SELECT n.native_ref, n.cwd, n.updated_at_ms, p.provider
+         FROM native_sessions n JOIN provider_instances p USING(provider_instance_id)
+         WHERE n.conversation_id = ?1 AND n.provider_instance_id = ?2
+         ORDER BY n.updated_at_ms DESC, n.rowid DESC LIMIT 1",
+            params![summary.conversation_id, summary.provider_instance_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((native_ref, cwd, last_activity_at_ms, provider)) = native else {
+        return Ok(None);
+    };
+    // These are idle estimates, not a guarantee of provider cache retention.
+    let cache_ttl_ms = if provider == "claude" { 5 } else { 60 } * 60_000;
+    Ok(attempts.iter().rev().find_map(|attempt| {
+        if attempt.native_conversation_id != native_ref || attempt.cwd != cwd {
+            return None;
+        }
+        let context = serde_json::from_str::<ProviderUsage>(attempt.usage_json.as_deref()?)
+            .ok()?
+            .context?;
+        Some(ColdWake {
+            last_activity_at_ms,
+            last_context_used_tokens: context.used_tokens?,
+            last_context_capacity_tokens: context.capacity_tokens,
+            cache_ttl_ms,
+            cache_likely_expired: now.saturating_sub(last_activity_at_ms) > cache_ttl_ms,
+        })
+    }))
 }
 
 pub fn load_delegation_record(
@@ -1374,4 +1421,52 @@ pub(crate) fn load_background_tasks(
     conn.prepare("SELECT task_id,kind,title,detail,started_at_ms FROM background_tasks WHERE conversation_id=?1 ORDER BY started_at_ms,task_id")?.query_map([id],|r|Ok(devcroft_protocol::v1::BackgroundTaskRecord{
         task_id:r.get(0)?,kind:r.get(1)?,title:r.get(2)?,status:"running".into(),detail:r.get(3)?,started_at_ms:r.get(4)?
     }))?.collect()
+}
+
+#[cfg(test)]
+mod cold_wake_tests {
+    use super::*;
+
+    #[test]
+    fn tracks_latest_context_for_live_native_session_and_provider_ttl() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("
+            CREATE TABLE native_sessions(conversation_id, provider_instance_id, native_ref, cwd, updated_at_ms);
+            CREATE TABLE provider_instances(provider_instance_id, provider);
+            INSERT INTO provider_instances VALUES ('pi', 'claude');
+            INSERT INTO native_sessions VALUES ('thread', 'pi', 'current', '/repo', 1000);
+        ").unwrap();
+        let summary = ConversationSummary {
+            conversation_id: "thread".into(),
+            provider_instance_id: "pi".into(),
+            ..Default::default()
+        };
+        let attempt = |id: &str, used| AttemptRecord {
+            native_conversation_id: id.into(),
+            cwd: "/repo".into(),
+            usage_json: Some(
+                json!({"context":{"usedTokens":used,"capacityTokens":200000}}).to_string(),
+            ),
+            ..Default::default()
+        };
+        let attempts = [
+            attempt("current", 4000),
+            attempt("current", 142000),
+            attempt("old", 190000),
+        ];
+        let wake = |idle: i64| cold_wake(&conn, &summary, &attempts, 1000 + idle).unwrap();
+        assert!(!wake(300000).unwrap().cache_likely_expired);
+        let cold = wake(300001).unwrap();
+        assert!(cold.cache_likely_expired);
+        assert_eq!(cold.last_activity_at_ms, 1000);
+        assert_eq!(cold.last_context_used_tokens, 142000);
+        assert_eq!(cold.last_context_capacity_tokens, 200000);
+        conn.execute("UPDATE provider_instances SET provider='codex'", [])
+            .unwrap();
+        assert!(!wake(3600000).unwrap().cache_likely_expired);
+        assert!(wake(3600001).unwrap().cache_likely_expired);
+        assert!(cold_wake(&conn, &summary, &[], 9999999).unwrap().is_none());
+        conn.execute("DELETE FROM native_sessions", []).unwrap();
+        assert!(wake(9999999).is_none());
+    }
 }

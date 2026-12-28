@@ -141,6 +141,16 @@ Thread Context**. The next message starts a fresh provider session. A divider
 marks the handoff, and you can still scroll through earlier messages. Checkouts,
 branches, uncommitted changes and linked work stay in the same Devcroft session.
 
+When a thread has at least 50,000 tokens in context, the composer warns you
+after five minutes idle for Claude or one hour for other providers. These are
+estimates. Actual cache retention and billing depend on the provider. Choose
+**Continue Fresh with Handoff** to roll over while keeping your draft, or
+**Resume Full Context** to dismiss the warning for this period of inactivity.
+
+In **Workspace Settings**, turn on **Automatic context rollover** to roll over
+on send after an hour idle at the same token threshold. It starts off disabled.
+**Resume Full Context** overrides this setting for the current wake.
+
 By default the host builds the handoff locally without a model call. It combines
 bounded timeline excerpts with Git status, recent commits, tasks, artifact
 summaries and PR states. To have a utility model summarize the excerpts, put an
