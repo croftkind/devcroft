@@ -161,7 +161,11 @@ pub(super) fn finalize_and_commit_attempt_settlement(
                     }
                 };
 
-                let (already_completed,proactive):(bool,bool)=tx.query_row("SELECT status='completed',source_kind='provider_proactive' FROM work_requests WHERE request_id=?1",[request_id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                let (already_completed, proactive, compacting): (bool, bool, bool) = tx.query_row(
+                    "SELECT status='completed', source_kind='provider_proactive', trim(prompt)='/compact'
+                     FROM work_requests WHERE request_id=?1",
+                    [request_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
                 let mut latest_item_seq: Option<i64> = None;
                 if !already_completed && let Some(text) = assistant_text
                     && (!text.trim().is_empty() || outcome.is_clean_completion())
@@ -258,9 +262,15 @@ pub(super) fn finalize_and_commit_attempt_settlement(
                         )?,
                     };
                     if coverage_seq > 0 {
+                        // Compaction never delivers new child results to the provider.
+                        // Keep the coverage gap so the next turn receives the handoff.
                         tx.execute(
                             "UPDATE main.native_sessions
-                             SET coverage_item_seq = ?1, updated_at_ms = ?2
+                             SET coverage_item_seq = CASE WHEN ?6 AND EXISTS (
+                                 SELECT 1 FROM timeline_items ti WHERE ti.conversation_id = ?3
+                                   AND ti.item_seq > native_sessions.coverage_item_seq
+                                   AND ti.role = 'system' AND ti.kind IN ('child_completed','child_failed','child_cancelled')
+                             ) THEN coverage_item_seq ELSE ?1 END, updated_at_ms = ?2
                              WHERE conversation_id = ?3
                                AND provider_instance_id = ?4
                                AND cwd = ?5",
@@ -269,7 +279,8 @@ pub(super) fn finalize_and_commit_attempt_settlement(
                                 now,
                                 conversation_id,
                                 provider_instance_id,
-                                cwd
+                                cwd,
+                                compacting
                             ],
                         )?;
                     }
@@ -554,6 +565,7 @@ impl Orchestrator {
         let events = Arc::clone(&self.events);
         let ws_db_bg = Arc::clone(&ws_db);
 
+        let completed = outcome.is_clean_completion();
         let settle_res = tokio::task::spawn_blocking(move || {
             finalize_and_commit_attempt_settlement(
                 &ws_db_bg,
@@ -574,6 +586,9 @@ impl Orchestrator {
 
         match settle_res {
             Ok(Ok(settled)) => {
+                if completed {
+                    self.schedule_idle_compaction(dispatch, Arc::clone(&ws_db));
+                }
                 // Clean up scratch dir strictly AFTER confirmed stop + settlement commit.
                 for rr_id in settled.expired_runtime_request_ids {
                     let _ = self.inbox.resolve_live_source(

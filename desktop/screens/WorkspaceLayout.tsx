@@ -305,7 +305,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const artifactList = signal<{ workspaceId: string; entries: ArtifactSummaryDto[] } | null>(null);
   const artifactListError = signal("");
   const artifactVersion = signal(0);
-  const { coldWake, resumeFullContext, sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError } = createSessionStore();
+  const { warmCompaction, coldWake, resumeFullContext, sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError } = createSessionStore();
   let draftFocus = 0;
   // --- Shell layout state ---
   const query = signal("");
@@ -4233,6 +4233,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         reviewConversations={props.session?.reviewConversations}
         onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId()]: value }))}
         onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
+        warmCompaction={props.snapshot && convId() === activeConversationId() ? warmCompaction() : undefined}
         coldWake={props.snapshot && canRollover() && convId() === activeConversationId()
           ? coldWake(currentSelectionForConversation(props.snapshot).providerInstanceId) : undefined}
         onResumeFullContext={resumeFullContext}

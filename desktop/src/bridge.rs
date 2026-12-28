@@ -560,6 +560,7 @@ pub struct ColdWakeDto {
 
 #[derive(JsObject)]
 pub struct ConversationSnapshotDto {
+    pub warm_compaction_milestone: String,
     pub cold_wake: Option<ColdWakeDto>,
     pub background_tasks: Vec<BackgroundTaskDto>,
     pub summary: ConversationSummaryDto,
@@ -1595,6 +1596,7 @@ fn conversation_snapshot_to_dto(
         .map(conversation_summary_to_dto)
         .ok_or_else(|| "host omitted conversation summary".to_owned())?;
     Ok(ConversationSnapshotDto {
+        warm_compaction_milestone: snap.warm_compaction_milestone,
         cold_wake: snap.cold_wake.map(|wake| ColdWakeDto {
             last_activity_at_ms: wake.last_activity_at_ms,
             last_context_used_tokens: wake.last_context_used_tokens as i64,

@@ -75,7 +75,7 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
     ) -> Result<EnqueueWorkResponse, HostError> {
-        self.enqueue_workspace_work(req, None, None).await
+        self.enqueue_workspace_work(req, None, None, None).await
     }
 
     pub async fn create_session(
@@ -129,6 +129,7 @@ impl Orchestrator {
                 !req.title.trim().is_empty(),
             )),
             continuation,
+            None,
         )
         .await?;
         let workspace_manager = Arc::clone(&self.workspace_manager);
@@ -148,6 +149,7 @@ impl Orchestrator {
         req: EnqueueWorkRequest,
         new_session: Option<(&str, &str, &[String], bool)>,
         continuation: Option<crate::workspaces::StagedContinuation>,
+        idle_attempt: Option<&str>,
     ) -> Result<EnqueueWorkResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
@@ -207,6 +209,9 @@ impl Orchestrator {
                 |tx| {
 
 
+                    if let Some(attempt) = idle_attempt {
+                        warm::check_idle_turn(tx, &conversation_id, attempt, now_ms())?;
+                    }
                     if let Some((session_id, title, task_ids, manual)) = new_session {
                         let now = now_ms();
                         let rel_path = format!("sessions/{session_id}");

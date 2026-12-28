@@ -30,6 +30,13 @@ export function createSessionStore() {
       .map((delay) => setTimeout(() => wakeClock.set(Date.now()), delay));
     return () => timers.forEach((timer) => clearTimeout(timer));
   });
+  const warmCompaction = computed(() => {
+    wakeClock();
+    const snap = activeSnapshot();
+    const wake = snap?.coldWake;
+    if (!snap?.warmCompactionMilestone || !wake || isColdWake(wake, Date.now())) return undefined;
+    return { milestone: snap.warmCompactionMilestone, tokens: wake.lastContextUsedTokens };
+  });
   const coldWake = (providerId: string) => {
     wakeClock();
     const now = Date.now();
@@ -67,5 +74,5 @@ export function createSessionStore() {
   const actionBusy = signal(false);
   const actionError = signal("");
 
-  return { coldWake, resumeFullContext, sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError };
+  return { warmCompaction, coldWake, resumeFullContext, sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError };
 }

@@ -235,6 +235,7 @@ message ColdWake {
 }
 
 message ConversationSnapshot {
+  string warm_compaction_milestone = 13;
   ColdWake cold_wake = 12;
   repeated BackgroundTaskRecord background_tasks = 10;
   ConversationSummary summary = 1;
