@@ -11199,6 +11199,34 @@ test("workspace tabs share inspector width and visibility independently of the s
   await app.waitUntil(() => app.layout("label:Resize sidebar")?.x === sidebar);
 });
 
+test("sidebar settings stays aligned with search across workspace title lengths", async () => {
+  for (const scale of ["default", "xlarge"]) {
+    const state = createFixtureState();
+    state.workspaces[0].summary.name = "UI";
+    const app = await open("./App.tsx", {
+      width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+      modules: {
+        "devcroft/native": buildNativeMocks(state),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? scale : null },
+      },
+    });
+    await app.waitFor("Add rate limiting");
+    const settings = app.layout("label:Settings")!;
+    const shortcut = app.layout("⌘F")!;
+    expect(Math.abs(settings.x + settings.width / 2 - shortcut.x - shortcut.width / 2)).toBeLessThanOrEqual(3);
+
+    const longName = "Workspace with a title much wider than the sidebar";
+    state.workspaces[0].summary.name = longName;
+    await app.host.send("devcroft:event", {
+      seq: 1, scope: "workspace:ws-1", kind: "task_updated", payloadJson: "{}", resnapshotRequired: false,
+    });
+    await app.waitFor(longName);
+    const picker = app.layout("label:Workspace")!;
+    expect(app.layout("label:Settings")!.x).toBe(settings.x);
+    expect(picker.x + picker.width).toBeLessThanOrEqual(settings.x);
+  }
+});
+
 test("workspace and session tools preserve the shared sidebar width across header changes", async () => {
   const state = createFixtureState();
   const baseMocks = buildNativeMocks(state);
