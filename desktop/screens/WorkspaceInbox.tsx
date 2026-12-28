@@ -39,7 +39,7 @@ const actionClass = "rounded-lg focus-visible:bg-accent";
 const rowClass = "rounded-lg hover:bg-dev-hover";
 const rowContentClass = "min-w-0 w-full gap-2 rounded-lg px-2 py-1.5 focus-visible:bg-accent";
 const iconClass = "size-4 shrink-0 items-center justify-center";
-const titleClass = "min-w-0 flex-1 line-clamp-2 text-[14px] font-semibold";
+const titleClass = "min-w-0 flex-1 line-clamp-2 text-[12px] font-medium";
 const detailClass = "text-[11px] text-muted-foreground";
 const ageClass = "shrink-0 tabular-nums text-[11px] text-muted-foreground";
 const hoverActionClass = "pointer-events-none absolute right-1 top-1 z-10 rounded-md bg-accent px-1.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
@@ -453,7 +453,7 @@ export function WorkspaceInbox(props: {
   const WorkspaceLabel = (row: { id: string; suffix?: string }) => (
     <View class="min-w-0 shrink flex-row items-center gap-1">
       <Icon name="folder" size={12} color={props.workspaceColor(row.id) || workspaceAccentColor(row.id)} />
-      <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-secondary">
+      <Text class="min-w-0 shrink line-clamp-1 text-[11px] font-medium text-dev-secondary">
         {workspaceLabel(row.id)}{row.suffix}
       </Text>
     </View>
