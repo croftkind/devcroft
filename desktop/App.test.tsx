@@ -923,6 +923,10 @@ function buildNativeMocks(state: MockState) {
       return clone(session);
     },
     "TaskHost.list": async () => clone(state.tickets),
+    "TaskHost.get": async ({ taskId }: import("devcroft/native").TaskGetInput): Promise<TaskDetailDto> => ({
+      summary: clone(state.tickets.find((task) => task.taskId === taskId)!),
+      description: "", subtasks: [], comments: [], sessions: [], artifacts: [], pullRequests: [],
+    }),
     "TaskHost.linkSession": async ({ workspaceId: _workspaceId, sessionId, taskId: ticketId }: import("devcroft/native").TaskLinkSessionInput) => {
       const ticket = state.tickets.find((entry) => entry.taskId === ticketId)!;
       const session = state.sessions[sessionId];
@@ -2537,6 +2541,11 @@ test("opens a local session draft and creates the session with its first message
   await app.chooseMenuItem("#7 Limit account requests");
   await app.press("label:Turn approval policy");
   await app.press("label:Auto-edit");
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Edit task title");
+  await app.press("label:Sessions");
+  await app.waitFor("label:Attach Task");
+  expect(app.value("label:Message")).toBe("audit quotas");
   await app.press("label:Send message");
   await app.waitFor("label:Rename session audit quotas");
   const creates = state.calls.filter(({ name }) => name === "WorkspaceHost.createSession");
@@ -2551,6 +2560,36 @@ test("opens a local session draft and creates the session with its first message
   const followup = state.calls.find(({ name }) => name === "ThreadHost.enqueueWork");
   expect(followup?.args[3]).toBe("conv-session-3");
   expect(followup?.args[7]).toBe(creates[0].args[7]);
+});
+
+test("a session created while viewing Tasks leaves no submitted draft behind", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const create = mocks["WorkspaceHost.createSession"];
+  let finish: (() => void) | undefined;
+  mocks["WorkspaceHost.createSession"] = async (request) => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    return create(request);
+  };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": mocks },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  await app.type("label:Message", "Check quotas");
+  await app.press("label:Send message");
+  await app.waitUntil(() => !!finish);
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Edit task title");
+  finish!();
+  await app.waitUntil(() => !!state.sessions["session-3"]);
+  expect(app.shows("label:Edit task title")).toBe(true);
+  await app.press("label:Sessions");
+  await app.waitFor("label:Message");
+  expect(app.shows("label:Attach Task")).toBe(false);
+  expect(app.value("label:Message")).toBe("");
 });
 
 test("task inspector only shows populated link groups and hides the last unlinked item", async () => {
