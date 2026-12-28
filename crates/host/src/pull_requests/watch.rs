@@ -469,8 +469,8 @@ impl PullRequestManager {
         })
     }
 
-    /// Polls all watched PRs across all readable workspaces and emits `pull_request_update`
-    /// items into Global Inbox when meaningful changes occur.
+    /// Refresh watched PRs and open PRs shown in session sidebars.
+    /// Only watched PRs generate Global Inbox notifications.
     pub async fn poll_watched_prs_once(&self) -> Result<usize, HostError> {
         let scan = self.registry.list()?;
         let mut refreshed = 0usize;
@@ -478,8 +478,16 @@ impl PullRequestManager {
             if let Ok((added, _)) = self.sync_watch_rules_for_db(&ws_db).await {
                 refreshed += added;
             }
-            let watched = list_filtered(&ws_db, "", "", true, "", false, "")?;
-            if watched.is_empty() {
+            let candidates = ws_db.with_conn(|conn| {
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {PR_COLUMNS} FROM pull_requests
+                     WHERE watched = 1 OR (state = 'open' AND session_id != '')
+                     ORDER BY watched DESC, updated_at_ms DESC, workspace_repo_id, pr_number"
+                ))?;
+                let rows = stmt.query_map([], |row| decode_pr(ws_db.workspace_id(), row))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })?;
+            if candidates.is_empty() {
                 continue;
             }
             let viewer = self
@@ -487,7 +495,7 @@ impl PullRequestManager {
                 .await
                 .ok()
                 .filter(|v| !v.is_empty());
-            for pr in watched {
+            for pr in candidates {
                 if self.refresh(&ws_db, pr, viewer.as_deref()).await.is_ok() {
                     refreshed += 1;
                 }

@@ -1021,7 +1021,7 @@ async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
             "comments": []
         })
     };
-    let prs = vec![
+    let mut prs = vec![
         make_stacked_pr(23, "main", &primary_branch, &head_oid_1),
         make_stacked_pr(24, &primary_branch, "feat/native-ledger-v2", &head_oid_2),
     ];
@@ -1088,23 +1088,34 @@ async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
     session_pr_numbers.sort();
     assert_eq!(session_pr_numbers, vec![23, 24]);
 
-    for (number, state, draft, decision, expected) in [
-        (23, "open", true, "", "open"),
-        (24, "open", false, "CHANGES_REQUESTED", "changes_requested"),
-        (24, "merged", false, "CHANGES_REQUESTED", "draft"),
-        (23, "closed", true, "", ""),
+    assert!(synced.pull_requests.iter().all(|pr| !pr.watched));
+    for (index, state, draft, decision, poll_count, expected) in [
+        (0, "OPEN", true, "", 2, "open"),
+        (
+            1,
+            "OPEN",
+            false,
+            "CHANGES_REQUESTED",
+            2,
+            "changes_requested",
+        ),
+        (1, "MERGED", false, "CHANGES_REQUESTED", 2, "draft"),
+        (0, "CLOSED", true, "", 1, ""),
     ] {
-        ws_db
-            .with_tx(|tx| {
-                tx.execute(
-                    "UPDATE main.pull_requests SET state = ?1, is_draft = ?2, review_decision = ?3
-                     WHERE session_id = ?4 AND pr_number = ?5",
-                    rusqlite::params![state, draft, decision, request.session_id, number],
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        prs[index]["state"] = json!(state);
+        prs[index]["isDraft"] = json!(draft);
+        prs[index]["reviewDecision"] = json!(decision);
+        fs::write(
+            state_dir.join("pr_view.json"),
+            serde_json::to_vec(&prs).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            pull_requests.poll_watched_prs_once().await.unwrap(),
+            poll_count
+        );
         let session = workspaces.get_session(&request).unwrap();
         assert_eq!(session.summary.unwrap().open_pr_status, expected);
     }
+    assert_eq!(pull_requests.poll_watched_prs_once().await.unwrap(), 0);
 }
