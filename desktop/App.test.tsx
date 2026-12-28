@@ -1798,6 +1798,10 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("Approve workspace test run");
   await app.waitFor("The result is ready.");
   expect(app.shows("Superseded result")).toBe(false);
+  const inboxTitle = app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:${task.summary.title}`);
+  expect(inboxTitle.fontSize).toBe(12);
+  expect(inboxTitle.fontWeight).toBe(500);
+  expect(app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:Inbox destination`).fontSize).toBe(11);
   await app.waitFor("2 urgent · 1 running");
   await app.waitFor("label:Open next");
   const updatesHeading = app.layout("Completed · Unread")!;
