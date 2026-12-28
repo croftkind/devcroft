@@ -1,9 +1,10 @@
-import { Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
+import { computed, Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
 import { Button, type TextViewDocument } from "nsh/base";
 import { Text, TextView } from "./fontScale";
 import type { ArtifactBodyDto } from "devcroft/native";
 import { AttachmentImage, MermaidDiagram, mermaidExtension, type PreviewImage } from "./RichMessage";
 import { ImagePreview } from "./ImagePreview";
+import { Tooltip } from "../ui/Overlay";
 import { Icon } from "./workspaceUI";
 
 type Heading = { title: string; level: number };
@@ -79,6 +80,16 @@ function MarkdownDocument(props: { sections: Section[]; rendered: string; previe
   const wide = signal(true);
   const outlineOpen = signal(false);
   const currentHeading = signal(firstHeading);
+  const collapsed = signal(false);
+  const roots = headings.filter(heading => heading.level === firstLevel);
+  const activeRoot = computed(() => roots.findLast(heading => heading.index <= (currentHeading() ?? -1)));
+  const visibleHeadings = computed(() => {
+    if (!artifact) return headings;
+    const root = activeRoot();
+    const next = roots.find(heading => heading.index > (root?.index ?? -1));
+    return headings.filter(heading => heading.level === firstLevel ||
+      (heading.index >= (root?.index ?? -1) && heading.index < (next?.index ?? Infinity)));
+  });
   const targets = new Map<number, ViewRef>();
   const headingPositions = new Map<number, number>();
   let jumpedTo: number | undefined;
@@ -136,12 +147,19 @@ function MarkdownDocument(props: { sections: Section[]; rendered: string; previe
         <View class={wide()
           ? "min-h-0 shrink-0 bg-dev-canvas px-1 pt-2"
           : "shrink-0 border-t border-[#24242a] bg-[#111115]"}
-          style={wide() ? { width: outlineWidth } : undefined}>
-          {wide() ? (
+          style={wide() ? { width: collapsed() ? 40 : outlineWidth } : undefined}>
+          {wide() && artifact ? (
+            <Button accessibilityLabel={collapsed() ? "Show outline" : "Hide outline"}
+              tooltip={<Tooltip><Text class="text-xs text-foreground">{collapsed() ? "Show outline" : "Hide outline"}</Text></Tooltip>}
+              onPress={() => collapsed.update(value => !value)}
+              class="mb-2 h-8 flex-row items-center justify-center gap-2 rounded-md px-2 hover:bg-dev-hover active:bg-dev-selected focus-visible:outline-2 focus-visible:outline-ring">
+              <Icon name="listView" size={12} />
+              {!collapsed() && <Text class="flex-1 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>}
+              {!collapsed() && <Icon name="chevronRight" size={11} />}
+            </Button>
+          ) : wide() ? (
             <View class="mx-2 mb-2 flex-row items-center gap-1 border-b border-dev-divider pb-2 pt-3">
-              {artifact && <Icon name="listView" size={10} color="#848491" />}
               <Text class="flex-1 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>
-              {artifact && <Text class="font-mono text-[10px] text-dev-caption">{headings.length}</Text>}
             </View>
           ) : (
             <Button accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
@@ -149,15 +167,15 @@ function MarkdownDocument(props: { sections: Section[]; rendered: string; previe
               <Text class="text-[11px] font-semibold text-dev-body">On this page</Text>
             </Button>
           )}
-          {(wide() || outlineOpen()) && (
+          {(wide() ? !collapsed() : outlineOpen()) && (
             <Scroll accessibilityLabel="Markdown outline" class={wide() ? "min-h-0 flex-1" : "max-h-[160px]"}
               contentClass={artifact ? "px-2 pb-2" : "gap-0.5 px-2 pb-2"}>
-              {headings.map(({ title, level, index }) => (
+              {visibleHeadings().map(({ title, level, index }) => (
                 <Button
                   accessibilityLabel={`Jump to ${title}`}
                   selected={index === currentHeading()}
                   onPress={() => jumpTo(index)}
-                  class="min-w-0 shrink-0 justify-center border-l border-dev-divider px-2 py-1 hover:bg-[#ffffff0a] selected:border-[#93c5fd]"
+                  class="min-w-0 shrink-0 justify-center border-l border-dev-divider px-2 py-1 hover:bg-dev-hover selected:border-dev-link"
                   style={{ paddingLeft: artifact ? 12 + (level - firstLevel) * 12 : 8 + (level - firstLevel) * 10 }}
                 >
                   <Text class={`line-clamp-2 text-[11.5px] leading-4 ${index === currentHeading() ? "text-dev-foreground" : "text-dev-caption"}`}>{title}</Text>

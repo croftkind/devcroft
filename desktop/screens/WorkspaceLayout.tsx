@@ -695,11 +695,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     };
   });
   const hasConnection = computed(() => !!connection());
+  const discussionOpen = signal<boolean | undefined>();
+  const discussionKey = "devcroft.ui.artifactDiscussionOpen";
+  void Storage.getItem(discussionKey).then(value => {
+    if (discussionOpen() === undefined && (value === "true" || value === "false")) discussionOpen.set(value === "true");
+  }).catch(() => {});
   const inspectorOpen = computed(() => inspectorDocked()
-    ? (dockedInspectorOverride() ?? windowSize().width >= 1600)
+    ? ((page() === "artifacts" ? discussionOpen() : dockedInspectorOverride()) ?? windowSize().width >= 1600)
     : inspectorDrawerOpen());
   const setInspectorOpen = (open: boolean) => {
-    if (inspectorDocked()) dockedInspectorOverride.set(open);
+    if (inspectorDocked() && page() === "artifacts") {
+      discussionOpen.set(open);
+      void Storage.setItem(discussionKey, String(open)).catch(() => {});
+    } else if (inspectorDocked()) dockedInspectorOverride.set(open);
     else {
       if (open) closeSidebarDrawer();
       inspectorDrawerOpen.set(open);
@@ -4280,19 +4288,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     return tasks?.length === 1 ? tasks[0] : undefined;
   });
 
-  const ArtifactOriginControls = () => {
+  const ArtifactOriginControls = (close: () => void) => {
     const origin = artifactOrigin();
     if (!origin) return artifactOriginError() ? <Text role="alert">Origin unavailable</Text> : null;
     const task = artifactTask();
     return (
       <>
-        {task && <Button accessibilityLabel={`Open task #${task.taskNumber}`} class={toolbarButtonClass} onPress={() => openTask(task.taskId)}>
+        {task && <Button accessibilityLabel={`Open task #${task.taskNumber}`} class={toolbarButtonClass} onPress={() => { close(); openTask(task.taskId); }}>
           <Text class="font-mono text-[10.5px] text-dev-caption">Task #{task.taskNumber}</Text>
         </Button>}
         <Button accessibilityLabel={origin.sessionId ? "Back to session" : "Back to chat"}
-          class={toolbarButtonClass} onPress={() => returnToArtifactConversation()}>
+          class={toolbarButtonClass} onPress={() => { close(); returnToArtifactConversation(); }}>
           <Icon name="arrowLeft" size={12} />
-          <Text class="text-xs text-dev-body">Origin thread</Text>
+          <Text class="text-xs text-dev-body">Open origin thread</Text>
         </Button>
       </>
     );
@@ -4320,23 +4328,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const ArtifactWelcome = () => {
     const prompt = () => artifactChatDraft()?.prompt ?? "";
     const selection = () => artifactChatDraft()?.selection ?? defaultSessionSelection(activeWorkspace()!);
-    const location = () => selectedArtifact();
     const title = () => selectedArtifactMetadata()?.title || "Artifact";
     const markdown = () => selectedArtifactMetadata()?.mimeType === "text/markdown";
     const suggestions = () => markdown() ? [
-      ["Summarize Spec", "Summarize this spec."],
-      ["Summarize key decisions", "Summarize the key decisions in this spec and their rationale."],
-      ["Find open questions & risks", "Identify open questions and risks in this spec."],
+      ["Summarize", "Summarize this artifact."],
+      ["Explain key decisions", "Summarize the key decisions in this artifact and their rationale."],
+      ["Identify risks", "Identify open questions and risks in this artifact."],
     ] : [
-      ["Explain Artifact", "Explain this artifact."],
+      ["Explain artifact", "Explain this artifact."],
       ["Walk through architecture", "Walk me through the architecture in this artifact."],
       ["Spot edge cases", "What edge cases should I consider in this artifact?"],
     ];
-    const details = () => {
-      const revision = workspaceTabs().artifact.history().find((item) => item.rev === location()?.rev);
-      const task = artifactTask();
-      return [`v${location()?.rev}`, task && `Task #${task.taskNumber}`, revision && formatRelativeTime(revision.createdAtMs)].filter(Boolean).join(" · ");
-    };
     const submit = () => {
       const draft = artifactChatDraft();
       if (draft) void sendArtifactSession(draft);
@@ -4374,20 +4376,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         accessibilityLabel="Artifact chat"
         style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
         macos={paneMacosProps}
-        class={`relative min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+        class={`min-h-0 max-w-full ${rightPaneSurfaceClass()} ${inspectorDocked() ? "relative flex-1" : "absolute bottom-0 right-0 top-0 z-20 shrink-0 shadow-2xl"}`}
       >
         <PaneFocusRing pane="inspector" />
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center gap-2 px-3">
-            <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? token("dev-positive") : token("dev-violet")} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{title()}</Text>
-            <Text class="font-mono text-[11px] text-dev-caption">v{location()?.rev}</Text>
+            <Text class="flex-1 text-xs font-semibold text-dev-body">Discussion</Text>
           </TitleBar>
         ) : (
           <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-dev-divider px-2.5">
-            <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? token("dev-positive") : token("dev-violet")} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{title()}</Text>
-            <Text class="font-mono text-[11px] text-dev-caption">v{location()?.rev}</Text>
+            <Text class="flex-1 text-xs font-semibold text-dev-body">Discussion</Text>
             {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" size={12} onPress={() => setInspectorOpen(false)} />}
           </View>
         )}
@@ -4401,23 +4399,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <Text class="min-w-0 shrink line-clamp-1 text-xs text-dev-body">Origin thread · {conversationTitle(artifactOrigin()!)}</Text>
           </Button>
         )}
-        <View class="min-h-0 flex-1 items-center justify-center px-6">
-          <View class="w-full max-w-[264px] items-center gap-1.5">
-            <View class="h-7 w-7 items-center justify-center rounded-lg border border-dev-divider bg-dev-card"><Icon name={markdown() ? "fileCode" : "layers"} size={14} color={token("dev-violet")} /></View>
-            <Button accessibilityLabel="Discuss in new session" class={toolbarButtonClass} onPress={() => questionInput?.focus()}>
-              <Text class="text-[13px] font-semibold text-dev-body">Discuss in new session</Text>
+        <Scroll class="min-h-0 flex-1" contentClass="gap-1 px-3 pt-4">
+          <Button accessibilityLabel="Discuss in new session" class={toolbarButtonClass} onPress={() => questionInput?.focus()}>
+            <Text class="text-[13px] font-semibold text-dev-body">Ask about this artifact</Text>
+          </Button>
+          {suggestions().map(([label, question]) => (
+            <Button class={actionMenuItemClass} onPress={() => {
+              updateArtifactDraft({ prompt: question });
+              questionInput?.focus();
+            }}>
+              <Icon name="spark" size={11} color={token("dev-violet")} />
+              <Text class="text-xs text-dev-secondary">{label}</Text>
             </Button>
-            <Text class="mb-2 text-center text-[12px] leading-[19px] text-dev-muted">{markdown() ? "Fresh AI session scoped to this spec. Reference sections or source lines, or ask for a summary and risk review below." : "Start a fresh AI session about this artifact. Ask how it works or explore a specific detail."}</Text>
-            {suggestions().map(([label, question], index) => (
-              <Button class={`h-7 w-full flex-row items-center gap-2 rounded-md border px-2 hover:bg-dev-hover ${index ? "border-dev-divider bg-dev-panel" : "justify-center border-dev-outline bg-dev-selected"}`}
-                onPress={() => updateArtifactDraft({ prompt: question })}>
-                <Icon name={index ? "code" : "spark"} size={11} color={token("dev-violet")} />
-                <Text class="text-[11.5px] text-dev-secondary">{label}</Text>
-              </Button>
-            ))}
-            <View class="mt-2 w-full items-center border-t border-dev-divider pt-3"><Text class="font-mono text-[10px] text-dev-caption">{details()}</Text></View>
-          </View>
-        </View>
+          ))}
+        </Scroll>
         {!!actionError() && <Text role="alert" class="px-3 text-[11px] text-dev-error">{actionError()}</Text>}
         <View class="m-2.5 shrink-0 rounded-[14px] border border-dev-divider bg-dev-row p-2.5">
           {artifactChatDraft() && artifactChatDraft()!.anchor.selection.kind !== "document" && (
@@ -4431,7 +4426,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           )}
           <Input ref={(node) => { questionInput = node; }} accessibilityLabel="Artifact question" multiline readonly={actionBusy()} value={prompt()} onChange={({ value }) => updateArtifactDraft({ prompt: value })}
             onFocus={() => questionFocused.set(true)} onBlur={() => questionFocused.set(false)}
-            placeholder="Ask about this artifact…" class="h-10 text-[12px] text-dev-foreground placeholder:text-dev-placeholder" />
+            placeholder="Ask a question…" class="h-10 text-[12px] text-dev-foreground placeholder:text-dev-placeholder" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={selection()} onChange={(selection) => updateArtifactDraft({ selection })} />
             <Button accessibilityLabel="Send artifact question" disabled={actionBusy() || !prompt().trim() || !selection().providerInstanceId} onPress={submit}
@@ -5646,7 +5641,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         {() => {
           const list = workspaceArtifacts();
           const entries = filteredSidebarArtifacts();
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
+          const week = new Date(today.getTime());
+          week.setDate(week.getDate() - 7);
+          const group = (ms: number) => ms >= today.getTime() ? "Today" : ms >= week.getTime() ? "Previous 7 days" : "Older";
+          const projectPrefix = (title: string) => title.includes(" · ") ? title.split(" · ", 1)[0] : "";
+          const prefixes = new Map<string, number>();
+          for (const { title } of entries) {
+            const prefix = projectPrefix(title);
+            if (prefix) prefixes.set(prefix, (prefixes.get(prefix) ?? 0) + 1);
+          }
           const selectArtifact = (artifact: ArtifactSummaryDto) => {
+            artifactCursorId.set(artifact.artifactId);
             openArtifact(list!.workspaceId, artifact.artifactId, artifact.latestRev);
             if (!docked) sidebarOverride.set(false);
           };
@@ -5660,22 +5667,31 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   </Button>
                 </View>
               )}
-              {entries.map((artifact) => {
+              {entries.map((artifact, index) => {
+                const section = group(artifact.updatedAtMs);
+                const showSection = entries.length > 7 && (!index || group(entries[index - 1].updatedAtMs) !== section);
+                const prefix = projectPrefix(artifact.title);
+                const muted = (prefixes.get(prefix) ?? 0) > 1;
                 const selected = () => selectedArtifact()?.artifactId === artifact.artifactId;
-                const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId;
+                const cursor = () => isPaneFocused("sidebar") && effectiveArtifactCursorId() === artifact.artifactId && !selected();
                 return (
-                  <Button
-                    ref={bindMapRef(artifactRowRefs, artifact.artifactId)}
-                    accessibilityLabel={artifact.title}
-                    class={`${sidebarRowBase} h-8 flex-row items-center gap-2 ${sidebarRowTone(selected(), cursor())}`}
-                    selected={selected()}
-                    onPress={() => selectArtifact(artifact)}
-                  >
-                    <Icon name={artifact.mimeType === "text/markdown" ? "fileCode" : "code"} size={13}
-                      color={artifact.mimeType === "text/markdown" ? token("dev-positive") : token("dev-link")} />
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] text-dev-body">{artifact.title}</Text>
-                    <Text class="font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(artifact.updatedAtMs)}</Text>
-                  </Button>
+                  <>
+                    {showSection && <Text class="px-3 pb-1 pt-2 text-[11px] font-semibold text-dev-caption">{section}</Text>}
+                    <Button
+                      ref={bindMapRef(artifactRowRefs, artifact.artifactId)}
+                      accessibilityLabel={artifact.title}
+                      class={`${sidebarRowBase} min-h-8 flex-row items-center gap-2 ${sidebarRowTone(selected(), cursor())}`}
+                      selected={selected()}
+                      onPress={() => selectArtifact(artifact)}
+                    >
+                      <Icon name={artifact.mimeType === "text/markdown" ? "fileCode" : "code"} size={13}
+                        color={artifact.mimeType === "text/markdown" ? token("dev-positive") : token("dev-link")} />
+                      <Text class="min-w-0 flex-1 line-clamp-2 text-[12.5px] text-dev-body">
+                        {muted && <Text class="text-dev-caption">{prefix} · </Text>}{muted ? artifact.title.slice(prefix.length + 3) : artifact.title}
+                      </Text>
+                      <Text class="font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(artifact.updatedAtMs)}</Text>
+                    </Button>
+                  </>
                 );
               })}
               {!entries.length && !artifactListError() && (

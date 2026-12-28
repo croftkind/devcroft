@@ -1,6 +1,6 @@
-import { Image, View, batch, keymap, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import { Clipboard, Image, Scroll, View, batch, keymap, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
-import { setActivePane } from "./navigation/navigationStore";
+import { setActivePane, showToast } from "./navigation/navigationStore";
 import { Text, scaleFont } from "./fontScale";
 import { Button, Dialog, Editor, MenuButton, Popover, type EditorRef } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft/native";
@@ -32,13 +32,14 @@ export function createArtifactView(props: {
   selection: () => ArtifactLocation | null;
   metadata: () => ArtifactSummaryDto | undefined;
   historyVersion: () => number;
-  originControls?: () => JSX.Element;
+  originControls?: (close: () => void) => JSX.Element;
   onMetadataLoaded: (metadata: ArtifactSummaryDto) => void;
   onAttach: (anchor: ArtifactAnchor) => string | undefined;
   onOpenRevision: (workspaceId: string, artifactId: string, rev: number) => void;
 }) {
   const { body, mode, history } = props.tab;
   const actionsOpen = signal(false);
+  const detailsOpen = signal(false);
   const reviewMode = signal<ReviewMode>("annotate");
   const confirmation = signal<{ artifactId: string; rev: number; expectedRev: number; commandId: string }>();
   const restoring = signal(false);
@@ -212,10 +213,19 @@ export function createArtifactView(props: {
   };
   const selectedRevision = () => history().find((revision) => revision.rev === rev());
 
+  const copyContent = async () => {
+    const artifact = currentBody();
+    if (!artifact || image()) return;
+    actionsOpen.set(false);
+    const result = await Clipboard.writeText(artifact.content).catch(() => "failed");
+    if (result === "failed") showToast("Could not copy artifact", "error");
+    else showToast("Copied artifact", "success");
+  };
+
   const scrolled = signal(false);
   effect(() => { currentBody(); mode(); scrolled.set(false); });
   const centerHeaderSlot: CenterHeaderSlot = {
-    scrolledTitle: () => scrolled() ? `${metadata()?.title} · v${rev()}` : undefined,
+    scrolledTitle: () => scrolled() ? `${metadata()?.title}${latest() > 1 ? ` · v${rev()}` : ""}` : undefined,
     scrollToTop: () => sourceVisible() ? sourceEditor?.setScrollOffset({ x: 0, y: 0 }) : bodyScroll?.scrollTo({ y: 0, animated: true }),
     leading: () => (
       <View class="min-w-0 shrink flex-row items-center">
@@ -240,16 +250,9 @@ export function createArtifactView(props: {
         >
           <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? "#34d399" : "#aa92ff"} />
           <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-dev-foreground">{currentBody()?.title || metadata()?.title || "Artifact"}</Text>
-          <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>
-          {metadata()?.archived ? (
-            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-muted">
-              {artifactFormat(metadata()!.mimeType)} · Archived · {selectedRevision()?.summary}
-            </Text>
-          ) : selectedRevision() && (
-            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">{[selectedRevision()!.summary, formatRelativeTime(selectedRevision()!.createdAtMs)].filter(Boolean).join(" · ")}</Text>
-          )}
+          {latest() > 1 && <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>}
+          {metadata()?.archived && <Text class="text-[11px] text-dev-muted">Archived</Text>}
         </MenuButton>
-        {() => props.originControls?.()}
       </View>
     ),
     center: () => () => (currentBody() && canPreview() ? (
@@ -282,16 +285,31 @@ export function createArtifactView(props: {
           </Button>
         )}
         <Popover placement="bottom" align="end" offset={6} open={actionsOpen()}
-          onOpenChange={({ open }) => actionsOpen.set(open)}
-          popupClass="rounded-lg border border-dev-divider bg-[#19191f] p-1 shadow-xl"
+          onOpenChange={({ open }) => { actionsOpen.set(open); detailsOpen.set(false); }}
+          popupClass="rounded-lg border border-dev-divider bg-dev-panel p-1 shadow-xl"
           trigger={<Button accessibilityLabel="Artifact actions" class="h-[22px] w-[22px] items-center justify-center rounded-md border border-dev-divider bg-[#ffffff08] hover:bg-[#ffffff14]">
             <Icon name="more" size={13} />
           </Button>}>
           <View class="gap-1">
+            {() => props.originControls?.(() => actionsOpen.set(false))}
+            <Button class={toolbarButtonClass} onPress={() => detailsOpen.update(open => !open)}>
+              <Icon name={detailsOpen() ? "chevron" : "chevronRight"} size={12} />
+              <Text class="text-xs text-dev-body">Artifact details</Text>
+            </Button>
+            {detailsOpen() && <View class="w-64 gap-1 px-2 pb-2">
+              <Text class="text-xs text-dev-caption">{[metadata() && artifactFormat(metadata()!.mimeType), `v${rev()}`, selectedRevision() && formatRelativeTime(selectedRevision()!.createdAtMs)].filter(Boolean).join(" · ")}</Text>
+              {!!selectedRevision()?.summary && <Scroll class="max-h-48"><View selectable><Text class="text-xs text-dev-body">{selectedRevision()?.summary}</Text></View></Scroll>}
+            </View>}
             <Button class={toolbarButtonClass} disabled={!currentBody()} onPress={() => { actionsOpen.set(false); attach(); }}>
               <Icon name="clip" size={12} color="#69a7ff" />
               <Text class="text-[11px] text-dev-body">{selected() ? "Reference selection in chat" : "Reference in chat"}</Text>
             </Button>
+            {currentBody() && !image() && (
+              <Button class={toolbarButtonClass} onPress={() => void copyContent()}>
+                <Icon name="copy" size={12} />
+                <Text class="text-xs text-dev-body">Copy content</Text>
+              </Button>
+            )}
             {currentBody() && currentBody()!.rev < latest() && (
               <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => {
                 actionsOpen.set(false);
