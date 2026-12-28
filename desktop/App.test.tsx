@@ -6711,6 +6711,9 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
   await app.waitFor("WIKI PAGES");
   await app.press("label:Install");
   await app.waitFor("label:Wiki rich editor");
+  const row = app.layout("label:Install")!;
+  const title = app.layout("id:wiki-label-entry:guide/install")!;
+  expect(Math.abs(title.y + title.height / 2 - (row.y + row.height / 2))).toBeLessThan(1);
   await app.press("Raw Markdown");
   const raw = "label:Wiki raw Markdown";
   await app.waitFor(raw);
