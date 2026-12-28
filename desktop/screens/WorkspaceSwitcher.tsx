@@ -20,7 +20,6 @@ export function WorkspaceSwitcher(props: {
   onSelect: (workspaceId: string) => void;
   onNew: () => void;
   onSettings: () => void;
-  onGlobalSettings: () => void;
   destinations: readonly { label: string; description: string; icon: IconName; onSelect: () => void }[];
 }) {
   const open = props.openState;
@@ -131,16 +130,6 @@ export function WorkspaceSwitcher(props: {
           );
         })}
         <MenuSeparator class="my-1 h-px bg-dev-divider" />
-        {props.workspace && (
-          <MenuItem
-            accessibilityLabel="Workspace Settings"
-            class={`${actionRow} min-h-7`}
-            onSelect={() => { open.set(false); props.onSettings(); }}
-          >
-            <View class="w-4 shrink-0 items-start"><Icon name="sliders" size={12} color={token("dev-muted")} /></View>
-            <Text class="text-[12px] text-dev-body">Workspace Settings</Text>
-          </MenuItem>
-        )}
         <MenuItem
           accessibilityLabel="New Workspace"
           accessibilityDescription={`Keyboard shortcut ${keymap.label(newWorkspaceShortcut)}`}
@@ -168,13 +157,6 @@ export function WorkspaceSwitcher(props: {
             </View>
           </MenuItem>
         ))}
-        <MenuSeparator class="my-1 h-px bg-dev-divider" />
-        <MenuItem accessibilityLabel="Settings" class={`${actionRow} h-7`}
-          onSelect={() => { open.set(false); props.onGlobalSettings(); }}>
-          <Icon name="settings" size={13} />
-          <Text class="flex-1 text-[12px] text-dev-foreground">Global Settings</Text>
-          <Text class="font-mono text-[11px] text-dev-muted">⌘,</Text>
-        </MenuItem>
       </Menu>
     </View>
   );

@@ -2131,6 +2131,39 @@ function buildDesktopMocks(state: MockState) {
   };
 }
 
+test("Settings edits another workspace without switching the main session", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  state.workspaces.push({ ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: { "nsh/desktop": buildDesktopMocks(state), "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.waitFor("label:New Workspace");
+  expect(app.shows("label:Workspace Settings")).toBe(false);
+  expect(app.shows("Global Settings")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("label:Settings");
+  await app.waitFor("App Settings");
+  await app.press("label:Settings workspace");
+  await app.chooseMenuItem("Billing");
+  await app.waitFor("label:Workspace name");
+  expect(app.value("label:Workspace name")).toBe("Billing");
+  await app.clear("label:Workspace name");
+  await app.type("label:Workspace name", "Payments");
+  await app.press("label:Save workspace settings");
+  await app.waitFor("Workspace settings saved.");
+  expect(state.workspaces[1].summary.name).toBe("Payments");
+  await app.keyboard.press("escape");
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("label:Workspace & Repos");
+  await app.waitFor("label:Workspace name");
+  expect(app.value("label:Workspace name")).toBe(first.summary.name);
+});
+
 test("opens Data Directory and Profile Settings and saves a custom data directory", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -2144,7 +2177,6 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("label:Profiles & Providers");
   await app.waitFor("label:Profile Name");
@@ -2152,7 +2184,7 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.waitFor("label:Workspace name");
   await app.press("label:Data Directory");
   await app.waitFor("label:Data directory path");
-  await app.waitFor("label:Global Settings window");
+  await app.waitFor("label:Settings window");
   expect(app.shows("Implement per-account rate limiting in api.")).toBe(true);
   await app.press("label:Choose data directory");
   await app.waitFor("label:Restart host and app");
@@ -4712,7 +4744,6 @@ test("Profiles & Providers settings: /login, provider sign-in, default effort, A
   expect(state.calls.some((call) => call.name === "HostBridge.listProviderModels"
     && call.args[0] === codex.providerInstanceId && call.args[2] === true)).toBe(true);
 
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("Profiles & Providers");
   await app.press("Profiles & Providers");
@@ -6305,8 +6336,8 @@ test("cold wake handoff rolls over without sending the draft", async () => {
 
 test("cold wake Resume Full Context overrides workspace automation for the current wake", async () => {
   const { app, actions } = await openColdSession();
-  await app.press("label:Workspace");
-  await app.press("label:Workspace Settings");
+  await app.press("label:Settings");
+  await app.press("label:Workspace & Repos");
   await app.waitFor("label:Automatic context rollover");
   await app.press("label:Automatic context rollover");
   await app.keyboard.press("escape");
@@ -6320,8 +6351,8 @@ test("cold wake Resume Full Context overrides workspace automation for the curre
 for (const fail of [false, true]) {
   test(`cold wake workspace opt-in ${fail ? "keeps the draft on failure" : "rolls over before sending"}`, async () => {
     const { app, actions } = await openColdSession(7_200_000, fail);
-    await app.press("label:Workspace");
-    await app.press("label:Workspace Settings");
+    await app.press("label:Settings");
+    await app.press("label:Workspace & Repos");
     await app.waitFor("label:Automatic context rollover");
     await app.press("label:Automatic context rollover");
     await app.keyboard.press("escape");
@@ -6496,7 +6527,6 @@ test("assistant response metadata shows compact token counts, context popover, a
   expect(app.shows("label:Turn token usage")).toBe(false);
 
   // Compact conversation appearance toggle does not send extra compact requests.
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.press("label:Appearance");
   const toggle = "label:Compact conversation view";
@@ -6543,7 +6573,6 @@ test("Milestone 4.1 Settings shows account usage and unavailable readings", asyn
     } },
   });
   await app.waitFor("label:Workspace");
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.press("label:Select profile Work");
   await app.waitFor("label:Profile Name");
@@ -7498,7 +7527,6 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
 
   // 2. Open Settings -> Profiles & Providers, toggle Codex network access on, add custom MCP server
   //    with quoted arguments containing spaces, and save.
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("label:Profiles & Providers");
   await app.press("label:Profiles & Providers");
@@ -7547,7 +7575,6 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.waitFor("Add rate limiting");
 
   // 1. Set preferred external editor to Cursor in Appearance settings.
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("label:Appearance");
   await app.press("label:Appearance");
@@ -7556,8 +7583,8 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
 
   // 2. Edit workspace name in Workspace Settings.
   await app.keyboard.press("escape");
-  await app.press("label:Workspace");
-  await app.press("label:Workspace Settings");
+  await app.press("label:Settings");
+  await app.press("label:Workspace & Repos");
   await app.waitFor("label:Workspace name");
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Renamed Core Workspace");
@@ -7786,11 +7813,11 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.waitFor("label:Shortcut esc: Close");
   await app.keyboard.press("mod+shift+e");
   await app.keyboard.press("space");
-  expect(app.shows("label:Global Settings window")).toBe(true);
+  expect(app.shows("label:Settings window")).toBe(true);
   expect(app.shows("label:Repository editor")).toBe(false);
   // Second Esc in NORMAL mode closes Settings cleanly.
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Global Settings window"));
+  await app.waitUntil(() => !app.shows("label:Settings window"));
 
   // 4. Space and f do not enter LEADER/FLASH or show a which-key popup; bottom bar handles discovery.
   await app.keyboard.press("space");
@@ -7829,21 +7856,21 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.keyboard.press("mod+,");
   await app.waitFor("Navigation Preset");
   await app.keyboard.press("ctrl+o");
-  await app.waitUntil(() => !app.shows("label:Global Settings window"));
+  await app.waitUntil(() => !app.shows("label:Settings window"));
   await app.waitFor("Choose an entry or create a new one.");
 
   await app.keyboard.press("ctrl+i");
   await app.waitFor("Navigation Preset");
 
   await app.keyboard.press("ctrl+6");
-  await app.waitUntil(() => !app.shows("label:Global Settings window"));
+  await app.waitUntil(() => !app.shows("label:Settings window"));
   await app.waitFor("Choose an entry or create a new one.");
 
   // Default macOS Cmd+[ / Cmd+] also drive the same jumplist.
   await app.keyboard.press("mod+]");
   await app.waitFor("Navigation Preset");
   await app.keyboard.press("mod+[");
-  await app.waitUntil(() => !app.shows("label:Global Settings window"));
+  await app.waitUntil(() => !app.shows("label:Settings window"));
 });
 
 test("Navigation Phase 1 review regressions: empty restore, stale wiki query, terminal escape validation, async jump ordering, and checkpoint diff history", async () => {
@@ -8012,7 +8039,6 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
   await app.waitUntil(() => !app.shows("label:Search Command Palette"));
 
   // Switch to Neovim preset and verify Esc returns from INSERT to NORMAL cleanly inside Settings.
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("label:Keybindings");
   await app.press("label:Keybindings");
@@ -8679,14 +8705,14 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("tab");
   await btnApp.keyboard.press("enter");
-  await btnApp.waitFor("label:Workspace Settings");
+  await btnApp.waitFor("label:New Workspace");
   await btnApp.keyboard.press("escape");
   await btnApp.press("label:Hide sidebar");
   await btnApp.waitFor("label:Show sidebar");
   expect(btnApp.shows("label:Workspace utilities")).toBe(true);
   expect(btnApp.shows("label:Workspace sections")).toBe(true);
   await btnApp.press("label:Workspace");
-  await btnApp.waitFor("label:Workspace Settings");
+  await btnApp.waitFor("label:New Workspace");
   await btnApp.keyboard.press("escape");
   await btnApp.press("label:Show sidebar");
   await btnApp.waitFor("label:Workspace utilities");
@@ -9886,7 +9912,6 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
     },
   });
   await recApp.waitFor("Add rate limiting");
-  await recApp.press("label:Workspace");
   await recApp.press("label:Settings");
   await recApp.waitFor("Keybindings");
   await recApp.press("Keybindings");
@@ -10052,7 +10077,6 @@ test("Global UI font size uses crisp integer presets and updates settings readou
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("Appearance");
   await app.press("Appearance");
@@ -11648,9 +11672,9 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.keyboard.press("shift+;");
   await app.type("label:Vim workspace command", "ws");
   await app.keyboard.press("enter");
-  await app.waitFor("label:Workspace Settings window");
+  await app.waitFor("label:Settings window");
   await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Workspace Settings window"));
+  await app.waitUntil(() => !app.shows("label:Settings window"));
 
   await app.keyboard.press("shift+;");
   await app.type("label:Vim workspace command", "wiki");
@@ -12161,7 +12185,6 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
   });
 
   await app.waitFor("Add rate limiting");
-  await app.press("label:Workspace");
   await app.press("label:Settings");
   await app.waitFor("label:Storage & Cleanup");
   await app.press("label:Storage & Cleanup");

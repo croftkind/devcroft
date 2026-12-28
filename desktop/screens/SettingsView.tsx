@@ -63,7 +63,7 @@ import { WorkspaceStorageSettings } from "./WorkspaceStorageSettings";
 import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
 
 export const globalSettingsSectionMeta = [
-  { id: "Profiles & Providers", subtitle: "Accounts, model defaults, instructions, MCP servers and usage limits", icon: "agents" },
+  { id: "Profiles & Providers", subtitle: "Profiles and provider accounts are shared across workspaces.", icon: "agents" },
   { id: "Appearance", subtitle: "Font size & conversation spacing", icon: "sliders" },
   { id: "Keybindings", subtitle: "Default & Neovim presets, terminal escape & shortcuts", icon: "command" },
   { id: "Data Directory", subtitle: "Workspaces, repos, checkouts & local DBs", icon: "folder" },
@@ -342,6 +342,10 @@ export function SettingsView(props: {
     if (wsEditId() !== ws.summary.workspaceId) {
       batch(() => {
         wsEditId.set(ws.summary.workspaceId);
+        newRepoUrl.set("");
+        confirmDeleteWs.set(false);
+        wsError.set("");
+        wsMessage.set("");
         wsEditName.set(ws.summary.name);
         wsEditProfileId.set(ws.summary.profileId);
       });
@@ -370,9 +374,9 @@ export function SettingsView(props: {
       );
       props.onWorkspaceChanged(updated);
       await props.onProfilesChanged();
-      wsMessage.set("Workspace settings saved.");
+      if (wsEditId() === ws.summary.workspaceId) wsMessage.set("Workspace settings saved.");
     } catch (err) {
-      wsError.set(err instanceof Error ? err.message : String(err));
+      if (wsEditId() === ws.summary.workspaceId) wsError.set(err instanceof Error ? err.message : String(err));
     } finally {
       wsPending.set(false);
     }
@@ -450,9 +454,9 @@ export function SettingsView(props: {
     try {
       const updated = await WorkspaceHost.removeRepo({ workspaceId: ws.summary.workspaceId, workspaceRepoId: repoId });
       props.onWorkspaceChanged(updated);
-      wsMessage.set(`Removed repository "${repoName}".`);
+      if (wsEditId() === ws.summary.workspaceId) wsMessage.set(`Removed repository "${repoName}".`);
     } catch (err) {
-      wsError.set(String(err));
+      if (wsEditId() === ws.summary.workspaceId) wsError.set(String(err));
     } finally {
       wsPending.set(false);
     }
@@ -469,9 +473,9 @@ export function SettingsView(props: {
         workspaceId: ws.summary.workspaceId,
       });
       props.onWorkspaceChanged(updated);
-      wsMessage.set("Repository index refreshed.");
+      if (wsEditId() === ws.summary.workspaceId) wsMessage.set("Repository index refreshed.");
     } catch (err) {
-      wsError.set(String(err));
+      if (wsEditId() === ws.summary.workspaceId) wsError.set(String(err));
     } finally {
       wsPending.set(false);
     }
@@ -487,7 +491,7 @@ export function SettingsView(props: {
       confirmDeleteWs.set(false);
       await props.onWorkspaceDeleted(ws.summary.workspaceId);
     } catch (err) {
-      wsError.set(String(err));
+      if (wsEditId() === ws.summary.workspaceId) wsError.set(String(err));
     } finally {
       wsPending.set(false);
     }
@@ -554,7 +558,9 @@ export function SettingsView(props: {
         {props.section !== "PR Watch Rules" && (
           <View class="gap-1 pr-8">
             <Text class="text-[16px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
-            <Text class="text-[12px] text-dev-subtle">{currentMeta().subtitle}</Text>
+            <Text class="text-[12px] text-dev-subtle">{workspaceSettingsSectionMeta.some(({ id }) => id === props.section) && props.workspace
+              ? `${props.workspace.summary.name} · ${currentMeta().subtitle}`
+              : currentMeta().subtitle}</Text>
           </View>
         )}
 

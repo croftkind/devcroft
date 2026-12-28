@@ -214,6 +214,7 @@ export function Spinner(props: { size?: number; color?: string; label?: string }
 }
 
 export function IconButton(props: {
+  tooltip?: JSX.Element;
   label: string;
   icon: IconName;
   class?: string;
@@ -229,6 +230,7 @@ export function IconButton(props: {
   return (
     <Button
       ref={props.buttonRef}
+      tooltip={props.tooltip}
       accessibilityLabel={props.label}
       onPress={props.onPress}
       selected={props.selected}
