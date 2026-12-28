@@ -6724,6 +6724,9 @@ test("Wiki opens full-text matches, retains raw source, and resolves stale saves
   await app.waitFor("WIKI PAGES");
   await app.press("label:Install");
   await app.waitFor("label:Wiki rich editor");
+  const row = app.layout("label:Install")!;
+  const title = app.layout("id:wiki-label-entry:guide/install")!;
+  expect(Math.abs(title.y + title.height / 2 - (row.y + row.height / 2))).toBeLessThan(1);
   await app.press("Raw Markdown");
   const raw = "label:Wiki raw Markdown";
   await app.waitFor(raw);
@@ -10217,7 +10220,12 @@ test("shows DEV badge, stale host update banner, and one-click host restart reco
   // DEV badge and stale-host update banner are shown when signaled by the host.
   await app.waitFor("DEV");
   await app.waitFor("label:Restart Devcroft host");
-  expect(app.layout("id:host-update-message")!.x).toBeGreaterThanOrEqual(84);
+  const message = app.layout("id:host-update-message")!;
+  const warning = app.layout("id:host-update-text")!;
+  expect(message.x).toBeGreaterThanOrEqual(84);
+  // The alert icon and gap sit just left of the centered text.
+  const offset = warning.x + warning.width / 2 - (message.x + message.width / 2);
+  expect(Math.abs(offset)).toBeLessThan(16);
   await app.press("label:Restart Devcroft host");
   await app.waitUntil(() => !app.shows("label:Restart Devcroft host"));
   expect(stopCount).toBe(2);

@@ -5375,9 +5375,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           class="shrink-0 flex-row items-center justify-between gap-3 border-b border-dev-caution/35 bg-dev-caution/10 pr-3 py-1.5"
           style={{ paddingLeft: columnTitleBar() ? Math.max(12, windowControlInset()) : 12 }}
         >
-          <View testID="host-update-message" class="min-w-0 flex-1 flex-row items-center gap-2">
+          <View testID="host-update-message" class="min-w-0 flex-1 flex-row items-center justify-center gap-2">
             <Icon name="alert" size={13} color={token("dev-caution")} />
-            <Text class="truncate text-[11.5px] text-dev-caution">
+            <Text testID="host-update-text" class="truncate text-[11.5px] text-dev-caution">
               A newer Devcroft host is installed. Restart the host to apply backend updates (running agents and terminals will stop).
             </Text>
           </View>

@@ -543,14 +543,14 @@ export function createWikiView(props: {
         ) : (
           <Tree accessibilityLabel="Wiki folders and tags" class="min-h-0 flex-1" items={wikiTree(entries())}
             selected={selected() || null} expanded={expanded()} onExpandedChange={({ expanded: value }) => expanded.set(value)}
-            itemClass="min-h-7 rounded-md text-dev-foreground hover:bg-dev-row-hover selected:bg-dev-row-selected"
+            itemClass="rounded-md text-dev-foreground hover:bg-dev-row-hover selected:bg-dev-row-selected"
             renderItem={(row) => (
               <View
-                class="min-w-0 flex-1 flex-row items-center gap-1.5"
+                class="min-h-7 min-w-0 flex-1 flex-row items-center gap-1.5"
                 style={{ paddingLeft: row.depth * 13 + 4 }}
               >
                 <Icon name={row.folder ? "folder" : "file"} color={token("dev-muted")} size={12} />
-                <Text class="line-clamp-1 text-[12px] text-dev-foreground">{row.label}</Text>
+                <Text testID={`wiki-label-${row.id}`} class="line-clamp-1 text-[12px] text-dev-foreground">{row.label}</Text>
               </View>
             )}
             onSelectedChange={({ selected: id }) => {
