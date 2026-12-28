@@ -13191,6 +13191,7 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     assert!(session.repos.is_empty());
     assert_eq!(session.linked_tasks.len(), 1);
     assert_eq!(session.linked_tasks[0].task_id, task_id);
+    assert!(session.linked_tasks[0].implementation);
     let snapshot = harness
         .threads
         .get_conversation(&GetConversationRequest {
@@ -13326,6 +13327,16 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
         })
         .unwrap();
     assert_eq!(task.sessions[0].session_id, session_id);
+    assert!(task.sessions[0].implementation);
+    let follow_up = tasks
+        .create_task(CreateTaskRequest {
+            workspace_id: task.summary.unwrap().workspace_id,
+            title: "Follow up".into(),
+            session_ids: vec![session_id],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!follow_up.sessions[0].implementation);
     assert_eq!(task.comments[0].author_kind, "agent");
     assert_eq!(task.comments[0].conversation_id, conversation_id);
     harness.mcp.shutdown();

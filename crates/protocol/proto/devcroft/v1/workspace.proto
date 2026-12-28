@@ -36,6 +36,7 @@ message SessionLinkedTask {
   string title = 3;
   string status = 4;
   string parent_task_id = 5;
+  bool implementation = 6;
 }
 
 message SessionSummary {

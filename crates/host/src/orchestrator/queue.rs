@@ -203,7 +203,9 @@ impl Orchestrator {
                             params![conversation_id, session_id, title, now],
                         )?;
                         for task_id in task_ids {
-                            crate::tasks::link_session_task_in_tx(tx, session_id, task_id, now)?;
+                            crate::tasks::link_session_task_in_tx(
+                                tx, session_id, task_id, now, crate::tasks::SessionTaskLink::Implementation,
+                            )?;
                         }
                     }
 
