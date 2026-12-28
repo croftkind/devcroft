@@ -835,7 +835,7 @@ fn git_index_diff_quiet(repo_path: &Path, index_path: &Path, target_ref: &str) -
     }
 }
 
-fn git_output<I, S>(repo_path: &Path, args: I) -> Result<String>
+pub(crate) fn git_output<I, S>(repo_path: &Path, args: I) -> Result<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
