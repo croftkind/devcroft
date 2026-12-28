@@ -169,7 +169,7 @@ function createFixtureState(): MockState {
         runningThreadCount: 1,
         pendingApprovalCount: 1,
         blockerCount: 0,
-        uncertainCount: 0, latestAttemptStatus: "", pinned: false,
+        uncertainCount: 0, latestAttemptStatus: "", pinned: false, openPrStatus: "",
         createdAtMs: now,
         updatedAtMs: now,
       },
@@ -860,7 +860,7 @@ function buildNativeMocks(state: MockState) {
       const summary = {
         sessionId: id, workspaceId: wsId, title, linkedTasks, cleanupOp: "", cleanupPhase: "active",
         checkoutReadyCount: 0, checkoutTotalCount: 0, checkoutFailedCount: 0, runningThreadCount: 0,
-        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, latestAttemptStatus: "", pinned: false, createdAtMs: now, updatedAtMs: now,
+        pendingApprovalCount: 0, blockerCount: 0, uncertainCount: 0, latestAttemptStatus: "", pinned: false, openPrStatus: "", createdAtMs: now, updatedAtMs: now,
       };
       const session: SessionDto = {
         summary, sessionRelPath: `sessions/${id}`, mainConversationId: conversationId,
@@ -4862,6 +4862,7 @@ test("session sidebar groups quiet sessions by local calendar day", async () => 
   for (const days of [0, 1, 7, 8]) {
     workspace.sessions.push({
       ...workspace.sessions[1], sessionId: `quiet-${days}`, title: `Quiet session ${days}`,
+      openPrStatus: days === 0 ? "open" : days === 1 ? "draft" : days === 7 ? "changes_requested" : "",
       updatedAtMs: new Date(today.getFullYear(), today.getMonth(), today.getDate() - days).getTime(),
     });
   }

@@ -109,6 +109,10 @@ impl HostDb {
                  ALTER TABLE native_sessions ADD COLUMN last_tasks_hash TEXT NOT NULL DEFAULT '';",
             )?;
         }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_open_pr_session ON pull_requests(session_id)
+             WHERE state = 'open' AND session_id IS NOT NULL",
+        )?;
         tx.commit()?;
         migrate_provider_instances_opencode(&mut conn)?;
         super::configure_scope(&conn, None)?;

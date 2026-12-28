@@ -1073,12 +1073,12 @@ async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
     pr_numbers.sort();
     assert_eq!(pr_numbers, vec![23, 24]);
 
-    let final_session = workspaces
-        .get_session(&GetSessionRequest {
-            workspace_id: ws_id,
-            session_id,
-        })
-        .unwrap();
+    let request = GetSessionRequest {
+        workspace_id: ws_id,
+        session_id,
+    };
+    let final_session = workspaces.get_session(&request).unwrap();
+    assert_eq!(final_session.summary.unwrap().open_pr_status, "open");
     let mut session_pr_numbers: Vec<i64> = final_session
         .pull_requests
         .iter()
@@ -1086,4 +1086,24 @@ async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
         .collect();
     session_pr_numbers.sort();
     assert_eq!(session_pr_numbers, vec![23, 24]);
+
+    for (number, state, draft, decision, expected) in [
+        (23, "open", true, "", "open"),
+        (24, "open", false, "CHANGES_REQUESTED", "changes_requested"),
+        (24, "merged", false, "CHANGES_REQUESTED", "draft"),
+        (23, "closed", true, "", ""),
+    ] {
+        ws_db
+            .with_tx(|tx| {
+                tx.execute(
+                    "UPDATE main.pull_requests SET state = ?1, is_draft = ?2, review_decision = ?3
+                     WHERE session_id = ?4 AND pr_number = ?5",
+                    rusqlite::params![state, draft, decision, request.session_id, number],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let session = workspaces.get_session(&request).unwrap();
+        assert_eq!(session.summary.unwrap().open_pr_status, expected);
+    }
 }

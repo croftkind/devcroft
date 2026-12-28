@@ -36,16 +36,23 @@ pub(super) fn load_session_summary(
     workspace_id: &str,
     session_id: &str,
 ) -> Result<SessionSummary, HostError> {
-    let (title, cleanup_op, cleanup_phase, created_at_ms, updated_at_ms, pinned): (
+    let (title, cleanup_op, cleanup_phase, created_at_ms, updated_at_ms, pinned, open_pr_status): (
         String,
         String,
         String,
         i64,
         i64,
         bool,
+        String,
     ) = conn
         .query_row(
-            "SELECT title, COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms, pinned
+            "SELECT title, COALESCE(cleanup_op, ''), cleanup_phase, created_at_ms, updated_at_ms, pinned,
+                    (SELECT CASE
+                        WHEN MAX(upper(review_decision) = 'CHANGES_REQUESTED') THEN 'changes_requested'
+                        WHEN MAX(is_draft = 0) THEN 'open'
+                        WHEN COUNT(*) > 0 THEN 'draft'
+                        ELSE ''
+                     END FROM pull_requests WHERE session_id = ?1 AND state = 'open')
              FROM sessions
              WHERE session_id = ?1",
             params![session_id],
@@ -57,6 +64,7 @@ pub(super) fn load_session_summary(
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
@@ -123,6 +131,7 @@ pub(super) fn load_session_summary(
     Ok(SessionSummary {
         latest_attempt_status,
         pinned,
+        open_pr_status,
         session_id: session_id.to_owned(),
         workspace_id: workspace_id.to_owned(),
         title,
