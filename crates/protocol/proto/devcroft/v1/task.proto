@@ -76,6 +76,7 @@ message TaskSessionLink {
   string cleanup_phase = 7;
   int64 updated_at_ms = 8;
   int64 linked_at_ms = 9;
+  bool implementation = 10;
 }
 
 message Subtask {
