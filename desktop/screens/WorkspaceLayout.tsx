@@ -29,6 +29,9 @@ import {
   WorkspaceHost,
   TaskHost,
   type TaskSummaryDto,
+  type SubtaskDto,
+  type TaskDetailDto,
+  type CheckoutRepoInputDto,
   type AgentSessionDto,
   type ArtifactBodyDto,
   type ArtifactRevisionDto,
@@ -340,7 +343,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const createWorkspaceOpen = signal(false);
   const addPrOpen = signal(false);
-  const createChildDialog = signal<{ preferAlternateProviderId?: string } | null>(null);
+  const createChildDialog = signal<{ preferAlternateProviderId?: string; session?: SessionDto; title?: string; prompt?: string } | null>(null);
+  const runSubtask = (session: SessionDto, parent: TaskDetailDto, subtask: SubtaskDto) => {
+    const title = `#${subtask.taskNumber} ${subtask.title}`;
+    createChildDialog.set({ session, title, prompt: [
+      `Work only on subtask ${title} (task ID ${subtask.taskId}).`,
+      subtask.description,
+      `Parent task #${parent.summary.taskNumber} ${parent.summary.title} (${parent.summary.taskId})`,
+      parent.description,
+      `Use update_task on ${subtask.taskId} to set in_progress when starting and done after verification. If blocked, report the blocker and leave it open. Post a concise handoff for subtask #${subtask.taskNumber} with add_task_comment on parent task ${parent.summary.taskId} covering changes, verification and remaining work. Return only a short summary without build or exploration logs.`,
+    ].filter(Boolean).join("\n\n") });
+  };
   const startReviewDialog = signal<{ targetRepos?: string[] } | null>(null);
   const cleanupDialog = signal<(CleanupTarget & { workspaceId: string }) | null>(null);
   const renameTarget = signal<{ workspaceId: string; sessionId: string } | null>(null);
@@ -950,7 +963,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const resnapshotWorkspace = (wsId: string) => {
     clearPendingEventRefresh();
     refreshOtherCheckout(wsId);
-    if (page() === "tasks") taskRevision.update((version) => version + 1);
+    taskRevision.update((version) => version + 1);
     void refreshWorkspace(wsId);
     artifactVersion.update((n) => n + 1);
     bumpDirtyCheck();
@@ -1052,7 +1065,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
     if (TURN_END_EVENTS.has(env.kind) && eventConvId) stream.clearConversation(eventConvId);
 
-    if (page() === "tasks" && /^(task_|session_|attempt_|pull_request_|artifact_)/.test(env.kind)) {
+    if (env.kind.startsWith("task_") || (page() === "tasks" && /^(session_|attempt_|pull_request_|artifact_)/.test(env.kind))) {
       taskRevision.update((version) => version + 1);
     }
     if (env.kind === "artifact_published" || env.kind === "artifact_archived" || env.kind === "session_archived"
@@ -1893,7 +1906,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ?? (workspace ? defaultSessionSelection(workspace) : defaultSelectionForInstances([]));
   };
 
-  const openSessionDraft = (task?: TaskSummaryDto, initialPrompt?: string) => {
+  type BranchChoice = { label: string; spec: CheckoutRepoInputDto };
+  const branchChoices = signal<BranchChoice[]>([]);
+  const continuation = signal<BranchChoice | undefined>(undefined);
+  const openSessionDraft = (task?: TaskSummaryDto, initialPrompt?: string, detail?: TaskDetailDto) => {
     const workspace = activeWorkspace();
     if (!workspace || actionBusy()) return;
     const workspaceId = workspace.summary.workspaceId;
@@ -1904,6 +1920,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     enqueueReceipts.delete(draftComposerId);
     batch(() => {
       sessionDraft.set({ focus, tasks: task ? [task] : [] });
+      continuation.set(undefined);
+      branchChoices.set((detail?.pullRequests ?? []).filter((pr) => !!pr.headRef).map((pr) => ({
+        label: `${pr.repoName} · ${pr.headRef} (PR #${pr.prNumber})`,
+        spec: {
+          prNumber: pr.prNumber, workspaceRepoId: pr.workspaceRepoId, branchName: pr.headRef,
+          baseRef: pr.baseRef ? `origin/${pr.baseRef}` : "", continueBranch: true,
+        },
+      })));
       activeSession.set(null);
       activeSessionThreadId.set("");
       sessionMainSummary.set(null);
@@ -1924,6 +1948,20 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       actionError.set("");
       page.set("sessions");
     });
+    for (const link of detail?.sessions ?? []) {
+      void WorkspaceHost.getSession({ workspaceId, sessionId: link.sessionId }).then((session) => {
+        if (disposed || sessionDraft()?.focus !== focus || !sessionDraft()?.tasks.some((t) => t.taskId === task?.taskId)) return;
+        const active = session.summary.cleanupPhase === "active";
+        const choices = session.repos.filter((r) => r.branchName && r.checkoutPhase === "ready").map((r) => ({
+          label: `${r.repoName} · ${r.branchName} (${link.title}, ${active ? "committed changes only" : "archived · origin"})`,
+          spec: { workspaceRepoId: r.sourceRepoId || r.workspaceRepoId, branchName: r.branchName, baseRef: r.baseRef,
+            continueBranch: true, sourceSessionId: active ? link.sessionId : undefined },
+        }));
+        branchChoices.update((prev) => [...prev, ...choices]);
+      }, (error) => {
+        if (!disposed && sessionDraft()?.focus === focus) taskChoiceError.set(String(error));
+      });
+    }
     void TaskHost.list({ workspaceId }).then(
       (tasks) => {
         if (!disposed && sessionDraft()?.focus === focus) taskChoices.set(tasks);
@@ -1938,12 +1976,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     commandId: string, text: string, selection: ThreadModelSelection, taskIds: string[],
     anchors: MessageAnchor[], options: TurnExecutionOptions, stillSelected: () => boolean,
     onError?: (error: string) => void,
+    branch?: CheckoutRepoInputDto,
   ) => {
     const workspaceId = activeWorkspaceIdRef;
     actionBusy.set(true);
     actionError.set("");
     try {
       const session = await WorkspaceHost.createSession({
+        continuation: branch,
         commandId,
         workspaceId,
         taskIds,
@@ -2004,14 +2044,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const optionsJson = serializeTurnExecutionOptions(options);
     const anchors = draftAnchors()[draftComposerId] ?? [];
     const taskIds = draft.tasks.map((task) => task.taskId);
-    const key = JSON.stringify([draft.focus, selection, text, taskIds, anchors, optionsJson]);
+    const key = JSON.stringify([draft.focus, selection, text, taskIds, anchors, optionsJson, continuation()?.spec]);
     let receipt = enqueueReceipts.get(draftComposerId);
     if (receipt?.key !== key) {
       receipt = { key, commandId: nextCommandId("create-session") };
       enqueueReceipts.set(draftComposerId, receipt);
     }
     return createSessionFromPrompt(receipt.commandId, text, selection, taskIds, anchors, options,
-      () => sessionDraft()?.focus === draft.focus && page() === "sessions");
+      () => sessionDraft()?.focus === draft.focus && page() === "sessions", undefined, continuation()?.spec);
   };
 
   const startTaskSession = async (
@@ -2062,9 +2102,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           accessibilityLabel={`Remove task #${task.taskNumber}`}
           disabled={actionBusy()}
           class={toolbarButtonClass}
-          onPress={() => sessionDraft.update((draft) => draft && ({
-            ...draft, tasks: draft.tasks.filter((entry) => entry.taskId !== task.taskId),
-          }))}
+          onPress={() => batch(() => {
+            if (sessionDraft()?.tasks[0]?.taskId === task.taskId) {
+              branchChoices.set([]);
+              continuation.set(undefined);
+            }
+            sessionDraft.update((draft) => draft && ({
+              ...draft, tasks: draft.tasks.filter((entry) => entry.taskId !== task.taskId),
+            }));
+          })}
         >
           <Text class="text-[11px] text-dev-link">#{task.taskNumber} {task.title}</Text>
           <Icon name="close" size={9} />
@@ -2084,6 +2130,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <Icon name="plus" size={10} />
         <Text class="text-[11px] text-dev-secondary">Attach task</Text>
       </MenuButton>
+      {branchChoices().length > 0 && (
+        <MenuButton accessibilityLabel="Continue existing branch" class={toolbarButtonClass} disabled={actionBusy()}
+          items={[{ id: "fresh", label: "New branch" }, ...branchChoices().map((choice, index) => ({ id: String(index), label: choice.label }))]}
+          onSelect={({ id }) => continuation.set(id === "fresh" ? undefined : branchChoices()[Number(id)])}>
+          <Icon name="branch" size={10} />
+          <Text class="text-[11px] text-dev-secondary">{continuation()?.label ?? "New branch · Continue existing branch…"}</Text>
+        </MenuButton>
+      )}
       {taskChoiceError() && <Text role="alert" class="text-[11px] text-dev-error">{taskChoiceError()}</Text>}
     </View>
   );
@@ -5160,6 +5214,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onRepoTerminal={(repo) => selectTool("terminal", repo.workspaceRepoId)}
         onSelectConversation={(targetId) => selectSessionConversation(targetId)}
         onOpenTask={openTask}
+        taskRevision={taskRevision()}
+        onRunSubtask={(parent, subtask) => runSubtask(activeSession()!, parent, subtask)}
         onNewChild={() => createChildDialog.set({})}
         onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
         onOpenPullRequest={(pullRequestId) => void openPullRequest(workspaceId, pullRequestId)}
@@ -5678,7 +5734,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             get inspectorOpen() { return inspectorOpen(); },
             onInspectorOpen: setInspectorOpen,
             onSelect: (taskId) => selectedTaskId.set(taskId),
-            onNewSession: openSessionDraft,
+            onNewSession: (task) => openSessionDraft(task.summary, undefined, task),
+            onRunSubtask: async (sessionId, parent, subtask) => {
+              const session = await WorkspaceHost.getSession({ workspaceId, sessionId });
+              if (activeWorkspaceIdRef === workspaceId && page() === "tasks" && selectedTaskId() === parent.summary.taskId) {
+                runSubtask(session, parent, subtask);
+              }
+            },
             onStartTask: startTaskSession,
             onOpenSession: openTaskSession,
             onOpenArtifact: (id, rev) => openArtifact(workspaceId, id, rev),
@@ -6266,7 +6328,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         if (!dialog) return null;
         return untracked(() => {
           const ws = activeWorkspace();
-          const session = activeSession();
+          const session = dialog.session ?? activeSession();
           if (!ws || !session) return null;
           const profile = activeProfile();
           const main = activeSnapshot();
@@ -6275,6 +6337,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             : modelSelections()[session.mainConversationId] ?? defaultSessionSelection(ws);
           return (
             <CreateChildThreadDialog
+              initialTitle={dialog.title}
+              initialPrompt={dialog.prompt}
               workspaceRepos={activeRepos()}
               workspaceId={ws.summary.workspaceId}
               session={session}
@@ -6287,6 +6351,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 const sessionId = session.summary.sessionId;
                 batch(() => {
                   createChildDialog.set(null);
+                  if (page() === "tasks") openTaskSession(sessionId, createdSnap.summary.conversationId);
                   activeSessionThreadId.set(createdSnap.summary.conversationId);
                   activeSnapshot.set(createdSnap);
                   tool.set(undefined);

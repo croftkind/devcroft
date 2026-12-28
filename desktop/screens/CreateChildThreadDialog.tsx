@@ -24,6 +24,8 @@ export function CreateChildThreadDialog(props: {
   session: SessionDto;
   workspaceRepos: readonly WorkspaceRepoDto[];
   profile: ProfileDto | null;
+  initialTitle?: string;
+  initialPrompt?: string;
   initialSelection?: Partial<ThreadModelSelection>;
   preferAlternateProviderId?: string;
   onClose: () => void;
@@ -43,8 +45,8 @@ export function CreateChildThreadDialog(props: {
     return defaultSelectionForInstances(all, props.initialSelection);
   };
 
-  const title = signal("");
-  const prompt = signal("");
+  const title = signal(props.initialTitle ?? "");
+  const prompt = signal(props.initialPrompt ?? "");
   const selectedRepos = signal<string[]>([]);
   const selection = signal<ThreadModelSelection>(pickInitialSelection());
   const effectiveSelection = computed(() =>

@@ -100,6 +100,7 @@ pub struct WorkspaceDto {
 
 #[derive(JsObject)]
 pub struct SessionRepoDto {
+    pub upstream: String,
     pub source_repo_id: String,
     pub workspace_repo_id: String,
     pub repo_name: String,
@@ -151,6 +152,9 @@ pub struct SessionDto {
 
 #[derive(JsObject)]
 pub struct CheckoutRepoInputDto {
+    pub pr_number: Option<i64>,
+    pub continue_branch: Option<bool>,
+    pub source_session_id: Option<String>,
     pub workspace_repo_id: String,
     pub base_ref: String,
     pub branch_name: String,
@@ -437,6 +441,7 @@ fn workspace_dto(workspace: Workspace) -> Result<WorkspaceDto, String> {
 
 fn session_repo_dto(repo: SessionRepo) -> SessionRepoDto {
     SessionRepoDto {
+        upstream: repo.upstream,
         source_repo_id: repo.source_repo_id,
         workspace_repo_id: repo.workspace_repo_id,
         repo_name: repo.repo_name,

@@ -208,6 +208,7 @@ impl StackedHostHarness {
                     workspace_repo_id: self.repo_id.clone(),
                     base_ref: String::new(),
                     branch_name: "feat/part-1".to_owned(),
+                    ..Default::default()
                 }],
             })
             .unwrap();
@@ -501,4 +502,133 @@ async fn start_review_pins_effective_merge_base_consistent_with_session_diff() {
         Some(p1b_oid.as_str()),
         "review pinned base_oid must match effective merge-base used by sidebar diff"
     );
+}
+
+#[tokio::test]
+async fn continue_branch_from_session_and_origin_keeps_isolated_clean_heads() {
+    let h = StackedHostHarness::new();
+    let (source_id, source, _) = h.create_checked_out_session("source").await;
+    run_git(&source, &["config", "commit.gpgsign", "false"]);
+    fs::write(source.join("feature"), "committed").unwrap();
+    run_git(&source, &["add", "."]);
+    run_git(&source, &["commit", "-m", "feature"]);
+    let oid = repo_head_oid(&source).unwrap();
+    fs::write(source.join("feature"), "dirty").unwrap();
+    fs::write(source.join("private"), "untracked").unwrap();
+    let spec = CheckoutRepoSpec {
+        workspace_repo_id: h.repo_id.clone(),
+        branch_name: "feat/part-1".into(),
+        continue_branch: true,
+        ..Default::default()
+    };
+    let request = CreateSessionRequest {
+        command_id: "continue".into(),
+        workspace_id: h.ws_id.clone(),
+        provider_instance_id: h.pi_id.clone(),
+        initial_prompt: "Continue work".into(),
+        continuation: Some(spec.clone()),
+        ..Default::default()
+    };
+    // No fallback to main, and a failed launch does not consume the session ID.
+    assert!(
+        h.orchestrator
+            .create_session(request.clone())
+            .await
+            .is_err()
+    );
+    let session = h
+        .orchestrator
+        .create_session(CreateSessionRequest {
+            continuation: Some(CheckoutRepoSpec {
+                source_session_id: source_id.clone(),
+                ..spec.clone()
+            }),
+            ..request
+        })
+        .await
+        .unwrap();
+    let repo = &session.repos[0];
+    let ws = h.registry.workspace_dir(&h.ws_id).unwrap();
+    let path = ws.join(&repo.canonical_rel_path);
+    assert_ne!(source, path);
+    assert_eq!(repo.branch_name, "feat/part-1");
+    assert!(repo.upstream.is_empty());
+    assert_eq!(repo_head_oid(&path).unwrap(), oid);
+    assert_eq!(
+        fs::read_to_string(path.join("feature")).unwrap(),
+        "committed"
+    );
+    assert!(!path.join("private").exists());
+    assert_eq!(run_git(&path, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(source.join("feature")).unwrap(), "dirty");
+
+    run_git(&source, &["push", "origin", "HEAD:refs/heads/feat/pr"]);
+    let checkout = CheckoutSessionReposRequest {
+        session_id: session.summary.unwrap().session_id,
+        workspace_id: h.ws_id.clone(),
+        repos: vec![CheckoutRepoSpec {
+            branch_name: "feat/pr".into(),
+            ..spec
+        }],
+    };
+    let updated = h
+        .workspaces
+        .checkout_session_repos(checkout.clone())
+        .unwrap();
+    let pr = updated
+        .repos
+        .iter()
+        .find(|r| r.branch_name == "feat/pr")
+        .unwrap();
+    assert_eq!(pr.upstream, "origin/feat/pr");
+    assert_eq!(
+        repo_head_oid(&ws.join(&pr.canonical_rel_path)).unwrap(),
+        oid
+    );
+    assert_ne!(pr.base_oid, oid);
+    assert!(h.workspaces.checkout_session_repos(checkout).is_err());
+}
+
+#[tokio::test]
+async fn continued_pr_uses_pull_ref_even_when_origin_branch_points_elsewhere() {
+    let h = StackedHostHarness::new();
+    let (_, source, _) = h.create_checked_out_session("pr-source").await;
+    run_git(&source, &["config", "commit.gpgsign", "false"]);
+    run_git(&source, &["push", "origin", "HEAD:refs/heads/feature"]);
+    run_git(
+        &source,
+        &["commit", "--allow-empty", "-m", "fork contribution"],
+    );
+    run_git(&source, &["push", "origin", "HEAD:refs/pull/76/head"]);
+    let result = h
+        .orchestrator
+        .create_session(CreateSessionRequest {
+            command_id: "pr-continuation".into(),
+            workspace_id: h.ws_id.clone(),
+            provider_instance_id: h.pi_id.clone(),
+            initial_prompt: "Continue PR".into(),
+            continuation: Some(CheckoutRepoSpec {
+                workspace_repo_id: h.repo_id.clone(),
+                branch_name: "feature".into(),
+                continue_branch: true,
+                pr_number: 76,
+                base_ref: "origin/main".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let repo = &result.repos[0];
+    let path = h
+        .registry
+        .workspace_dir(&h.ws_id)
+        .unwrap()
+        .join(&repo.canonical_rel_path);
+    assert_eq!(
+        repo_head_oid(&path).unwrap(),
+        repo_head_oid(&source).unwrap()
+    );
+    assert_eq!(repo.branch_name, "feature");
+    assert!(repo.upstream.is_empty());
 }

@@ -202,6 +202,7 @@ function createFixtureState(): MockState {
         linesAdded: 12,
         linesDeleted: 2,
         updatedAtMs: now,
+        upstream: "",
         localBranches: ["main", "devcroft/session-1"],
       },
       {
@@ -221,6 +222,7 @@ function createFixtureState(): MockState {
         linesAdded: 0,
         linesDeleted: 0,
         updatedAtMs: now,
+        upstream: "",
         localBranches: ["main", "devcroft/session-1"],
       },
     ],
@@ -848,7 +850,7 @@ function buildNativeMocks(state: MockState) {
       return { ...ws };
     },
     "WorkspaceHost.createSession": async (request: import("devcroft/native").WorkspaceCreateSessionInput) => {
-      const args: unknown[] = [request.commandId, request.workspaceId, request.taskIds, request.providerInstanceId, request.initialPrompt, request.model, request.effort, request.optionsJson, request.anchorsJson];
+      const args: unknown[] = [request.commandId, request.workspaceId, request.taskIds, request.providerInstanceId, request.initialPrompt, request.model, request.effort, request.optionsJson, request.anchorsJson, request.continuation];
       record("WorkspaceHost.createSession", args);
       const [command, wsId, ticketIds, provider, prompt, model, effort, options, anchors] =
         args as [string, string, string[], string, string, string, string, string, string];
@@ -4126,7 +4128,7 @@ test("keeps an artifact selection scoped to its revision and retries the first c
   mocks["WorkspaceHost.createSession"] = async (request) => {
     if (fail) {
       fail = false;
-      state.calls.push({ name: "WorkspaceHost.createSession", args: [request.commandId, request.workspaceId, request.taskIds, request.providerInstanceId, request.initialPrompt, request.model, request.effort, request.optionsJson, request.anchorsJson] });
+      state.calls.push({ name: "WorkspaceHost.createSession", args: [request.commandId, request.workspaceId, request.taskIds, request.providerInstanceId, request.initialPrompt, request.model, request.effort, request.optionsJson, request.anchorsJson, request.continuation] });
       throw new Error("Retry this artifact prompt");
     }
     return createSession(request);
@@ -12315,4 +12317,97 @@ test("Cmd+K command bar navigates workspaces, tabs, general chats, wiki, and too
   await app.type("label:Search Command Palette", "Toggle Terminal");
   await app.keyboard.press("enter");
   await app.waitFor("label:Workspace Terminal");
+});
+
+function subtaskLaunchFixture() {
+  const state = createFixtureState();
+  const parent = state.tickets[0];
+  const session = state.sessions["session-1"];
+  session.linkedTasks = session.summary.linkedTasks = [{ ...parent, implementation: true }];
+  session.repos[0].upstream = "origin/limits";
+  const detail: TaskDetailDto = {
+    summary: parent, description: "Enforce account quotas.", comments: [], artifacts: [],
+    sessions: [{ ...session.summary, implementation: true }],
+    subtasks: [{ taskId: "ticket-8", taskNumber: 8, title: "Add retry banner", status: "todo", description: "Show the retry interval." }],
+    pullRequests: [{ pullRequestId: "pr-74", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74,
+      title: "Limits", state: "open", isDraft: false, author: "", baseRef: "main", headRef: "feat/limits",
+      watched: false, checksJson: "[]", syncedAtMs: 0, url: "" }],
+  };
+  const modules = { "devcroft/native": { ...buildNativeMocks(state), "TaskHost.get": async () => clone(detail) } };
+  return { state, modules };
+}
+
+test("Run in Child scopes delegation to the subtask from Tasks and the session inspector", async () => {
+  const { state, modules } = subtaskLaunchFixture();
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, modules });
+  await app.waitFor("Upstream · origin/limits");
+  await app.waitFor("label:Run subtask #8 in Child");
+  await app.press("label:Run subtask #8 in Child");
+  await app.waitFor("label:Child thread title");
+  expect(app.value("label:Child thread title")).toBe("#8 Add retry banner");
+  await app.keyboard.press("Escape");
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Start subtask #8");
+  await app.press("label:Run subtask #8 in Child");
+  await app.waitFor("label:Child thread prompt");
+  await app.press("label:Target repo: web");
+  await app.press("label:Create Child Thread");
+  await app.waitFor("label:Pinned child thread header");
+  const call = state.calls.find((c) => c.name === "ThreadHost.delegateChild")!;
+  expect(call.args.slice(1, 4)).toEqual(["ws-1", "session-1", "#8 Add retry banner"]);
+  for (const text of ["ticket-8", "Show the retry interval.", "Enforce account quotas.", "update_task", "add_task_comment"]) {
+    expect(String(call.args[4]).includes(text)).toBe(true);
+  }
+  expect(call.args[9]).toEqual(["web"]);
+});
+
+test("New linked session selects a committed session branch or a linked PR before the first turn", async () => {
+  const { state, modules } = subtaskLaunchFixture();
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, modules });
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:New linked session");
+  await app.press("label:New linked session");
+  await app.waitFor("label:Continue existing branch");
+  await app.press("label:Continue existing branch");
+  await app.chooseMenuItem("api · devcroft/session-1 (Add rate limiting, committed changes only)");
+  await app.press("label:Continue existing branch");
+  await app.chooseMenuItem("api · feat/limits (PR #74)");
+  await app.type("label:Message", "Finish limits");
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.createSession"));
+  const call = state.calls.find((c) => c.name === "WorkspaceHost.createSession")!;
+  expect(call.args[2]).toEqual(["ticket-7"]);
+  expect(call.args[9]).toEqual({ prNumber: 74, workspaceRepoId: "repo-api", branchName: "feat/limits", baseRef: "origin/main", continueBranch: true });
+});
+
+test("Task branch continuation pins the active source session and clears it when the task is removed", async () => {
+  const { state, modules } = subtaskLaunchFixture();
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, modules });
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:New linked session");
+  await app.press("label:New linked session");
+  await app.waitFor("label:Continue existing branch");
+  await app.press("label:Continue existing branch");
+  await app.chooseMenuItem("api · devcroft/session-1 (Add rate limiting, committed changes only)");
+  await app.press("label:Remove task #7");
+  expect(app.shows("label:Continue existing branch")).toBe(false);
+  await app.type("label:Message", "Unrelated work");
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.createSession"));
+  const call = state.calls.find((c) => c.name === "WorkspaceHost.createSession")!;
+  expect(call.args[2]).toEqual([]);
+  expect(call.args[9]).toBe(undefined);
+});
+
+test("Run in Child resolves the parent when only a subtask is linked", async () => {
+  const { state, modules } = subtaskLaunchFixture();
+  const session = state.sessions["session-1"];
+  session.linkedTasks = session.summary.linkedTasks = [{
+    taskId: "ticket-8", taskNumber: 8, title: "Add retry banner", parentTaskId: "ticket-7", status: "todo", implementation: true,
+  }];
+  const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, modules });
+  await app.waitFor("label:Run subtask #8 in Child");
+  await app.press("label:Run subtask #8 in Child");
+  await app.waitFor("label:Child thread prompt");
+  expect(app.value("label:Child thread prompt")?.includes("Enforce account quotas.")).toBe(true);
 });
