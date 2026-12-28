@@ -855,7 +855,8 @@ function buildNativeMocks(state: MockState) {
       const conversationId = `conv-${id}`;
       const title = prompt.slice(0, 60);
       const now = Date.now();
-      const linkedTasks = state.tickets.filter((ticket) => ticketIds.includes(ticket.taskId));
+      const linkedTasks = state.tickets.filter((ticket) => ticketIds.includes(ticket.taskId))
+        .map((ticket) => ({ ...ticket, implementation: true }));
       const summary = {
         sessionId: id, workspaceId: wsId, title, linkedTasks, cleanupOp: "", cleanupPhase: "active",
         checkoutReadyCount: 0, checkoutTotalCount: 0, checkoutFailedCount: 0, runningThreadCount: 0,
@@ -930,7 +931,7 @@ function buildNativeMocks(state: MockState) {
     "TaskHost.linkSession": async ({ workspaceId: _workspaceId, sessionId, taskId: ticketId }: import("devcroft/native").TaskLinkSessionInput) => {
       const ticket = state.tickets.find((entry) => entry.taskId === ticketId)!;
       const session = state.sessions[sessionId];
-      session.linkedTasks = [...session.linkedTasks, ticket];
+      session.linkedTasks = [...session.linkedTasks, { ...ticket, implementation: false }];
       session.summary.linkedTasks = session.linkedTasks;
     },
     "TaskHost.unlinkSession": async ({ workspaceId: _workspaceId, sessionId, taskId: ticketId }: import("devcroft/native").TaskUnlinkSessionInput) => {
@@ -2615,7 +2616,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
       "TaskHost.linkSession": async ({ workspaceId: _ws, sessionId: id, taskId }: import("devcroft/native").TaskLinkSessionInput) => {
         expect(id).toBe(session.sessionId);
         expect(taskId).toBe(task.taskId);
-        detail.sessions = [session];
+        detail.sessions = [{ ...session, implementation: false }];
       },
       "TaskHost.unlinkSession": async () => { detail.sessions = []; },
     } },
@@ -2867,6 +2868,8 @@ test("starts an implementation session directly from a task or subtask heading",
     status: "in_progress", parentTaskId: "", progress: { ...state.tickets[0].progress, subtaskDone: 0, subtaskTotal: 0, checklistDone: 0, checklistTotal: 0 },
   };
   state.tickets = [parent, openSubtask, doneSubtask, doneTask, linkedInProgressTask];
+  const source = state.workspaces[0].sessions[0];
+  source.linkedTasks = [parent, openSubtask].map((task) => ({ ...task, implementation: false }));
   const updatedStatuses: Array<{ taskId: string; status?: string | null }> = [];
   const detail = (id: string) => {
     const summary = state.tickets.find((t) => t.taskId === id)!;
@@ -2877,7 +2880,8 @@ test("starts an implementation session directly from a task or subtask heading",
         taskId: sub.taskId, taskNumber: sub.taskNumber, title: sub.title, status: sub.status, description: "",
       })),
       comments: [],
-      sessions: id === "ticket-11" ? [{
+      sessions: id === "ticket-11" || id === "ticket-7" ? [{
+        implementation: id === "ticket-11",
         sessionId: state.workspaces[0].sessions[0].sessionId,
         title: state.workspaces[0].sessions[0].title,
         runningThreadCount: 1,
@@ -2909,6 +2913,10 @@ test("starts an implementation session directly from a task or subtask heading",
   await app.waitFor("label:Start subtask #8");
   expect(app.shows("label:Start subtask #9")).toBe(false);
 
+  // The running session that created these tasks should not replace Start.
+  expect(app.shows("label:Open session for task #7")).toBe(false);
+  expect(app.shows("label:Open session for subtask #8")).toBe(false);
+
   // Start the subtask from its heading.
   await app.press("label:Start subtask #8");
   await app.waitUntil(() => state.calls.filter(({ name }) => name === "WorkspaceHost.createSession").length === 1);
@@ -2920,6 +2928,7 @@ test("starts an implementation session directly from a task or subtask heading",
   // Return to Tasks and start the parent task directly.
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Start task #7");
+  await app.waitFor("label:Open session for subtask #8");
   await app.press("label:Start task #7");
   await app.waitUntil(() => state.calls.filter(({ name }) => name === "WorkspaceHost.createSession").length === 2);
   const taskCall = state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")[1];
@@ -2938,7 +2947,7 @@ test("starts an implementation session directly from a task or subtask heading",
   expect(app.shows("label:Start task #10")).toBe(false);
   expect(app.shows("label:Open session for task #10")).toBe(false);
 
-  // Tasks with an active linked session show Open session instead of Start.
+  // Tasks with an active implementation session show Open session instead of Start.
   await app.press("label:Open task #11 Active session task");
   await app.waitFor("label:Open session for task #11");
   expect(app.shows("label:Start task #11")).toBe(false);
@@ -2983,8 +2992,9 @@ test("shows only top-level linked tasks in the session inspector and passes PR t
   const second = { ...first, taskId: "ticket-8", taskNumber: 8, title: "Document rollout" };
   const child = { ...first, taskId: "ticket-9", taskNumber: 9, parentTaskId: first.taskId, title: "Check limits" };
   state.tickets.push(second, child);
-  state.sessions["session-1"].linkedTasks = [first, child];
-  state.sessions["session-1"].summary.linkedTasks = [first, child];
+  const links = [first, child].map((task) => ({ ...task, implementation: false }));
+  state.sessions["session-1"].linkedTasks = links;
+  state.sessions["session-1"].summary.linkedTasks = links;
   const app = await open("./App.tsx", {
     width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {

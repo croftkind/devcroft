@@ -140,7 +140,7 @@ impl TaskManager {
                 params![task_id, number, parent, title, req.description, status, req.sort_order, now],
             )?;
             for session_id in &req.session_ids {
-                link_session_task_in_tx(tx, session_id, &task_id, now)?;
+                link_session_task_in_tx(tx, session_id, &task_id, now, SessionTaskLink::Context)?;
             }
             for artifact_id in &req.artifact_ids {
                 link_artifact(tx, &task_id, artifact_id, "reference", now)?;
@@ -329,7 +329,15 @@ impl TaskManager {
             &req.workspace_id,
             "session_task_linked",
             &req.task_id,
-            |tx| link_session_task_in_tx(tx, &req.session_id, &req.task_id, now_ms()),
+            |tx| {
+                link_session_task_in_tx(
+                    tx,
+                    &req.session_id,
+                    &req.task_id,
+                    now_ms(),
+                    SessionTaskLink::Context,
+                )
+            },
         )?;
         Ok(LinkSessionTaskResponse { linked: true })
     }
@@ -466,18 +474,24 @@ impl TaskManager {
     }
 }
 
+pub(crate) enum SessionTaskLink {
+    Context,
+    Implementation,
+}
+
 pub(crate) fn link_session_task_in_tx(
     conn: &Connection,
     session_id: &str,
     task_id: &str,
     now: i64,
+    link: SessionTaskLink,
 ) -> Result<(), HostError> {
     require_entity(conn, "sessions", "session_id", session_id)?;
     require_entity(conn, "tasks", "task_id", task_id)?;
     conn.execute(
-        "INSERT INTO main.session_tasks (session_id, task_id, created_at_ms) VALUES (?1, ?2, ?3)
+        "INSERT INTO main.session_tasks (session_id, task_id, created_at_ms, implementation) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT DO NOTHING",
-        params![session_id, task_id, now],
+        params![session_id, task_id, now, matches!(link, SessionTaskLink::Implementation)],
     )?;
     Ok(())
 }
@@ -707,7 +721,7 @@ fn load_task(
              WHERE c.session_id = s.session_id AND w.status = 'running'),
             (SELECT COUNT(*) FROM conversations c JOIN runtime_requests q USING (conversation_id)
              WHERE c.session_id = s.session_id AND q.status = 'pending'),
-            (SELECT COUNT(*) FROM delegations d WHERE d.session_id = s.session_id AND d.status = 'blocked')
+            (SELECT COUNT(*) FROM delegations d WHERE d.session_id = s.session_id AND d.status = 'blocked'), st.implementation
          FROM session_tasks st JOIN sessions s USING (session_id)
          LEFT JOIN conversations c ON c.session_id = s.session_id AND c.kind = 'session_main'
          WHERE st.task_id = ?1 ORDER BY s.updated_at_ms DESC, s.session_id",
@@ -724,6 +738,7 @@ fn load_task(
                 running_thread_count: row.get(6)?,
                 pending_approval_count: row.get(7)?,
                 blocker_count: row.get(8)?,
+                implementation: row.get(9)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -771,7 +786,7 @@ pub(crate) fn linked_tasks(
     session_id: &str,
 ) -> Result<Vec<SessionLinkedTask>, HostError> {
     let mut stmt = conn.prepare(
-        "SELECT t.task_id, t.task_number, t.title, t.status, COALESCE(t.parent_task_id, '')
+        "SELECT t.task_id, t.task_number, t.title, t.status, COALESCE(t.parent_task_id, ''), st.implementation
          FROM session_tasks st JOIN tasks t USING (task_id)
          WHERE st.session_id = ?1 ORDER BY t.task_number",
     )?;
@@ -782,6 +797,7 @@ pub(crate) fn linked_tasks(
             title: r.get(2)?,
             status: r.get(3)?,
             parent_task_id: r.get(4)?,
+            implementation: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
