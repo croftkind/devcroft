@@ -56,6 +56,7 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
     const inspectorShown = bindings.inspectorShown();
     const terminalShown = bindings.terminalShown();
     const currentPage = bindings.currentPage();
+    const general = currentPage === "general-chats" || currentPage === "wiki";
     const diffActive = bindings.diffActive();
     const canZoomIn = bindings.canZoomIn();
     const canZoomOut = bindings.canZoomOut();
@@ -68,7 +69,7 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
           { role: "about" },
           { type: "separator" },
           { label: "Settings…", shortcut: sc("mod+,"), symbol: "gearshape", onSelect: () => bindings.onNavigate("settings") },
-          { label: "Workspace Settings…", disabled: !hasWorkspace, symbol: "slider.horizontal.3", onSelect: () => bindings.onNavigate("workspace-settings") },
+          { label: "Workspace Settings…", disabled: general || !hasWorkspace, symbol: "slider.horizontal.3", onSelect: () => bindings.onNavigate("workspace-settings") },
           { type: "separator" },
           { role: "hide" },
           { role: "hideOthers" },
@@ -80,11 +81,11 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
       {
         label: "File",
         submenu: [
-          { label: "New Session", shortcut: sc("mod+n"), disabled: !hasWorkspace, symbol: "square.and.pencil", onSelect: () => bindings.onNewSession() },
+          { label: general ? (currentPage === "wiki" ? "New Entry" : "New Chat") : "New Session", shortcut: sc("mod+n"), disabled: !general && !hasWorkspace, symbol: "square.and.pencil", onSelect: () => bindings.onNewSession() },
           { label: "New Workspace…", symbol: "folder.badge.plus", onSelect: () => bindings.onNewWorkspace() },
           { type: "separator" },
-          { label: "Quick Open…", shortcut: sc(bindings.shortcuts.quickOpen), disabled: !hasWorkspace, symbol: "doc.text.magnifyingglass", onSelect: () => bindings.onOpenCodeSearch("quick-open") },
-          { label: "Search in Files…", shortcut: sc(bindings.shortcuts.codeSearch), disabled: !hasWorkspace, symbol: "magnifyingglass", onSelect: () => bindings.onOpenCodeSearch("search") },
+          { label: "Quick Open…", shortcut: sc(bindings.shortcuts.quickOpen), disabled: general || !hasWorkspace, symbol: "doc.text.magnifyingglass", onSelect: () => bindings.onOpenCodeSearch("quick-open") },
+          { label: "Search in Files…", shortcut: sc(bindings.shortcuts.codeSearch), disabled: general || !hasWorkspace, symbol: "magnifyingglass", onSelect: () => bindings.onOpenCodeSearch("search") },
           { type: "separator" },
           { role: "close" },
         ],
@@ -106,7 +107,7 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
         submenu: [
           { label: sidebarShown ? "Hide Sidebar" : "Show Sidebar", shortcut: sc("mod+b"), symbol: "sidebar.left", onSelect: () => bindings.onToggleSidebar() },
           { label: inspectorShown ? "Hide Inspector" : "Show Inspector", shortcut: sc("mod+\\"), disabled: !canToggleInspector, symbol: "sidebar.right", onSelect: () => bindings.onToggleInspector() },
-          { label: terminalShown ? "Hide Terminal" : "Show Terminal", shortcut: sc(bindings.shortcuts.terminal), disabled: !hasWorkspace, symbol: "terminal", onSelect: () => bindings.onToggleTerminal() },
+          { label: terminalShown ? "Hide Terminal" : "Show Terminal", shortcut: sc(bindings.shortcuts.terminal), disabled: !general && !hasWorkspace, symbol: "terminal", onSelect: () => bindings.onToggleTerminal() },
           { type: "separator" },
           { label: "Command Palette…", shortcut: sc(bindings.shortcuts.commandPalette), symbol: "command", onSelect: () => bindings.onToggleDialog("switcher") },
           { type: "separator" },

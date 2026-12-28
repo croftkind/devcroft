@@ -4,7 +4,7 @@ import { Menu, MenuItem, MenuSeparator } from "nsh/base";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, popupMacosProps, type IconName } from "./workspaceUI";
+import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, popupMacosProps } from "./workspaceUI";
 import { popupMotionProps } from "../ui/motion";
 
 const newWorkspaceShortcut = "shift+w";
@@ -20,7 +20,8 @@ export function WorkspaceSwitcher(props: {
   onSelect: (workspaceId: string) => void;
   onNew: () => void;
   onSettings: () => void;
-  destinations: readonly { label: string; description: string; icon: IconName; onSelect: () => void }[];
+  general: boolean;
+  onGeneral: () => void;
 }) {
   const open = props.openState;
   const createWorkspace = () => {
@@ -79,11 +80,12 @@ export function WorkspaceSwitcher(props: {
               : `h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-dev-row-hover focus-visible:border-dev-focus ${open() ? "bg-dev-selected" : ""}`}
             style={props.inToolbar ? glassControlStyle : undefined}
           >
+            {props.general && <Icon name="globe" size={15} />}
             {props.inToolbar && props.workspace && (
               <WorkspaceMark round initials={workspaceInitials(props.workspace.name)} color={props.workspace.accentColor || workspaceAccentColor(props.workspace.workspaceId)} />
             )}
             <Text class={`min-w-0 line-clamp-1 text-[13px] text-dev-foreground ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
-              {props.workspace?.name ?? "No workspace"}
+              {props.general ? "General" : props.workspace?.name ?? "No workspace"}
             </Text>
             {!props.inToolbar && (() => {
               const profile = props.workspace && profileLabel(props.workspace.profileId);
@@ -95,6 +97,18 @@ export function WorkspaceSwitcher(props: {
           </View>
         )}
       >
+        <MenuItem accessibilityLabel="General" accessibilityDescription="Chat and Wiki"
+          role="menuitemradio" checked={props.general}
+          class={`${actionRow} min-h-[42px] py-1 checked:bg-dev-positive/16`}
+          onSelect={() => { open.set(false); props.onGeneral(); }}>
+          <Icon name="globe" size={16} />
+          <View class="min-w-0 flex-1 gap-0.5">
+            <Text class="text-[13px] font-medium text-dev-foreground">General</Text>
+            <Text class="text-[10.5px] text-dev-subtle">Chat &amp; Wiki</Text>
+          </View>
+          {props.general && <Icon name="check" size={15} color={token("dev-positive")} />}
+        </MenuItem>
+        <MenuSeparator class="my-1 h-px bg-dev-divider" />
         <View class="flex-row items-center justify-between px-1.5 pb-1 pt-1">
           <Text class={sectionTitle}>Workspaces</Text>
           <Text class="font-mono text-[10px] text-dev-placeholder">{props.workspaces.length}</Text>
@@ -139,24 +153,6 @@ export function WorkspaceSwitcher(props: {
           <View class="w-4 shrink-0 items-start"><Icon name="plus" size={12} color={token("dev-muted")} /></View>
           <Text class="text-[12px] text-dev-body">New Workspace</Text>
         </MenuItem>
-        <MenuSeparator class="my-1 h-px bg-dev-divider" />
-        <Text class={`${sectionTitle} px-1.5 pb-0.5 pt-0.5`}>Global</Text>
-        {props.destinations.map(({ label, description, icon, onSelect }) => (
-          <MenuItem
-            accessibilityLabel={label}
-            accessibilityDescription={description}
-            class={`${actionRow} min-h-[44px] py-1`}
-            onSelect={() => { open.set(false); onSelect(); }}
-          >
-            <View class="h-4 w-4 shrink-0 items-center justify-center rounded-[5px] bg-dev-row">
-              <Icon name={icon} size={11} color={token("dev-secondary")} />
-            </View>
-            <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[13px] font-medium text-dev-foreground">{label}</Text>
-              <Text class="text-[10.5px] text-dev-subtle">{description}</Text>
-            </View>
-          </MenuItem>
-        ))}
       </Menu>
     </View>
   );

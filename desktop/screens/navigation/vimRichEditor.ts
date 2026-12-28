@@ -51,7 +51,7 @@ function collectText(node: RichNodeJSON): string {
 /**
  * Walks a ProseMirror JSON document and collects every textblock's exact document positions.
  */
-export function collectRichTextblocks(doc: RichNodeJSON): RichTextblockInfo[] {
+export function collectRichTextblocks(doc: RichNodeJSON, onlyType?: string): RichTextblockInfo[] {
   const blocks: RichTextblockInfo[] = [];
 
   const visit = (node: RichNodeJSON, pos: number) => {
@@ -65,6 +65,7 @@ export function collectRichTextblocks(doc: RichNodeJSON): RichTextblockInfo[] {
     }
     const size = nodeSize(node);
     if (TEXTBLOCK_TYPES.has(node.type)) {
+      if (onlyType && node.type !== onlyType) return;
       blocks.push({
         nodeStart: pos,
         nodeEnd: pos + size,

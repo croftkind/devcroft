@@ -1,3 +1,7 @@
+import { Menu as DesktopMenu } from "nsh/desktop";
+import { Menu, MenuItem, Select } from "../ui";
+import { activityBuckets, sidebarRowBase, sidebarRowTone } from "./SidebarConversationRow";
+import { SidebarSearch } from "./SidebarSearch";
 import { hasBackgroundWork } from "./threadUiHelpers";
 import { token, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
@@ -13,7 +17,7 @@ import {
   type ProfileDto,
   type ProviderInstanceDto,
 } from "devcroft/native";
-import { nextCommandId } from "./hostUtils";
+import { nextCommandId, formatRelativeTime } from "./hostUtils";
 import {
   TURN_END_EVENTS,
   CONVERSATION_LIFECYCLE_EVENTS,
@@ -79,6 +83,8 @@ function statusDotColor(chat: ConversationSummaryDto): string | undefined {
 }
 
 export function createGeneralChatsView(props: {
+  visible: boolean;
+  today: Date;
   onChoose: () => void;
   profiles: ProfileDto[];
   defaultProfileId: string;
@@ -93,8 +99,10 @@ export function createGeneralChatsView(props: {
   const chats = signal<ConversationSummaryDto[]>([]);
   const filterQuery = signal("");
   const activeConversationId = signal("");
+  const composing = signal(false);
+  const focusRequest = signal(0);
   const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
-  effect(() => props.onVisibleConversation(activeSnapshot()?.summary.conversationId ?? ""));
+  effect(() => props.onVisibleConversation(props.visible ? activeSnapshot()?.summary.conversationId ?? "" : ""));
   cleanup(() => props.onVisibleConversation(""));
   const loadingList = signal(false);
   const actionBusy = signal(false);
@@ -102,8 +110,11 @@ export function createGeneralChatsView(props: {
   let filterInput: InputRef | undefined;
   let sidebarContainerRef: ViewRef | undefined;
   const cursorChatId = signal("");
-  const draft = signal("");
-  const isRenaming = signal(false);
+  const drafts = signal<Record<string, string>>({});
+  const setDraft = (key: string, value: string) => drafts.update((prev) => ({ ...prev, [key]: value }));
+  const renaming = signal<ConversationSummaryDto>();
+  const titleHidden = signal(false);
+  const startRequested = signal(false);
   const renamingTitle = signal("");
   const stream = createStreamingBuffers();
   const selection = signal<ThreadModelSelection>({
@@ -116,7 +127,7 @@ export function createGeneralChatsView(props: {
   const currentAnchorKey = () => {
     const profile = selectedProfile();
     const convId = activeSnapshot()?.summary.conversationId ?? "";
-    return profile && convId ? `${profile.profileId}:${convId}` : "";
+    return profile ? `${profile.profileId}:${convId}` : "";
   };
   const currentDraftAnchors = () => {
     const key = currentAnchorKey();
@@ -179,7 +190,7 @@ export function createGeneralChatsView(props: {
         limit: timelinePageSize,
         beforeItemSeq: 0,
       });
-      if (disposed || snapGen !== gen) return;
+      if (disposed || snapGen !== gen || profileId !== selectedProfileId() || conversationId !== activeConversationId()) return;
       const profile = props.profiles.find((p) => p.profileId === (snap.summary.profileId || profileId));
       const instances = profile?.providerInstances ?? [];
       const curSel = untracked(selection);
@@ -229,6 +240,7 @@ export function createGeneralChatsView(props: {
       });
       if (disposed || listGen !== gen) return;
       chats.set(listed);
+      if (composing() && !preferredConversationId) return;
       const currentId = preferredConversationId ?? untracked(activeConversationId);
       const nextId = listed.some((c) => c.conversationId === currentId)
         ? currentId
@@ -238,6 +250,7 @@ export function createGeneralChatsView(props: {
         await loadSnapshot(profileId, nextId);
       } else {
         activeSnapshot.set(null);
+        composing.set(true);
       }
     } catch (error) {
       if (!disposed && listGen === gen) {
@@ -356,6 +369,7 @@ export function createGeneralChatsView(props: {
       if (profileId && selectedProfileId() !== profileId) {
         selectedProfileId.set(profileId);
       }
+      composing.set(false);
       activeConversationId.set(target.conversationId);
       if (profileId) {
         void refreshList(profileId, target.conversationId);
@@ -367,14 +381,18 @@ export function createGeneralChatsView(props: {
   effect(() => {
     const profileId = selectedProfileId();
     unsubscribe();
+    snapGen++;
+    composing.set(false);
+    chats.set([]);
+    activeSnapshot.set(null);
+    executionOptions.set(undefined);
+    cursorChatId.set("");
     stream.resetAll();
     if (!profileId) {
-      chats.set([]);
       activeConversationId.set("");
-      activeSnapshot.set(null);
       return;
     }
-    const profile = props.profiles.find((p) => p.profileId === profileId);
+    const profile = untracked(() => props.profiles.find((p) => p.profileId === profileId));
     selection.set(defaultSelectionForProfile(profile?.providerInstances ?? []));
     void refreshList(profileId);
     stopHostEvents = listenHostEvents(handleHostEvent);
@@ -427,49 +445,23 @@ export function createGeneralChatsView(props: {
     };
   });
 
-  const createNewChat = async () => {
-    const profile = selectedProfile();
-    if (!profile || actionBusy()) return;
-    actionBusy.set(true);
-    actionError.set("");
-    try {
-      const sel = selection();
-      const piId = sel.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
-      const snap = await ThreadHost.createConversation({
-        workspaceId: "",
-        profileId: profile.profileId,
-        sessionId: "",
-        parentConversationId: "",
-        pullRequestId: "",
-        kind: "general",
-        title: "New general chat",
-        providerInstanceId: piId,
-      }
-      );
-      if (disposed) return;
-      batch(() => {
-        activeConversationId.set(snap.summary.conversationId);
-        activeSnapshot.set(snap);
-        const hasActive = snap.attempts.some((a) =>
-          ["dispatching", "running", "waiting_for_input", "cancelling"].includes(a.status),
-        );
-        if (!hasActive || stream.stepsFor(snap.summary.conversationId).length === 0) {
-          stream.hydrateFromSnapshot(snap.summary.conversationId, snap.liveTraceJson, hasActive);
-        }
-        draft.set("");
-        stream.clearConversation(snap.summary.conversationId);
-      });
-      await refreshList(profile.profileId, snap.summary.conversationId);
-    } catch (error) {
-      if (!disposed) actionError.set(String(error));
-    } finally {
-      if (!disposed) actionBusy.set(false);
-    }
+  const createNewChat = () => {
+    if (!selectedProfile() || actionBusy()) return;
+    snapGen++;
+    batch(() => {
+      composing.set(true);
+      activeConversationId.set("");
+      activeSnapshot.set(null);
+      filterQuery.set("");
+      cursorChatId.set("");
+      actionError.set("");
+      focusRequest.update((n) => n + 1);
+    });
   };
 
   const deleting = signal<ConversationSummaryDto>();
   effect(() => {
-    if (!deleting()) return;
+    if (!props.visible || (!deleting() && !renaming())) return;
     return registerShortcutScope({
       id: "delete-general-chat",
       shortcuts: () => ({ left: [], right: [{ key: "esc", label: "Cancel" }] }),
@@ -486,7 +478,10 @@ export function createGeneralChatsView(props: {
         conversationId,
       });
       if (disposed) return;
-      if (activeConversationId() === conversationId) isRenaming.set(false);
+      const key = `${profile.profileId}:${conversationId}`;
+      setDraft(key, "");
+      draftAnchorsByKey.update((prev) => ({ ...prev, [key]: [] }));
+      if (activeConversationId() === conversationId) renaming.set(undefined);
       const nextPreferred = activeConversationId() === conversationId ? "" : activeConversationId();
       await refreshList(profile.profileId, nextPreferred);
     } catch (error) {
@@ -498,14 +493,14 @@ export function createGeneralChatsView(props: {
 
   const commitRename = async () => {
     const profile = selectedProfile();
-    const snap = activeSnapshot();
+    const snap = renaming();
     const nextTitle = renamingTitle().trim();
     if (!profile || !snap || !nextTitle || actionBusy()) {
-      isRenaming.set(false);
+      renaming.set(undefined);
       return;
     }
-    if (nextTitle === snap.summary.title) {
-      isRenaming.set(false);
+    if (nextTitle === snap.title) {
+      renaming.set(undefined);
       return;
     }
     actionBusy.set(true);
@@ -514,13 +509,13 @@ export function createGeneralChatsView(props: {
       const updated = await ThreadHost.renameConversation({
         workspaceId: "",
         profileId: profile.profileId,
-        conversationId: snap.summary.conversationId,
+        conversationId: snap.conversationId,
         title: nextTitle,
       }
       );
       if (disposed) return;
       batch(() => {
-        isRenaming.set(false);
+        renaming.set(undefined);
         if (activeSnapshot()?.summary.conversationId === updated.conversationId) {
           activeSnapshot.set({ ...activeSnapshot()!, summary: updated });
         }
@@ -535,22 +530,39 @@ export function createGeneralChatsView(props: {
 
   const submitPrompt = async (text: string) => {
     const profile = selectedProfile();
-    const snap = activeSnapshot();
-    if (!profile || !snap || !text.trim() || actionBusy()) return;
+    let snap = activeSnapshot();
+    if (!profile || (snap && snap.summary.conversationId !== activeConversationId()) || (!snap && !composing()) || !text.trim() || actionBusy()) return;
     const sel = selection();
-    const piId = sel.providerInstanceId || snap.summary.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
-    const anchorKey = `${profile.profileId}:${snap.summary.conversationId}`;
+    const piId = sel.providerInstanceId || snap?.summary.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
+    let anchorKey = currentAnchorKey();
     const compacting = text === "/compact";
     const anchors = compacting ? [] : draftAnchorsByKey()[anchorKey] ?? [];
     const anchorsJson = JSON.stringify(anchors);
     actionBusy.set(true);
     actionError.set("");
     if (!compacting) {
-      draft.set("");
+      setDraft(anchorKey, "");
       draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: [] }));
     }
-    stream.clearConversation(snap.summary.conversationId);
     try {
+      if (!snap) {
+        const created = await ThreadHost.createConversation({
+          workspaceId: "", profileId: profile.profileId, sessionId: "", parentConversationId: "",
+          pullRequestId: "", kind: "general", title: "New general chat", providerInstanceId: piId,
+        });
+        if (disposed) return;
+        snap = created;
+        anchorKey = `${profile.profileId}:${created.summary.conversationId}`;
+        if (selectedProfileId() === profile.profileId && composing()) {
+          batch(() => {
+            composing.set(false);
+            activeConversationId.set(created.summary.conversationId);
+            activeSnapshot.set(created);
+            chats.update((items) => [created.summary, ...items.filter((c) => c.conversationId !== created.summary.conversationId)]);
+          });
+        }
+      }
+      stream.clearConversation(snap.summary.conversationId);
       const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
       const opts = executionOptions() ?? defaultExecutionOptionsForInstance(inst);
       await ThreadHost.enqueueWork({
@@ -568,13 +580,13 @@ export function createGeneralChatsView(props: {
         expectedRevision: snap.summary.revision,
       }
       );
-      if (!disposed) {
+      if (!disposed && activeConversationId() === snap.summary.conversationId) {
         await loadSnapshot(profile.profileId, snap.summary.conversationId);
       }
     } catch (error) {
       if (!disposed) {
         if (!compacting) {
-          draft.set(text);
+          setDraft(anchorKey, text);
           draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: anchors }));
         }
         actionError.set(String(error));
@@ -625,24 +637,23 @@ export function createGeneralChatsView(props: {
     });
   };
 
-  if (props.profiles.length === 0) {
-    return { render: () => (
-      <View class="flex-1 items-center justify-center gap-3 p-6">
-        <Text class="text-[14px] font-medium text-dev-foreground">No profiles configured</Text>
-        <Text class="text-[12.5px] text-dev-muted">
-          Create a profile and connect a provider to start a General Chat.
-        </Text>
-        <Button
-          class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
-          onPress={props.onOpenProfiles}
-        >
-          <Text class="text-[12.5px] font-medium text-dev-foreground">Open Profiles &amp; Providers</Text>
-        </Button>
-      </View>
-    )};
-  }
+  const noProfiles = () => (
+    <View class="flex-1 items-center justify-center gap-3 p-6">
+      <Text class="text-[14px] font-medium text-dev-foreground">No profiles configured</Text>
+      <Text class="text-[12.5px] text-dev-muted">
+        Create a profile and connect a provider to start a General Chat.
+      </Text>
+      <Button
+        class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
+        onPress={props.onOpenProfiles}
+      >
+        <Text class="text-[12.5px] font-medium text-dev-foreground">Open Profiles &amp; Providers</Text>
+      </Button>
+    </View>
+  );
 
   effect(() => {
+    if (!props.visible) return;
     return registerPane({
       id: "sidebar",
       focusTarget: () => sidebarContainerRef,
@@ -667,7 +678,9 @@ export function createGeneralChatsView(props: {
         const list = filteredChats();
         const target = list.find((c) => c.conversationId === (cursorChatId() || activeConversationId())) ?? list[0];
         if (target) {
+          composing.set(false);
           activeConversationId.set(target.conversationId);
+          void loadSnapshot(selectedProfileId(), target.conversationId);
           setActivePane("center");
         }
       },
@@ -677,61 +690,46 @@ export function createGeneralChatsView(props: {
       },
       itemShortcutLabels: { n: "New chat" },
       canItemAction: { n: () => !actionBusy() },
-      itemActions: { n: () => { if (!actionBusy()) void createNewChat(); } },
+      itemActions: { n: () => { if (!actionBusy()) createNewChat(); } },
     });
   });
 
+  const rename = (chat: ConversationSummaryDto) => {
+    renamingTitle.set(chat.title || "New general chat");
+    renaming.set(chat);
+  };
+  const groups = computed(() => {
+    const buckets = activityBuckets<ConversationSummaryDto>(props.today);
+    for (const chat of filteredChats()) {
+      const time = chat.updatedAtMs || chat.createdAtMs || 0;
+      buckets.find(({ since }) => time >= since)!.items.push(chat);
+    }
+    return buckets.filter(({ items }) => items.length);
+  });
   const sidebar: SidebarSlot = {
     pane: () => "sidebar",
-    create: () => { if (!actionBusy()) void createNewChat(); },
+    create: () => { if (!actionBusy()) { props.onChoose(); createNewChat(); } },
+    createDisabled: () => actionBusy() || !selectedProfile(),
     render: () => (
       <>
-        <View class="gap-2 px-2 pb-1">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[11px] font-semibold uppercase tracking-wide text-dev-muted">
-              Profile
-            </Text>
-            <Button
-              accessibilityLabel="New General Chat"
-              class="rounded-full bg-dev-row px-2.5 py-1 hover:bg-dev-row-selected"
-              disabled={actionBusy()}
-              onPress={() => void createNewChat()}
-            >
-              <Text class="text-[12px] font-medium text-dev-link">+ New Chat</Text>
-            </Button>
+        <View class="gap-2 px-2 pb-2">
+          <Select accessibilityLabel="Chat profile" align="start" disabled={actionBusy()}
+            items={props.profiles.map((p) => ({ value: p.profileId, title: p.name }))}
+            value={selectedProfileId()} onChange={({ value }) => {
+              if (!value || value === selectedProfileId()) return;
+              actionError.set("");
+              filterQuery.set("");
+              selectedProfileId.set(value);
+            }}
+            trigger={<View class="h-8 flex-row items-center gap-2 rounded-lg px-2 hover:bg-dev-row-hover">
+              <Icon name="user" size={13} />
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-medium text-dev-foreground">{selectedProfile()?.name}</Text>
+              <Icon name="chevron" size={11} />
+            </View>} />
+          <View class="flex-row">
+            <SidebarSearch inputRef={(node) => { filterInput = node; }}
+              label="Filter general chats" placeholder="Filter chats…" value={filterQuery()} onChange={filterQuery.set} />
           </View>
-          <View class="flex-row flex-wrap gap-1">
-            {() => props.profiles.map((profile) => {
-              const isSelected = selectedProfileId() === profile.profileId;
-              return (
-                <Button
-                  class={`rounded-md px-2 py-1 ${
-                    isSelected
-                      ? "bg-dev-link/10"
-                      : "bg-dev-card hover:bg-dev-hover"
-                  }`}
-                  onPress={() => {
-                    if (selectedProfileId() !== profile.profileId) {
-                      actionError.set("");
-                      selectedProfileId.set(profile.profileId);
-                    }
-                  }}
-                >
-                  <Text class={`text-[12px] ${isSelected ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
-                    {profile.name}
-                  </Text>
-                </Button>
-              );
-            })}
-          </View>
-          <Input
-            ref={(node) => { filterInput = node; }}
-            accessibilityLabel="Filter general chats"
-            class="h-[30px] rounded-[9px] bg-dev-row px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
-            placeholder="Filter chats…"
-            value={filterQuery()}
-            onChange={(e) => filterQuery.set(e.value)}
-          />
         </View>
 
         <View
@@ -741,70 +739,90 @@ export function createGeneralChatsView(props: {
           style={paneBorderStyle("sidebar")}
           onFocusIn={() => setActivePane("sidebar")}
         >
-        <Scroll class="min-h-0 flex-1 p-2">
-          <View class="gap-1">
-            {() => filteredChats().map((chat) => {
-              const selected = activeConversationId() === chat.conversationId;
-              const isCursor = isPaneFocused("sidebar") && (cursorChatId() || activeConversationId()) === chat.conversationId;
-              const dotColor = statusDotColor(chat);
-              return (
-                <View
-                  class={`flex-row items-center gap-1 rounded-md border px-2 py-1.5 ${
-                    isCursor
-                      ? "border-dev-cursor bg-dev-cursor-fill"
-                      : selected
-                        ? "border-transparent bg-dev-link/10"
-                        : "border-transparent hover:bg-dev-hover"
-                  }`}
-                >
-                  <Button
-                    class="min-w-0 flex-1 flex-row items-center gap-2 text-left"
-                    onPress={() => {
-                      actionError.set("");
-                      isRenaming.set(false);
-                      props.onChoose();
-                      activeConversationId.set(chat.conversationId);
-                      void loadSnapshot(chat.profileId || selectedProfileId(), chat.conversationId);
-                    }}
-                  >
-                    {dotColor ? (
-                      <StatusDot color={dotColor} />
-                    ) : (
-                      <Icon name="chat" color={token("dev-caption")} size={13} />
-                    )}
-                    <Text
-                      class={`min-w-0 flex-1 truncate text-[12.5px] ${
-                        selected ? "font-medium text-dev-foreground" : "text-dev-secondary"
-                      }`}
-                    >
-                      {chat.title || "New general chat"}{hasBackgroundWork(chat) ? " · Background" : ""}
-                    </Text>
-                  </Button>
-                  <Button
-                    accessibilityLabel={`Delete ${chat.title || "New general chat"}`}
-                    class="shrink-0 rounded px-1.5 py-0.5 hover:bg-dev-hover"
-                    disabled={actionBusy()}
-                    onPress={() => deleting.set(chat)}
-                  >
-                    <Text class="text-[11px] text-dev-caption">Delete</Text>
-                  </Button>
+          <Scroll class="min-h-0 flex-1 p-2">
+            <View class="gap-1">
+              {() => groups().map(({ label, items }) => (
+                <View class="gap-0.5">
+                  <Text class="px-2 py-1 text-[11px] font-medium text-dev-muted">{label}</Text>
+                  {items.map((chat) => {
+                    const selected = activeConversationId() === chat.conversationId;
+                    const isCursor = isPaneFocused("sidebar") && (cursorChatId() || activeConversationId()) === chat.conversationId;
+                    const dotColor = statusDotColor(chat);
+                    return (
+                      <View
+                        class={`${sidebarRowBase} flex-row items-center ${sidebarRowTone(selected, isCursor)}`}
+                        onContextMenu={({ pagePosition }) => {
+                          if (!actionBusy()) void DesktopMenu.popup([
+                            { label: "Rename", onSelect: () => rename(chat) },
+                            { label: "Delete", onSelect: () => deleting.set(chat) },
+                          ], pagePosition);
+                        }}
+                      >
+                        <Button
+                          class="min-w-0 flex-1 flex-row items-center gap-2 text-left"
+                          onPress={() => {
+                            actionError.set("");
+                            renaming.set(undefined);
+                            props.onChoose();
+                            composing.set(false);
+                            activeConversationId.set(chat.conversationId);
+                            void loadSnapshot(chat.profileId || selectedProfileId(), chat.conversationId);
+                          }}
+                        >
+                          {dotColor ? (
+                            <StatusDot color={dotColor} />
+                          ) : (
+                            <Icon name="chat" color={token("dev-caption")} size={13} />
+                          )}
+                          <Text
+                            class={`min-w-0 flex-1 truncate text-[12.5px] ${
+                              selected ? "font-medium text-dev-foreground" : "text-dev-secondary"
+                            }`}
+                          >
+                            {chat.title || "New general chat"}{hasBackgroundWork(chat) ? " · Background" : ""}
+                          </Text>
+                        </Button>
+                        <Text class="font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(chat.updatedAtMs || chat.createdAtMs)}</Text>
+                        <Menu align="end" trigger={<View role="button" accessibilityLabel={`Chat actions for ${chat.title}`}
+                          class="h-6 w-6 items-center justify-center rounded-md hover:bg-dev-row-selected focus-visible:border-dev-focus">
+                          <Icon name="more" size={13} />
+                        </View>}>
+                          <MenuItem accessibilityLabel="Rename chat" disabled={actionBusy()} onSelect={() => rename(chat)}>
+                            <Text class="text-xs text-dev-body">Rename</Text>
+                          </MenuItem>
+                          <MenuItem accessibilityLabel={`Delete ${chat.title}`} disabled={actionBusy()} onSelect={() => deleting.set(chat)}>
+                            <Text class="text-xs text-dev-negative">Delete</Text>
+                          </MenuItem>
+                        </Menu>
+                      </View>
+                    );
+                  })}
                 </View>
-              );
-            })}
-            {!loadingList() && filteredChats().length === 0 && (
-              <Text class="px-2 py-4 text-[12px] text-dev-caption">
-                No general chats in this profile yet.
-              </Text>
-            )}
-          </View>
-        </Scroll>
+              ))}
+              {!loadingList() && filteredChats().length === 0 && (
+                <Text class="px-2 py-4 text-[12px] text-dev-caption">
+                  {filterQuery().trim() ? "No matching chats." : "No general chats in this profile yet."}
+                </Text>
+              )}
+            </View>
+          </Scroll>
         </View>
       </>
     ),
   };
-  return { sidebar, render: () => (
+  const hostNotice = () => (
+    <View class="flex-row items-center justify-center gap-1.5 py-1">
+      <StatusDot color={token("dev-caution")} />
+      <Text class="text-[11px] font-medium text-dev-caution">Host access (unsandboxed)</Text>
+      <Text class="text-[11px] text-dev-caption">· {selectedProfile()?.name}</Text>
+    </View>
+  );
+  return { sidebar, selectedProfileId, selection, header: {
+    scrolledTitle: () => titleHidden() ? activeSnapshot()?.summary.title : undefined,
+    scrollToTop: () => startRequested.set(true),
+  }, render: () => !selectedProfile() ? noProfiles() : (
       <View class="min-h-0 min-w-0 flex-1">
-        {deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
+        {props.visible && deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
           <View class="w-[380px] gap-3 rounded-xl border border-dev-divider bg-dev-card p-4">
             <Text class="text-sm font-semibold text-dev-body">Permanently delete “{deleting()!.title || "New general chat"}”?</Text>
@@ -819,81 +837,56 @@ export function createGeneralChatsView(props: {
             </View>
           </View>
         </Dialog>}
-        <View class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-dev-divider bg-dev-canvas px-4 py-2">
-          <View class="min-w-0 flex-1 flex-row items-center gap-2">
-            {activeSnapshot() && isRenaming() ? (
-              <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-                <Input
-                  accessibilityLabel="Rename general chat"
-                  class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-dev-link/35 bg-dev-panel px-2 text-[13px] text-dev-foreground"
-                  value={renamingTitle()}
-                  onChange={(e) => renamingTitle.set(e.value)}
-                  onSubmit={() => void commitRename()}
-                />
-                <Button
-                  accessibilityLabel="Save chat name"
-                  class="rounded-md bg-dev-link/10 px-2 py-1 hover:bg-dev-link/16"
-                  disabled={actionBusy()}
-                  onPress={() => void commitRename()}
-                >
-                  <Text class="text-[11.5px] font-medium text-dev-foreground">Save</Text>
-                </Button>
-                <Button
-                  accessibilityLabel="Cancel rename"
-                  class="rounded-md bg-dev-hover px-2 py-1 hover:bg-dev-hover"
-                  onPress={() => isRenaming.set(false)}
-                >
-                  <Text class="text-[11.5px] text-dev-muted">Cancel</Text>
-                </Button>
-              </View>
-            ) : (
-              <View class="min-w-0 flex-row items-center gap-2">
-                <Text class="truncate text-[13.5px] font-medium text-dev-foreground">
-                  {activeSnapshot()?.summary.title || "General Chats"}
-                </Text>
-                {activeSnapshot() && (
-                  <Button
-                    accessibilityLabel="Rename chat"
-                    class="shrink-0 rounded px-1.5 py-0.5 hover:bg-dev-hover"
-                    disabled={actionBusy()}
-                    onPress={() => {
-                      renamingTitle.set(activeSnapshot()?.summary.title || "New general chat");
-                      isRenaming.set(true);
-                    }}
-                  >
-                    <Text class="text-[11px] text-dev-muted">Rename</Text>
-                  </Button>
-                )}
-                {selectedProfile() && (
-                  <Text class="rounded bg-dev-card px-1.5 py-0.5 text-[11px] text-dev-link">
-                    {selectedProfile()!.name}
-                  </Text>
-                )}
-              </View>
-            )}
-          </View>
-          <View
-            accessibilityLabel="Host access (unsandboxed)"
-            class="flex-row items-center gap-1.5 rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2 py-0.5"
-          >
-            <StatusDot color={token("dev-caution")} />
-            <Text class="text-[11px] font-medium text-dev-caution">
-              Host access (unsandboxed)
-            </Text>
-          </View>
-        </View>
-
-        {activeSnapshot() ? (
+        {props.visible && renaming() && (
+          <Dialog accessibilityLabel="Rename chat dialog" class="absolute inset-0 items-center justify-center"
+            onOpenChange={({ open }) => { if (!open) renaming.set(undefined); }}>
+            <View class="w-[420px] flex-row items-center gap-2 rounded-xl border border-dev-divider bg-dev-card p-4">
+              <Input
+                autoFocus accessibilityLabel="Rename general chat"
+                class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-dev-link/35 bg-dev-panel px-2 text-[13px] text-dev-foreground"
+                value={renamingTitle()}
+                onChange={(e) => renamingTitle.set(e.value)}
+                onSubmit={() => void commitRename()}
+              />
+              <Button
+                accessibilityLabel="Save chat name"
+                class="rounded-md bg-dev-link/10 px-2 py-1 hover:bg-dev-link/16"
+                disabled={actionBusy()}
+                onPress={() => void commitRename()}
+              >
+                <Text class="text-[11.5px] font-medium text-dev-foreground">Save</Text>
+              </Button>
+              <Button
+                accessibilityLabel="Cancel rename"
+                class="rounded-md bg-dev-hover px-2 py-1 hover:bg-dev-hover"
+                onPress={() => renaming.set(undefined)}
+              >
+                <Text class="text-[11.5px] text-dev-muted">Cancel</Text>
+              </Button>
+            </View>
+          </Dialog>
+        )}
+        {activeSnapshot() || composing() ? (
           <WorkspaceConversation
-            unreadAttemptId={props.unreadAttempt(activeSnapshot()!.summary.conversationId)}
-            onResultSeen={(attemptId) => props.onResultSeen(activeSnapshot()!.summary.conversationId, attemptId)}
-            snapshot={activeSnapshot()!}
+            inactive={!props.visible}
+            draftKind="general"
+            composerFocusRequest={focusRequest()}
+            composerActions={hostNotice()}
+            timelineHeader={<View class="py-4">
+              <Text class="text-lg font-semibold text-dev-foreground">{activeSnapshot()?.summary.title || "New Chat"}</Text>
+            </View>}
+            startRequested={startRequested()}
+            onStartHandled={() => startRequested.set(false)}
+            onTimelineHeaderHiddenChange={titleHidden.set}
+            unreadAttemptId={props.unreadAttempt(activeConversationId())}
+            onResultSeen={(attemptId) => props.onResultSeen(activeConversationId(), attemptId)}
+            snapshot={activeSnapshot() ?? undefined}
             workspaceId=""
             instances={selectedProfile()?.providerInstances ?? []}
             selection={selection()}
             executionOptions={executionOptions()}
             onExecutionOptionsChange={(next) => executionOptions.set(next)}
-            draft={draft()}
+            draft={drafts()[currentAnchorKey()] ?? ""}
             draftAnchors={currentDraftAnchors()}
             onAddDraftAnchor={(anchor) => {
               const key = currentAnchorKey();
@@ -928,7 +921,7 @@ export function createGeneralChatsView(props: {
             liveSteps={stream.stepsFor(activeSnapshot()?.summary.conversationId ?? "")}
             actionBusy={actionBusy()}
             actionError={actionError()}
-            onDraft={(value) => draft.set(value)}
+            onDraft={(value) => setDraft(currentAnchorKey(), value)}
             onSubmit={(text) => void submitPrompt(text)}
             onCompact={() => void submitPrompt("/compact")}
             onSelectionChange={(next) => selection.set(next)}
@@ -944,17 +937,7 @@ export function createGeneralChatsView(props: {
             {actionError() && (
               <Text class="text-[12.5px] text-dev-negative">{actionError()}</Text>
             )}
-            <Text class="text-[14px] font-medium text-dev-foreground">General Chats</Text>
-            <Text class="max-w-[420px] text-center text-[12.5px] text-dev-muted">
-              Unsandboxed machine assistant scoped to a profile. Great for investigating system issues, scripts, or general notes with Wiki access.
-            </Text>
-            <Button
-              class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
-              disabled={actionBusy()}
-              onPress={() => void createNewChat()}
-            >
-              <Text class="text-[12.5px] font-medium text-dev-foreground">New General Chat</Text>
-            </Button>
+            {loadingList() && <Text class="text-xs text-dev-muted">Opening chats…</Text>}
           </View>
         )}
       </View>

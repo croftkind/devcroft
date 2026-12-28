@@ -1,4 +1,4 @@
-import { computed, signal } from "nsh";
+import { signal } from "nsh";
 import { type GeneralChatTarget } from "./GeneralChatsView";
 import { type SettingsSectionId } from "./SettingsView";
 import { type PullRequestTarget } from "./PullRequestView";
@@ -6,8 +6,8 @@ import { type WikiPageDraft, type WikiTarget } from "./WikiView";
 
 export const globalDestinations = [
   { id: "sessions", label: "Workspaces", icon: "grid" },
-  { id: "general-chats", label: "General Chats", icon: "chat", menuLabel: "General Chat", description: "Scratch chats across profiles" },
-  { id: "wiki", label: "Wiki", icon: "book", menuLabel: "Knowledge Wiki", description: "Local markdown vault" },
+  { id: "general-chats", label: "General Chats", icon: "chat", description: "Profile conversations with host access" },
+  { id: "wiki", label: "Wiki", icon: "book", description: "Shared Markdown knowledge base" },
   { id: "settings", label: "Settings", icon: "settings" },
 ] as const;
 
@@ -24,10 +24,10 @@ export function createWorkspaceNavigation() {
   const activePrId = signal("");
   const wikiTarget = signal<WikiTarget>();
   const activeWikiSlug = signal("");
-  const wikiPending = signal(false);
-  const wikiMounted = computed(() => page() === "wiki" || wikiPending());
+  const wikiMounted = signal(false);
+  const chatMounted = signal(false);
   const wikiDrafts = new Map<string, WikiPageDraft>();
   const settingsSection = signal<SettingsSectionId>("Profiles & Providers");
   const selectedEntryId = signal<string>("");
-  return { page, settingsPage, generalChatTarget, prTarget, activePrId, wikiTarget, activeWikiSlug, wikiPending, wikiMounted, wikiDrafts, settingsSection, selectedEntryId };
+  return { page, settingsPage, generalChatTarget, prTarget, activePrId, wikiTarget, activeWikiSlug, chatMounted, wikiMounted, wikiDrafts, settingsSection, selectedEntryId };
 }

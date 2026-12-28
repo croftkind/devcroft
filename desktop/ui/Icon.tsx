@@ -4,6 +4,7 @@ import userSvg from "../assets/icons/ui/user.svg";
 import alertSvg from "../assets/icons/ui/alert.svg";
 import fileSvg from "../assets/icons/ui/file.svg";
 import stopSvg from "../assets/icons/ui/stop.svg";
+import globeSvg from "../assets/icons/ui/globe.svg";
 import gridSvg from "../assets/icons/ui/grid.svg";
 import chatSvg from "../assets/icons/ui/chat.svg";
 import bubbleSvg from "../assets/icons/ui/bubble.svg";
@@ -69,6 +70,7 @@ const ICON_ASSETS = {
   alert: alertSvg,
   file: fileSvg,
   stop: stopSvg,
+  globe: globeSvg,
   grid: gridSvg,
   chat: chatSvg,
   bubble: bubbleSvg,

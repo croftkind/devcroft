@@ -8,7 +8,7 @@ import {
 } from "nsh/base";
 import type { WikiSummaryDto } from "devcroft/native";
 import { toolbarButtonClass } from "./workspaceUI";
-import { createRichVimController } from "./navigation/vimRichEditor";
+import { collectRichTextblocks, createRichVimController } from "./navigation/vimRichEditor";
 import { isNeovimPreset, navigationMode } from "./navigation/navigationStore";
 
 export const assetName = /^[a-f0-9]{64}\.(?:png|jpg|gif|webp)$/;
@@ -28,7 +28,7 @@ export function WikiButton(props: {
   return (
     <Button ref={props.buttonRef} class={`${toolbarButtonClass} h-7 disabled:opacity-40`}
       onPress={props.onPress} disabled={props.disabled} selected={props.selected}>
-      <Text class="text-[11px] font-medium text-[#e0e0e8]">{props.label}</Text>
+      <Text class="text-[11px] font-medium text-dev-body">{props.label}</Text>
     </Button>
   );
 }
@@ -46,7 +46,7 @@ export function RichMarkdownEditor(props: {
   onChange: (markdown: string) => void;
   onPastePending: (pending: boolean) => void;
   onError: (error: string) => void;
-  onFocusReady?: (focusFn: (() => void) | undefined) => void;
+  onFocusReady?: (focusFn: ((heading?: number) => void) | undefined) => void;
 }) {
   const prefix = props.imagePrefix;
   const images = new Map<string, string>();
@@ -74,7 +74,13 @@ export function RichMarkdownEditor(props: {
     ] : [],
   });
   vim?.attachSession(editor);
-  props.onFocusReady?.(() => editor.focus());
+  props.onFocusReady?.((heading) => {
+    if (heading !== undefined) {
+      const target = collectRichTextblocks(editor.getJSON(), "heading")[heading];
+      if (target) editor.run(setTextSelection(target.start));
+    }
+    editor.focus();
+  });
   if (vim) effect(() => {
     isNeovimPreset();
     navigationMode();

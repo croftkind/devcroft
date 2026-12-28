@@ -17,7 +17,7 @@ function parsePreview(markdown: string, artifact = false) {
   return TextView.parse(markdown, { html: false, images: artifact }, artifact ? mermaidExtension : []);
 }
 
-function markdownSections(parsed: TextViewDocument): Section[] {
+export function markdownSections(parsed: TextViewDocument): Section[] {
   const sections: Section[] = [];
   let section: Section = { document: { blocks: [] } };
   for (const block of parsed.blocks) {

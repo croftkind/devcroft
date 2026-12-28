@@ -271,3 +271,13 @@ export function SidebarConversationRow(props: {
     </View>
   );
 }
+
+export function activityBuckets<T>(today: Date) {
+  const midnight = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
+  return [
+    { label: "Today", since: midnight(0), items: [] as T[] },
+    { label: "Yesterday", since: midnight(1), items: [] as T[] },
+    { label: "Previous 7 Days", since: midnight(7), items: [] as T[] },
+    { label: "Older", since: -Infinity, items: [] as T[] },
+  ];
+}

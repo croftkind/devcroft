@@ -38,7 +38,7 @@ export function UsageLimitsPopover(props: {
   usage: UsageStore;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  selection: ThreadModelSelection;
+  selection?: ThreadModelSelection;
   profiles: ProfileDto[];
   activeProfileId?: string;
   onManageProfiles: () => void;
@@ -127,7 +127,7 @@ export function UsageLimitsPopover(props: {
 
   const provider = computed(() => {
     const profile = props.profiles.find((p) => p.profileId === activeId());
-    const { providerInstanceId, model } = props.selection;
+    const { providerInstanceId, model } = props.selection ?? { providerInstanceId: "", model: "" };
     const instance = profile?.providerInstances.find((i) => i.providerInstanceId === providerInstanceId);
     const entry = profile && summaries()[profile.profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId);
     const { windows } = usageWindows(entry, nowMs());
@@ -195,7 +195,7 @@ export function UsageLimitsPopover(props: {
               const summary = summaries()[profile.profileId];
               const collapsed = isCollapsed(profile.profileId);
               const isActive = profile.profileId === activeId();
-              const currentId = isActive ? props.selection.providerInstanceId : undefined;
+              const currentId = isActive ? props.selection?.providerInstanceId : undefined;
               const instances = [...profile.providerInstances].sort((a, b) =>
                 Number(b.providerInstanceId === currentId) - Number(a.providerInstanceId === currentId));
 

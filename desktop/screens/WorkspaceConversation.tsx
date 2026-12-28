@@ -76,6 +76,7 @@ export function WorkspaceConversation(props: {
   unreadAttemptId?: string;
   onResultSeen?: (attemptId: string) => void;
   snapshot?: ConversationSnapshotDto;
+  draftKind?: "general";
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
@@ -237,7 +238,7 @@ export function WorkspaceConversation(props: {
     });
   });
 
-  const kind = () => props.snapshot?.summary.kind ?? "session_main";
+  const kind = () => props.snapshot?.summary.kind ?? props.draftKind ?? "session_main";
   const isGeneralChat = () => kind() === "general";
   const queuedRequests = computed(() =>
     (props.snapshot?.workRequests ?? []).filter((req) => req.status === "queued"),
@@ -867,7 +868,7 @@ export function WorkspaceConversation(props: {
     if (activeAttempt()) return "Queue a follow-up message…";
     if (isPrReview()) return "Ask about this PR or draft comments…";
     if (isGeneralChat()) {
-      return "Ask anything on this machine (unsandboxed host access, approval-gated)...";
+      return "Ask anything on this machine…";
     }
     if (isSessionReview()) {
       return `Follow up on ${props.snapshot?.summary.title || "Independent Review"}...`;
@@ -1006,7 +1007,7 @@ export function WorkspaceConversation(props: {
 
   const composerFocused = signal(false);
   effect(() => {
-    if (!composerFocused()) return;
+    if (props.inactive || !composerFocused()) return;
     return registerShortcutScope({
       id: "conversation-composer-insert",
       blocksGlobal: false,
@@ -1014,8 +1015,7 @@ export function WorkspaceConversation(props: {
         left: [
           { key: "↵", label: "Send" },
           { key: "⇧↵", label: "Newline" },
-          { key: "@", label: "File" },
-          { key: "$", label: "Artifact" },
+          ...(isGeneralChat() ? [] : [{ key: "@", label: "File" }, { key: "$", label: "Artifact" }]),
         ],
         right: [{ key: "esc", label: "Normal" }],
       }),
@@ -1662,19 +1662,21 @@ export function WorkspaceConversation(props: {
                 }
               >
                 <View class="gap-0.5">
-                  <Button
-                    accessibilityLabel="Workspace File"
-                    onPress={() => {
-                      insertMenuOpen.set(false);
-                      insertComposerToken("@");
-                    }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
-                  >
-                    <Icon name="fileCode" size={14} color={token("dev-muted")} />
-                    <Text class="flex-1 text-[12.5px] text-dev-body">Workspace File</Text>
-                    <Text class="font-mono text-[11px] text-dev-caption">@</Text>
-                    <Icon name="right" size={11} color={token("dev-caption")} />
-                  </Button>
+                  {!isGeneralChat() && (
+                    <Button
+                      accessibilityLabel="Workspace File"
+                      onPress={() => {
+                        insertMenuOpen.set(false);
+                        insertComposerToken("@");
+                      }}
+                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                    >
+                      <Icon name="fileCode" size={14} color={token("dev-muted")} />
+                      <Text class="flex-1 text-[12.5px] text-dev-body">Workspace File</Text>
+                      <Text class="font-mono text-[11px] text-dev-caption">@</Text>
+                      <Icon name="right" size={11} color={token("dev-caption")} />
+                    </Button>
+                  )}
                   {props.onAddDraftAnchor && (
                     <Button
                       accessibilityLabel="Upload files or images"
@@ -1701,19 +1703,21 @@ export function WorkspaceConversation(props: {
                     <Text class="font-mono text-[11px] text-dev-caption">[[</Text>
                     <Icon name="right" size={11} color={token("dev-caption")} />
                   </Button>
-                  <Button
-                    accessibilityLabel="Artifact"
-                    onPress={() => {
-                      insertMenuOpen.set(false);
-                      insertComposerToken("$");
-                    }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
-                  >
-                    <Icon name="layers" size={14} color={token("dev-muted")} />
-                    <Text class="flex-1 text-[12.5px] text-dev-body">Artifact</Text>
-                    <Text class="font-mono text-[11px] text-dev-caption">$</Text>
-                    <Icon name="right" size={11} color={token("dev-caption")} />
-                  </Button>
+                  {!isGeneralChat() && (
+                    <Button
+                      accessibilityLabel="Artifact"
+                      onPress={() => {
+                        insertMenuOpen.set(false);
+                        insertComposerToken("$");
+                      }}
+                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                    >
+                      <Icon name="layers" size={14} color={token("dev-muted")} />
+                      <Text class="flex-1 text-[12.5px] text-dev-body">Artifact</Text>
+                      <Text class="font-mono text-[11px] text-dev-caption">$</Text>
+                      <Icon name="right" size={11} color={token("dev-caption")} />
+                    </Button>
+                  )}
                 </View>
               </Popover>
 
