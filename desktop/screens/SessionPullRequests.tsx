@@ -11,6 +11,7 @@ const actionText = "text-[11px] text-dev-caption";
 const detailText = "text-[11px] text-dev-subtle";
 const checkLabels = { pending: "Pending", passed: "Passed", failed: "Failed" };
 
+type TaskChoice = Pick<SessionLinkedTaskDto, "taskId" | "taskNumber" | "title">;
 type CheckStatus = keyof typeof checkLabels;
 type Check = { name: string; status: CheckStatus };
 
@@ -136,8 +137,8 @@ export function SessionPullRequests(props: {
   const prBody = signal("");
   const prBase = signal("");
   const prDraft = signal(false);
-  const prTasks = signal<SessionLinkedTaskDto[]>([]);
-  const taskChoices = signal<SessionLinkedTaskDto[]>([]);
+  const prTasks = signal<TaskChoice[]>([]);
+  const taskChoices = signal<TaskChoice[]>([]);
   const remainingTasks = () => taskChoices().filter((task) => !prTasks().some((selected) => selected.taskId === task.taskId));
   const chosenRepo = signal("");
   const sessionId = computed(() => props.session.summary.sessionId);

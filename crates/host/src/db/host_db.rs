@@ -83,6 +83,19 @@ impl HostDb {
                  UPDATE tasks SET completed_at_ms = updated_at_ms WHERE status = 'done';",
             )?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_tasks') WHERE name='implementation')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            // Session creation used the same timestamp for the session and its initial task links.
+            tx.execute_batch(
+                "ALTER TABLE session_tasks ADD COLUMN implementation INTEGER NOT NULL DEFAULT 0;
+                 UPDATE session_tasks SET implementation = 1
+                 WHERE created_at_ms = (SELECT created_at_ms FROM sessions
+                                        WHERE session_id = session_tasks.session_id);",
+            )?;
+        }
         if !tx.table_exists(None, "checkout_sources")? {
             tx.execute_batch(include_str!("../../migrations/host_0002.sql"))?;
         }
@@ -317,6 +330,32 @@ mod tests {
             ON r.workspace_repo_id = c.checkout_id WHERE c.source_repo_id = 'r' AND c.checkout_id = 'r'
             AND r.canonical_rel_path = 'sessions/s/repos/api' AND r.branch_name = 'feat/one'", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn upgrade_marks_only_initial_session_task_links_as_implementation() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_sqlite(&dir.path().join("host.db")).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch("
+            INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','P',1,1);
+            INSERT INTO workspaces(workspace_id,profile_id,name,created_at_ms,updated_at_ms) VALUES ('w','p','W',1,1);
+            INSERT INTO sessions(workspace_id,session_id,session_rel_path,created_at_ms,updated_at_ms)
+                VALUES ('w','source','sessions/source',1,4), ('w','work','sessions/work',3,4);
+            INSERT INTO tasks(workspace_id,task_id,task_number,title,created_at_ms,updated_at_ms)
+                VALUES ('w','t',1,'Task',2,4);
+            INSERT INTO session_tasks(workspace_id,session_id,task_id,created_at_ms)
+                VALUES ('w','source','t',2), ('w','work','t',3);
+        ").unwrap();
+        drop(HostDb::open(dir.path()).unwrap());
+        let ids: String = conn
+            .query_row(
+                "SELECT group_concat(session_id) FROM session_tasks WHERE implementation",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ids, "work");
     }
 
     #[test]

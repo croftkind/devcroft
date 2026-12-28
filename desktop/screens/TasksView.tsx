@@ -692,9 +692,13 @@ export function createTasksView(props: {
 
   const linkedSessions = (id: string) => props.workspace.sessions.filter((session) =>
     session.linkedTasks.some((task) => task.taskId === id));
-  const activeLinkedSession = (id: string) => {
+  const activeImplementationSession = (id: string) => {
     const detailSessions = current()?.summary.taskId === id ? current()!.sessions : null;
-    const active = (detailSessions ?? linkedSessions(id)).filter((session) => session.cleanupPhase === "active");
+    const implementations = detailSessions
+      ? detailSessions.filter((session) => session.implementation)
+      : props.workspace.sessions.filter((session) =>
+        session.linkedTasks.some((task) => task.taskId === id && task.implementation));
+    const active = implementations.filter((session) => session.cleanupPhase === "active");
     return active.find((session) => session.runningThreadCount > 0) ?? active[0];
   };
   const linkedPrs = (id: string) => pullRequests().filter((pr) => pr.taskIds.includes(id));
@@ -1179,7 +1183,7 @@ export function createTasksView(props: {
                   {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
                   <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-[#727281]">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
                   {editable() && summary().status !== "done" && (() => {
-                    const activeSession = activeLinkedSession(summary().taskId);
+                    const activeSession = activeImplementationSession(summary().taskId);
                     if (activeSession) {
                       return (
                         <UIButton
@@ -1288,7 +1292,7 @@ export function createTasksView(props: {
                             <Icon name={open() ? "chevron" : "right"} size={11} color="#808090" />
                           </Button>
                           {editable() && !done && (() => {
-                            const activeSession = activeLinkedSession(id);
+                            const activeSession = activeImplementationSession(id);
                             if (activeSession) {
                               return (
                                 <UIButton

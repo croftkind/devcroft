@@ -48,6 +48,7 @@ pub struct WorkspaceRepoDto {
 
 #[derive(JsObject)]
 pub struct SessionLinkedTaskDto {
+    pub implementation: bool,
     pub parent_task_id: String,
     pub task_id: String,
     pub task_number: i64,
@@ -57,6 +58,7 @@ pub struct SessionLinkedTaskDto {
 
 fn linked_task_dto(task: SessionLinkedTask) -> SessionLinkedTaskDto {
     SessionLinkedTaskDto {
+        implementation: task.implementation,
         parent_task_id: task.parent_task_id,
         task_id: task.task_id,
         task_number: task.task_number,
@@ -642,6 +644,7 @@ impl From<TaskArtifactLink> for TaskArtifactLinkDto {
 
 #[derive(JsObject)]
 pub struct TaskSessionLinkDto {
+    pub implementation: bool,
     pub session_id: String,
     pub title: String,
     pub running_thread_count: i32,
@@ -653,6 +656,7 @@ pub struct TaskSessionLinkDto {
 impl From<TaskSessionLink> for TaskSessionLinkDto {
     fn from(session: TaskSessionLink) -> Self {
         Self {
+            implementation: session.implementation,
             session_id: session.session_id,
             title: session.title,
             running_thread_count: session.running_thread_count,
