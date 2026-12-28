@@ -75,7 +75,7 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
     ) -> Result<EnqueueWorkResponse, HostError> {
-        self.enqueue_workspace_work(req, None).await
+        self.enqueue_workspace_work(req, None, None).await
     }
 
     pub async fn create_session(
@@ -92,6 +92,22 @@ impl Orchestrator {
             session_prompt_title(prompt)
         } else {
             req.title.trim().to_owned()
+        };
+        let continuation = if let Some(spec) = req.continuation {
+            let manager = Arc::clone(&self.workspace_manager);
+            let ws = workspace_id.to_owned();
+            let id = session_id.clone();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    manager.stage_continuation(&ws, &id, &spec, None)
+                })
+                .await
+                .map_err(|err| {
+                    HostError::Internal(anyhow::anyhow!("stage continuation: {err}"))
+                })??,
+            )
+        } else {
+            None
         };
         self.enqueue_workspace_work(
             EnqueueWorkRequest {
@@ -112,6 +128,7 @@ impl Orchestrator {
                 &req.task_ids,
                 !req.title.trim().is_empty(),
             )),
+            continuation,
         )
         .await?;
         let workspace_manager = Arc::clone(&self.workspace_manager);
@@ -130,6 +147,7 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
         new_session: Option<(&str, &str, &[String], bool)>,
+        continuation: Option<crate::workspaces::StagedContinuation>,
     ) -> Result<EnqueueWorkResponse, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
@@ -546,6 +564,9 @@ impl Orchestrator {
                     }
 
 
+                    if let Some(checkout) = &continuation {
+                        checkout.publish(tx)?;
+                    }
                     Ok((
                         (request_id, user_item_id, new_revision, false, session_id),
                         evts,

@@ -1365,6 +1365,7 @@ use materialize::{
     checkout_path_exists, materialize_clean_git_clone, sanitize_cloned_git_dir,
     try_reflink_copy_git_dir, validate_checkout_git_state,
 };
+pub(crate) use materialize::{clone_clean_git_dir, git_config_unset_all_if_present};
 mod checkpoints;
 pub use checkpoints::{
     capture_baseline_checkpoint, delete_checkpoint_ref, finalize_checkpoint_on_disk,

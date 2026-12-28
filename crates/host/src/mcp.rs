@@ -1319,13 +1319,16 @@ fn tool_schema(name: &str) -> Value {
         }),
         "checkout_repo" => json!({
             "name": name,
-            "description": "Check out workspace repositories into this session and acquire write locks with before checkpoints. Use before editing a repository. A different branch_name creates a separate checkout. Always use the returned path.",
+            "description": "Check out workspace repositories into this session and acquire write locks with before checkpoints. Use before editing a repository. A different branch_name creates a separate checkout. Use continue_branch=true with branch_name to fetch that branch from origin, or also supply source_session_id to copy only committed changes from that session, or pr_number for the exact GitHub PR head. Always use the returned path.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repos": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "base_ref": { "type": "string" },
-                    "branch_name": { "type": "string" }
+                    "branch_name": { "type": "string" },
+                    "continue_branch": { "type": "boolean" },
+                    "source_session_id": { "type": "string" },
+                    "pr_number": { "type": "integer", "minimum": 1 }
                 },
                 "required": ["repos"],
                 "additionalProperties": false
@@ -1691,6 +1694,26 @@ fn execute_mcp_tool(
             let repos = optional_string_array_arg(args, "repos")?;
             let base_ref = optional_string_arg(args, "base_ref")?.unwrap_or_default();
             let branch_name = optional_string_arg(args, "branch_name")?.unwrap_or_default();
+            let continue_branch = args
+                .get("continue_branch")
+                .map(|value| {
+                    value.as_bool().ok_or_else(|| {
+                        HostError::InvalidArgument("continue_branch must be boolean".into())
+                    })
+                })
+                .transpose()?
+                .unwrap_or(false);
+            let source_session_id =
+                optional_string_arg(args, "source_session_id")?.unwrap_or_default();
+            let pr_number = args
+                .get("pr_number")
+                .map(|value| {
+                    value.as_i64().filter(|n| *n > 0).ok_or_else(|| {
+                        HostError::InvalidArgument("pr_number must be a positive integer".into())
+                    })
+                })
+                .transpose()?
+                .unwrap_or_default();
             let specs = repos
                 .iter()
                 .map(|repo| {
@@ -1699,6 +1722,9 @@ fn execute_mcp_tool(
                         workspace_repo_id: resolved.workspace_repo_id,
                         base_ref: base_ref.clone(),
                         branch_name: branch_name.clone(),
+                        continue_branch,
+                        pr_number,
+                        source_session_id: source_session_id.clone(),
                     })
                 })
                 .collect::<Result<Vec<_>, HostError>>()?;
@@ -1731,7 +1757,7 @@ fn execute_mcp_tool(
                 )?;
                 checked_out.push(json!({
                     "workspace_repo_id": repo.workspace_repo_id, "source_repo_id": repo.source_repo_id, "repo_name": repo.repo_name,
-                    "path": ws_root.join(&repo.canonical_rel_path), "branch_name": repo.branch_name,
+                    "path": ws_root.join(&repo.canonical_rel_path), "branch_name": repo.branch_name, "upstream": repo.upstream,
                     "base_ref": repo.base_ref, "base_oid": repo.base_oid, "write_lock": lock,
                 }));
             }
@@ -1744,7 +1770,7 @@ fn execute_mcp_tool(
             })?;
             let repos: Vec<_> = session.repos.iter().map(|repo| json!({
                 "workspace_repo_id": repo.workspace_repo_id, "source_repo_id": repo.source_repo_id, "repo_name": repo.repo_name,
-                "branch_name": repo.branch_name, "base_ref": repo.base_ref, "base_oid": repo.base_oid,
+                "branch_name": repo.branch_name, "upstream": repo.upstream, "base_ref": repo.base_ref, "base_oid": repo.base_oid,
                 "checkout_phase": repo.checkout_phase, "write_lock_attempt_id": repo.write_lock_attempt_id,
                 "canonical_rel_path": repo.canonical_rel_path,
             })).collect();

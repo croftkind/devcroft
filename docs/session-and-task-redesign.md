@@ -73,8 +73,14 @@ What **is** kept:
 - **Isolated `cow_clone` checkouts & checkpoints:** Parallel sessions never collide on files or branches, and per-turn `before`/`after` Git checkpoints still power turn diffs.
 - **Within-session child coordination:** Per-repo `session_repos.write_lock_attempt_id` serializes writes only between sibling child threads inside the same session.
 
+### Continuing task work
+
+- **Run in Child** opens the child thread dialog for an unfinished subtask in a linked active session. The prompt includes the parent and subtask descriptions, asks the child to update the subtask, and requests a short handoff on the parent so the next session receives it in task context.
+- **New session** from a task defaults to a fresh branch. Select **Continue existing branch** to prepare a clean checkout before the first turn. Active sessions supply committed changes only. Archived sessions supply a branch name to fetch from origin. Linked PRs use the GitHub pull ref and track origin only when the branch points to that commit.
+- For MCP, pass `continue_branch: true` and `branch_name` to `checkout_repo`. Optionally pass `source_session_id` for an independent local copy with no upstream or `pr_number` for a PR head. The diff and PR base stays separate in `base_ref`. Missing refs fail the checkout. A duplicate branch within one session is rejected.
+
 ### CWD & Mid-Turn `checkout_repo` Flow
-- Every session creates `<ws>/sessions/<session-id>/repos/` on disk (empty, <1 ms).
+- Every session creates `<ws>/sessions/<session-id>/repos/` on disk. It starts empty unless a continuation is selected.
 - `session_main` runs with:
   - `cwd = <ws>/sessions/<session-id>/repos` (stays stable across all turns so `native_sessions` never resets, and prevents accidental relative-path edits into `<ws>/repos`)
   - `DEVCROFT_WORKSPACE_REPOS = <ws>/repos` (shared exploration mirror — agents read here, never edit here)
