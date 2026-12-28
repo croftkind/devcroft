@@ -1053,8 +1053,19 @@ pub(crate) fn load_workspace_conversation_snapshot(
         });
     }
 
+    let now = now_ms();
+    let cold_wake = cold_wake(conn, &summary, &attempts, now)?;
+    let warm_compaction_milestone = match (attempts.last(), &cold_wake) {
+        (Some(attempt), Some(wake))
+            if !wake.cache_likely_expired && wake.last_context_used_tokens >= 60_000 =>
+        {
+            crate::orchestrator::warm::milestone(conn, conversation_id, &attempt.attempt_id, now)?
+        }
+        _ => String::new(),
+    };
     Ok(ConversationSnapshot {
-        cold_wake: cold_wake(conn, &summary, &attempts, now_ms())?,
+        warm_compaction_milestone,
+        cold_wake,
         background_tasks: load_background_tasks(conn, conversation_id)?,
         summary: Some(summary),
         high_water_seq,
@@ -1067,6 +1078,15 @@ pub(crate) fn load_workspace_conversation_snapshot(
         artifact_publications,
         live_trace_json: String::new(),
     })
+}
+
+// Idle estimates, not a guarantee of provider cache retention.
+pub(crate) fn cache_ttl_ms(provider: &str) -> i64 {
+    if provider == "claude" {
+        5 * 60_000
+    } else {
+        60 * 60_000
+    }
 }
 
 fn cold_wake(
@@ -1096,8 +1116,7 @@ fn cold_wake(
     let Some((native_ref, cwd, last_activity_at_ms, provider)) = native else {
         return Ok(None);
     };
-    // These are idle estimates, not a guarantee of provider cache retention.
-    let cache_ttl_ms = if provider == "claude" { 5 } else { 60 } * 60_000;
+    let cache_ttl_ms = cache_ttl_ms(&provider);
     Ok(attempts.iter().rev().find_map(|attempt| {
         if attempt.native_conversation_id != native_ref || attempt.cwd != cwd {
             return None;

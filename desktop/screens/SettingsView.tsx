@@ -334,6 +334,8 @@ export function SettingsView(props: {
   const confirmDeleteWs = signal(false);
   const wsEditId = signal("");
   const wsEditName = signal("");
+  const idleCompaction = signal(false);
+  const warmTokens = signal("80000");
   const wsEditProfileId = signal("");
 
   effect(() => {
@@ -343,6 +345,8 @@ export function SettingsView(props: {
       batch(() => {
         wsEditId.set(ws.summary.workspaceId);
         wsEditName.set(ws.summary.name);
+        idleCompaction.set(ws.summary.idleCompaction ?? false);
+        warmTokens.set(String(ws.summary.warmCompactionTokens || 80_000));
         wsEditProfileId.set(ws.summary.profileId);
       });
     }
@@ -356,6 +360,11 @@ export function SettingsView(props: {
       wsError.set("Workspace name is required.");
       return;
     }
+    const warmCompactionTokens = Number(warmTokens());
+    if (!Number.isInteger(warmCompactionTokens) || warmCompactionTokens < 60_000 || warmCompactionTokens > 2_147_483_647) {
+      wsError.set("Enter a whole number of tokens between 60,000 and 2,147,483,647.");
+      return;
+    }
     const nextProfileId = wsEditProfileId() || ws.summary.profileId;
     wsPending.set(true);
     wsError.set("");
@@ -366,6 +375,8 @@ export function SettingsView(props: {
         name: nextName,
         profileId: nextProfileId,
         accentColor: ws.summary.accentColor,
+        idleCompaction: idleCompaction(),
+        warmCompactionTokens,
       }
       );
       props.onWorkspaceChanged(updated);
@@ -1362,6 +1373,22 @@ export function SettingsView(props: {
                             class={inputClass}
                           />
                         </View>
+                      </View>
+                      <View class="flex-row items-center gap-3">
+                        <View class="min-w-0 flex-1 gap-1">
+                          <Text class="text-xs font-semibold text-foreground">Warm compaction threshold</Text>
+                          <Text class="text-xs text-muted-foreground">Suggest compaction at milestones in the main session thread. Minimum 60,000 tokens.</Text>
+                        </View>
+                        <Input accessibilityLabel="Warm compaction token threshold" value={warmTokens()}
+                          onChange={({ value }) => warmTokens.set(value)} class={`${inputClass} w-24`} />
+                      </View>
+                      <View class="flex-row items-center gap-3">
+                        <View class="min-w-0 flex-1 gap-1">
+                          <Text class="text-xs font-semibold text-foreground">Compact idle sessions automatically</Text>
+                          <Text class="text-xs text-muted-foreground">After 3½ minutes idle, compact above the threshold with a minimum of 80,000 tokens. Uses provider quota.</Text>
+                        </View>
+                        <Switch accessibilityLabel="Compact idle sessions automatically" checked={idleCompaction()}
+                          onChange={() => idleCompaction.update((value) => !value)} />
                       </View>
                       <View class="flex-row justify-end">
                         <Button

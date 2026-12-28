@@ -20,6 +20,8 @@ pub struct WorkspaceCreateInput {
 
 #[derive(JsObject)]
 pub struct WorkspaceUpdateInput {
+    pub idle_compaction: bool,
+    pub warm_compaction_tokens: i32,
     pub workspace_id: String,
     pub name: String,
     pub profile_id: String,
@@ -252,6 +254,8 @@ impl WorkspaceHost {
     /// Updates a workspace's name, bound profile, and accent color.
     pub async fn update(input: WorkspaceUpdateInput) -> Result<WorkspaceDto, String> {
         let WorkspaceUpdateInput {
+            idle_compaction,
+            warm_compaction_tokens,
             workspace_id,
             name,
             profile_id,
@@ -261,6 +265,8 @@ impl WorkspaceHost {
             client
                 .workspace_service()
                 .update_workspace(UpdateWorkspaceRequest {
+                    idle_compaction: Some(idle_compaction),
+                    warm_compaction_tokens: Some(warm_compaction_tokens),
                     workspace_id,
                     name,
                     profile_id,

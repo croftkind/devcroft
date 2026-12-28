@@ -114,6 +114,7 @@ export function WorkspaceConversation(props: {
   reviewConversations?: ConversationSummaryDto[];
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
+  warmCompaction?: { milestone: string; tokens: number };
   coldWake?: { tokens: number; automatic: boolean };
   onResumeFullContext?: () => void;
   onRollover?: () => void;
@@ -1562,6 +1563,17 @@ export function WorkspaceConversation(props: {
                 </View>
               ))}
             </Scroll>
+          </View>
+        )}
+        {props.warmCompaction && canCompact() && !activeAttempt() && !background()
+          && !queuedRequests().length && !props.snapshot?.pendingRequests.length && (
+          <View class="flex-row flex-wrap items-center gap-2 px-2">
+            <Text class="text-xs text-muted-foreground">
+              {`${props.warmCompaction.milestone} · ~${formatCompactTokens(props.warmCompaction.tokens)} tokens in context`}
+            </Text>
+            <ActionButton size="xs" variant="ghost" accessibilityLabel="Compact while cache is warm" onPress={props.onCompact}>
+              <Text class="text-xs text-dev-link">Compact while cache is warm</Text>
+            </ActionButton>
           </View>
         )}
         {props.coldWake && (

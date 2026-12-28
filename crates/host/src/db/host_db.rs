@@ -40,6 +40,20 @@ impl HostDb {
         )? {
             tx.execute_batch("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspaces') WHERE name='idle_compaction')",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE workspaces ADD COLUMN idle_compaction INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE workspaces ADD COLUMN warm_compaction_tokens INTEGER NOT NULL DEFAULT 80000;
+                ALTER TABLE pull_requests ADD COLUMN head_changed_at_ms INTEGER;
+                CREATE TRIGGER pr_head_created AFTER INSERT ON pull_requests
+                WHEN NEW.session_id IS NOT NULL
+                BEGIN UPDATE pull_requests SET head_changed_at_ms = NEW.synced_at_ms WHERE pull_request_id = NEW.pull_request_id; END;
+                CREATE TRIGGER pr_head_changed AFTER UPDATE OF head_oid ON pull_requests
+                WHEN NEW.session_id IS NOT NULL AND NEW.head_oid <> OLD.head_oid
+                BEGIN UPDATE pull_requests SET head_changed_at_ms = NEW.synced_at_ms WHERE pull_request_id = NEW.pull_request_id; END;")?;
+        }
         // Older databases kept only the current title. Freeze that value for legacy revisions.
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifact_revisions') WHERE name='title')",
