@@ -1,3 +1,4 @@
+import { Button as ActionButton } from "../ui";
 import { transcriptKey, type InboxFocus, InboxTargetView, type AddressReviewRequest, RuntimeRequestCard, ArtifactPublicationCard, RETRYABLE_REQUEST_STATUSES, TimelineEntry } from "./ConversationTimeline";
 export { type AddressReviewRequest } from "./ConversationTimeline";
 import { compactConversation } from "./conversationAppearance";
@@ -113,6 +114,8 @@ export function WorkspaceConversation(props: {
   reviewConversations?: ConversationSummaryDto[];
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
+  coldWake?: { tokens: number; automatic: boolean };
+  onResumeFullContext?: () => void;
   onRollover?: () => void;
   onCompact: () => void;
   onSelectionChange: (selection: ThreadModelSelection) => void;
@@ -1559,6 +1562,22 @@ export function WorkspaceConversation(props: {
                 </View>
               ))}
             </Scroll>
+          </View>
+        )}
+        {props.coldWake && (
+          <View testID="cold-wake" class="gap-2 rounded-lg border border-border bg-muted px-3 py-2">
+            <Text class="text-xs text-muted-foreground">
+              {`Cache likely expired · ~${Math.round(props.coldWake.tokens / 1000)}k tokens in context. ${props.coldWake.automatic
+                ? "Sending will start fresh with a handoff." : "Resuming may re-bill the full context."}`}
+            </Text>
+            <View class="flex-row flex-wrap gap-2">
+              <ActionButton size="xs" variant="primary" accessibilityLabel="Continue Fresh with Handoff" onPress={props.onRollover}>
+                <Text class="text-xs text-primary-foreground">Continue Fresh with Handoff</Text>
+              </ActionButton>
+              <ActionButton size="xs" variant="ghost" accessibilityLabel="Resume Full Context" onPress={props.onResumeFullContext}>
+                <Text class="text-xs text-foreground">Resume Full Context</Text>
+              </ActionButton>
+            </View>
           </View>
         )}
         {!showEmptyState() && props.composerActions}

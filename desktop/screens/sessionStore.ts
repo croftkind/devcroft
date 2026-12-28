@@ -1,4 +1,5 @@
-import { computed, signal } from "nsh";
+import { autoIdleMs, autoRollover, isColdWake, minimumColdTokens } from "./coldWake";
+import { computed, effect, signal } from "nsh";
 import { createStreamingBuffers } from "./conversationStream";
 import { type TaskSummaryDto, type ConversationSnapshotDto, type ConversationSummaryDto, type SessionDto } from "devcroft/native";
 import { type MessageAnchor } from "./artifactAnchors";
@@ -16,6 +17,39 @@ export function createSessionStore() {
   const activeSessionThreadId = signal<string>("");
   const sessionMainSummary = signal<ConversationSummaryDto | null>(null);
   const activeSnapshot = signal<ConversationSnapshotDto | null>(null);
+  const resumedAt = signal<Record<string, number>>({});
+  const wakeClock = signal(0);
+  // Re-evaluate an open, idle composer at each deadline without polling.
+  effect(() => {
+    const wake = activeSnapshot()?.coldWake;
+    if (!wake || wake.lastContextUsedTokens < minimumColdTokens) return;
+    const now = Date.now();
+    const timers = [...new Set([wake.cacheTtlMs, autoIdleMs])]
+      .map((ttl) => wake.lastActivityAtMs + ttl + 1 - now)
+      .filter((delay) => delay > 0)
+      .map((delay) => setTimeout(() => wakeClock.set(Date.now()), delay));
+    return () => timers.forEach((timer) => clearTimeout(timer));
+  });
+  const coldWake = (providerId: string) => {
+    wakeClock();
+    const now = Date.now();
+    const snap = activeSnapshot();
+    const wake = snap?.coldWake;
+    if (!snap || !wake || providerId !== snap.summary.providerInstanceId
+      || resumedAt()[snap.summary.conversationId] === wake.lastActivityAtMs
+      || !isColdWake(wake, now)) return undefined;
+    return {
+      tokens: wake.lastContextUsedTokens,
+      automatic: autoRollover(snap.summary.workspaceId) && now - wake.lastActivityAtMs > autoIdleMs,
+    };
+  };
+  const resumeFullContext = () => {
+    const snap = activeSnapshot();
+    if (snap?.coldWake) {
+      const at = snap.coldWake.lastActivityAtMs;
+      resumedAt.update((prev) => ({ ...prev, [snap.summary.conversationId]: at }));
+    }
+  };
   const conversationLoaded = computed(() => activeSnapshot() !== null);
   const tool = signal<"diff" | undefined>();
   const toolInitialRepoId = signal<string | undefined>();
@@ -33,5 +67,5 @@ export function createSessionStore() {
   const actionBusy = signal(false);
   const actionError = signal("");
 
-  return { sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError };
+  return { coldWake, resumeFullContext, sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError };
 }

@@ -225,7 +225,17 @@ message StopBackgroundWorkResponse {
   bool deduplicated = 2;
 }
 
+// Present only for a native session with measured or estimated context usage.
+message ColdWake {
+  int64 last_activity_at_ms = 1;
+  uint64 last_context_used_tokens = 2;
+  uint64 last_context_capacity_tokens = 3;
+  int64 cache_ttl_ms = 4;
+  bool cache_likely_expired = 5;
+}
+
 message ConversationSnapshot {
+  ColdWake cold_wake = 12;
   repeated BackgroundTaskRecord background_tasks = 10;
   ConversationSummary summary = 1;
   int64 high_water_seq = 2;

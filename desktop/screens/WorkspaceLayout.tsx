@@ -301,7 +301,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const artifactList = signal<{ workspaceId: string; entries: ArtifactSummaryDto[] } | null>(null);
   const artifactListError = signal("");
   const artifactVersion = signal(0);
-  const { sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError } = createSessionStore();
+  const { coldWake, resumeFullContext, sessionDraft, selectedTaskId, taskRevision, taskChoices, taskChoiceError, activeSession, activeSessionThreadId, sessionMainSummary, activeSnapshot, conversationLoaded, tool, toolInitialRepoId, diffInitialMode, diffInitialAttemptId, diffRefreshToken, drafts, executionOptionsByConv, draftAnchors, enqueueReceipts, modelSelections, stream, actionBusy, actionError } = createSessionStore();
   let draftFocus = 0;
   // --- Shell layout state ---
   const query = signal("");
@@ -2115,7 +2115,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     });
   };
 
-  const enqueueMessage = async (wsId: string, snap: ConversationSnapshotDto, text: string, sel: ThreadModelSelection) => {
+  const enqueueMessage = async (
+    wsId: string, snap: ConversationSnapshotDto, text: string, sel: ThreadModelSelection, automatic: boolean,
+  ) => {
     const convId = snap.summary.conversationId;
     const providerId = sel.providerInstanceId || snap.summary.providerInstanceId;
     const effort = effortToWire(sel.effort);
@@ -2125,6 +2127,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const anchors = text === "/compact" ? [] : draftAnchors()[convId] ?? [];
     const anchorsJson = JSON.stringify(anchors);
     const initialDraft = drafts()[convId];
+    if (automatic) {
+      await ThreadHost.rolloverConversationContext({ workspaceId: wsId, conversationId: convId });
+      if (!isConversationStillSelected(wsId, convId)) return;
+      // Don't repeat a successful handoff if enqueue fails and the user retries.
+      await loadConversationSnapshot(wsId, convId);
+      if (!isConversationStillSelected(wsId, convId)) return;
+    }
     const key = JSON.stringify([wsId, providerId, sel.model, effort, optionsJson, text, anchorsJson]);
     let receipt = enqueueReceipts.get(convId);
     if (receipt?.key !== key) {
@@ -2208,10 +2217,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       });
       return;
     }
+    const automatic = canRollover() && coldWake(sel.providerInstanceId)?.automatic;
     actionBusy.set(true);
     actionError.set("");
     try {
-      await enqueueMessage(wsId, snap, text, sel);
+      await enqueueMessage(wsId, snap, text, sel, !!automatic);
     } catch (err) {
       if (!disposed && activeWorkspaceIdRef === wsId) actionError.set(String(err));
     } finally {
@@ -4133,6 +4143,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         reviewConversations={props.session?.reviewConversations}
         onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId()]: value }))}
         onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
+        coldWake={props.snapshot && canRollover() && convId() === activeConversationId()
+          ? coldWake(currentSelectionForConversation(props.snapshot).providerInstanceId) : undefined}
+        onResumeFullContext={resumeFullContext}
         onRollover={canRollover() ? () => void rolloverContext() : undefined}
         onCompact={() => void sendMessage("/compact")}
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}

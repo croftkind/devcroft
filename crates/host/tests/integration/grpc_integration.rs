@@ -2570,6 +2570,11 @@ for line in sys.stdin:
     assert_eq!(details["turn"]["thinkingTokens"], 2);
     assert_eq!(details["context"]["usedTokens"], 15);
     assert_eq!(details["context"]["capacityTokens"], 100);
+    let wake = conversation.cold_wake.unwrap();
+    assert_eq!(wake.last_context_used_tokens, 15);
+    assert_eq!(wake.last_context_capacity_tokens, 100);
+    assert!(wake.last_activity_at_ms > 0);
+    assert!(!wake.cache_likely_expired);
     assert!(details.get("windows").is_none());
     let idle = after
         .entries

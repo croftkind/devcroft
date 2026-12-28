@@ -14,7 +14,7 @@ pub use bridge::{
 pub use bridge::{
     ArtifactBodyDto, ArtifactManifestEntryDto, ArtifactPreviewAssetDto, ArtifactPublicationDto,
     ArtifactRevisionDto, ArtifactSummaryDto, AttemptDto, BackgroundTaskDto, CancelAttemptResultDto,
-    ConnectionDto, ContentHost, ConversationSnapshotDto, ConversationSummaryDto,
+    ColdWakeDto, ConnectionDto, ContentHost, ConversationSnapshotDto, ConversationSummaryDto,
     DataDirectoryInfoDto, DelegationDto, EnqueueWorkResultDto, EnvironmentInfoDto,
     EventEnvelopeDto, EventSubscription, FileEntryDto, HostBridge, ListFilesResultDto, ProfileDto,
     ProviderInstanceDto, ProviderInstanceInputDto, ReadFileResultDto, ResolveUncertainResultDto,
