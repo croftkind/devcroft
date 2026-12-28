@@ -589,6 +589,12 @@ export function SessionInspector(props: {
     if (!next.delete(section)) next.add(section);
     return next;
   });
+  // Pointer activation does not always move native focus from a previously open chat.
+  const pressSection = (section: SessionInspectorSection) => {
+    setActivePane("inspector");
+    jumpTo(section);
+    toggleSection(section);
+  };
   const reposOpen = () => !collapsed().has("repositories");
   const threadsOpen = () => !collapsed().has("threads");
   const artifactsOpen = () => !collapsed().has("artifacts");
@@ -968,7 +974,7 @@ export function SessionInspector(props: {
               accessibilityLabel="Threads & Reviews"
               accessibilityState={{ expanded: threadsOpen() }}
               class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:threads") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
-              onPress={() => toggleSection("threads")}
+              onPress={() => pressSection("threads")}
             >
               <Icon name={threadsOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
               <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
@@ -1028,7 +1034,7 @@ export function SessionInspector(props: {
                 accessibilityLabel="Repositories"
                 accessibilityState={{ expanded: reposOpen() }}
                 class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:repositories") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
-                onPress={() => toggleSection("repositories")}
+                onPress={() => pressSection("repositories")}
               >
                 <Icon name={reposOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
                 <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
@@ -1088,7 +1094,7 @@ export function SessionInspector(props: {
           activePrCursorId={isPaneFocused("inspector") && currentItem()?.id.startsWith("pr:") ? currentItem()!.id.slice(3) : ""}
           bindPrRowRef={(prId) => bindRowRef(`pr:${prId}`)}
           clipRef={() => inspectorContainerRef}
-          onToggle={() => toggleSection("prs")}
+          onToggle={() => pressSection("prs")}
           onOpenReview={props.onOpenPullRequest}
           onProjectionChanged={props.onProjectionChanged}
         />
@@ -1117,7 +1123,7 @@ export function SessionInspector(props: {
               accessibilityLabel="Artifacts"
               accessibilityState={{ expanded: artifactsOpen() }}
               class={`${rowFocus} h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:artifacts") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
-              onPress={() => toggleSection("artifacts")}
+              onPress={() => pressSection("artifacts")}
             >
               <Icon name={artifactsOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
               <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">
@@ -1201,7 +1207,7 @@ export function SessionInspector(props: {
                 accessibilityLabel="Tasks"
                 accessibilityState={{ expanded: tasksOpen() }}
                 class={`${rowFocus} min-w-0 flex-1 h-6 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor("section:tasks") ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
-                onPress={() => toggleSection("tasks")}
+                onPress={() => pressSection("tasks")}
               >
                 <Icon name={tasksOpen() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
                 <Text class="shrink line-clamp-1 text-[10.5px] font-semibold tracking-[0.6px] text-dev-caption">

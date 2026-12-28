@@ -6745,6 +6745,68 @@ test("Wiki link conversion preserves literal code and rejects unsafe slugs", () 
   expect(wikiLinkTarget("devcroft:wiki/../secret")).toBe(undefined);
 });
 
+test("General Chat isolates unsent drafts by profile and keeps the workspace out of the composer", async () => {
+  const state = createFixtureState();
+  state.profiles.push({ ...state.profiles[0], profileId: "prof-personal", name: "Personal" });
+  const app = await open("./App.tsx", {
+    width: 1280, height: 800, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:General");
+  await app.press("label:New General Chat");
+  await app.type("label:Message", "Work draft");
+  await app.press("label:Chat profile");
+  await app.press("Personal");
+  await app.press("label:New General Chat");
+  expect(app.value("label:Message")).toBe("");
+  await app.type("label:Message", "Personal draft");
+  await app.press("label:Chat profile");
+  await app.press("Work");
+  await app.press("label:New General Chat");
+  expect(app.value("label:Message")).toBe("Work draft");
+  expect(state.calls.some((call) => call.name === "ThreadHost.createConversation")).toBe(false);
+});
+
+test("General owns the switcher, global terminal and last section independently of the loaded workspace", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": { ...buildNativeMocks(state), "WikiHost.list": async () => [] } },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.waitFor("devcroft/session-1");
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Search tasks");
+  await app.press("label:Workspace");
+  await app.press("label:General");
+  await app.waitFor("label:Chat profile");
+  expect(app.shows("devcroft/session-1")).toBe(false);
+  await app.waitUntil(() => !app.shows("cluster-platform"));
+  await app.press("label:Knowledge Wiki");
+  await app.waitFor("label:Search Wiki");
+  expect(app.shows("label:Chat profile")).toBe(false);
+  await app.press("label:Open terminal");
+  await app.waitFor("label:Workspace terminal tab global-1");
+  expect(state.terminals[0].workspaceId).toBe("");
+  await app.press("label:Close terminal");
+  await app.press("label:New Wiki Entry");
+  await app.waitFor("label:Wiki inspector");
+  await app.type("label:Wiki title", "Draft page");
+  await app.press("label:Workspace");
+  expect(app.accessibility("label:General")?.checked).toBe("true");
+  expect(app.accessibility("label:cluster-platform")?.checked).toBe("false");
+  await app.press("label:cluster-platform");
+  await app.waitFor("label:Search tasks");
+  await app.press("label:Workspace");
+  await app.press("label:General");
+  await app.waitFor("label:Wiki title");
+  expect(app.value("label:Wiki title")).toBe("Draft page");
+  await app.press("label:Settings");
+  await app.waitFor("App Settings");
+});
+
 test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats", async () => {
   const state = createFixtureState();
   const mocks = buildNativeMocks(state);
@@ -6781,21 +6843,24 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
-  await app.waitFor("Scratch chats across profiles");
-  await app.press("label:General Chat");
+  await app.press("label:General");
   await app.waitFor("Host access (unsandboxed)");
   await app.waitFor("No general chats in this profile yet.");
 
   await app.press("label:New General Chat");
   await app.waitFor("Start a general chat with full host access (no workspace repository context; actions require approval).");
+  expect(state.calls.some((call) => call.name === "ThreadHost.createConversation")).toBe(false);
+  await app.type("label:Message", "Inspect /etc/hosts");
+  await app.press("label:Knowledge Wiki");
+  await app.press("label:General Chat");
+  expect(app.value("label:Message")).toBe("Inspect /etc/hosts");
+  await app.press("label:Send message");
+  await app.waitFor("Inspect /etc/hosts");
   const createCall = state.calls.find((c) => c.name === "ThreadHost.createConversation");
   expect(createCall?.args[1]).toBe("");
   expect(createCall?.args[2]).toBe("prof-work");
   expect(createCall?.args[6]).toBe("general");
 
-  await app.type("label:Message", "Inspect /etc/hosts");
-  await app.keyboard.press("enter");
-  await app.waitFor("Inspect /etc/hosts");
   const enqueueCall = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
   expect(enqueueCall?.args[1]).toBe("");
   expect(enqueueCall?.args[2]).toBe("prof-work");
@@ -6803,17 +6868,20 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   await app.waitFor("The hosts file contains local hostname mappings.");
   await app.waitFor("400 in");
 
+  await app.press("label:Chat actions for New general chat");
   await app.press("label:Rename chat");
   await app.type("label:Rename general chat", " — Diagnostics");
   await app.press("label:Save chat name");
   await app.waitFor("New general chat — Diagnostics");
   expect(state.calls.some((c) => c.name === "ThreadHost.renameConversation")).toBe(true);
 
+  await app.press("label:Chat actions for New general chat — Diagnostics");
   await app.press("label:Delete New general chat — Diagnostics");
   await app.keyboard.press("mod+k");
   expect(app.shows("label:Search Command Palette")).toBe(false);
   await app.press("label:Cancel chat deletion");
   expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(false);
+  await app.press("label:Chat actions for New general chat — Diagnostics");
   await app.press("label:Delete New general chat — Diagnostics");
   await app.press("label:Permanently delete chat");
   await app.waitFor("No general chats in this profile yet.");
@@ -7919,6 +7987,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   // Navigate to Wiki via Workspace Switcher ('w').
   await app.keyboard.press("w");
   await app.waitFor("label:Shortcut esc: Close");
+  await app.press("label:General");
   await app.press("label:Knowledge Wiki");
   await app.waitFor("Choose an entry or create a new one.");
 
@@ -8104,6 +8173,7 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
 
   // Finding 1 (Wiki): Restore empty Wiki destination by clearing selection on Back.
   await app.press("label:Workspace");
+  await app.press("label:General");
   await app.press("label:Knowledge Wiki");
   await app.waitFor("Choose an entry or create a new one.");
   await app.press("Sidebar Wiki Page");
@@ -8543,9 +8613,13 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   // Verify NORMAL bindings immediately work without needing an extra Escape.
   await app.keyboard.press("w");
-  await app.waitFor("label:Knowledge Wiki");
+  await app.press("label:General");
+  await app.press("label:New General Chat");
+  await app.waitFor("label:Message");
   await app.press("label:Knowledge Wiki");
   await app.waitFor("Choose an entry or create a new one.");
+  await app.keyboard.press("ctrl+o");
+  await app.waitFor("label:Filter general chats");
   await app.keyboard.press("ctrl+o");
   await app.waitFor("Add rate limiting");
 
@@ -9486,7 +9560,7 @@ test("Navigation Phase 4: <DiffView> Vim navigation (hunks, files, fold, V-LINE 
 
   // --- Part 2: Wiki <RichEditor> Vim layer + [[wiki-link]] suggestion coexistence ---
   await app.keyboard.press("w");
-  await app.waitFor("label:Knowledge Wiki");
+  await app.press("label:General");
   await app.press("label:Knowledge Wiki");
   await app.waitFor("guides");
   await app.press("guides");
@@ -10666,13 +10740,15 @@ test("General Chats batches rapid text_delta chunks and clears live buffers on a
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
-  await app.waitFor("Scratch chats across profiles");
-  await app.press("label:General Chat");
+  await app.press("label:General");
   await app.waitFor("Host access (unsandboxed)");
 
   await app.press("label:New General Chat");
   await app.waitFor("Start a general chat with full host access (no workspace repository context; actions require approval).");
 
+  await app.type("label:Message", "Test streaming");
+  await app.keyboard.press("enter");
+  await app.waitFor("Test streaming");
   const generalConv = Object.values(state.conversations).find((c) => c.summary.kind === "general");
   expect(generalConv).toBeDefined();
   const convId = generalConv!.summary.conversationId;
@@ -11948,8 +12024,9 @@ test("Wiki retains pending edits and manual slugs across navigation before autos
   });
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
+  await app.press("label:General");
   await app.press("label:Knowledge Wiki");
-  await app.press("New");
+  await app.press("label:New Wiki Entry");
   await app.type("label:Wiki folder", "Team Notes");
   await app.type("label:Wiki title", "First draft");
   expect(app.value("label:Wiki slug")).toBe("team-notes/first-draft");

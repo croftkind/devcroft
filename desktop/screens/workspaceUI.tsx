@@ -22,6 +22,7 @@ export interface SidebarSlot {
   /** Filter or search control rendered below the workspace picker. */
   searchAction?: () => JSX.Element;
   create?: () => void;
+  createDisabled?: () => boolean;
   surfaceToolbar?: () => JSX.Element;
   /** Sidebar body rendered inside the shared sidebar. */
   render: () => JSX.Element;

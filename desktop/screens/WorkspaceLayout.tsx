@@ -1,4 +1,5 @@
-import { type SidebarEntry, sidebarSessionStatus, hasLiveCheckout, sidebarRowBase, sidebarRowTone, actionMenuClass, actionMenuItemClass, windowActionButtonClass, conversationTitle, SidebarConversationRow } from "./SidebarConversationRow";
+import { SidebarSearch } from "./SidebarSearch";
+import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveCheckout, sidebarRowBase, sidebarRowTone, actionMenuClass, actionMenuItemClass, windowActionButtonClass, conversationTitle, SidebarConversationRow } from "./SidebarConversationRow";
 import { createWorkspaceNavigation } from "./workspaceNavigation";
 import { createSessionStore } from "./sessionStore";
 import { createWorkspaceStore } from "./workspaceStore";
@@ -165,7 +166,6 @@ import {
   centerPaneSurfaceClass,
   floatingWorkspaceMarginClass,
   chromePaneSurfaceClass,
-  continuousCornerStyle,
   glassControlClass,
   glassControlStyle,
   glassPillClass,
@@ -180,7 +180,7 @@ import {
   rootWindowSurfaceClass,
   segmentedToolbarClass,
   setAppSidebarWidth,
-  sidebarFilterClass, paneGlassStyle, paneMacosProps,
+  paneGlassStyle, paneMacosProps,
   sidebarResizeHandleClass,
 
   toolbarButtonClass,
@@ -228,7 +228,7 @@ export interface WorkspaceLayoutProps {
 export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const { connection, hostReady, connectionError, connecting, hostUpdateDismissed, hostRestartPending, dataDir, profiles, usage, workspaces, providerLogin, activeWorkspace } = createWorkspaceStore();
 
-  const { page, settingsPage, generalChatTarget, prTarget, activePrId, wikiTarget, activeWikiSlug, wikiPending, wikiMounted, wikiDrafts, settingsSection, selectedEntryId } = createWorkspaceNavigation();
+  const { page, settingsPage, generalChatTarget, prTarget, activePrId, wikiTarget, activeWikiSlug, chatMounted, wikiMounted, wikiDrafts, settingsSection, selectedEntryId } = createWorkspaceNavigation();
   let generalChatTargetNonce = 0;
   let prTargetNonce = 0;
   const lastWorkspaceStorageKey = "devcroft.ui.lastWorkspaceId";
@@ -437,9 +437,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const sidebarOverride = signal<boolean | undefined>();
   const dockedInspectorOverride = signal<boolean | undefined>();
   const inspectorDrawerOpen = signal(false);
+  const chatScreen = signal<ReturnType<typeof createGeneralChatsView> | null>(null);
   const wikiScreen = signal<WorkspaceScreen | null>(null);
   const routedScreen = signal<WorkspaceScreen | null>(null);
-  const currentScreen = computed(() => page() === "wiki" ? wikiScreen() : routedScreen());
+  const currentScreen = computed<WorkspaceScreen | null>(() => page() === "wiki" ? wikiScreen() : page() === "general-chats" ? chatScreen() : routedScreen());
   const sidebarSlot = computed(() => currentScreen()?.sidebar ?? null);
   const centerHeaderSlot = computed(() => currentScreen()?.header ?? null);
   const rightPaneSlot = computed(() => currentScreen()?.inspector ?? null);
@@ -626,9 +627,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const onboardingActive = computed(() => !connecting() && !connectionError() && !activeWorkspace() && page() === "sessions");
   const currentGlobalDestination = computed(() => globalDestinations.find(({ id }) => id === page()));
   const workspacePage = computed(() => !currentGlobalDestination() || page() === "sessions");
-  // Keep the transcript and scroll position when only the workspace section changes.
+  // Keep the transcript and scroll position when visiting General or another workspace section.
   const keepSessionChat = computed(() =>
-    workspacePage() && conversationLoaded() && !sessionDraft() && !sessionSurfaceOpen()
+    conversationLoaded() && !sessionDraft() && !sessionSurfaceOpen()
       && !(page() === "artifacts" && showingOrigin()));
   const prSurface = computed(() => page() === "pull-requests" && !!activeWorkspace());
   const sidebarOpen = computed(() => sidebarOverride() ?? (sidebarDocked() && !onboardingActive()));
@@ -2429,7 +2430,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
   const toggleTerminal = () => batch(() => {
     if (modalOpen()) return;
-    if (!terminalOpen()) {
+    if (!terminalOpen() && workspacePage()) {
       const workspaceId = activeWorkspace()?.summary.workspaceId ?? "";
       const recent = lastRepoByWorkspace()[workspaceId];
       const repo = activeRepos().find((r) => r.workspaceRepoId === recent) ?? activeRepos()[0];
@@ -2717,13 +2718,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const pinned: SidebarEntry[] = [];
     const active: SidebarEntry[] = [];
     const today = sidebarDay();
-    const midnight = (daysAgo: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysAgo).getTime();
-    const buckets = [
-      { label: "Today", since: midnight(0), items: [] as SidebarEntry[] },
-      { label: "Yesterday", since: midnight(1), items: [] as SidebarEntry[] },
-      { label: "Previous 7 Days", since: midnight(7), items: [] as SidebarEntry[] },
-      { label: "Older", since: -Infinity, items: [] as SidebarEntry[] },
-    ];
+    const buckets = activityBuckets<SidebarEntry>(today);
     for (const entry of sidebarEntries()) {
       if (!filterText(entry.title)
         && !entry.session.linkedTasks.some((task) => filterText(`#${task.taskNumber} ${task.title}`))) continue;
@@ -3152,6 +3147,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       };
     }
 
+    if (dest === "general-chats") return { key: dest, label: "General Chat", page: dest };
+
     if (dest === "wiki") {
       const slug = activeWikiSlug() || wikiTarget()?.slug || "";
       return {
@@ -3364,7 +3361,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Search",
         icon: "file",
         defaultShortcut: quickOpenShortcut,
-        when: () => Boolean(activeWorkspace()),
+        when: () => workspacePage() && Boolean(activeWorkspace()),
         run: () => codeSearchMode.set("quick-open"),
       },
       {
@@ -3374,7 +3371,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Search",
         icon: "search",
         defaultShortcut: codeSearchShortcut,
-        when: () => Boolean(activeWorkspace()),
+        when: () => workspacePage() && Boolean(activeWorkspace()),
         run: () => codeSearchMode.set("search"),
       },
       {
@@ -3635,7 +3632,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         title: "Open Workspace Settings",
         category: "Workspace",
         icon: "settings",
-        when: () => Boolean(activeWorkspace()),
+        when: () => workspacePage() && Boolean(activeWorkspace()),
         run: () => navigate("workspace-settings"),
       },
       {
@@ -3931,7 +3928,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         open: () => navigate(dest.id),
       });
     }
-    if (workspaceId) {
+    if (workspaceId && workspacePage()) {
       tabEntries.push({
         id: "tab:workspace-settings",
         title: "Workspace Settings",
@@ -3947,7 +3944,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       { id: "tool:inbox", title: "Toggle Inbox", detail: "Agent attention items and PR updates", icon: "inbox", shortcut: keymap.label("mod+shift+i"), keywords: ["tool", "notifications"], open: () => toggleHeaderDialog("inbox") },
       { id: "tool:usage", title: "Toggle Usage & Limits", detail: "Provider quotas and rate limits", icon: "barChart", shortcut: keymap.label("mod+shift+u"), keywords: ["tool", "quota"], open: () => toggleHeaderDialog("usage") },
     ];
-    if (workspaceId) {
+    if (workspaceId && workspacePage()) {
       toolEntries.push(
         { id: "tool:quick-open", title: "Quick Open File", detail: "Jump to a file in the active workspace or session", icon: "file", shortcut: keymap.label(quickOpenShortcut), keywords: ["tool", "file", "open"], open: () => codeSearchMode.set("quick-open") },
         { id: "tool:code-search", title: "Search in Files", detail: "Full-text code search across workspace repos", icon: "search", shortcut: keymap.label(codeSearchShortcut), keywords: ["tool", "grep", "find"], open: () => codeSearchMode.set("search") },
@@ -3972,14 +3969,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           title: workspace.name,
           detail: workspaceProfileName(workspace.workspaceId),
           icon: "grid",
-          status: workspace.workspaceId === activeWorkspaceIdRef
+          status: workspacePage() && workspace.workspaceId === activeWorkspaceIdRef
             ? { label: "Current", color: token("dev-link") }
             : undefined,
           keywords: ["workspace", "switch"],
-          open: () => {
-            navigate("sessions");
-            if (workspace.workspaceId !== activeWorkspaceIdRef) void openWorkspace(workspace.workspaceId);
-          },
+          open: () => chooseWorkspace(workspace.workspaceId),
         })),
       },
       { title: "Tools", kind: "destination", entries: toolEntries },
@@ -4502,21 +4496,42 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
+  // Keep the last section for each destination independent of the loaded workspace.
+  let lastGeneral: "general-chats" | "wiki" = "general-chats";
+  const lastSections = new Map<string, { page: Page; query: string }>();
+  effect(() => {
+    const current = page();
+    if (current === "general-chats" || current === "wiki") {
+      lastGeneral = current;
+      if (current === "wiki") wikiMounted.set(true);
+      else chatMounted.set(true);
+    } else {
+      const id = activeWorkspace()?.summary.workspaceId;
+      if (id && id === activeWorkspaceIdRef) lastSections.set(id, { page: current, query: query() });
+    }
+  });
+
+  const chooseWorkspace = (id: string) => {
+    const section = lastSections.get(id);
+    batch(() => {
+      if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id);
+      navigate(section?.page ?? "sessions");
+      query.set(section?.query ?? "");
+    });
+  };
+
   const WorkspacePicker = (picker: { inToolbar?: boolean }) => (
     <View class="min-w-0 shrink flex-row items-center gap-1">
       <WorkspaceSwitcher
         openState={workspaceMenuOpen}
         inToolbar={picker.inToolbar}
-        workspace={activeWorkspace()?.summary ?? null}
+        general={!workspacePage()}
+        workspace={workspacePage() ? activeWorkspace()?.summary ?? null : null}
         workspaces={workspaces()}
         profiles={profiles()}
-        onSelect={(id) => {
-          navigate("sessions");
-          if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id);
-        }}
+        onSelect={chooseWorkspace}
         onSettings={() => navigate("workspace-settings")}
-        destinations={globalDestinations.filter((destination) => "menuLabel" in destination)
-          .map(({ id, menuLabel, description, icon }) => ({ label: menuLabel, description, icon, onSelect: () => navigate(id) }))}
+        onGeneral={() => { if (workspacePage()) navigate(lastGeneral); }}
         onNew={() => createWorkspaceOpen.set(true)}
       />
       <IconButton
@@ -4640,7 +4655,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </Text>
           </Button>
         ) : (
-          <Tabs orientation="horizontal" accessibilityLabel="Workspace sections" class={`${segmentedToolbarClass} h-8 p-[3px] ${platform.os === "macos" ? "" : "shadow-lg"}`} style={glassStyle()}>
+          <Tabs orientation="horizontal" accessibilityLabel={workspacePage() ? "Workspace sections" : "General sections"} class={`${segmentedToolbarClass} h-8 p-[3px] ${platform.os === "macos" ? "" : "shadow-lg"}`} style={glassStyle()}>
             {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
               <Tab accessibilityLabel={label} selected={page() === id}
                 class={`relative h-6 items-center justify-center rounded-full hover:bg-dev-row-hover selected:bg-dev-row-selected ${compactHeader() ? "w-7" : "px-2"}`}
@@ -4664,19 +4679,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const label = page() === "sessions" ? "Filter sessions" : page() === "editor" ? "Filter files" : "Filter artifacts";
     return (
       <View class="shrink-0 flex-row items-center gap-1.5 px-2 pb-2 pt-0.5">
-        <View class={sidebarFilterClass} style={continuousCornerStyle}>
-          <Icon name="search" size={12} color={token("dev-muted")} />
-          <Input ref={(node) => { searchInput = node; }} autoFocus={focusSearchOnMount}
-            class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
-            accessibilityLabel={page() === "artifacts" ? "Search artifacts" : label}
-            placeholder={`${label}…`} autoCorrect={false} value={query()}
-            onFocus={() => { focusSearchOnMount = false; }} onChange={({ value }) => {
-              collapsedSearchGroups.set([]);
-              query.set(value);
-            }} />
-          {query() ? <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => query.set("")} />
-            : <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>}
-        </View>
+        <SidebarSearch inputRef={(node) => { searchInput = node; }} autoFocus={focusSearchOnMount}
+          label={page() === "artifacts" ? "Search artifacts" : label} placeholder={`${label}…`}
+          value={query()} onFocus={() => { focusSearchOnMount = false; }}
+          onChange={(value) => { collapsedSearchGroups.set([]); query.set(value); }} />
         {page() === "artifacts" && (
           <MenuButton accessibilityLabel="Filter artifact format" class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-dev-divider bg-dev-row"
             items={["all", "text/markdown", "text/html", "image"].map((id) => ({ id, label: id === "all" ? "All formats" : artifactFormat(id), checked: id === artifactFilter() }))}
@@ -4697,8 +4703,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <View class={`h-8 shrink-0 flex-row items-center rounded-full p-0.5 ${platform.os === "macos" ? "" : "border border-dev-toolbar-outline bg-dev-toolbar shadow-lg"}`} style={glassStyle()}>
         <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
           onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-          profiles={profiles()} activeProfileId={activeProfile()?.profileId}
-          selection={activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!) : draftModelSelection()}
+          profiles={profiles()} activeProfileId={workspacePage() ? activeProfile()?.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined}
+          selection={workspacePage() ? (activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!) : draftModelSelection())
+            : page() === "general-chats" ? chatScreen()?.selection() : undefined}
           onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
         <View class="mx-0.5 h-3 w-px bg-dev-divider" />
         <WorkspaceInbox store={inbox} agentStore={agentActivity}
@@ -4734,7 +4741,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   bindApplicationMenu({
     isRecordingShortcut: () => isRecordingShortcut(),
     hasWorkspace: () => !!activeWorkspace(),
-    hasActiveSession: () => !!activeSession(),
+    hasActiveSession: () => workspacePage() && !!activeSession(),
     sidebarShown: () => sidebarOpen(),
     canToggleInspector: () => !!rightSidebarToggle(),
     inspectorShown: () => rightOpen(),
@@ -4752,7 +4759,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       keybindingsHelp: keybindingsHelpShortcut,
     },
     onNavigate: (next) => navigate(next),
-    onNewSession: () => openSessionDraft(),
+    onNewSession: () => workspacePage() ? openSessionDraft() : sidebarSlot()?.create?.(),
     onNewWorkspace: () => createWorkspaceOpen.set(true),
     onOpenCodeSearch: (mode) => codeSearchMode.set(mode),
     onToggleSidebar: () => toggleSidebar(),
@@ -5137,7 +5144,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const RightToggle = () => () => {
     const toggle = rightSidebarToggle();
     if (!toggle) return null;
-    const label = page() === "tasks" ? "Toggle task inspector" : page() === "artifacts" ? "Toggle artifact inspector"
+    const label = page() === "wiki" ? "Toggle wiki inspector" : page() === "tasks" ? "Toggle task inspector" : page() === "artifacts" ? "Toggle artifact inspector"
       : page() === "pull-requests"
       ? (activePrId() ? "Toggle PR review chat" : "Toggle PR inspector") : "Toggle session inspector";
     return (
@@ -5297,6 +5304,17 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             {!sidebarOpen() && <WorkspacePicker inToolbar />}
             <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
             {page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={compactHeader()} />}
+            {!workspacePage() && sidebarSlot()?.create && (
+              <Button accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
+                class={`${glassControlClass} h-8`} style={glassControlStyle}
+                disabled={sidebarSlot()?.createDisabled?.()}
+                onPress={() => sidebarSlot()?.create?.()}>
+                <Icon name="plus" size={14} color={token("dev-link")} />
+                {!compactHeader() && windowSize().width >= 900 && <Text class="text-[12px] font-medium text-dev-foreground">
+                  {page() === "wiki" ? "New Entry" : "New Chat"}
+                </Text>}
+              </Button>
+            )}
             {page() === "editor" && editorSession() && (
               <Button accessibilityLabel="Back to session" onPress={() => backToSession()} class={glassPillClass} style={glassStyle()}>
                 <Icon name="arrowLeft" size={12} />
@@ -5731,7 +5749,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
-  // The Wiki keeps its drafts and subscriptions when another route is visible.
+  // Mount General sections on first use so navigation retains drafts and scroll positions.
   effect(() => {
     if (wikiMounted())
       wikiScreen.set(
@@ -5745,25 +5763,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             get visible() {
               return page() === "wiki";
             },
-            get onPendingChange() {
-              return wikiPending.set;
-            },
             onSelectedChange: (slug) => activeWikiSlug.set(slug),
           }),
         ),
       );
   });
 
-  // Only route identity owns the lifetime of a screen. Its props stay reactive
-  // when events replace a workspace, session, or conversation snapshot.
   effect(() => {
-    const destination = page();
-    const tabs = workspaceTabs();
-    const workspaceId = tabs.workspaceId;
-    if (destination === "general-chats") {
-      routedScreen.set(
+    if (chatMounted()) {
+      chatScreen.set(
         untracked(() =>
           createGeneralChatsView({
+            get visible() { return page() === "general-chats"; },
+            get today() { return sidebarDay(); },
             onChoose: closeSidebarDrawer,
             get profiles() {
               return profiles();
@@ -5786,7 +5798,16 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           }),
         ),
       );
-    } else if (destination === "tasks" && workspaceId) {
+    }
+  });
+
+  // Only route identity owns the lifetime of a screen. Its props stay reactive
+  // when events replace a workspace, session, or conversation snapshot.
+  effect(() => {
+    const destination = page();
+    const tabs = workspaceTabs();
+    const workspaceId = tabs.workspaceId;
+    if (destination === "tasks" && workspaceId) {
       routedScreen.set(
         untracked(() =>
           createTasksView({
@@ -6105,7 +6126,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   axis="horizontal"
                   class="min-h-0 min-w-0 flex-1"
                   handleAccessibilityLabel={page() === "pull-requests" ? "Resize PR review chat"
-                    : page() === "tasks" ? "Resize task inspector" : page() === "artifacts" ? "Resize artifact inspector" : "Resize session inspector"}
+                    : page() === "tasks" ? "Resize task inspector" : page() === "artifacts" ? "Resize artifact inspector" : page() === "wiki" ? "Resize wiki inspector" : "Resize session inspector"}
                   handleClass={sidebarResizeHandleClass}
                 >
                   <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
@@ -6133,13 +6154,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           </PaneErrorBoundary>
                         </View>
                       )}
+                      {chatMounted() && (
+                        <View class={page() === "general-chats" ? "min-h-0 min-w-0 flex-1" : "hidden"}>
+                          <PaneErrorBoundary name="General Chat">{() => chatScreen()?.render() ?? null}</PaneErrorBoundary>
+                        </View>
+                      )}
                       {() => {
-                        if (page() === "wiki") return null;
+                        if (!workspacePage()) return null;
                         const destination = page();
                         const tabs = workspaceTabs();
-                        if (destination === "general-chats") {
-                          return <PaneErrorBoundary name="General Chat">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
-                        }
                         if (destination === "tasks") {
                           const workspaceId = tabs.workspaceId;
                           if (!workspaceId) return null;
@@ -6232,7 +6255,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       </View>
                       <NavigationStatusBar
                         paneShortcuts={paneShortcuts}
-                        branch={page() === "editor" ? editorBranch() : activeSession()?.repos[0]?.branchName}
+                        branch={!workspacePage() ? undefined : page() === "editor" ? editorBranch() : activeSession()?.repos[0]?.branchName}
                         viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
                         onHelp={() => toggleHeaderDialog("keybindingsHelp")}
                         commandOpen={workspaceCommandOpen()}
@@ -6276,7 +6299,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {!desktopAvailable && settingsPage() && <SettingsDialog />}
       <PaneErrorBoundary name="Terminal">
         <TerminalDrawer open={terminalOpen()} selection={terminalSelection()}
-          onSelect={selectTerminal} repos={activeRepos()} workspace={activeWorkspace()}
+          onSelect={selectTerminal} repos={workspacePage() ? activeRepos() : []} workspace={workspacePage() ? activeWorkspace() : null}
           onClose={() => terminalOpen.set(false)} />
       </PaneErrorBoundary>
       <ProviderLoginDialog target={providerLogin()} onClose={() => providerLogin.set(null)} />
@@ -6285,7 +6308,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           groups={paletteGroups()}
           registry={actionRegistry}
           preset={navigationPreset()}
-          workspaceId={activeWorkspace()?.summary.workspaceId}
+          workspaceId={workspacePage() ? activeWorkspace()?.summary.workspaceId : undefined}
           profiles={profiles().map((p) => ({ profileId: p.profileId, name: p.name }))}
           repoNameById={Object.fromEntries((activeWorkspace()?.repos ?? []).map((r) => [r.workspaceRepoId, r.repoName]))}
           initialQuery={paletteInitialQuery()}

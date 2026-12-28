@@ -98,14 +98,18 @@ See the [Session and Task redesign](session-and-task-redesign.md) for the worksp
 - **First-class interactive PR Review chat:** Each reviewed PR opens alongside its diff, GitHub comments, CI checks, and a dedicated PR review agent thread. Selecting code blocks in the PR diff attaches file/line anchors directly into the chat, and Devcroft lazily materializes a read-only checkout at the PR head commit whenever deeper repository inspection is needed.
 - **Direct & batched GitHub actions:** Developers can post single comments or approve directly, batch inline comments into a GitHub pending review (`Approve` / `Request Changes` / `Comment`), and ask the PR agent to **draft** suggested review comments that the developer explicitly reviews before anything is posted to GitHub.
 
+### General
+
+Choose **General** at the top of the workspace switcher to use Chat or Wiki. Only the current destination is checked. Switching back restores the last section used in that destination. The settings gear remains available in either destination. General opens a global shell and omits workspace branch information.
+
 ### General Chats
-- Dedicated space for lightweight, standalone chats not tied to any workspace (scoped to a Profile, starting in a dedicated scratch directory) with inline rename and delete support.
-- Runs **without filesystem sandboxing** (`Host access (unsandboxed)` badge in the header) so agents can inspect and fix issues anywhere on the machine while keeping profile credential isolation, interactive approval prompts (`on-request` by default), and Wiki MCP access.
+- Dedicated space for lightweight, standalone chats not tied to any workspace (scoped to a Profile, starting in a dedicated scratch directory) with Rename and Delete in each row’s actions menu. Choose a profile above search. New Chat opens a local draft and the first message creates the conversation.
+- Runs **without filesystem sandboxing** (`Host access (unsandboxed)` notice beside the composer) so agents can inspect and fix issues anywhere on the machine while keeping profile credential isolation, interactive approval prompts (`on-request` by default), and Wiki MCP access.
 - Uses the same rich chat UI (Markdown, tables, Mermaid, Wiki references, local file/image attachments, approvals) without workspace artifacts, task, git, or child-thread machinery.
 
 ### Wiki (Versioned Personal Knowledge Base)
 - New entries suggest a slug from the title and optional folder. Edit the slug to override it. Edits autosave after a pause. A conflicting disk change opens a comparison before overwrite.
-- Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with a built-in NSH `RichEditor` UI (formatting bubble menu, `[[wiki-link]]` autocomplete, structured title/tags frontmatter header, optional Raw Markdown view toggle, backlinks panel, and history drawer).
+- Global knowledge base (not tied to a workspace or profile) stored as plain Markdown files with a built-in NSH `RichEditor` UI (formatting bubble menu, `[[wiki-link]]` autocomplete, structured title/tags frontmatter header, optional Raw Markdown view toggle, page inspector with tags, outline and backlinks, and a History dialog).
 - **Shared by human and agents with effortless undo:** Both the developer and agents can search, read, and write to the Wiki directly (agents update Wiki entries directly without blocking on approval prompts). Every edit—human, external editor, or agent—is **versioned** with clean attribution (never bundling unrelated external edits into an agent's change), making it easy to inspect history/diffs and undo any change in one click.
 - Developers can reference Wiki entries in conversations, and agents can search the Wiki automatically when relevant.
 - *(Future)* The Wiki extends cleanly to remote workspaces via Git sync or a reachable Wiki endpoint.
