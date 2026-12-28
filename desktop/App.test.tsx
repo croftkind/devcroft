@@ -4102,7 +4102,7 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
     "ContentHost.listArtifactRevisions": async () => [...revisions],
     "ContentHost.getArtifact": async ({ workspaceId, artifactId, rev }: import("devcroft/native").ContentGetArtifactInput): Promise<ArtifactBodyDto> => {
       state.calls.push({ name: "ContentHost.getArtifact", args: [workspaceId, artifactId, rev] });
-      return { artifact: { ...artifact }, rev, assets: [], title: "", sizeBytes: 0, content: rev === 1 ? "# Original rollout\n\n## Goals\n\n### Milestones" : "# Revised rollout" };
+      return { artifact: { ...artifact }, rev, assets: [], title: "", sizeBytes: 0, content: rev === 1 ? "# Original rollout\n\n## Goals\n\n### Milestones\n\n## Release\n\n### Checklist" : "# Revised rollout" };
     },
   };
   const app = await open("./App.tsx", {
@@ -4119,13 +4119,25 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   await app.waitFor("label:Jump to Goals");
   expect(app.shows("label:Jump to Original rollout")).toBe(false);
   const history = app.layout("label:Revision history")!;
-  const origin = app.layout("label:Back to session")!;
+  expect(app.shows("label:Back to session")).toBe(false);
+  expect(app.shows(summary)).toBe(false);
+  expect(app.shows("v1")).toBe(false);
   const mode = app.layout("label:Artifact display mode")!;
-  expect(history.x + history.width).toBeLessThanOrEqual(origin.x);
-  expect(origin.x + origin.width).toBeLessThan(mode.x);
+  expect(history.x + history.width).toBeLessThanOrEqual(mode.x);
+  expect(app.shows("label:Jump to Checklist")).toBe(false);
+  await app.press("label:Jump to Release");
+  await app.waitFor("label:Jump to Checklist");
+  expect(app.shows("label:Jump to Milestones")).toBe(false);
+  await app.press("label:Hide outline");
+  expect(app.shows("label:Markdown outline")).toBe(false);
+  await app.press("label:Show outline");
+  await app.press("label:Jump to Goals");
   await app.press("label:Jump to Milestones");
   await app.press("label:Artifact actions");
   await app.waitFor("Reference in chat");
+  await app.waitFor("label:Back to session");
+  await app.press("Artifact details");
+  await app.waitFor(summary);
   await app.waitFor("label:Link artifact to task");
   await app.keyboard.press("escape");
   await app.press("Source");
@@ -4148,13 +4160,17 @@ test("opens exact artifact revisions from the Inspector, gallery, and Quick Swit
   artifact.archived = true;
   await app.host.send("devcroft:event", { seq: 11, scope: "workspace:ws-1", kind: "artifact_archived", payloadJson: "{}", resnapshotRequired: false });
   await app.waitFor("No artifacts in this workspace");
-  await app.waitFor("Markdown · Archived · Revise rollout");
+  await app.waitFor("Archived");
+  expect(app.shows("Revise rollout")).toBe(false);
   await app.press("label:Revision history");
   const previous = app.menu()?.find((item) => item.label.startsWith("Revision 1"));
   expect(!!previous).toBe(true);
   await app.chooseMenuItem(previous!.label);
   await app.waitFor("Original rollout");
-  await app.waitFor(`Markdown · Archived · ${summary}`);
+  await app.waitFor("Archived");
+  await app.press("label:Artifact actions");
+  await app.press("Artifact details");
+  await app.waitFor(summary);
   expect(state.calls.filter((call) => call.name === "ContentHost.getArtifact").map((call) => call.args))
     .toEqual([["ws-1", "art-rollout", 1], ["ws-1", "art-rollout", 2], ["ws-1", "art-rollout", 1]]);
 });
@@ -4316,6 +4332,7 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   await app.waitFor("label:Remove artifact selection");
   expect(app.shows("label:Artifact source")).toBe(true);
 
+  await app.press("label:Artifact actions");
   await app.press("label:Back to session");
   await app.waitFor("label:Pinned child thread header");
   expect(app.shows("Inspect the canary logs.")).toBe(true);
@@ -4350,6 +4367,10 @@ test("follows each artifact's producing chat or task thread across viewer switch
     { ...shared, artifactId: "art-main", title: "Implementation notes", createdByConversationId: main.summary.conversationId },
     { ...shared, artifactId: "art-child", title: "Canary report", createdByConversationId: child.conversationId },
     { ...shared, artifactId: "art-chat", title: "Exploration notes", createdByConversationId: chat.summary.conversationId },
+    ...[1, 2, 3, 4, 10].map(days => ({
+      ...shared, artifactId: `art-${days}`, title: `Project · Report ${days}`,
+      updatedAtMs: Date.now() - days * 86400000, createdByConversationId: "",
+    })),
   ];
   const app = await open("./App.tsx", {
     width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
@@ -4366,14 +4387,26 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.press("label:Workspace Artifacts");
   await app.waitFor("Preview of Implementation notes");
-  await app.waitFor("Summarize Spec");
-  await app.press("Summarize Spec");
-  expect(app.value("label:Artifact question")).toBe("Summarize this spec.");
+  await app.waitFor("Today");
+  await app.waitFor("Previous 7 days");
+  await app.waitFor("Older");
+  expect(app.shows("label:Project · Report 10")).toBe(true);
+  await app.waitFor("Discussion");
+  const chatPanel = app.layout("label:Artifact chat")!;
+  const question = app.layout("label:Artifact question")!;
+  expect(question.y).toBeGreaterThan(chatPanel.y + chatPanel.height - 160);
+  await app.press("label:Toggle artifact inspector");
+  expect(app.shows("label:Artifact chat")).toBe(false);
+  await app.press("label:Toggle artifact inspector");
+  await app.waitFor("label:Artifact chat");
+  await app.waitFor("Summarize");
+  await app.press("Summarize");
+  expect(app.value("label:Artifact question")).toBe("Summarize this artifact.");
   await app.waitFor("label:Show original conversation");
   await app.press("label:Show original conversation");
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.press("label:Discuss in new session");
-  expect(app.value("label:Artifact question")).toBe("Summarize this spec.");
+  expect(app.value("label:Artifact question")).toBe("Summarize this artifact.");
   await app.press("label:Show original conversation");
   await app.type("label:Message", "Main draft");
 
@@ -4395,6 +4428,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("label:Show original conversation");
   await app.press("label:Show original conversation");
   await app.waitFor("Check the canary across regions.");
+  await app.press("label:Artifact actions");
   await app.press("label:Back to session");
   await app.waitFor("label:Pinned child thread header");
   expect(app.shows("Check the canary across regions.")).toBe(true);
@@ -4410,6 +4444,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("label:Show original conversation");
   await app.press("label:Show original conversation");
   await app.waitFor("Where should rate limiting live?");
+  await app.press("label:Artifact actions");
   await app.press("label:Back to session");
   expect(app.value("label:Message")).toBe("Chat draft");
 });
