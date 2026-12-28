@@ -948,6 +948,7 @@ async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
                 workspace_repo_id: repo_id.clone(),
                 base_ref: String::new(),
                 branch_name: String::new(),
+                ..Default::default()
             }],
         })
         .unwrap();

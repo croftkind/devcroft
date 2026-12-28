@@ -50,6 +50,7 @@ pub struct WorkspaceRefreshRepoIndexInput {
 
 #[derive(JsObject)]
 pub struct WorkspaceCreateSessionInput {
+    pub continuation: Option<CheckoutRepoInputDto>,
     pub command_id: String,
     pub workspace_id: String,
     pub task_ids: Vec<String>,
@@ -59,6 +60,19 @@ pub struct WorkspaceCreateSessionInput {
     pub effort: String,
     pub options_json: String,
     pub anchors_json: String,
+}
+
+impl From<CheckoutRepoInputDto> for CheckoutRepoSpec {
+    fn from(repo: CheckoutRepoInputDto) -> Self {
+        Self {
+            workspace_repo_id: repo.workspace_repo_id,
+            base_ref: repo.base_ref,
+            branch_name: repo.branch_name,
+            pr_number: repo.pr_number.unwrap_or_default(),
+            continue_branch: repo.continue_branch.unwrap_or(false),
+            source_session_id: repo.source_session_id.unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(JsObject)]
@@ -337,6 +351,7 @@ impl WorkspaceHost {
     /// Creates a session and admits the draft's first prompt in a single host operation.
     pub async fn create_session(input: WorkspaceCreateSessionInput) -> Result<SessionDto, String> {
         let WorkspaceCreateSessionInput {
+            continuation,
             command_id,
             workspace_id,
             task_ids,
@@ -351,6 +366,7 @@ impl WorkspaceHost {
             client
                 .workspace_service()
                 .create_session(CreateSessionRequest {
+                    continuation: continuation.map(Into::into),
                     command_id,
                     workspace_id,
                     title: String::new(),
@@ -379,14 +395,7 @@ impl WorkspaceHost {
             session_id,
             repos,
         } = input;
-        let repos = repos
-            .into_iter()
-            .map(|repo| CheckoutRepoSpec {
-                workspace_repo_id: repo.workspace_repo_id,
-                base_ref: repo.base_ref,
-                branch_name: repo.branch_name,
-            })
-            .collect();
+        let repos = repos.into_iter().map(Into::into).collect();
         let session = call_host(move |client| async move {
             client
                 .workspace_service()

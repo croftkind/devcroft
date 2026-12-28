@@ -1,4 +1,4 @@
-import { token, Scroll, View, computed, effect, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, untracked, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
 import { Button, Collapsible, MenuButton, Tooltip } from "nsh/base";
@@ -7,6 +7,8 @@ import {
   TaskHost,
   type AgentSessionDto,
   type TaskSummaryDto,
+  type TaskDetailDto,
+  type SubtaskDto,
   type ArtifactSummaryDto,
   type ConversationSummaryDto,
   type ProviderInstanceDto,
@@ -268,6 +270,9 @@ function RepoCard(props: {
         </View>
       </View>
 
+      {!failed() && props.repo.branchName && (
+        <Text class="font-mono text-[10px] text-dev-muted">{props.repo.upstream ? `Upstream · ${props.repo.upstream}` : "No upstream"}</Text>
+      )}
       {editingBase() && (
         <View class="gap-1.5 rounded-md border border-dev-link/35 bg-dev-panel p-1.5">
           <Text class="text-[10px] text-dev-link">Diff & PR base branch</Text>
@@ -463,6 +468,8 @@ export function SessionInspector(props: {
   onSelectConversation: (conversationId: string) => void;
   onOpenTask: (taskId: string) => void;
   onNewChild?: () => void;
+  taskRevision: number;
+  onRunSubtask: (parent: TaskDetailDto, subtask: SubtaskDto) => void;
   onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
   artifactVersion: number;
   onCheckoutRepo: (repoId: string, branch?: string) => Promise<void>;
@@ -602,7 +609,31 @@ export function SessionInspector(props: {
   const hasRepos = () => checkedOutRepos().length > 0;
   const hasPrs = () => props.session.pullRequests.length > 0;
   const hasArtifacts = () => artifacts().length > 0;
-  const linkedTasks = computed(() => props.session.linkedTasks.filter((task) => !task.parentTaskId));
+  const linkedTasks = computed(() => props.session.linkedTasks.filter((task) =>
+    !task.parentTaskId || !props.session.linkedTasks.some((parent) => parent.taskId === task.parentTaskId)));
+  const taskDetails = signal<TaskDetailDto[]>([]);
+  const taskKey = computed(() => JSON.stringify([props.workspaceId, props.session.summary.sessionId,
+    props.taskRevision, linkedTasks().map((task) => task.taskId)]));
+  effect(() => {
+    taskKey();
+    const workspaceId = props.workspaceId;
+    let current = true;
+    const parents = new Set(untracked(linkedTasks).map((task) => task.parentTaskId || task.taskId));
+    void Promise.all([...parents].map((taskId) => TaskHost.get({ workspaceId, taskId }))).then(
+      (details) => { if (current) taskDetails.set(details); },
+      (error) => { if (current) taskError.set(String(error)); },
+    );
+    return () => { current = false; };
+  });
+  const RunSubtask = (item: { parent: TaskDetailDto; subtask: SubtaskDto }) => (
+    editable() && item.subtask.status !== "done" ? (
+      <Button accessibilityLabel={`Run subtask #${item.subtask.taskNumber} in Child`}
+        class="rounded px-1 py-1 hover:bg-dev-hover focus-visible:outline-2 focus-visible:outline-ring"
+        onPress={() => props.onRunSubtask(item.parent, item.subtask)}>
+        <Text class="text-[11px] text-dev-link">Run in Child</Text>
+      </Button>
+    ) : null
+  );
   const hasTasks = () => linkedTasks().length > 0;
   const showTasks = () => hasTasks() || linkChoices() !== null || createOpen() || !!taskError();
   // Preserve manual folds while a section remains populated, including during refreshes.
@@ -1123,26 +1154,41 @@ export function SessionInspector(props: {
                 {linkedTasks().map((task) => {
                   const status = taskStateToLabel(task.status);
                   return (
-                    <View ref={bindRowRef(`task:${task.taskId}`)}
-                      class={`group min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}>
-                      <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-dev-hover"
-                        accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
-                        <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
-                        <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: token("dev-caption") } : undefined}>#{task.taskNumber} {task.title}</Text>
-                      </Button>
-                      {editable() && <IconButton
-                        class="h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-                        label={`Unlink task #${task.taskNumber}`}
-                        icon="close"
-                        size={10}
-                        disabled={taskBusy()}
-                        onPress={() => void updateTasks((workspaceId, sessionId) =>
-                          TaskHost.unlinkSession({
-                            workspaceId,
-                            sessionId,
-                            taskId: task.taskId,
-                          }))}
-                      />}
+                    <View>
+                      <View ref={bindRowRef(`task:${task.taskId}`)}
+                        class={`group min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}>
+                        <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-dev-hover"
+                          accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
+                          <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
+                          <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: token("dev-caption") } : undefined}>#{task.taskNumber} {task.title}</Text>
+                        </Button>
+                        {task.parentTaskId && taskDetails().filter((parent) => parent.summary.taskId === task.parentTaskId)
+                          .map((parent) => parent.subtasks.filter((subtask) => subtask.taskId === task.taskId)
+                            .map((subtask) => <RunSubtask parent={parent} subtask={subtask} />))}
+                        {editable() && <IconButton
+                          class="h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                          label={`Unlink task #${task.taskNumber}`}
+                          icon="close"
+                          size={10}
+                          disabled={taskBusy()}
+                          onPress={() => void updateTasks((workspaceId, sessionId) =>
+                            TaskHost.unlinkSession({
+                              workspaceId,
+                              sessionId,
+                              taskId: task.taskId,
+                            }))}
+                        />}
+                      </View>
+                      {taskDetails().filter((detail) => detail.summary.taskId === task.taskId).map((parent) =>
+                        parent.subtasks.map((subtask) => (
+                          <View class="min-w-0 flex-row items-center gap-1 pl-4">
+                            <Button class="min-w-0 flex-1 rounded px-1 py-1 hover:bg-dev-hover"
+                              accessibilityLabel={`Open subtask #${subtask.taskNumber}`} onPress={() => props.onOpenTask(subtask.taskId)}>
+                              <Text class={rowText}>#{subtask.taskNumber} {subtask.title}</Text>
+                            </Button>
+                            <RunSubtask parent={parent} subtask={subtask} />
+                          </View>
+                        )))}
                     </View>
                   );
                 })}

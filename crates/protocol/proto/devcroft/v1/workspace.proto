@@ -89,6 +89,7 @@ message SessionRepo {
   repeated string local_branches = 16;
   // The shared mirror. workspace_repo_id identifies the individual session checkout.
   string source_repo_id = 17;
+  string upstream = 18;
 }
 
 message Session {
@@ -106,6 +107,10 @@ message CheckoutRepoSpec {
   string workspace_repo_id = 1;
   string base_ref = 2;
   string branch_name = 3;
+  // Fetch the exact branch from origin, or copy committed history from a session.
+  bool continue_branch = 4;
+  string source_session_id = 5;
+  int64 pr_number = 6;
 }
 
 enum SessionDiffMode {
@@ -194,6 +199,7 @@ message CreateSessionRequest {
   string effort = 8;
   string options_json = 9;
   string anchors_json = 10;
+  CheckoutRepoSpec continuation = 11;
 }
 
 message GetSessionRequest {

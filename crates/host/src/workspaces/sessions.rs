@@ -227,6 +227,7 @@ pub(super) fn load_session(
             lines_deleted: 0,
             updated_at_ms: row.get(10)?,
             local_branches: Vec::new(),
+            upstream: String::new(),
         });
     }
 
@@ -266,6 +267,7 @@ impl WorkspaceManager {
                 workspace_repo_id: repo.source_repo_id,
                 base_ref: repo.base_ref,
                 branch_name: repo.branch_name,
+                ..Default::default()
             })
             .collect::<Vec<_>>();
         if !selections.is_empty() {
@@ -326,6 +328,15 @@ impl WorkspaceManager {
             .iter()
             .map(|req| {
                 let repo = self.resolve_active_repo(workspace_id, &req.workspace_repo_id)?;
+                if !req.continue_branch && (!req.source_session_id.is_empty() || req.pr_number != 0)
+                {
+                    return Err(invalid(
+                        "source_session_id and pr_number require continue_branch",
+                    ));
+                }
+                if req.continue_branch && non_empty(&req.branch_name).is_none() {
+                    return Err(invalid("continue_branch requires branch_name"));
+                }
                 if let Some(branch) = non_empty(&req.branch_name) {
                     let is_valid = !branch.starts_with('-')
                         && Command::new("git")
@@ -388,11 +399,13 @@ impl WorkspaceManager {
                 }
                 let mut pending = Vec::new();
                 let mut new_checkouts = Vec::new();
+                let mut continued = Vec::new();
                 let mut primary_ids: HashSet<_> = existing.iter().map(|r| r.source_repo_id.clone()).collect();
-                for mut selection in selections {
+                for (mut selection, request) in selections.into_iter().zip(requested) {
                     if existing.iter().any(|r| r.repo_name.eq_ignore_ascii_case(&selection.repo_name) && r.source_repo_id != selection.workspace_repo_id) {
                         return Err(HostError::FailedPrecondition(format!("a checkout named '{}' already belongs to this session", selection.repo_name)));
                     }
+                    let continuation = request.continue_branch.then_some(request);
                     let matching = existing.iter().find(|r| {
                         r.source_repo_id == selection.workspace_repo_id && match &selection.requested_branch {
                             Some(branch) => r.branch_name == *branch,
@@ -400,6 +413,9 @@ impl WorkspaceManager {
                         }
                     });
                     if let Some(repo) = matching {
+                        if continuation.is_some() {
+                            return Err(HostError::FailedPrecondition(format!("Branch '{}' already has a checkout here. Use that checkout or start a fresh session.", repo.branch_name)));
+                        }
                         selection.workspace_repo_id.clone_from(&repo.workspace_repo_id);
                         selection.repo_name.clone_from(&repo.repo_name);
                         if repo.checkout_phase == "ready" {
@@ -423,25 +439,31 @@ impl WorkspaceManager {
                         selection.workspace_repo_id = id;
                         selection.repo_name = name;
                     }
-                    pending.push(selection);
+                    if let Some(req) = continuation {
+                        continued.push(self.stage_continuation(workspace_id, session_id, req, Some((&selection.workspace_repo_id, &selection.repo_name)))?);
+                    } else {
+                        pending.push(selection);
+                    }
                 }
-                if pending.is_empty() {
+                if pending.is_empty() && continued.is_empty() {
                     return Ok(());
                 }
-                if !new_checkouts.is_empty() {
+                if !new_checkouts.is_empty() || !continued.is_empty() {
                     ws_db.with_tx(|tx| {
                         for (id, source_id, name) in new_checkouts {
                             tx.execute("INSERT INTO main.checkout_sources (checkout_id, source_repo_id, checkout_name, session_id)
                                         VALUES (?1, ?2, ?3, ?4)", params![id, source_id, name, session_id])?;
                         }
+                        for checkout in &continued { checkout.publish(tx)?; }
                         Ok(())
                     })?;
                 }
                 let checkout = CheckoutManager::new(&ws_db).with_git_identity(identity);
-                let outcome = checkout.prepare_session_checkouts(
+                let mut outcome = checkout.prepare_session_checkouts(
                     session_id, &ws_db.workspace_dir().join(rel_path), &pending,
                     true, None,
                 )?;
+                outcome.materialized_repos.extend(continued.iter().map(|c| c.spec.repo_name.clone()));
                 ws_db.with_tx_post_commit(
                     |tx| append_stream_event(tx, &format!("workspace:{workspace_id}"), "session_checkout_changed",
                         &json!({ "session_id": session_id, "materialized_repos": outcome.materialized_repos, "failed_repos": outcome.failed_repos })),
@@ -577,6 +599,7 @@ impl WorkspaceManager {
                             lines_deleted: 0,
                             updated_at_ms: now_ms(),
                             local_branches: Vec::new(),
+                            upstream: String::new(),
                         });
                     }
                 }
@@ -635,6 +658,18 @@ impl WorkspaceManager {
                             }
                             let branch_state = inspect_repo_current_branch(&repo_path).ok();
                             let local_branches = list_local_branches(&repo_path);
+                            repo.upstream = crate::checkouts::git_output(
+                                &repo_path,
+                                [
+                                    "rev-parse",
+                                    "--abbrev-ref",
+                                    "--symbolic-full-name",
+                                    "@{upstream}",
+                                ],
+                            )
+                            .unwrap_or_default()
+                            .trim()
+                            .to_owned();
                             let stat_result = if !fallback_base_oid.is_empty()
                                 || !base_ref.trim().is_empty()
                             {

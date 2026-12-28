@@ -1,21 +1,17 @@
 use super::*;
 
-pub(super) fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bool) -> Result<()> {
-    let src_git = spec.discovery_path.join(".git");
+pub(crate) fn clone_clean_git_dir(
+    discovery_path: &Path,
+    staged_repo: &Path,
+    allow_reflink: bool,
+) -> Result<()> {
+    let src_git = discovery_path.join(".git");
     ensure!(
         fs::symlink_metadata(&src_git).is_ok_and(|m| m.is_dir()),
         "discovery repository {} must contain a self-contained .git directory",
-        spec.discovery_path.display()
+        discovery_path.display()
     );
 
-    let parent = spec
-        .canonical_path
-        .parent()
-        .context("checkout has no parent directory")?;
-    fs::create_dir_all(parent)?;
-    let staging = checkout_staging_directory(parent, &spec.workspace_repo_id)?;
-    let staged_repo = staging.path().join("repo");
-    fs::create_dir(&staged_repo)?;
     let dst_git = staged_repo.join(".git");
 
     let cloned_via_reflink = allow_reflink && try_reflink_copy_git_dir(&src_git, &dst_git);
@@ -31,8 +27,23 @@ pub(super) fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bo
     ensure!(
         dst_git.is_dir(),
         "clean clone {} must have a self-contained .git directory",
-        spec.canonical_path.display()
+        staged_repo.display()
     );
+
+    Ok(())
+}
+
+pub(super) fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bool) -> Result<()> {
+    let parent = spec
+        .canonical_path
+        .parent()
+        .context("checkout has no parent directory")?;
+    fs::create_dir_all(parent)?;
+    let staging = checkout_staging_directory(parent, &spec.workspace_repo_id)?;
+    let staged_repo = staging.path().join("repo");
+    fs::create_dir(&staged_repo)?;
+    clone_clean_git_dir(&spec.discovery_path, &staged_repo, allow_reflink)?;
+    let dst_git = staged_repo.join(".git");
 
     // Working tree starts completely empty (only `.git` was cloned), so checking out `base_oid`
     // explicitly bound to `dst_git` + `staged_repo` with hooks suppressed materializes only the
@@ -300,7 +311,7 @@ pub(super) fn git_config_set_bool(config_path: &Path, key: &str, value: bool) ->
     Ok(())
 }
 
-pub(super) fn git_config_unset_all_if_present(config_path: &Path, key: &str) -> Result<()> {
+pub(crate) fn git_config_unset_all_if_present(config_path: &Path, key: &str) -> Result<()> {
     let output = Command::new("git")
         .env("GIT_TERMINAL_PROMPT", "0")
         .arg("config")

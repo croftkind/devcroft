@@ -140,7 +140,8 @@ export function createTasksView(props: {
   sidebarOpen: boolean;
   onSidebarOpen: (open: boolean) => void;
   onSelect: (taskId: string) => void;
-  onNewSession: (task: TaskSummaryDto) => void;
+  onNewSession: (task: TaskDetailDto) => void;
+  onRunSubtask: (sessionId: string, parent: TaskDetailDto, subtask: SubtaskDto) => Promise<void>;
   onStartTask: (
     task: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
     prompt: string,
@@ -905,7 +906,7 @@ export function createTasksView(props: {
         }))}>
         <Text class={mutedClass}>{propsLink.full ? "Session" : "Link"}</Text>
       </MenuButton>
-      {!propsLink.full && <Button accessibilityLabel="New linked session" class={toolbarButtonClass} onPress={() => props.onNewSession(current()!.summary)}>
+      {!propsLink.full && <Button accessibilityLabel="New linked session" class={toolbarButtonClass} onPress={() => props.onNewSession(current()!)}>
         <Text class={mutedClass}>+ New</Text>
       </Button>}
     </View>
@@ -1227,7 +1228,7 @@ export function createTasksView(props: {
                       { id: "archive", label: summary().archivedAtMs ? "Restore task" : "Archive task" }, { id: "delete", label: "Delete task" }]}
                     onSelect={({ id }) => {
                       if (id === "link") linking.set(true);
-                      else if (id === "new-session") props.onNewSession(summary());
+                      else if (id === "new-session") props.onNewSession(task());
                       else if (id === "archive") archiveTask();
                       else if (id === "delete") confirmDelete.set(true);
                     }}>
@@ -1276,6 +1277,9 @@ export function createTasksView(props: {
                   const id = subtask.taskId;
                   const open = () => isOpen(subtask);
                   const done = subtask.status === "done";
+                  const coordinator = task().sessions.find((s) => s.cleanupPhase === "active" && s.implementation)
+                    ?? task().sessions.find((s) => s.cleanupPhase === "active")
+                    ?? linkedSessions(id).find((s) => s.cleanupPhase === "active");
                   return (
                     <View class="relative">
                       {index > 0 && <View class="absolute -top-3 left-[18px] h-3 w-px bg-dev-divider" />}
@@ -1291,6 +1295,12 @@ export function createTasksView(props: {
                             {!open() && linkedPrs(id).length > 0 && <Text class={mutedClass}>PR #{linkedPrs(id)[0].prNumber}</Text>}
                             <Icon name={open() ? "chevron" : "right"} size={11} color="#808090" />
                           </Button>
+                          {editable() && !done && coordinator && (
+                            <UIButton accessibilityLabel={`Run subtask #${subtask.taskNumber} in Child`} variant="secondary" size="xs"
+                              disabled={busy()} onPress={() => void run(() => props.onRunSubtask(coordinator.sessionId, task(), subtask))}>
+                              <Text class="text-[11px] font-medium text-foreground">Run in Child</Text>
+                            </UIButton>
+                          )}
                           {editable() && !done && (() => {
                             const activeSession = activeImplementationSession(id);
                             if (activeSession) {
