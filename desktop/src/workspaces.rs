@@ -21,6 +21,8 @@ use crate::bridge::{ConversationSummaryDto, call_host, conversation_summary_to_d
 
 #[derive(JsObject)]
 pub struct WorkspaceSummaryDto {
+    pub idle_compaction: bool,
+    pub warm_compaction_tokens: i32,
     pub workspace_id: String,
     pub profile_id: String,
     pub name: String,
@@ -380,6 +382,8 @@ fn workspace_summary(summary: WorkspaceSummary) -> WorkspaceSummaryDto {
         attention_count: summary.attention_count,
         running_thread_count: summary.running_thread_count,
         accent_color: summary.accent_color,
+        idle_compaction: summary.idle_compaction,
+        warm_compaction_tokens: summary.warm_compaction_tokens,
         created_at_ms: summary.created_at_ms,
         updated_at_ms: summary.updated_at_ms,
     }

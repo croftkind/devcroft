@@ -120,6 +120,7 @@ function createFixtureState(): MockState {
 
   const ws: WorkspaceDto = {
     summary: {
+      idleCompaction: false, warmCompactionTokens: 80_000,
       workspaceId: "ws-1",
       profileId: "prof-work",
       name: "cluster-platform",
@@ -230,6 +231,7 @@ function createFixtureState(): MockState {
   };
 
   const taskConv: ConversationSnapshotDto = {
+    warmCompactionMilestone: "",
     summary: {
       conversationId: "conv-session-1",
       workspaceId: "ws-1",
@@ -341,6 +343,7 @@ function createFixtureState(): MockState {
   };
 
   const chatConv: ConversationSnapshotDto = {
+    warmCompactionMilestone: "",
     summary: {
       ...taskConv.summary,
       conversationId: "conv-chat-1",
@@ -779,6 +782,7 @@ function buildNativeMocks(state: MockState) {
       const [, profileId, name, urls, accentColor] = args as [string, string, string, string[], string];
       const ws: WorkspaceDto = {
         summary: {
+          idleCompaction: false, warmCompactionTokens: 80_000,
           workspaceId: `ws-${state.workspaces.length + 1}`,
           profileId,
           name,
@@ -818,6 +822,8 @@ function buildNativeMocks(state: MockState) {
       ws.summary.name = name;
       ws.summary.profileId = profileId;
       ws.summary.accentColor = accentColor;
+      ws.summary.idleCompaction = request.idleCompaction;
+      ws.summary.warmCompactionTokens = request.warmCompactionTokens;
       ws.summary.updatedAtMs = Date.now();
       return clone(ws);
     },
@@ -871,6 +877,7 @@ function buildNativeMocks(state: MockState) {
       };
       state.sessions[id] = session;
       state.conversations[conversationId] = {
+        warmCompactionMilestone: "",
         summary: {
           conversationId, workspaceId: wsId, profileId: "", sessionId: id, parentConversationId: "",
           pullRequestId: "", kind: "session_main", title, providerInstanceId: provider, pinnedRefsJson: "{}",
@@ -1048,6 +1055,7 @@ function buildNativeMocks(state: MockState) {
       const [, wsId, profId, sessionId, parentConversationId, pullRequestId, kind, title, providerInstanceId] = args as string[];
       const convId = `conv-new-${Object.keys(state.conversations).length + 1}`;
       const snap: ConversationSnapshotDto = {
+        warmCompactionMilestone: "",
         summary: {
           conversationId: convId,
           workspaceId: wsId,
@@ -1111,6 +1119,7 @@ function buildNativeMocks(state: MockState) {
       const delId = `del-${convId}`;
       const now = Date.now();
       const childSnap: ConversationSnapshotDto = {
+        warmCompactionMilestone: "",
         summary: {
           conversationId: convId,
           workspaceId: wsId,
@@ -1254,6 +1263,7 @@ function buildNativeMocks(state: MockState) {
       }
       const now = Date.now();
       const reviewSnap: ConversationSnapshotDto = {
+        warmCompactionMilestone: "",
         summary: {
           conversationId: convId,
           workspaceId: wsId,
@@ -3695,6 +3705,7 @@ test("ignores stale WorkspaceHost.get and ThreadHost.getConversation responses a
   const state = createFixtureState();
   const ws2: WorkspaceDto = {
     summary: {
+      idleCompaction: false, warmCompactionTokens: 80_000,
       workspaceId: "ws-2",
       profileId: "prof-1",
       name: "payments-platform",
@@ -5143,6 +5154,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   state.diffs["attempt_checkpoint:att-child-1"] = state.diffs["attempt_checkpoint:att-1"];
 
   state.conversations["conv-child-api"] = {
+    warmCompactionMilestone: "",
     summary: childApiSummary,
     highWaterSeq: 2,
     items: [
@@ -5225,6 +5237,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   };
 
   state.conversations["conv-review-1"] = {
+    warmCompactionMilestone: "",
     summary: reviewSummary,
     highWaterSeq: 2,
     items: [
@@ -5494,6 +5507,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
     pullRequests: [],
   };
   state.conversations["conv-session-2"] = {
+    warmCompactionMilestone: "",
     summary: {
       ...state.conversations["conv-session-1"].summary,
       conversationId: "conv-session-2",
@@ -5601,6 +5615,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
   };
   state.sessions["session-1"].childConversations = [childSummary];
   state.conversations["conv-child-stay"] = {
+    warmCompactionMilestone: "",
     summary: childSummary,
     highWaterSeq: 1,
     items: [
@@ -5725,6 +5740,7 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
   };
   state.sessions["session-1"].reviewConversations = [reviewSummary];
   state.conversations["conv-review-full"] = {
+    warmCompactionMilestone: "",
     summary: reviewSummary,
     highWaterSeq: 2,
     items: [
@@ -5884,6 +5900,7 @@ test("Slice 2 review fixes: manual dirty and clean review pins stay fresh until 
   };
   state.sessions["session-1"].reviewConversations = [reviewSummary];
   state.conversations["conv-review-manual-pins"] = {
+    warmCompactionMilestone: "",
     summary: reviewSummary,
     highWaterSeq: 1,
     items: [],
@@ -6249,10 +6266,11 @@ test("cold wake requires a large context and strictly exceeds the provider idle 
   expect(isColdWake({ ...wake, lastContextUsedTokens: 49_999, cacheLikelyExpired: true }, 301_001)).toBe(false);
 });
 
-async function openColdSession(idle = 7_200_000, fail = false) {
+async function openColdSession(idle = 7_200_000, fail = false, milestone = "") {
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];
   const now = Date.now();
+  conversation.warmCompactionMilestone = milestone;
   conversation.coldWake = {
     lastActivityAtMs: now - idle, lastContextUsedTokens: 142_000, lastContextCapacityTokens: 200_000,
     cacheTtlMs: 3_600_000, cacheLikelyExpired: idle > 3_600_000,
@@ -6275,8 +6293,27 @@ async function openColdSession(idle = 7_200_000, fail = false) {
   });
   await app.waitFor("label:Message");
   const actions = () => state.calls.filter((c) => ["rollover", "ThreadHost.enqueueWork"].includes(c.name)).map((c) => c.name);
-  return { app, actions };
+  return { app, actions, state };
 }
+
+test("a warm milestone compacts in one click without sending the draft", async () => {
+  const { app, state } = await openColdSession(1000, false, "Task #12 completed");
+  await app.waitFor("Task #12 completed · ~142k tokens in context");
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Compact while cache is warm");
+  const request = () => state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
+  await app.waitUntil(() => !!request());
+  expect(request()!.args[8]).toBe("/compact");
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("a child batch suggestion disappears at cache expiry", async () => {
+  const { app } = await openColdSession(3_595_000, false, "Child batch settled");
+  await app.waitFor("label:Compact while cache is warm");
+  await app.clock!.fastForward(6000);
+  await app.waitFor("id:cold-wake");
+  expect(app.shows("label:Compact while cache is warm")).toBe(false);
+});
 
 test("cold wake appears as an open session expires and Resume Full Context keeps the draft", async () => {
   const { app, actions } = await openColdSession(3_595_000);
@@ -7561,10 +7598,15 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   await app.waitFor("label:Workspace name");
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Renamed Core Workspace");
+  await app.press("label:Compact idle sessions automatically");
+  await app.clear("label:Warm compaction token threshold");
+  await app.type("label:Warm compaction token threshold", "90000");
   await app.press("label:Save workspace settings");
   await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.update"));
   const updateCall = state.calls.find((c) => c.name === "WorkspaceHost.update")!;
   expect(updateCall.args[2]).toBe("Renamed Core Workspace");
+  expect(state.workspaces[0].summary.idleCompaction).toBe(true);
+  expect(state.workspaces[0].summary.warmCompactionTokens).toBe(90_000);
 
   // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in the global editor.
   await app.keyboard.press("escape");
@@ -12208,6 +12250,7 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
 test("Cmd+K command bar navigates workspaces, tabs, general chats, wiki, and tools; Cmd+F focuses sidebar search", async () => {
   const state = createFixtureState();
   state.conversations["conv-gen-cmdbar"] = {
+    warmCompactionMilestone: "",
     backgroundTasks: [],
     summary: {
       conversationId: "conv-gen-cmdbar",

@@ -387,8 +387,15 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             name: "Beta Workspace".into(),
             profile_id: work.profile_id.clone(),
             accent_color: "#abc123".into(),
+            idle_compaction: Some(true),
+            warm_compaction_tokens: Some(90_000),
         })
         .unwrap();
+    assert!(updated.summary.as_ref().unwrap().idle_compaction);
+    assert_eq!(
+        updated.summary.as_ref().unwrap().warm_compaction_tokens,
+        90_000
+    );
     assert_eq!(updated.summary.as_ref().unwrap().name, "Beta Workspace");
     assert_eq!(
         updated.summary.as_ref().unwrap().profile_id,

@@ -771,6 +771,8 @@ fn load_session_and_handoff(
     // Exclude BOTH the current request's own prompt item (user message or child_completion_wake)
     // AND any later still-queued prompt items so neither native-session coverage checks nor
     // role-attributed handoffs leak future queued prompts into the currently admitting attempt.
+    // A native /compact operates on the provider's existing history. A child
+    // result posted since the last turn is still pending for the next prompt.
     let latest_prior_seq: i64 = conn.query_row(
         "SELECT COALESCE(MAX(ti.item_seq), 0)
          FROM timeline_items ti
@@ -780,7 +782,9 @@ fn load_session_and_handoff(
          WHERE ti.conversation_id = ?1
            AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
                     AND json_extract(ti.metadata_json, '$.request_id') = ?2)
-           AND COALESCE(wr.status, '') != 'queued'",
+           AND COALESCE(wr.status, '') != 'queued'
+           AND NOT (ti.role = 'system' AND ti.kind IN ('child_completed','child_failed','child_cancelled')
+                    AND EXISTS (SELECT 1 FROM work_requests WHERE request_id = ?2 AND trim(prompt) = '/compact'))",
         params![conversation_id, current_request_id],
         |r| r.get(0),
     )?;
@@ -1629,6 +1633,7 @@ mod events;
 mod queue;
 mod rollover;
 mod settlement;
+pub(crate) mod warm;
 use settlement::finalize_and_commit_attempt_settlement;
 mod delegation;
 mod mcp_ops;

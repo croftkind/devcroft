@@ -476,6 +476,14 @@ impl WorkspaceManager {
     }
 
     pub fn update(&self, req: UpdateWorkspaceRequest) -> Result<Workspace, HostError> {
+        if req
+            .warm_compaction_tokens
+            .is_some_and(|tokens| tokens < 60_000)
+        {
+            return Err(HostError::InvalidArgument(
+                "Warm compaction requires at least 60,000 tokens".into(),
+            ));
+        }
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?.to_owned();
         let name = require_text(&req.name, "Workspace name is required")?.to_owned();
         let profile_id = require_text(&req.profile_id, "A profile is required")?.to_owned();
@@ -583,8 +591,11 @@ impl WorkspaceManager {
             }
             tx.execute(
                 "UPDATE main.workspaces
-                 SET name = ?1, profile_id = ?2, accent_color = ?3, updated_at_ms = ?4 WHERE workspace_id=current_workspace()",
-                params![name, profile_id, accent_color, now],
+                 SET name = ?1, profile_id = ?2, accent_color = ?3, updated_at_ms = ?4,
+                     idle_compaction = COALESCE(?5, idle_compaction),
+                     warm_compaction_tokens = COALESCE(?6, warm_compaction_tokens)
+                 WHERE workspace_id=current_workspace()",
+                params![name, profile_id, accent_color, now, req.idle_compaction, req.warm_compaction_tokens],
             )?;
             let evt = append_stream_event(
                 tx,
@@ -722,16 +733,18 @@ fn parse_creation_marker(raw: &str) -> Option<(String, Option<String>)> {
 }
 
 fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostError> {
-    let (workspace_id, profile_id, name, accent_color, created_at_ms, updated_at_ms): (
+    let (workspace_id, profile_id, name, accent_color, created_at_ms, updated_at_ms, idle_compaction, warm_compaction_tokens): (
         String,
         String,
         String,
         String,
         i64,
         i64,
+        bool,
+        i32,
     ) = conn
         .query_row(
-            "SELECT workspace_id, profile_id, name, accent_color, created_at_ms, updated_at_ms
+            "SELECT workspace_id, profile_id, name, accent_color, created_at_ms, updated_at_ms, idle_compaction, warm_compaction_tokens
              FROM workspace_meta
              LIMIT 1",
             [],
@@ -743,6 +756,8 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )
@@ -787,6 +802,8 @@ fn load_workspace_summary(conn: &Connection) -> Result<WorkspaceSummary, HostErr
     )?;
 
     Ok(WorkspaceSummary {
+        idle_compaction,
+        warm_compaction_tokens,
         workspace_id,
         profile_id,
         name,
