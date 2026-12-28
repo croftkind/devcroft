@@ -9911,6 +9911,7 @@ test("shows DEV badge, stale host update banner, and one-click host restart reco
   // DEV badge and stale-host update banner are shown when signaled by the host.
   await app.waitFor("DEV");
   await app.waitFor("label:Restart Devcroft host");
+  expect(app.layout("id:host-update-message")!.x).toBeGreaterThanOrEqual(84);
   await app.press("label:Restart Devcroft host");
   await app.waitUntil(() => !app.shows("label:Restart Devcroft host"));
   expect(stopCount).toBe(2);
