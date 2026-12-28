@@ -36,6 +36,12 @@ pub struct ThreadDeleteGeneralChatInput {
 }
 
 #[derive(JsObject)]
+pub struct ThreadRolloverInput {
+    pub workspace_id: String,
+    pub conversation_id: String,
+}
+
+#[derive(JsObject)]
 pub struct ThreadRenameConversationInput {
     pub workspace_id: String,
     pub profile_id: String,
@@ -268,6 +274,23 @@ impl ThreadHost {
         })
         .await?;
         Ok(response.deleted)
+    }
+
+    /// Saves a handoff and starts the next turn in a fresh provider session.
+    pub async fn rollover_conversation_context(input: ThreadRolloverInput) -> Result<(), String> {
+        call_host(move |client| async move {
+            client
+                .rollover_conversation_context(
+                    devcroft_protocol::v1::RolloverConversationContextRequest {
+                        workspace_id: input.workspace_id,
+                        conversation_id: input.conversation_id,
+                    },
+                )
+                .await
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+        .await
     }
 
     /// Renames a conversation (general chat when `workspace_id` is empty).

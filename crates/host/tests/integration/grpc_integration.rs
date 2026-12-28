@@ -2823,7 +2823,7 @@ for raw in sys.stdin:
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             conversation_id: main_conv.clone(),
-            provider_instance_id: codex_pi,
+            provider_instance_id: codex_pi.clone(),
             model: String::new(),
             effort: "low".to_owned(),
             options_json: "{}".to_owned(),
@@ -2837,6 +2837,19 @@ for raw in sys.stdin:
         .into_inner();
     assert!(enq_d.attempt.is_none());
     let req_d_id = enq_d.work_request.unwrap().request_id;
+
+    let rollover = devcroft_protocol::v1::RolloverConversationContextRequest {
+        workspace_id: ws_id.clone(),
+        conversation_id: main_conv.clone(),
+    };
+    assert_eq!(
+        threads
+            .rollover_conversation_context(rollover.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::FailedPrecondition
+    );
 
     // Release the child's lock on `api` -> A, B, C, D execute strictly in order!
     threads
@@ -2920,6 +2933,77 @@ for raw in sys.stdin:
     assert!(dev_d.contains("THIRD_QUEUED_PROMPT_C"));
     assert!(dev_d.contains("REPLY_FOR:THIRD_QUEUED_PROMPT_C"));
     assert!(!dev_d.contains("FOURTH_QUEUED_PROMPT_D"));
+
+    let checkout = fixture
+        .root
+        .join("workspaces")
+        .join(&ws_id)
+        .join(&task.repos[0].canonical_rel_path);
+    let branch = git(&checkout, &["branch", "--show-current"]);
+    fs::write(checkout.join("unfinished.txt"), "WIP").unwrap();
+    let checkpoint = client
+        .rollover_conversation_context(rollover)
+        .await
+        .unwrap();
+    assert_eq!(checkpoint.kind, "context_checkpoint");
+    assert_eq!(git(&checkout, &["branch", "--show-current"]), branch);
+    assert_eq!(
+        fs::read_to_string(checkout.join("unfinished.txt")).unwrap(),
+        "WIP"
+    );
+
+    let next = threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "after-rollover".into(),
+            workspace_id: ws_id.clone(),
+            conversation_id: main_conv.clone(),
+            provider_instance_id: codex_pi,
+            effort: "low".into(),
+            options_json: "{}".into(),
+            prompt: "AFTER_ROLLOVER".into(),
+            target_repos: vec!["client".into()],
+            anchors_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .work_request
+        .unwrap();
+    let snapshot = wait_grpc_request_status(
+        &client,
+        &ws_id,
+        &main_conv,
+        &next.request_id,
+        WorkRequestStatus::Completed,
+    )
+    .await;
+    assert_eq!(snapshot.summary.unwrap().session_id, session_id);
+    assert!(
+        snapshot
+            .items
+            .iter()
+            .any(|item| item.content == "FIRST_QUEUED_PROMPT_A")
+    );
+    assert!(snapshot.items.contains(&checkpoint));
+    let log = fs::read_to_string(&log_file).unwrap();
+    let turn: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(turn["thread_method"], "thread/start");
+    assert!(turn["resumed_from"].is_null());
+    assert_eq!(turn["cwd"], entries[3]["cwd"]);
+    let handoff = turn["developer_instructions"].as_str().unwrap();
+    for expected in [
+        "## Goal",
+        "FOURTH_QUEUED_PROMPT_D",
+        "unfinished.txt",
+        &branch,
+    ] {
+        assert!(
+            handoff.contains(expected),
+            "missing {expected} in {handoff}"
+        );
+    }
+    assert!(!handoff.contains("AFTER_ROLLOVER"));
 
     stop_async(&fixture.paths()).await.unwrap();
 }

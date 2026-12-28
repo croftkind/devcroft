@@ -183,6 +183,11 @@ message ListConversationsResponse {
   repeated ConversationSummary conversations = 1;
 }
 
+message RolloverConversationContextRequest {
+  string workspace_id = 1;
+  string conversation_id = 2;
+}
+
 message GetConversationRequest {
   string workspace_id = 1;
   string profile_id = 2;
@@ -396,6 +401,7 @@ message SubscribeEventsRequest {
 
 service ThreadService {
   rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
+  rpc RolloverConversationContext(RolloverConversationContextRequest) returns (TimelineItem);
   rpc GetConversation(GetConversationRequest) returns (ConversationSnapshot);
   rpc CreateConversation(CreateConversationRequest) returns (ConversationSnapshot);
   rpc DeleteGeneralChat(DeleteGeneralChatRequest) returns (DeleteGeneralChatResponse);

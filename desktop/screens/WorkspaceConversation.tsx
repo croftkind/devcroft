@@ -113,6 +113,7 @@ export function WorkspaceConversation(props: {
   reviewConversations?: ConversationSummaryDto[];
   onDraft: (draft: string) => void;
   onSubmit: (text: string) => void;
+  onRollover?: () => void;
   onCompact: () => void;
   onSelectionChange: (selection: ThreadModelSelection) => void;
   onStopBackgroundWork: (ownerAttemptId: string) => void;
@@ -354,7 +355,9 @@ export function WorkspaceConversation(props: {
 
   const composerContext = computed(() => {
     const attempts = props.snapshot?.attempts ?? [];
-    const latest = attempts.findLast((attempt) => !!attempt.nativeConversationId);
+    const checkpoint = props.snapshot?.items.findLast((item) => item.kind === "context_checkpoint");
+    const latest = attempts.findLast((attempt) => !!attempt.nativeConversationId &&
+      (!checkpoint || attempt.createdAtMs > checkpoint.createdAtMs));
     if (!latest) return;
     const latestRequest = requestById().get(latest.requestId);
     const model = props.selection.model;
@@ -362,6 +365,7 @@ export function WorkspaceConversation(props: {
         (model && latestRequest.model && latestRequest.model !== model)) return;
     for (let index = attempts.length - 1; index >= 0; index--) {
       const attempt = attempts[index];
+      if (checkpoint && attempt.createdAtMs <= checkpoint.createdAtMs) break;
       if (attempt.nativeConversationId !== latest.nativeConversationId) continue;
       const request = requestById().get(attempt.requestId);
       if (request?.providerInstanceId !== latestRequest.providerInstanceId || request.model !== latestRequest.model) continue;
@@ -729,6 +733,12 @@ export function WorkspaceConversation(props: {
         props.onDraft("");
         props.onOpenProviderLogin();
         return true;
+      case "/rollover":
+        if (props.onRollover) {
+          props.onDraft("");
+          props.onRollover();
+        }
+        return true;
       case "/compact":
         if (!canCompact()) return true;
         props.onDraft("");
@@ -769,6 +779,7 @@ export function WorkspaceConversation(props: {
         ...(props.onOpenProviderLogin
           ? [{ cmd: "/login", detail: "Sign in to the active provider" }]
           : []),
+        ...(props.onRollover ? [{ cmd: "/rollover", detail: "Start fresh with a handoff on the same checkouts" }] : []),
         ...(canCompact() ? [{ cmd: "/compact", detail: "Compact session context" }] : []),
         ...(props.onExecutionOptionsChange && !isNetworkLockedOn()
           ? [{ cmd: "/network", detail: "Toggle network access for the next turn" }]
