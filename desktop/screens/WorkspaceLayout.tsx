@@ -4711,7 +4711,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <WorkspaceInbox store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
           currentSessionTitle={id => activeWorkspace()?.sessions.find(session => session.sessionId === id)?.title}
-          workspaceName={workspaceName} notifications={props.notifications}
+          workspaceName={workspaceName} workspaceColor={id => workspaces().find(ws => ws.workspaceId === id)?.accentColor}
+          notifications={props.notifications}
           open={headerDialog() === "inbox"}
           onOpenChange={(open) => open ? headerDialog.set("inbox") : closeHeaderDialog("inbox")}
           onOpenAgent={openAgentConversation}

@@ -1076,6 +1076,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .find(|item| item.source_kind == "attempt_completion")
         .expect("missing crashed completion write must be reconciled");
     assert_eq!(completion.source_id, "att-completed");
+    assert_eq!(completion.title, "Investigate crash");
     assert_eq!(completion.conversation_id, child_conv_id);
     assert_eq!(completion.created_at_ms, 104);
     let newest = inbox
@@ -1089,6 +1090,7 @@ async fn startup_inbox_reconciliation_and_subscriptions() {
         .into_inner();
     assert_eq!(newest.unread_count, 4);
     assert_eq!(newest.latest_completions.len(), 1);
+    assert_eq!(newest.latest_completions[0].title, completion.title);
     assert_eq!(
         newest.latest_completions[0].inbox_item_id,
         completion.inbox_item_id

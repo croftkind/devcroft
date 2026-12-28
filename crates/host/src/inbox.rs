@@ -34,6 +34,15 @@ pub(crate) const COMPLETION_SOURCE: &str = "attempt_completion";
 pub(crate) const BACKGROUND_TITLE: &str = "Background update";
 pub(crate) const COMPLETION_TITLE: &str = "Turn completed";
 
+// Resolve names at read time so historical completions follow session renames.
+const INBOX_COLUMNS: &str = "inbox_item_id, workspace_id, session_id, conversation_id,
+    source_kind, source_id, severity,
+    CASE WHEN source_kind = 'attempt_completion' THEN COALESCE(
+        (SELECT NULLIF(s.title, '') FROM main.sessions s WHERE s.session_id = i.session_id),
+        (SELECT NULLIF(c.title, '') FROM main.conversations c WHERE c.conversation_id = i.conversation_id),
+        title
+    ) ELSE title END, body, read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms";
+
 fn inbox_scope(global_notifications: bool) -> &'static str {
     if global_notifications {
         GLOBAL_INBOX_SCOPE
@@ -489,19 +498,16 @@ impl InboxManager {
                 req.include_resolved,
                 req.global_notifications,
             )?;
-            let mut stmt = conn.prepare(
-                "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
-                        source_kind, source_id, severity, title, body,
-                        read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
-                 FROM inbox_items
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {INBOX_COLUMNS} FROM inbox_items i
                  WHERE (?1 = 1 OR resolved_at_ms IS NULL)
                    AND (?2 = 0 OR read_at_ms IS NULL)
                    AND (?3 = '' OR workspace_id = ?3)
                    AND (?4 IS NULL OR (created_at_ms, inbox_item_id) < (?4, ?5))
                    AND (source_kind IN (SELECT value FROM json_each(?7))) != ?8
                  ORDER BY created_at_ms DESC, inbox_item_id DESC
-                 LIMIT ?6",
-            )?;
+                 LIMIT ?6"
+            ))?;
             let mut rows = stmt.query(params![
                 i64::from(req.include_resolved),
                 i64::from(req.unread_only),
@@ -527,19 +533,16 @@ impl InboxManager {
             };
             // Sidebar state must not depend on how far the user paged through history.
             let latest_completions = if !req.global_notifications && before_date.is_none() {
-                let mut stmt = conn.prepare(
-                    "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
-                            source_kind, source_id, severity, title, '',
-                            read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
-                     FROM (
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT {INBOX_COLUMNS} FROM (
                          SELECT *, ROW_NUMBER() OVER (
                              PARTITION BY workspace_id, session_id, conversation_id
                              ORDER BY created_at_ms DESC, inbox_item_id DESC
                          ) AS rank FROM inbox_items
                          WHERE source_kind = ?1 AND resolved_at_ms IS NULL
                            AND (?2 = '' OR workspace_id = ?2)
-                     ) WHERE rank = 1",
-                )?;
+                     ) i WHERE rank = 1"
+                ))?;
                 stmt.query_map(
                     params![COMPLETION_SOURCE, workspace_filter],
                     row_to_inbox_item,
@@ -584,15 +587,12 @@ impl InboxManager {
                 .then(a.attempt_id.cmp(&b.attempt_id))
         });
         let attention = self.host_db.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
-                        source_kind, source_id, severity, title, body,
-                        read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
-                 FROM inbox_items
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {INBOX_COLUMNS} FROM inbox_items i
                  WHERE resolved_at_ms IS NULL AND source_kind != ?1
                    AND source_kind IN (SELECT value FROM json_each(?2))
-                 ORDER BY created_at_ms DESC, inbox_item_id DESC",
-            )?;
+                 ORDER BY created_at_ms DESC, inbox_item_id DESC"
+            ))?;
             Ok(stmt
                 .query_map(
                     params![COMPLETION_SOURCE, serde_json::to_string(AGENT_SOURCES)?],
@@ -890,10 +890,7 @@ fn load_inbox_source(
     source_id: &str,
 ) -> Result<InboxItem, HostError> {
     Ok(tx.query_row(
-        "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
-                source_kind, source_id, severity, title, body,
-                read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
-         FROM inbox_items WHERE workspace_id = ?1 AND source_kind = ?2 AND source_id = ?3",
+        &format!("SELECT {INBOX_COLUMNS} FROM inbox_items i WHERE workspace_id = ?1 AND source_kind = ?2 AND source_id = ?3"),
         params![workspace_id, source_kind, source_id],
         row_to_inbox_item,
     )?)
@@ -991,11 +988,10 @@ fn load_inbox_item(
     inbox_item_id: &str,
 ) -> Result<Option<InboxItem>, HostError> {
     conn.query_row(
-        "SELECT inbox_item_id, workspace_id, session_id, conversation_id,
-                source_kind, source_id, severity, title, body,
-                read_at_ms, resolved_at_ms, created_at_ms, updated_at_ms
-         FROM inbox_items
-         WHERE inbox_item_id = ?1",
+        &format!(
+            "SELECT {INBOX_COLUMNS} FROM inbox_items i
+         WHERE inbox_item_id = ?1"
+        ),
         params![inbox_item_id],
         row_to_inbox_item,
     )
