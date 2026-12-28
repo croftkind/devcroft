@@ -89,6 +89,79 @@ fn task_images_are_deduplicated_and_workspace_scoped() {
     assert_eq!(loaded.content, content);
 }
 
+#[test]
+fn done_tasks_follow_completion_order_across_edits_and_reopening() {
+    use devcroft_host::tasks::TaskManager;
+    use devcroft_protocol::v1::{ListTasksRequest, UpdateTaskRequest};
+
+    let harness = HostHarness::new();
+    let workspace_id = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "task-order".into(),
+            profile_id: harness.create_profile("Tasks"),
+            name: "Tasks".into(),
+            clone_urls: harness.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let tasks = TaskManager::new(harness.registry.clone(), harness.events.clone());
+    let create = |title: &str, status: &str| {
+        tasks
+            .create_task(CreateTaskRequest {
+                workspace_id: workspace_id.clone(),
+                title: title.into(),
+                status: status.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .summary
+            .unwrap()
+            .task_id
+    };
+    let update = |id: &str, status: &str| {
+        tasks
+            .update_task(UpdateTaskRequest {
+                workspace_id: workspace_id.clone(),
+                task_id: id.into(),
+                status: Some(status.into()),
+                description: Some("Edited".into()),
+                ..Default::default()
+            })
+            .unwrap();
+    };
+    let list = |status: &str| {
+        tasks
+            .list_tasks(ListTasksRequest {
+                workspace_id: workspace_id.clone(),
+                status: status.into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .tasks
+            .into_iter()
+            .map(|t| t.task_id)
+            .collect::<Vec<_>>()
+    };
+
+    let first = create("First", "done");
+    let second = create("Second", "todo");
+    let third = create("Third", "todo");
+    // Separate transitions by more than the storage clock's millisecond resolution.
+    thread::sleep(Duration::from_millis(5));
+    update(&second, "done");
+    update(&first, "done");
+    assert_eq!(list(""), [third.clone(), second.clone(), first.clone()]);
+    update(&first, "todo");
+    assert_eq!(list("todo"), [first.clone(), third]);
+    thread::sleep(Duration::from_millis(5));
+    update(&first, "done");
+    assert_eq!(list("done"), [first, second]);
+}
+
 #[tokio::test]
 async fn task_hierarchy_progress_and_review_comments_follow_session_links() {
     use devcroft_host::tasks::TaskManager;
