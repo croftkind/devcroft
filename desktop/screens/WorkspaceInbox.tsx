@@ -2,7 +2,7 @@ import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type
 import { Text } from "./fontScale";
 import { Button, Popover } from "../ui";
 import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft/native";
-import { formatRelativeTime, nextCommandId } from "./hostUtils";
+import { formatRelativeTime, workspaceAccentColor } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
@@ -39,7 +39,7 @@ const actionClass = "rounded-lg focus-visible:bg-accent";
 const rowClass = "rounded-lg hover:bg-dev-hover";
 const rowContentClass = "min-w-0 w-full gap-2 rounded-lg px-2 py-1.5 focus-visible:bg-accent";
 const iconClass = "size-4 shrink-0 items-center justify-center";
-const titleClass = "min-w-0 flex-1 line-clamp-1 text-[12px] font-medium";
+const titleClass = "min-w-0 flex-1 line-clamp-2 text-[14px] font-semibold";
 const detailClass = "text-[11px] text-muted-foreground";
 const ageClass = "shrink-0 tabular-nums text-[11px] text-muted-foreground";
 const hoverActionClass = "pointer-events-none absolute right-1 top-1 z-10 rounded-md bg-accent px-1.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
@@ -86,6 +86,7 @@ export function WorkspaceInbox(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceName: (id: string) => string;
+  workspaceColor: (id: string) => string | undefined;
   currentSessionTitle: (sessionId: string) => string | undefined;
   onOpenAgent: (target: InboxItemDto | AgentSessionDto) => Promise<void>;
   onStopAgent: (session: AgentSessionDto) => Promise<unknown>;
@@ -211,20 +212,46 @@ export function WorkspaceInbox(props: {
     return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
   };
 
-  const updates = computed(() => {
-    const byId = new Map<string, InboxItemDto>();
+  const sessionKey = (item: InboxItemDto) => JSON.stringify([item.workspaceId, item.sessionId || item.conversationId]);
+  const collapsed = signal(new Set<string>());
+  const visible = (label: string) => !collapsed().has(label);
+  const groups = computed(() => {
+    const earlier: InboxItemDto[] = [];
+    const completed: InboxItemDto[] = [];
+    const loaded = new Set<string>();
     for (const item of merged()) {
-      if (!requiresAction(item) && otherWorkspace(item.workspaceId)) byId.set(item.inboxItemId, item);
+      if (item.sourceKind === "attempt_completion") loaded.add(item.inboxItemId);
+      else if (!requiresAction(item) && otherWorkspace(item.workspaceId)) earlier.push(item);
     }
-    // The latest result per conversation is available even outside the loaded inbox pages.
-    for (const item of props.agentStore.completions().values()) {
-      if (!item.readAtMs && !item.resolvedAtMs && !byId.has(item.inboxItemId)) byId.set(item.inboxItemId, item);
+    // Each conversation contributes only its latest turn. Prefer unseen siblings in the same session.
+    const unreadBySession = new Map<string, InboxItemDto[]>();
+    const readBySession = new Map<string, InboxItemDto>();
+    const newestFirst = (a: InboxItemDto, b: InboxItemDto) =>
+      b.createdAtMs - a.createdAtMs || b.inboxItemId.localeCompare(a.inboxItemId);
+    for (const item of [...props.agentStore.completions().values()].sort(newestFirst)) {
+      if (item.resolvedAtMs) continue;
+      const key = sessionKey(item);
+      if (item.readAtMs) {
+        if (loaded.has(item.inboxItemId) && !readBySession.has(key)) readBySession.set(key, item);
+        continue;
+      }
+      const siblings = unreadBySession.get(key);
+      if (siblings) siblings.push(item);
+      else {
+        unreadBySession.set(key, [item]);
+        completed.push(item);
+      }
     }
-    return [...byId.values()].sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs)
-      || Number(b.sourceKind === "attempt_completion") - Number(a.sourceKind === "attempt_completion")
-      || b.createdAtMs - a.createdAtMs);
+    for (const [key, item] of readBySession) {
+      if (!unreadBySession.has(key)) earlier.push(item);
+    }
+    return { completed, earlier: earlier.sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs) || newestFirst(a, b)), unreadBySession };
   });
-  const unread = computed(() => updates().filter((item) => !item.readAtMs));
+  const updates = computed(() => [
+    ...(visible("Completed · Unread") ? groups().completed : []),
+    ...(visible("Earlier") ? groups().earlier : []),
+  ]);
+  const unread = computed(() => [...groups().completed, ...groups().earlier.filter(item => !item.readAtMs)]);
   const olderStore = computed(() => props.store.nextPage() ? props.store : props.agentStore);
   const badge = computed(() => allAttention().filter(row => otherWorkspace(row.workspaceId)).length + unread().length);
   const summary = computed(() => [
@@ -232,8 +259,8 @@ export function WorkspaceInbox(props: {
     allRunning().length && `${allRunning().length} running`,
   ].filter(Boolean).join(" · "));
   const messageIds = computed(() => [
-    ...allAttention().map(attentionKey),
-    ...running().map(runningKey),
+    ...(visible("Needs attention") ? allAttention().map(attentionKey) : []),
+    ...(visible("Running now") ? running().map(runningKey) : []),
     ...updates().map(itemKey),
   ]);
   const messageRefs = new Map<string, ViewRef>();
@@ -257,6 +284,7 @@ export function WorkspaceInbox(props: {
   const selectedRow = computed<SelectedRow | null>(() => {
     const id = cursor();
     if (!id) return null;
+    if (!messageIds().includes(id)) return null;
     const urgent = allAttention().find((r) => r.id === id);
     if (urgent) return { kind: "attention", row: urgent };
     const active = running().find((r) => r.id === id);
@@ -285,8 +313,7 @@ export function WorkspaceInbox(props: {
     const toggleSelectedRead = () => {
       const sel = selectedRow();
       if (!sel || sel.kind !== "update" || busy()) return;
-      const unread = !sel.item.readAtMs;
-      void perform(() => (sel.completed ? props.agentStore : props.store).markRead(sel.item, unread));
+      void perform(() => toggleUpdate(sel.item));
     };
     const stopSelected = () => {
       const sel = selectedRow();
@@ -387,17 +414,29 @@ export function WorkspaceInbox(props: {
         if (!item.readAtMs) await props.store.markRead(item, true);
       });
 
+  const toggleUpdate = async (item: InboxItemDto) => {
+    if (item.sourceKind !== "attempt_completion") return props.store.markRead(item, !item.readAtMs);
+    const targets = item.readAtMs ? [item] : groups().unreadBySession.get(sessionKey(item)) ?? [item];
+    for (const target of targets) await props.agentStore.markRead(target, !item.readAtMs);
+  };
   const markVisibleRead = () => perform(async () => {
-    for (const item of unread()) {
-      await (item.sourceKind === "attempt_completion" ? props.agentStore : props.store).markRead(item, true);
-    }
+    for (const item of unread()) await toggleUpdate(item);
   });
 
   const workspaceLabel = (id: string) => id ? props.workspaceName(id) : "General Chat";
   const SectionHeader = (section: { label: string; count: number; countColor?: string; urgent?: boolean }) => (
     <View class="min-h-8 flex-row items-center gap-2 px-2">
-      <Text class="text-xs font-semibold text-foreground">{section.label}</Text>
-      <Text class="tabular-nums text-[11px]" style={{ color: section.countColor ?? token("muted-foreground") }}>{section.count}</Text>
+      <Button variant="ghost" size="xs" class={actionClass}
+        accessibilityLabel={`${visible(section.label) ? "Collapse" : "Expand"} ${section.label}`}
+        onPress={() => collapsed.update(previous => {
+          const next = new Set(previous);
+          if (!next.delete(section.label)) next.add(section.label);
+          return next;
+        })}>
+        <Icon name={visible(section.label) ? "chevron" : "right"} size={10} color={token("muted-foreground")} />
+        <Text class="text-xs font-semibold text-foreground">{section.label}</Text>
+        <Text class="tabular-nums text-[11px]" style={{ color: section.countColor ?? token("muted-foreground") }}>{section.count}</Text>
+      </Button>
       {section.urgent && (
         <>
           <View class="flex-1" />
@@ -411,6 +450,15 @@ export function WorkspaceInbox(props: {
     </View>
   );
 
+  const WorkspaceLabel = (row: { id: string; suffix?: string }) => (
+    <View class="min-w-0 shrink flex-row items-center gap-1">
+      <Icon name="folder" size={12} color={props.workspaceColor(row.id) || workspaceAccentColor(row.id)} />
+      <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-secondary">
+        {workspaceLabel(row.id)}{row.suffix}
+      </Text>
+    </View>
+  );
+
   const UpdateRow = (rowProps: { item: InboxItemDto }) => {
     const item = () => rowProps.item;
     const completed = () => item().sourceKind === "attempt_completion";
@@ -418,26 +466,28 @@ export function WorkspaceInbox(props: {
       ? props.currentSessionTitle(item().sessionId) || item().title
       : item().title;
     const unread = () => !item().readAtMs;
-    const markRead = () => perform(() => (completed() ? props.agentStore : props.store).markRead(item(), unread()));
-    const detail = () => [workspaceLabel(item().workspaceId), item().body].filter(Boolean).join(" · ");
+    const markRead = () => perform(() => toggleUpdate(item()));
+    const detail = () => item().body.replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/(^|\n)\s*(?:#{1,6}|[-*>])\s+/g, " ").replace(/(\*\*|__|~~|`+)/g, "").replace(/\s+/g, " ").trim();
 
     return (
       <View onFocusIn={() => cursor.set(itemKey(item()))} class={`group ${rowClass}`}>
         <Button variant="ghost" size="xs" ref={messageRef(itemKey(item()))}
           accessibilityLabel={completed() ? `Jump to thread: ${title()}` : title()}
-          accessibilityHint={item().body || undefined}
+          accessibilityHint={[workspaceLabel(item().workspaceId), detail()].filter(Boolean).join(" · ")}
           disabled={busy()} onPress={() => void (completed() ? openAgentTarget(item()) : selectUpdate(item()))}
-          class={rowContentClass}>
+          class={`${rowContentClass} ${unread() ? "py-3" : ""}`}>
           <View accessibilityElementsHidden class={iconClass}>
-            <Icon name={completed() ? "check" : item().sourceKind.startsWith("pull_request") ? "branch" : "inbox"}
-              size={13} color={token(unread() ? "dev-link" : "muted-foreground")} />
+            {unread() ? <View class="size-2 rounded-full bg-dev-link" /> : <Icon name={completed() ? "check" : item().sourceKind.startsWith("pull_request") ? "branch" : "inbox"}
+              size={13} color={token("muted-foreground")} />}
           </View>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="min-w-0 flex-row items-center gap-1">
-              <Text class={`${titleClass} ${unread() ? "text-foreground" : "text-muted-foreground"}`}>{title()}</Text>
+              <Text class={`${titleClass} text-foreground`}>{title()}</Text>
               <Text class={`${ageClass} group-hover:opacity-0`}>{formatRelativeTime(item().createdAtMs)}</Text>
             </View>
-            <Text class={`line-clamp-1 ${detailClass}`}>{detail()}</Text>
+            <WorkspaceLabel id={item().workspaceId} />
+            {unread() && detail() && <Text class={`line-clamp-1 ${detailClass}`}>{detail()}</Text>}
           </View>
         </Button>
         <Button variant="ghost" size="xs" accessibilityLabel={`Mark ${title()} as ${unread() ? "read" : "unread"}`}
@@ -451,7 +501,7 @@ export function WorkspaceInbox(props: {
   return (
     <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }}
       placement="bottom" align="end" offset={10}
-      popupStyle={{ ...glassStyle(), width: Math.min(380, windowSize().width - 16) }}
+      popupStyle={{ ...glassStyle(), width: Math.min(420, windowSize().width - 16) }}
       trigger={
         <Button variant="ghost" size="xs"
           accessibilityLabel="Inbox"
@@ -475,7 +525,7 @@ export function WorkspaceInbox(props: {
           <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-muted-foreground">{summary()}</Text>
           <Button variant="ghost" size="xs" accessibilityLabel="Mark visible Inbox updates read" disabled={busy() || !unread().length}
             onPress={() => void markVisibleRead()} class={actionClass}>
-            <Text class="text-[11px] font-medium text-ring">Mark read</Text>
+            <Text class="text-[11px] font-medium text-ring">Mark all read</Text>
           </Button>
         </View>
 
@@ -489,8 +539,8 @@ export function WorkspaceInbox(props: {
           style={{ maxHeight: Math.min(512, Math.max(72, windowSize().height - 150)) }}>
           {allAttention().length > 0 && (
             <View>
-              <SectionHeader label="Action required" count={allAttention().length} countColor={token("dev-caution")} urgent />
-              <Each of={allAttention()} key={attentionKey}>
+              <SectionHeader label="Needs attention" count={allAttention().length} countColor={token("dev-caution")} urgent />
+              <Each of={visible("Needs attention") ? allAttention() : []} key={attentionKey}>
                 {(row) => (
                   <View onFocusIn={() => cursor.set(attentionKey(row()))}>
                     <Button variant="ghost" size="xs" ref={messageRef(attentionKey(row()))}
@@ -505,7 +555,7 @@ export function WorkspaceInbox(props: {
                         </View>
                         <View class="min-w-0 flex-row items-center gap-1">
                           <Text class="shrink-0 text-[11px]" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>{row().statusLabel}</Text>
-                          <Text class={`min-w-0 shrink line-clamp-1 ${detailClass}`}>· {workspaceLabel(row().workspaceId)}</Text>
+                          <WorkspaceLabel id={row().workspaceId} />
                           <Text class={ageClass}>· {formatRelativeTime(row().createdAtMs)}</Text>
                         </View>
                       </View>
@@ -532,7 +582,7 @@ export function WorkspaceInbox(props: {
           {running().length > 0 && (
             <View class={allAttention().length ? "border-t border-dev-divider" : ""}>
               <SectionHeader label="Running now" count={allRunning().length} countColor={runningColor()} />
-              <Each of={running()} key={runningKey}>
+              <Each of={visible("Running now") ? running() : []} key={runningKey}>
                 {(row) => {
                   const canStop = () => row().session.status === "running" || row().session.status === "dispatching";
                   return (
@@ -550,9 +600,8 @@ export function WorkspaceInbox(props: {
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">
                             <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
-                            <Text class={`min-w-0 shrink line-clamp-1 ${detailClass}`}>
-                              · {workspaceLabel(row().workspaceId)}{row().session.lockedRepos.length > 0 ? ` / ${row().session.lockedRepos.join(", ")}` : ""}
-                            </Text>
+                            <WorkspaceLabel id={row().workspaceId}
+                              suffix={row().session.lockedRepos.length ? ` / ${row().session.lockedRepos.join(", ")}` : ""} />
                           </View>
                         </View>
                       </Button>
@@ -566,7 +615,7 @@ export function WorkspaceInbox(props: {
                   );
                 }}
               </Each>
-              {allRunning().length > RUNNING_PREVIEW && (
+              {visible("Running now") && allRunning().length > RUNNING_PREVIEW && (
                 <Button variant="ghost" size="xs" class={actionClass} onPress={() => expanded.set(!expanded())}>
                   <Text class="text-[10.5px] text-muted-foreground">
                     {expanded() ? "Show fewer running" : `Show ${allRunning().length - RUNNING_PREVIEW} more running`}
@@ -576,16 +625,25 @@ export function WorkspaceInbox(props: {
             </View>
           )}
 
-          {updates().length > 0 && (
-            <View class={allAttention().length || running().length ? "border-t border-dev-divider" : ""}>
-              <SectionHeader label="Updates" count={updates().length} />
-              <Each of={updates()} key={itemKey}>
+          {groups().completed.length > 0 && (
+            <View class="border-t border-dev-divider">
+              <SectionHeader label="Completed · Unread" count={groups().completed.length} countColor={token("dev-link")} />
+              <Each of={visible("Completed · Unread") ? groups().completed : []} key={itemKey}>
                 {(item) => <UpdateRow item={item()} />}
               </Each>
             </View>
           )}
 
-          {!messageIds().length && !combinedError() && (
+          {groups().earlier.length > 0 && (
+            <View class="border-t border-dev-divider">
+              <SectionHeader label="Earlier" count={groups().earlier.length} />
+              <Each of={visible("Earlier") ? groups().earlier : []} key={itemKey}>
+                {(item) => <UpdateRow item={item()} />}
+              </Each>
+            </View>
+          )}
+
+          {!allAttention().length && !running().length && !groups().completed.length && !groups().earlier.length && !combinedError() && (
             <Text class="px-4 py-6 text-center text-[12px] text-muted-foreground">
               {loading() ? "Loading Inbox…" : "No notifications"}
             </Text>
