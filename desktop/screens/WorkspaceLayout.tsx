@@ -1745,7 +1745,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         artifactOrigin.set(null);
         artifactOriginError.set(false);
       }
-      if (next !== "sessions") sessionDraft.set(null);
       page.set(next);
       tool.set(undefined);
       toolInitialRepoId.set(undefined);
@@ -1978,6 +1977,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           page.set("sessions");
         });
         await loadConversationSnapshot(workspaceId, conversationId);
+      } else if (sessionDraft() && enqueueReceipts.get(draftComposerId)?.commandId === commandId) {
+        // The user switched tabs while sending. Retire only the submitted draft.
+        sessionDraft.set(null);
       }
       void refreshWorkspace(workspaceId);
     } catch (error) {
