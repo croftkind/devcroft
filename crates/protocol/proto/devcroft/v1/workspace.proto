@@ -56,6 +56,8 @@ message SessionSummary {
   int64 updated_at_ms = 15;
   string latest_attempt_status = 16;
   bool pinned = 17;
+  // Highest priority among linked open PRs: changes_requested, open, draft, or empty.
+  string open_pr_status = 18;
 }
 
 message Workspace {

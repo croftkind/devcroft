@@ -113,6 +113,13 @@ export function SidebarConversationRow(props: {
     if (t.cleanupPhase === "archived") return { text: "archived", tone: "muted" };
     return null;
   };
+  const prIndicator = () => {
+    switch (session().openPrStatus) {
+      case "changes_requested": return { label: "Pull request changes requested", color: token("dev-caution") };
+      case "open": return { label: "Open pull request", color: token("dev-positive") };
+      case "draft": return { label: "Draft pull request", color: token("dev-muted") };
+    }
+  };
   const emphasized = () => props.selected || props.status === "unread";
   const quiet = () => props.status === "completed" || props.status === "inactive" || props.status === "archived";
 
@@ -146,9 +153,11 @@ export function SidebarConversationRow(props: {
       )}
       <Button
         accessibilityLabel={props.entry.title}
-        accessibilityHint={props.hasUncommittedChanges
-          ? `${sidebarSessionStatusLabels[props.status]}. Uncommitted changes.`
-          : sidebarSessionStatusLabels[props.status]}
+        accessibilityHint={[
+          sidebarSessionStatusLabels[props.status],
+          props.hasUncommittedChanges && "Uncommitted changes",
+          prIndicator()?.label,
+        ].filter(Boolean).join(". ")}
         selected={props.selected}
         onPress={props.onPress}
         class="min-w-0 w-full gap-0.5 rounded-[10px] px-[9px] py-1.5"
@@ -177,6 +186,11 @@ export function SidebarConversationRow(props: {
               ) : (
                 <Icon name="pause" size={11} color={token("dev-caution")} />
               )}
+            </View>
+          )}
+          {prIndicator() && (
+            <View accessibilityElementsHidden class="h-[17px] w-3 shrink-0 items-center justify-center">
+              <Icon name="branch" size={12} color={prIndicator()?.color} />
             </View>
           )}
           <Text class={`shrink-0 font-mono text-[10px] tabular-nums ${
