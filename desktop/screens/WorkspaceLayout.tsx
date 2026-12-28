@@ -2161,6 +2161,29 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (activeWorkspaceIdRef === wsId) void refreshWorkspace(wsId);
   };
 
+  const canRollover = () => {
+    const snap = activeSnapshot();
+    return !!snap && ["session_main", "session_child"].includes(snap.summary.kind)
+      && snap.items.length > 0 && !actionBusy() && !snap.summary.queuedCount
+      && !snap.attempts.some((a) => ["dispatching", "running", "background_running", "waiting_for_input", "cancelling", "uncertain"].includes(a.status));
+  };
+
+  const rolloverContext = async () => {
+    const workspaceId = activeWorkspaceIdRef;
+    const conversationId = activeConversationId();
+    if (!workspaceId || !conversationId || !canRollover() || !isConversationStillSelected(workspaceId, conversationId)) return;
+    actionBusy.set(true);
+    actionError.set("");
+    try {
+      await ThreadHost.rolloverConversationContext({ workspaceId, conversationId });
+      if (isConversationStillSelected(workspaceId, conversationId)) await loadConversationSnapshot(workspaceId, conversationId);
+    } catch (err) {
+      if (isConversationStillSelected(workspaceId, conversationId)) actionError.set(String(err));
+    } finally {
+      if (!disposed) actionBusy.set(false);
+    }
+  };
+
   const sendMessage = async (text: string) => {
     const ws = activeWorkspace();
     const snap = activeSnapshot();
@@ -4110,6 +4133,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         reviewConversations={props.session?.reviewConversations}
         onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId()]: value }))}
         onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
+        onRollover={canRollover() ? () => void rolloverContext() : undefined}
         onCompact={() => void sendMessage("/compact")}
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
         onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
@@ -4632,6 +4656,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     onStepZoom: (delta) => stepAppFontScale(delta),
     onToggleSessionDiff: () => { if (activeSession()) tool.set(sessionDiffOpen() ? undefined : "diff"); },
     onStartReview: () => { if (activeSession()) startReviewDialog.set({}); },
+    canRollover,
+    onRollover: () => void rolloverContext(),
     onNewChildThread: () => { if (activeSession()) createChildDialog.set({}); },
   });
 
@@ -4735,6 +4761,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               <Icon name="chevron" size={10} />
             </View>
           }>
+          {canRollover() && (
+            <MenuItem accessibilityLabel="Roll Over Thread Context" class={actionMenuItemClass} onSelect={() => void rolloverContext()}>
+              <Text class="text-[12px] text-dev-body">Roll Over Thread Context</Text>
+            </MenuItem>
+          )}
           {threads().map(({ id, label }) => (
             <MenuItem accessibilityLabel={label} role="menuitemradio" checked={id === selectedThreadId()}
               class={actionMenuItemClass} onSelect={() => {

@@ -14,6 +14,17 @@ impl ThreadService for ThreadServiceImpl {
         run_blocking("Thread worker", move || manager.list_conversations(&req)).await
     }
 
+    async fn rollover_conversation_context(
+        &self,
+        request: Request<devcroft_protocol::v1::RolloverConversationContextRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::TimelineItem>, Status> {
+        let manager = Arc::clone(&self.manager);
+        run_blocking("Context rollover", move || {
+            manager.rollover_conversation_context(request.into_inner())
+        })
+        .await
+    }
+
     async fn get_conversation(
         &self,
         request: Request<GetConversationRequest>,

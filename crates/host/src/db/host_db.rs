@@ -72,6 +72,17 @@ impl HostDb {
             name TEXT NOT NULL, mime_type TEXT NOT NULL, content BLOB NOT NULL,
             PRIMARY KEY (workspace_id, name)
         );")?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name='completed_at_ms')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            // Older tasks only recorded their last update. Preserve that estimate across edits.
+            tx.execute_batch(
+                "ALTER TABLE tasks ADD COLUMN completed_at_ms INTEGER;
+                 UPDATE tasks SET completed_at_ms = updated_at_ms WHERE status = 'done';",
+            )?;
+        }
         if !tx.table_exists(None, "checkout_sources")? {
             tx.execute_batch(include_str!("../../migrations/host_0002.sql"))?;
         }

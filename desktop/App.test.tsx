@@ -6224,6 +6224,40 @@ test("usage badge refreshes every minute, popover discloses active profile via k
   expect(app.shows("id:usage-limits-popover >> text:70%")).toBe(true);
 });
 
+test("rollover keeps earlier messages and inserts a context divider without submitting a prompt", async () => {
+  const state = createFixtureState();
+  const conversation = state.conversations["conv-session-1"];
+  conversation.attempts[0].usageJson = JSON.stringify({ context: { usedTokens: 32_000, capacityTokens: 100_000 } });
+  conversation.summary.activeAttemptStatus = conversation.attempts[0].status = "completed";
+  conversation.workRequests[0].status = "completed";
+  conversation.pendingRequests = [];
+  conversation.summary.pendingRequestCount = 0;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", clock: { time: Date.now() }, host: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ThreadHost.rolloverConversationContext": async ({ conversationId }: import("devcroft/native").ThreadRolloverInput) => {
+        expect(conversationId).toBe("conv-session-1");
+        conversation.items.push({
+          ...conversation.items[0], itemId: "checkpoint", itemSeq: 3, role: "system",
+          kind: "context_checkpoint", attemptId: "", createdAtMs: Date.now(), content: "Context rolled over into fresh handoff",
+        });
+        conversation.summary.revision++;
+      },
+    } },
+  });
+  await app.waitFor("label:Message");
+  await app.waitFor("id:composer-context-trigger");
+  await app.type("label:Message", "/rollover");
+  await app.press("label:Send message");
+  await app.waitFor("id:context-checkpoint");
+  expect(app.shows("id:composer-context-trigger")).toBe(false);
+  await app.waitFor("Context rolled over into fresh handoff");
+  expect(app.shows("id:user-bubble-item-1")).toBe(true);
+  expect(state.calls.some(({ name }) => name === "ThreadHost.enqueueWork")).toBe(false);
+  expect(app.value("label:Message")).toBe("");
+});
+
 test("assistant response metadata shows compact token counts, context popover, and /compact preserves drafts", async () => {
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];

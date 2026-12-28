@@ -134,6 +134,22 @@ fresh copies built in parallel took 43–44 s each for the workspace and
 bytes for 519 MiB of workspace files and 2.2 GiB of desktop files between
 the two copies. Actual free-space savings depend on the filesystem.
 
+## Roll over a long conversation
+
+In an idle main or child thread, enter `/rollover` or choose **Session → Roll Over
+Thread Context**. The next message starts a fresh provider session. A divider
+marks the handoff, and you can still scroll through earlier messages. Checkouts,
+branches, uncommitted changes and linked work stay in the same Devcroft session.
+
+By default the host builds the handoff locally without a model call. It combines
+bounded timeline excerpts with Git status, recent commits, tasks, artifact
+summaries and PR states. To have a utility model summarize the excerpts, put an
+installed Ollama model name on one line in
+`<data-root>/profiles/<profile-directory>/rollover-model`. The host sends the
+excerpts to the local Ollama API at `127.0.0.1:11434` and appends the Git and
+linked-work snapshot separately. If the request fails or takes longer than
+25 seconds, the host uses the deterministic summary. Remove the file to disable it.
+
 ## Verify
 
 ```sh

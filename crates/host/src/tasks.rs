@@ -95,7 +95,7 @@ impl TaskManager {
                    AND (?5 = '' OR instr(lower(title), lower(?5)) > 0
                         OR instr(lower(description), lower(?5)) > 0
                         OR '#' || task_number = ?5 OR CAST(task_number AS TEXT) = ?5)
-                 ORDER BY sort_order, task_number"
+                 ORDER BY completed_at_ms DESC NULLS FIRST, sort_order, task_number"
             ))?;
             let rows = stmt.query_map(
                 params![
@@ -135,8 +135,8 @@ impl TaskManager {
             let now = now_ms();
             tx.execute(
                 "INSERT INTO main.tasks (task_id, task_number, parent_task_id, title, description, status,
-                                    sort_order, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                                    sort_order, created_at_ms, updated_at_ms, completed_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, CASE WHEN ?6 = 'done' THEN ?8 END)",
                 params![task_id, number, parent, title, req.description, status, req.sort_order, now],
             )?;
             for session_id in &req.session_ids {
@@ -170,6 +170,10 @@ impl TaskManager {
                 "UPDATE main.tasks SET title = COALESCE(?2, title), description = COALESCE(?3, description),
                                   status = COALESCE(?4, status), sort_order = COALESCE(?5, sort_order),
                                   parent_task_id = CASE WHEN ?6 THEN ?7 ELSE parent_task_id END,
+                                  completed_at_ms = CASE
+                                      WHEN ?4 IS NULL OR ?4 = status THEN completed_at_ms
+                                      WHEN ?4 = 'done' THEN ?8
+                                  END,
                                   updated_at_ms = ?8 WHERE task_id = ?1",
                 params![req.task_id, title, req.description, status, req.sort_order, parent.is_some(), parent.flatten(), now_ms()],
             )?;

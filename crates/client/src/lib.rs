@@ -73,6 +73,17 @@ impl HostClient {
         TaskServiceClient::new(self.channel.clone())
     }
 
+    pub async fn rollover_conversation_context(
+        &self,
+        request: devcroft_protocol::v1::RolloverConversationContextRequest,
+    ) -> Result<devcroft_protocol::v1::TimelineItem> {
+        Ok(self
+            .thread_service()
+            .rollover_conversation_context(request)
+            .await?
+            .into_inner())
+    }
+
     pub async fn stop_background_work(
         &self,
         request: devcroft_protocol::v1::StopBackgroundWorkRequest,

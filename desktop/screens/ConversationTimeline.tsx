@@ -507,6 +507,15 @@ export function TimelineEntry(props: {
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReviewInMain?: (req: AddressReviewRequest) => void;
 }) {
+  if (untracked(() => props.item.kind === "context_checkpoint")) {
+    return (
+      <View testID="context-checkpoint" class="w-full flex-row items-center gap-3 py-3">
+        <View class="h-px flex-1 bg-dev-divider" />
+        <Text class="text-[11px] font-medium text-dev-muted">{props.item.content}</Text>
+        <View class="h-px flex-1 bg-dev-divider" />
+      </View>
+    );
+  }
   const card = untracked(() => parseCoordinationCard(props.item));
   if (card) {
     return (

@@ -34,6 +34,8 @@ export interface ApplicationMenuBindings {
   onStepZoom: (delta: 1 | -1) => void;
   onToggleSessionDiff: () => void;
   onStartReview: () => void;
+  canRollover: () => boolean;
+  onRollover: () => void;
   onNewChildThread: () => void;
 }
 
@@ -146,6 +148,11 @@ export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
             disabled: !hasActiveSession,
             symbol: "checkmark.shield",
             onSelect: () => bindings.onStartReview(),
+          },
+          {
+            label: "Roll Over Thread Context",
+            disabled: !hasActiveSession || !bindings.canRollover(),
+            onSelect: bindings.onRollover,
           },
           {
             label: "New Child Thread…",

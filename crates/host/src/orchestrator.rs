@@ -793,6 +793,7 @@ fn load_session_and_handoff(
     )
     .filter(|session| session.coverage_item_seq >= latest_prior_seq)
     .cloned();
+    let (boundary, checkpoint) = rollover::latest_checkpoint(conn, conversation_id)?;
     // Build bounded role-attributed history handoff from items already delivered to the
     // conversation's execution history (excluding the active prompt and any later queued prompts).
     let mut items_stmt = conn.prepare(
@@ -805,6 +806,7 @@ fn load_session_and_handoff(
            AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
                     AND json_extract(ti.metadata_json, '$.request_id') = ?2)
            AND COALESCE(wr.status, '') != 'queued'
+           AND ti.item_seq > ?4
          ORDER BY ti.item_seq DESC
          LIMIT ?3",
     )?;
@@ -813,7 +815,8 @@ fn load_session_and_handoff(
             params![
                 conversation_id,
                 current_request_id,
-                MAX_HANDOFF_ITEMS as i64
+                MAX_HANDOFF_ITEMS as i64,
+                boundary
             ],
             |row| {
                 Ok((
@@ -825,6 +828,10 @@ fn load_session_and_handoff(
         .collect::<Result<Vec<_>, _>>()?;
 
     let handoff = format_handoff_from_newest(raw_items, MAX_HANDOFF_CHARS);
+    let handoff = match (checkpoint, handoff) {
+        (Some(saved), Some(recent)) => Some(format!("{saved}\n\nSince checkpoint:\n{recent}")),
+        (saved, recent) => saved.or(recent),
+    };
     Ok((matched, handoff))
 }
 
@@ -1620,6 +1627,7 @@ mod admission;
 mod dispatch;
 mod events;
 mod queue;
+mod rollover;
 mod settlement;
 use settlement::finalize_and_commit_attempt_settlement;
 mod delegation;
