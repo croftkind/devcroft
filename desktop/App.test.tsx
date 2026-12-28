@@ -2134,10 +2134,15 @@ function buildDesktopMocks(state: MockState) {
 test("Settings edits another workspace without switching the main session", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
+  state.profiles.push({ ...state.profiles[0], profileId: "prof-personal", name: "Personal", providerInstances: [] });
   state.workspaces.push({ ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos",
-    modules: { "nsh/desktop": buildDesktopMocks(state), "devcroft/native": buildNativeMocks(state) },
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
+      "nsh/desktop": buildDesktopMocks(state),
+      "devcroft/native": buildNativeMocks(state),
+    },
   });
   await app.waitFor("Add rate limiting");
   await app.press("label:Workspace");
@@ -2151,12 +2156,20 @@ test("Settings edits another workspace without switching the main session", asyn
   await app.chooseMenuItem("Billing");
   await app.waitFor("label:Workspace name");
   expect(app.value("label:Workspace name")).toBe("Billing");
+  const workLabels = app.count("text:Work");
+  await app.press("label:Workspace bound profile");
+  await app.press("Personal");
+  await app.waitUntil(() => app.count("text:Work") === workLabels - 1);
+  expect(app.shows("text:Personal")).toBe(true);
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Payments");
   await app.press("label:Save workspace settings");
   await app.waitFor("Workspace settings saved.");
   expect(state.workspaces[1].summary.name).toBe("Payments");
+  expect(state.workspaces[1].summary.profileId).toBe("prof-personal");
+  expect(first.summary.profileId).toBe("prof-work");
   await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Settings window"));
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
   await app.press("label:Workspace & Repos");

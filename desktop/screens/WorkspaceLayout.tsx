@@ -344,14 +344,19 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const createWorkspaceOpen = signal(false);
   const addPrWorkspace = signal<WorkspaceDto | null>(null);
-  const settingsOverride = signal<WorkspaceDto | null>(null);
-  const settingsWorkspace = computed(() => settingsOverride() ?? activeWorkspace());
+  const settingsTarget = signal<WorkspaceDto | null>(null);
+  // Pin the workspace on open, while accepting live refreshes for that same workspace.
+  const settingsWorkspace = computed(() => {
+    const target = settingsTarget();
+    const active = activeWorkspace();
+    return active?.summary.workspaceId === target?.summary.workspaceId ? active : target;
+  });
   const settingsLoadError = signal("");
   let settingsRequest = 0;
 
   const resetSettingsTarget = () => {
     settingsRequest++;
-    settingsOverride.set(null);
+    settingsTarget.set(activeWorkspace());
     settingsLoadError.set("");
   };
   const createChildDialog = signal<{ preferAlternateProviderId?: string; session?: SessionDto; title?: string; prompt?: string } | null>(null);
@@ -1751,7 +1756,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       (next === "sessions" || next === "tasks" || next === "pull-requests" || next === "artifacts" || next === "editor");
     batch(() => {
       if (next === "settings" || next === "workspace-settings") {
-        resetSettingsTarget();
+        if (!settingsPage() || next === "workspace-settings") resetSettingsTarget();
         const isWorkspaceSection = workspaceSettingsSectionMeta.some((item) => item.id === settingsSection());
         if (next === "settings" && isWorkspaceSection) {
           settingsSection.set("Profiles & Providers");
@@ -2806,10 +2811,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const request = ++settingsRequest;
     settingsLoadError.set("");
     try {
-      const target = id === activeWorkspace()?.summary.workspaceId ? null : await WorkspaceHost.get(id);
+      const active = activeWorkspace();
+      const target = id === active?.summary.workspaceId ? active : await WorkspaceHost.get(id);
       if (disposed || request !== settingsRequest || !settingsPage()) return;
       batch(() => {
-        settingsOverride.set(target);
+        settingsTarget.set(target);
         if (settingsPage() === "settings") chooseSettingsSection("Workspace & Repos");
       });
     } catch (err) {
@@ -4958,7 +4964,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       >
         <PaneFocusRing pane="settings-nav" style={panelProps.inWindow ? undefined : { borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
         {panelProps.inWindow ? (
-          <TitleBar class="h-11 shrink-0 items-center justify-between pr-3" style={{ paddingLeft: platform.os === "macos" ? 76 : 12 }}>
+          <TitleBar class="h-11 shrink-0 items-center justify-between pr-3" style={{ paddingLeft: platform.os === "macos" ? 84 : 12 }}>
             <Text class="text-[13px] font-semibold text-dev-foreground">
               Settings
             </Text>
@@ -5023,7 +5029,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onWorkspaceChanged={(ws) => {
           const id = ws.summary.workspaceId;
           if (id === activeWorkspace()?.summary.workspaceId) activeWorkspace.set(ws);
-          if (id === settingsOverride()?.summary.workspaceId) settingsOverride.set(ws);
+          if (id === settingsTarget()?.summary.workspaceId) settingsTarget.set(ws);
           workspaces.update((items) => items.map((item) => item.workspaceId === id ? ws.summary : item));
         }}
         onWorkspaceDeleted={async (id) => {
@@ -6372,7 +6378,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 addPrWorkspace.set(null);
                 settingsSection.set("PR Watch Rules");
                 navigate("workspace-settings");
-                if (ws.summary.workspaceId !== activeWorkspace()?.summary.workspaceId) settingsOverride.set(ws);
+                if (ws.summary.workspaceId !== activeWorkspace()?.summary.workspaceId) settingsTarget.set(ws);
               });
             }}
           />

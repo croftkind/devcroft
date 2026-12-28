@@ -1365,7 +1365,14 @@ export function SettingsView(props: {
                             offset={4}
                             popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
                             itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
-                            class={inputClass}
+                            trigger={(
+                              <View class={`${inputClass} flex-row items-center gap-2`}>
+                                <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] text-foreground">
+                                  {props.profiles.find((profile) => profile.profileId === wsEditProfileId())?.name ?? "Select a profile"}
+                                </Text>
+                                <Icon name="chevron" size={10} />
+                              </View>
+                            )}
                           />
                         </View>
                       </View>
