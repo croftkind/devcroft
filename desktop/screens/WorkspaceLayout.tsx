@@ -4,6 +4,7 @@ import { createSessionStore } from "./sessionStore";
 import { createWorkspaceStore } from "./workspaceStore";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { token, Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
+import { Tooltip } from "../ui/Overlay";
 import { animateLayout } from "../ui/motion";
 import { PaneErrorBoundary } from "../ui/ErrorBoundary";
 import { bindApplicationMenu } from "./workspace/applicationMenu";
@@ -342,7 +343,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   });
 
   const createWorkspaceOpen = signal(false);
-  const addPrOpen = signal(false);
+  const addPrWorkspace = signal<WorkspaceDto | null>(null);
+  const settingsTarget = signal<WorkspaceDto | null>(null);
+  // Pin the workspace on open, while accepting live refreshes for that same workspace.
+  const settingsWorkspace = computed(() => {
+    const target = settingsTarget();
+    const active = activeWorkspace();
+    return active?.summary.workspaceId === target?.summary.workspaceId ? active : target;
+  });
+  const settingsLoadError = signal("");
+  let settingsRequest = 0;
+
+  const resetSettingsTarget = () => {
+    settingsRequest++;
+    settingsTarget.set(activeWorkspace());
+    settingsLoadError.set("");
+  };
   const createChildDialog = signal<{ preferAlternateProviderId?: string; session?: SessionDto; title?: string; prompt?: string } | null>(null);
   const runSubtask = (session: SessionDto, parent: TaskDetailDto, subtask: SubtaskDto) => {
     const title = `#${subtask.taskNumber} ${subtask.title}`;
@@ -1740,6 +1756,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       (next === "sessions" || next === "tasks" || next === "pull-requests" || next === "artifacts" || next === "editor");
     batch(() => {
       if (next === "settings" || next === "workspace-settings") {
+        if (!settingsPage() || next === "workspace-settings") resetSettingsTarget();
         const isWorkspaceSection = workspaceSettingsSectionMeta.some((item) => item.id === settingsSection());
         if (next === "settings" && isWorkspaceSection) {
           settingsSection.set("Profiles & Providers");
@@ -2445,7 +2462,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     workspaceMenuOpen()
     || workspaceCommandOpen()
     || createWorkspaceOpen()
-    || addPrOpen()
+    || !!addPrWorkspace()
     || !!createChildDialog()
     || !!startReviewDialog()
     || !!cleanupDialog()
@@ -2784,9 +2801,27 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const settingsNavigationSections = [...globalSettingsSectionMeta, ...workspaceSettingsSectionMeta];
   const chooseSettingsSection = (id: SettingsSectionId) => batch(() => {
+    settingsRequest++;
+    settingsLoadError.set("");
     settingsSection.set(id);
     settingsPage.set(workspaceSettingsSectionMeta.some((item) => item.id === id) ? "workspace-settings" : "settings");
   });
+
+  const selectSettingsWorkspace = async (id: string) => {
+    const request = ++settingsRequest;
+    settingsLoadError.set("");
+    try {
+      const active = activeWorkspace();
+      const target = id === active?.summary.workspaceId ? active : await WorkspaceHost.get(id);
+      if (disposed || request !== settingsRequest || !settingsPage()) return;
+      batch(() => {
+        settingsTarget.set(target);
+        if (settingsPage() === "settings") chooseSettingsSection("Workspace & Repos");
+      });
+    } catch (err) {
+      if (request === settingsRequest) settingsLoadError.set(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   let sidebarContainerRef: ViewRef | undefined;
   let sidebarScrollClipRef: ViewRef | undefined;
@@ -3233,6 +3268,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           activeWikiSlug.set(slug);
           page.set("wiki");
         } else if (targetPage === "settings" || targetPage === "workspace-settings") {
+          resetSettingsTarget();
           if (loc.settingsSection) {
             settingsSection.set(loc.settingsSection as SettingsSectionId);
           }
@@ -3690,7 +3726,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         run: () => {
           if (!workspacePage()) sidebarSlot()?.create?.();
           else if (page() === "tasks") centerHeaderSlot()?.create?.();
-          else if (page() === "pull-requests") addPrOpen.set(true);
+          else if (page() === "pull-requests") addPrWorkspace.set(activeWorkspace());
           else openSessionDraft();
         },
       },
@@ -3718,7 +3754,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         category: "Create",
         icon: "branch",
         when: () => Boolean(activeWorkspace()),
-        run: () => addPrOpen.set(true),
+        run: () => addPrWorkspace.set(activeWorkspace()),
       },
       {
         id: "create.workspace",
@@ -4472,22 +4508,30 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const WorkspacePicker = (picker: { inToolbar?: boolean }) => (
-    <WorkspaceSwitcher
-      openState={workspaceMenuOpen}
-      inToolbar={picker.inToolbar}
-      workspace={activeWorkspace()?.summary ?? null}
-      workspaces={workspaces()}
-      profiles={profiles()}
-      onSelect={(id) => {
-        navigate("sessions");
-        if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id);
-      }}
-      onSettings={() => navigate("workspace-settings")}
-      onGlobalSettings={() => navigate("settings")}
-      destinations={globalDestinations.filter((destination) => "menuLabel" in destination)
-        .map(({ id, menuLabel, description, icon }) => ({ label: menuLabel, description, icon, onSelect: () => navigate(id) }))}
-      onNew={() => createWorkspaceOpen.set(true)}
-    />
+    <View class="min-w-0 shrink flex-row items-center gap-1">
+      <WorkspaceSwitcher
+        openState={workspaceMenuOpen}
+        inToolbar={picker.inToolbar}
+        workspace={activeWorkspace()?.summary ?? null}
+        workspaces={workspaces()}
+        profiles={profiles()}
+        onSelect={(id) => {
+          navigate("sessions");
+          if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id);
+        }}
+        onSettings={() => navigate("workspace-settings")}
+        destinations={globalDestinations.filter((destination) => "menuLabel" in destination)
+          .map(({ id, menuLabel, description, icon }) => ({ label: menuLabel, description, icon, onSelect: () => navigate(id) }))}
+        onNew={() => createWorkspaceOpen.set(true)}
+      />
+      <IconButton
+        label="Settings"
+        icon="settings"
+        size={15}
+        tooltip={<Tooltip><Text class="text-xs text-foreground">Settings {keymap.label("mod+,")}</Text></Tooltip>}
+        onPress={() => navigate("settings")}
+      />
+    </View>
   );
 
   const WorkspaceSidebarHeader = () => (
@@ -4921,15 +4965,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       >
         <PaneFocusRing pane="settings-nav" style={panelProps.inWindow ? undefined : { borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
         {panelProps.inWindow ? (
-          <TitleBar class="h-11 shrink-0 items-center justify-between pr-3" style={{ paddingLeft: platform.os === "macos" ? 76 : 12 }}>
+          <TitleBar class="h-11 shrink-0 items-center justify-between pr-3" style={{ paddingLeft: platform.os === "macos" ? 84 : 12 }}>
             <Text class="text-[13px] font-semibold text-dev-foreground">
-              {settingsPage() === "settings" ? "Settings" : "Workspace Settings"}
+              Settings
             </Text>
           </TitleBar>
         ) : (
           <View class="h-11 shrink-0 flex-row items-center justify-between px-3">
             <Text class="text-[13px] font-semibold text-dev-foreground">
-              {settingsPage() === "settings" ? "Settings" : "Workspace Settings"}
+              Settings
             </Text>
             {settingsPage() === "settings" && (
               <Text class="rounded border border-dev-outline bg-dev-card px-1 py-0.5 font-mono text-[10px] text-dev-caption">
@@ -4938,22 +4982,29 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             )}
           </View>
         )}
-        {!!workspaces().length && (
-          <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mx-2 mt-2 justify-start`}
-            items={workspaces().map((workspace) => ({
-              id: workspace.workspaceId, label: workspace.name, checked: workspace.workspaceId === activeWorkspace()?.summary.workspaceId,
-            }))}
-            onSelect={({ id }) => { if (id !== activeWorkspace()?.summary.workspaceId) void openWorkspace(id); }}>
-            <Icon name="folder" size={13} />
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{activeWorkspace()?.summary.name ?? "Workspace"}</Text>
-            <Icon name="chevron" size={11} />
-          </MenuButton>
-        )}
         <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
           {settingsNavigationSections.map(({ id, icon }) => (
             <>
-              {(id === globalSettingsSectionMeta[0].id || id === workspaceSettingsSectionMeta[0].id) &&
-                <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">{id === globalSettingsSectionMeta[0].id ? "Global" : "Workspace"}</Text>}
+              {id === globalSettingsSectionMeta[0].id && (
+                <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">App Settings</Text>
+              )}
+              {id === workspaceSettingsSectionMeta[0].id && (
+                <View class="mt-2 border-t border-dev-divider">
+                  <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">Workspace</Text>
+                  {!!workspaces().length && (
+                    <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mb-1 justify-start`}
+                      items={workspaces().map((workspace) => ({
+                        id: workspace.workspaceId, label: workspace.name, checked: workspace.workspaceId === settingsWorkspace()?.summary.workspaceId,
+                      }))}
+                      onSelect={({ id }) => { void selectSettingsWorkspace(id); }}>
+                      <Icon name="folder" size={13} />
+                      <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{settingsWorkspace()?.summary.name ?? "Workspace"}</Text>
+                      <Icon name="chevron" size={11} />
+                    </MenuButton>
+                  )}
+                  {!!settingsLoadError() && <Text class="px-2 text-xs text-dev-error-label">{settingsLoadError()}</Text>}
+                </View>
+              )}
               <Button
                 ref={bindMapRef(settingsNavRowRefs, id)}
                 accessibilityLabel={id}
@@ -4973,15 +5024,25 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         usage={usage}
         dataDir={dataDir()}
         profiles={profiles()}
-        workspace={activeWorkspace()}
+        workspace={settingsWorkspace()}
         onDataDirChanged={(info) => dataDir.set(info)}
         onProfilesChanged={reloadProfilesAndWorkspaces}
-        onWorkspaceChanged={(ws) => activeWorkspace.set(ws)}
-        onWorkspaceDeleted={async () => {
-          await reloadProfilesAndWorkspaces();
-          navigate("sessions");
+        onWorkspaceChanged={(ws) => {
+          const id = ws.summary.workspaceId;
+          if (id === activeWorkspace()?.summary.workspaceId) activeWorkspace.set(ws);
+          if (id === settingsTarget()?.summary.workspaceId) settingsTarget.set(ws);
+          workspaces.update((items) => items.map((item) => item.workspaceId === id ? ws.summary : item));
         }}
-        onAddPullRequest={() => { settingsPage.set(undefined); addPrOpen.set(true); }}
+        onWorkspaceDeleted={async (id) => {
+          const wasActive = id === activeWorkspace()?.summary.workspaceId;
+          resetSettingsTarget();
+          await reloadProfilesAndWorkspaces();
+          if (wasActive) navigate("sessions");
+        }}
+        onAddPullRequest={() => {
+          addPrWorkspace.set(settingsWorkspace());
+          settingsPage.set(undefined);
+        }}
       />
       {!panelProps.inWindow && (
         <View class="absolute right-3 top-3">
@@ -5004,7 +5065,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         }
         return;
       }
-      const title = current === "settings" ? "Settings" : "Workspace Settings";
+      const title = "Settings";
       if (existing) {
         existing.set({ title, closeOnEscape });
         existing.focus();
@@ -5013,7 +5074,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       const win = DesktopWindow.open(
         () => (
           <View
-            accessibilityLabel={settingsPage() === "settings" ? "Global Settings window" : "Workspace Settings window"}
+            accessibilityLabel="Settings window"
             class={`min-h-0 flex-1 antialiased ${rootWindowSurfaceClass()}`}
           >
             <SettingsPanelContent inWindow />
@@ -5047,7 +5108,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const SettingsDialog = () => (
     <Dialog
-      accessibilityLabel={settingsPage() === "settings" ? "Global Settings dialog" : "Workspace Settings dialog"}
+      accessibilityLabel="Settings dialog"
       animation="fade"
       backdropClass="bg-[#00000099]"
       class="absolute inset-x-0 top-0 items-center justify-center"
@@ -5781,7 +5842,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               const workspaceId = activeWorkspace()?.summary.workspaceId;
               if (workspaceId) openArtifact(workspaceId, id, rev);
             },
-            onAddPullRequest: () => addPrOpen.set(true),
+            onAddPullRequest: () => addPrWorkspace.set(activeWorkspace()),
             onSelectedChange: (prId) => activePrId.set(prId),
             onVisibleReview: (prId, id) => {
               visiblePr.set(prId);
@@ -6299,25 +6360,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       )}
 
       {() => {
-        if (!addPrOpen()) return null;
-        const ws = untracked(activeWorkspace);
+        const ws = addPrWorkspace();
         if (!ws) return null;
         return (
           <AddPullRequestDialog
             workspace={ws}
-            onClose={() => addPrOpen.set(false)}
+            onClose={() => addPrWorkspace.set(null)}
             onAdded={(pr) => {
               batch(() => {
-                addPrOpen.set(false);
+                addPrWorkspace.set(null);
+                if (ws.summary.workspaceId !== activeWorkspace()?.summary.workspaceId) return;
                 prTarget.set({ pullRequestId: pr.pullRequestId, nonce: ++prTargetNonce });
                 page.set("pull-requests");
               });
             }}
             onConfigureRules={() => {
               batch(() => {
-                addPrOpen.set(false);
+                addPrWorkspace.set(null);
                 settingsSection.set("PR Watch Rules");
                 navigate("workspace-settings");
+                if (ws.summary.workspaceId !== activeWorkspace()?.summary.workspaceId) settingsTarget.set(ws);
               });
             }}
           />
