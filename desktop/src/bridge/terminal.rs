@@ -1,4 +1,56 @@
-use super::*;
+use crate::bridge::{call_host, call_host_retryable};
+use devcroft_protocol::v1::{
+    CloseTerminalRequest, ListTerminalsRequest, OpenGitHubLoginRequest, OpenProviderLoginRequest,
+    OpenTerminalRequest, TerminalInfo, TerminalScope,
+};
+use nsh_core::prelude::*;
+
+#[derive(JsObject)]
+pub struct TerminalInfoDto {
+    pub terminal_id: String,
+    pub scope: String,
+    pub workspace_id: String,
+    pub session_id: String,
+    pub repo_name: String,
+    pub cwd: String,
+    pub cols: u32,
+    pub rows: u32,
+    pub label: String,
+    pub alive: bool,
+}
+
+fn parse_terminal_scope(scope: &str) -> i32 {
+    match scope {
+        "session_scoped" => TerminalScope::SessionScoped as i32,
+        "workspace_root" => TerminalScope::WorkspaceRoot as i32,
+        _ => TerminalScope::Unspecified as i32,
+    }
+}
+
+fn terminal_scope_str(scope: i32) -> String {
+    match TerminalScope::try_from(scope).unwrap_or(TerminalScope::Unspecified) {
+        TerminalScope::SessionScoped => "session_scoped".into(),
+        TerminalScope::WorkspaceRoot => "workspace_root".into(),
+        TerminalScope::Unspecified => "unspecified".into(),
+    }
+}
+
+impl From<TerminalInfo> for TerminalInfoDto {
+    fn from(info: TerminalInfo) -> Self {
+        Self {
+            terminal_id: info.terminal_id,
+            scope: terminal_scope_str(info.scope),
+            workspace_id: info.workspace_id,
+            session_id: info.session_id,
+            repo_name: info.repo_name,
+            cwd: info.cwd,
+            cols: info.cols,
+            rows: info.rows,
+            label: info.label,
+            alive: info.alive,
+        }
+    }
+}
 
 #[derive(JsObject)]
 pub struct TerminalOpenInput {
@@ -58,11 +110,9 @@ impl TerminalHost {
                     label,
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(terminal_to_dto(info))
+        Ok(TerminalInfoDto::from(info))
     }
 
     /// Opens the provider sign-in dialog’s PTY using the host-managed account.
@@ -81,11 +131,9 @@ impl TerminalHost {
                     provider_instance_id,
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(terminal_to_dto(info))
+        Ok(TerminalInfoDto::from(info))
     }
 
     /// Opens a GitHub CLI sign-in terminal for the profile's private config.
@@ -95,11 +143,9 @@ impl TerminalHost {
                 .terminal_service()
                 .open_git_hub_login(OpenGitHubLoginRequest { profile_id })
                 .await
-                .map(|response| response.into_inner())
-                .map_err(|error| error.message().to_owned())
         })
         .await?;
-        Ok(terminal_to_dto(info))
+        Ok(TerminalInfoDto::from(info))
     }
 
     /// Lists persistent PTY sessions for a workspace or session.
@@ -108,7 +154,7 @@ impl TerminalHost {
             workspace_id,
             session_id,
         } = input;
-        let resp = call_host(move |client| async move {
+        let resp = call_host_retryable(move |client| async move {
             client
                 .terminal_service()
                 .list_terminals(ListTerminalsRequest {
@@ -116,11 +162,13 @@ impl TerminalHost {
                     session_id,
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(resp.terminals.into_iter().map(terminal_to_dto).collect())
+        Ok(resp
+            .terminals
+            .into_iter()
+            .map(TerminalInfoDto::from)
+            .collect())
     }
 
     /// Closes a host PTY session by ID.
@@ -130,8 +178,6 @@ impl TerminalHost {
                 .terminal_service()
                 .close_terminal(CloseTerminalRequest { terminal_id })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
         Ok(resp.closed)

@@ -1,4 +1,107 @@
-use super::*;
+use crate::bridge::{EventEnvelopeDto, EventSubscription, call_host, call_host_retryable};
+use devcroft_protocol::v1::{
+    AgentSession, InboxItem, InboxPageCursor, ListAgentSessionsRequest, ListInboxRequest,
+    MarkInboxReadRequest, SubscribeInboxRequest,
+};
+use nsh_core::prelude::*;
+
+#[derive(JsObject)]
+pub struct InboxItemDto {
+    pub inbox_item_id: String,
+    pub workspace_id: String,
+    pub session_id: String,
+    pub conversation_id: String,
+    pub source_kind: String,
+    pub source_id: String,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+    pub read_at_ms: i64,
+    pub resolved_at_ms: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl From<InboxItem> for InboxItemDto {
+    fn from(item: InboxItem) -> Self {
+        Self {
+            inbox_item_id: item.inbox_item_id,
+            workspace_id: item.workspace_id,
+            session_id: item.session_id,
+            conversation_id: item.conversation_id,
+            source_kind: item.source_kind,
+            source_id: item.source_id,
+            severity: item.severity,
+            title: item.title,
+            body: item.body,
+            read_at_ms: item.read_at_ms,
+            resolved_at_ms: item.resolved_at_ms,
+            created_at_ms: item.created_at_ms,
+            updated_at_ms: item.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Clone, JsObject)]
+pub struct InboxCursorDto {
+    pub created_at_ms: i64,
+    pub inbox_item_id: String,
+}
+
+impl From<InboxPageCursor> for InboxCursorDto {
+    fn from(cursor: InboxPageCursor) -> Self {
+        Self {
+            created_at_ms: cursor.created_at_ms,
+            inbox_item_id: cursor.inbox_item_id,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct InboxPageDto {
+    pub latest_completions: Vec<InboxItemDto>,
+    pub items: Vec<InboxItemDto>,
+    pub unread_count: i64,
+    pub high_water_seq: i64,
+    pub next_page: Option<InboxCursorDto>,
+}
+
+#[derive(JsObject)]
+pub struct AgentSessionDto {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub conversation_id: String,
+    pub title: String,
+    pub attempt_id: String,
+    pub status: String,
+    pub provider_instance_id: String,
+    pub model: String,
+    pub locked_repos: Vec<String>,
+    pub created_at_ms: i64,
+}
+
+impl From<AgentSession> for AgentSessionDto {
+    fn from(session: AgentSession) -> Self {
+        Self {
+            workspace_id: session.workspace_id,
+            session_id: session.session_id,
+            conversation_id: session.conversation_id,
+            title: session.title,
+            attempt_id: session.attempt_id,
+            status: session.status,
+            provider_instance_id: session.provider_instance_id,
+            model: session.model,
+            locked_repos: session.locked_repos,
+            created_at_ms: session.created_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct AgentSessionsDto {
+    pub sessions: Vec<AgentSessionDto>,
+    pub attention: Vec<InboxItemDto>,
+}
 
 #[derive(JsObject)]
 pub struct InboxListInput {
@@ -30,7 +133,7 @@ impl InboxHost {
             global_notifications,
             before,
         } = input;
-        let response = call_host(move |client| async move {
+        let response = call_host_retryable(move |client| async move {
             client
                 .inbox_service()
                 .list_inbox_feed(ListInboxRequest {
@@ -44,8 +147,6 @@ impl InboxHost {
                     ..Default::default()
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(inbox_rpc_error)
         })
         .await?;
         Ok(InboxPageDto {
@@ -57,40 +158,24 @@ impl InboxHost {
             items: response.items.into_iter().map(InboxItemDto::from).collect(),
             unread_count: response.unread_count,
             high_water_seq: response.high_water_seq,
-            next_page: response.next_page.map(|cursor| InboxCursorDto {
-                created_at_ms: cursor.created_at_ms,
-                inbox_item_id: cursor.inbox_item_id,
-            }),
+            next_page: response.next_page.map(InboxCursorDto::from),
         })
     }
 
     /// Loads in-flight attempts and unresolved attention across all workspaces.
     pub async fn list_agent_sessions() -> Result<AgentSessionsDto, String> {
-        let response = call_host(move |client| async move {
+        let response = call_host_retryable(move |client| async move {
             client
                 .inbox_service()
                 .list_agent_sessions(ListAgentSessionsRequest {})
                 .await
-                .map(|r| r.into_inner())
-                .map_err(inbox_rpc_error)
         })
         .await?;
         Ok(AgentSessionsDto {
             sessions: response
                 .sessions
                 .into_iter()
-                .map(|session| AgentSessionDto {
-                    workspace_id: session.workspace_id,
-                    session_id: session.session_id,
-                    conversation_id: session.conversation_id,
-                    title: session.title,
-                    attempt_id: session.attempt_id,
-                    status: session.status,
-                    provider_instance_id: session.provider_instance_id,
-                    model: session.model,
-                    locked_repos: session.locked_repos,
-                    created_at_ms: session.created_at_ms,
-                })
+                .map(AgentSessionDto::from)
                 .collect(),
             attention: response
                 .attention
@@ -114,10 +199,9 @@ impl InboxHost {
                     read,
                 })
                 .await
-                .map(|r| r.into_inner().into())
-                .map_err(inbox_rpc_error)
         })
         .await
+        .map(|r| r.into())
     }
 
     /// Replays changes after the snapshot cursor and continues streaming live updates.
@@ -130,22 +214,19 @@ impl InboxHost {
             global_notifications,
             after_seq,
         } = input;
-        let stream = call_host(move |client| async move {
-            client
-                .inbox_service()
-                .subscribe_inbox_feed(SubscribeInboxRequest {
-                    global_notifications,
-                    after_seq,
-                })
-                .await
-                .map(|r| r.into_inner())
-                .map_err(inbox_rpc_error)
-        })
-        .await?;
-        Ok(EventSubscription::from_stream(
-            stream.map(|event| event.map_err(inbox_rpc_error)),
+        EventSubscription::subscribe(
+            move |client| async move {
+                client
+                    .inbox_service()
+                    .subscribe_inbox_feed(SubscribeInboxRequest {
+                        global_notifications,
+                        after_seq,
+                    })
+                    .await
+            },
             on_event,
             on_error,
-        ))
+        )
+        .await
     }
 }
