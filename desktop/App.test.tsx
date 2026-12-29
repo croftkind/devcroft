@@ -10722,16 +10722,19 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Turn approval policy");
-  const askBackground = app.viewStyle("label:Turn approval policy")?.backgroundColor;
+  expect(app.spanStyle("text:Ask").color).toBe("#14161aff");
+  const approvalBackground = () => app.viewStyle("label:Turn approval policy")?.backgroundColor ?? null;
+  expect(approvalBackground()).toBe(null);
   await app.press("label:Turn approval policy");
   await app.waitFor("label:Auto-approve");
+  expect(approvalBackground()).toBe("#dde4f2ff");
   expect(app.shows("Auto-deny")).toBe(false);
   await app.press("label:Auto-approve");
   await app.clock!.runFor(500);
-  expect(app.viewStyle("label:Turn approval policy")?.backgroundColor).toBe(askBackground);
-  expect(app.spanStyle("text:Auto-approve").color).toBe("#885000ff");
+  expect(approvalBackground()).toBe(null);
+  expect(app.spanStyle("text:Auto-approve").color).toBe("#14161aff");
   await app.setColorScheme("dark");
-  expect(app.spanStyle("text:Auto-approve").color).toBe("#eab854ff");
+  expect(app.spanStyle("text:Auto-approve").color).toBe("#f4f5f8ff");
 
   await app.type("label:Message", "Run checks without prompting");
   await app.press("label:Send message");

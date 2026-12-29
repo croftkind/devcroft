@@ -1,5 +1,6 @@
 import { Image, token, type ImageAsset } from "nsh";
 import agentsSvg from "../assets/icons/ui/agents.svg";
+import botSvg from "../assets/icons/ui/bot.svg";
 import userSvg from "../assets/icons/ui/user.svg";
 import alertSvg from "../assets/icons/ui/alert.svg";
 import fileSvg from "../assets/icons/ui/file.svg";
@@ -65,6 +66,7 @@ import moreSvg from "../assets/icons/ui/more.svg";
 
 const ICON_ASSETS = {
   agents: agentsSvg,
+  bot: botSvg,
   user: userSvg,
   alert: alertSvg,
   file: fileSvg,
