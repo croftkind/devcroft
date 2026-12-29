@@ -430,29 +430,26 @@ export function WorkspaceInbox(props: {
 
   const workspaceLabel = (id: string) => id ? props.workspaceName(id) : "General Chat";
   const SectionHeader = (section: { label: string; count: number; countColor?: string; urgent?: boolean }) => (
-    <View class="min-h-8 flex-row items-center gap-2 pr-2">
-      <Button variant="ghost" size="xs" class={`${actionClass} border-0`}
+    <View>
+      <Button variant="ghost" size="xs" class={`${actionClass} group min-h-8 w-full border-0`}
         accessibilityLabel={`${visible(section.label) ? "Collapse" : "Expand"} ${section.label}`}
         onPress={() => collapsed.update(previous => {
           const next = new Set(previous);
           if (!next.delete(section.label)) next.add(section.label);
           return next;
         })}>
-        <View testID={`inbox-chevron-${section.label}`}>
-          <Icon name={visible(section.label) ? "chevron" : "right"} size={10} color={token("muted-foreground")} />
-        </View>
         <Text class="text-xs font-semibold text-foreground">{section.label}</Text>
         <Text class="tabular-nums text-[11px]" style={{ color: section.countColor ?? token("muted-foreground") }}>{section.count}</Text>
+        <View class="flex-1" />
+        <View testID={`inbox-chevron-${section.label}`} class="opacity-60 group-hover:opacity-100">
+          <Icon name={visible(section.label) ? "chevron" : "chevronRight"} size={12} color={token("foreground")} />
+        </View>
       </Button>
       {section.urgent && (
-        <>
-          <View class="flex-1" />
-          <Button variant="ghost" size="xs" accessibilityLabel="Open next" disabled={busy()} class={actionClass}
-            onPress={() => void openAgentTarget(allAttention()[0].target)}>
-            <Text class="text-[11px] text-ring">Open next</Text>
-            <Icon name="right" size={10} color={token("dev-link")} />
-          </Button>
-        </>
+        <Button variant="ghost" size="xs" accessibilityLabel="Open next" disabled={busy()}
+          class={`${actionClass} absolute right-7 top-1`} onPress={() => void openAgentTarget(allAttention()[0].target)}>
+          <Text class="text-[11px] text-ring">Open next</Text>
+        </Button>
       )}
     </View>
   );
