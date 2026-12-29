@@ -1,3 +1,4 @@
+import { recordModelUse } from "../recentModels";
 import { bindPrPanes } from "./prPanes";
 import { batch, cleanup, computed, effect, signal, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { groupByFile, diffTotals } from "../PullRequestSummary";
@@ -1229,6 +1230,7 @@ export function createPrController(props: PullRequestViewProps) {
       if (!snap || !selectionIsCurrent(scope)) return;
       const sel = convSelection();
       const piId = sel.providerInstanceId || snap.summary.providerInstanceId || props.instances[0]?.providerInstanceId || "";
+      const inst = props.instances.find((item) => item.providerInstanceId === piId);
       const anchors = sendAnchors ? convDraftAnchors() : [];
       const anchorsJson = anchors.length > 0 ? JSON.stringify(anchors) : "[]";
       await ThreadHost.enqueueWork({
@@ -1246,6 +1248,7 @@ export function createPrController(props: PullRequestViewProps) {
         expectedRevision: 0,
       }
       );
+      recordModelUse(inst, sel);
       if (!selectionIsCurrent(scope)) return;
       if (sendAnchors) {
         batch(() => {

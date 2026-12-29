@@ -322,7 +322,7 @@ export function createConversationController(props: WorkspaceConversationProps) 
       return {
         value: opt.value,
         label: "Auto-approve",
-        icon: "spark" as IconName,
+        icon: "bot" as IconName,
         iconColor: token("dev-caution"),
         description: hostMode
           ? "Auto-approve edits & commands on host"

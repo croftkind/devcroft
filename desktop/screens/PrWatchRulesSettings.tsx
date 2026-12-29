@@ -1,10 +1,9 @@
-import { token, View, cleanup, computed, effect, signal } from "nsh";
+import { token, View, batch, cleanup, computed, effect, signal } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Select } from "../ui";
 import { ContentHost, type DiscoveredPullRequestDto, type PrWatchRuleDto, type WorkspaceDto } from "devcroft/native";
 import { Icon, IconButton, Spinner, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
-
-type WatchRuleKind = "authored_by_me" | "review_requested" | "all_in_repo" | "author" | "label";
+import type { WatchRuleKind, WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
 
 function ruleMatchesDiscovered(
   rule: PrWatchRuleDto,
@@ -36,6 +35,7 @@ function ruleMatchesDiscovered(
 
 export function PrWatchRulesSettings(props: {
   workspace: WorkspaceDto;
+  draft: WorkspaceSettingsDraft;
   onAddPullRequest?: () => void;
 }) {
   const rules = signal<PrWatchRuleDto[]>([]);
@@ -49,12 +49,15 @@ export function PrWatchRulesSettings(props: {
   const error = signal("");
   const message = signal("");
 
-  // Add Watch Rule form state
-  const newRuleKind = signal<WatchRuleKind>("authored_by_me");
-  const newRepoId = signal("");
-  const newMatchValue = signal("");
-  const newAutoWatch = signal(true);
-  const newIncludeDrafts = signal(false);
+  const { kind: newRuleKind, repoId: newRepoId, match: newMatchValue,
+    autoWatch: newAutoWatch, includeDrafts: newIncludeDrafts } = props.draft.rule;
+  const discardRule = () => batch(() => {
+    newRuleKind.set("authored_by_me");
+    newRepoId.set("");
+    newMatchValue.set("");
+    newAutoWatch.set(true);
+    newIncludeDrafts.set(false);
+  });
 
   const workspaceId = computed(() => props.workspace.summary.workspaceId);
   const activeRepos = computed(() => props.workspace.repos.filter((repo) => repo.removedAtMs === 0));
@@ -187,7 +190,7 @@ export function PrWatchRulesSettings(props: {
     matchValue: string;
     autoWatch: boolean;
     includeDrafts: boolean;
-  }) => {
+  }, preset = false) => {
     if (busy()) return;
     busy.set(true);
     error.set("");
@@ -204,9 +207,11 @@ export function PrWatchRulesSettings(props: {
         enabled: true,
       }
       );
+      if (!preset && newRuleKind() === spec.ruleKind && newRepoId() === spec.workspaceRepoId
+        && newMatchValue().trim() === spec.matchValue && newAutoWatch() === spec.autoWatch
+        && newIncludeDrafts() === spec.includeDrafts) discardRule();
       if (disposed) return;
       rules.update((list) => [...list, created]);
-      newMatchValue.set("");
     } catch (err) {
       if (!disposed) error.set(err instanceof Error ? err.message : String(err));
     } finally {
@@ -300,14 +305,15 @@ export function PrWatchRulesSettings(props: {
       matchValue: "",
       autoWatch: true,
       includeDrafts: preset.includeDrafts,
-    });
+    }, true);
   };
 
   const hasPreset = (ruleKind: WatchRuleKind, workspaceRepoId: string) =>
     rules().some((r) => r.enabled && r.ruleKind === ruleKind && r.workspaceRepoId === workspaceRepoId && !r.matchValue);
 
   const needsMatchValue = computed(() => newRuleKind() === "author" || newRuleKind() === "label");
-  const canAddRule = computed(() => !busy() && (!needsMatchValue() || newMatchValue().trim().length > 0));
+  const missingRepo = () => !!newRepoId() && !repoNameById().has(newRepoId());
+  const canAddRule = computed(() => !busy() && !missingRepo() && (!needsMatchValue() || newMatchValue().trim().length > 0));
 
   const firstRepo = computed(() => activeRepos()[0]);
 
@@ -316,7 +322,7 @@ export function PrWatchRulesSettings(props: {
       {/* Header */}
       <View class="flex-row items-start justify-between gap-3">
         <View class="min-w-0 flex-1 gap-1">
-          <Text class="text-[15px] font-semibold text-dev-foreground">PR Watch Rules</Text>
+          <Text class="text-[15px] font-semibold text-foreground">PR Watch Rules</Text>
           <Text class="text-[12px] text-dev-caption">
             Automatically discover and add matching pull requests into {props.workspace.summary.name}&apos;s PR list if they aren&apos;t tracked yet.
           </Text>
@@ -575,7 +581,7 @@ export function PrWatchRulesSettings(props: {
                 trigger={(
                   <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-dev-outline bg-dev-panel px-3">
                     <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">
-                      {repoScopeItems().find((item) => item.value === newRepoId())?.title ?? "All workspace repositories"}
+                      {repoScopeItems().find((item) => item.value === newRepoId())?.title ?? "Repository removed · choose a scope"}
                     </Text>
                     <Icon name="chevron" size={11} color={token("dev-caption")} />
                   </View>
@@ -596,8 +602,8 @@ export function PrWatchRulesSettings(props: {
             />
           )}
 
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="flex-row items-center gap-4">
+          <View class="flex-row flex-wrap items-center justify-between gap-3">
+            <View class="flex-row flex-wrap items-center gap-4">
               <Button embedded
                 accessibilityLabel="Auto-watch matched PRs"
                 onPress={() => newAutoWatch.update((v) => !v)}
@@ -633,6 +639,11 @@ export function PrWatchRulesSettings(props: {
               </Button>
             </View>
 
+            {props.draft.ruleDirty() && (
+              <Button accessibilityLabel="Discard watch rule" size="sm" onPress={discardRule}>
+                <Text class="text-xs text-foreground">Discard</Text>
+              </Button>
+            )}
             <Button embedded
               accessibilityLabel="Add Watch Rule"
               disabled={!canAddRule()}

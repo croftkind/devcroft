@@ -7,7 +7,7 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
   const {
     settingsPage, page, activeWorkspace, selectedEntry, selectedTaskId, activeConversationId, tool,
     prSurface, selectedArtifactId, settingsSection, sidebarOpen, inspectorOpen,
-    settingsNavigationSections, chooseSettingsSection, settingsNavRowRefs, sessionSurfaceOpen,
+    settingsNavigationRows, settingsWorkspace, settingsNavRowRefs, sessionSurfaceOpen,
     filteredSidebarEntries, effectiveSidebarCursorId, repoTreeNodes, effectiveRepoFileCursorKey,
     repoFileCursorKey, repoFileRowRefs, filteredSidebarArtifacts, effectiveArtifactCursorId,
     artifactCursorId, artifactRowRefs, sidebarCursorId, sidebarRowRefs, repoFolderExpansion,
@@ -54,18 +54,23 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
       isVisible: () => !!settingsPage(),
       focusTarget: () => controller.settingsNavigationRef,
       move: (delta) => {
-        const sections = settingsNavigationSections;
-        const index = Math.max(0, sections.findIndex(({ id }) => id === settingsSection()));
-        const next = sections[Math.max(0, Math.min(sections.length - 1, index + delta))];
-        if (next) {
-          chooseSettingsSection(next.id);
-          revealSidebarRow(settingsNavRowRefs, next.id);
-        }
+        const rows = settingsNavigationRows();
+        const key = settingsPage() === "settings" ? settingsSection() : settingsWorkspace()?.summary.workspaceId;
+        const index = rows.findIndex((row) => row.key === key);
+        const next = rows[Math.max(0, Math.min(rows.length - 1, index + delta))];
+        next.select();
+        revealSidebarRow(settingsNavRowRefs, next.key);
       },
-      top: () => chooseSettingsSection(settingsNavigationSections[0].id),
+      top: () => {
+        const first = settingsNavigationRows()[0];
+        first.select();
+        revealSidebarRow(settingsNavRowRefs, first.key);
+      },
       bottom: () => {
-        const sections = settingsNavigationSections;
-        chooseSettingsSection(sections[sections.length - 1].id);
+        const rows = settingsNavigationRows();
+        const last = rows[rows.length - 1];
+        last.select();
+        revealSidebarRow(settingsNavRowRefs, last.key);
       },
       activate: () => focusPane("settings-body"),
     });

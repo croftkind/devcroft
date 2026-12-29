@@ -1,3 +1,4 @@
+import type { WorkspaceSettingsDraft } from "../workspaceSettingsDrafts";
 import type { DataDirectoryInfoDto, ProfileDto, WorkspaceDto } from "devcroft/native";
 import type { UsageStore } from "../usageStore";
 
@@ -9,7 +10,8 @@ export const globalSettingsSectionMeta = [
 ] as const;
 
 export const workspaceSettingsSectionMeta = [
-  { id: "Workspace & Repos", subtitle: "Attached repos, index & workspace deletion", icon: "grid" },
+  { id: "General", subtitle: "Workspace details and session context", icon: "grid" },
+  { id: "Repositories", subtitle: "Attached repositories and index", icon: "folder" },
   { id: "Storage & Cleanup", subtitle: "Checkout disk usage, bulk cleanup & auto-archive", icon: "archive" },
   { id: "PR Watch Rules", subtitle: "Auto-add & watch rules across repos", icon: "eye" },
 ] as const;
@@ -39,6 +41,9 @@ export const dangerBtnClass = "min-h-8 shrink-0 flex-row items-center justify-ce
 
 export type SettingsViewProps = {
   section: SettingsSectionId;
+  draftFor: (id: string) => WorkspaceSettingsDraft;
+  activeWorkspace?: WorkspaceDto["summary"];
+  onSectionChange: (id: SettingsSectionId) => void;
   usage: UsageStore;
   dataDir: DataDirectoryInfoDto | null;
   profiles: ProfileDto[];

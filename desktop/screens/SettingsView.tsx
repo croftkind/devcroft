@@ -8,17 +8,28 @@ import { ProviderLoginDialog } from "./ProviderLoginDialog";
 import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
 import { WorkspaceStorageSettings } from "./WorkspaceStorageSettings";
 import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
-import { type SettingsViewProps, settingsSectionMeta, workspaceSettingsSectionMeta, cardClass } from "./settings/settingsMeta";
+import { type SettingsSectionId, type SettingsViewProps, settingsSectionMeta, workspaceSettingsSectionMeta } from "./settings/settingsMeta";
 import { createProfileSettings } from "./settings/ProfileSettings";
-import { createWorkspaceSettings } from "./settings/WorkspaceSettings";
+import { Tab, Tabs } from "../ui";
+import { WorkspaceMark } from "./workspaceUI";
+import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
+import { WorkspaceGeneralSettings } from "./WorkspaceGeneralSettings";
+import { WorkspaceRepositories } from "./WorkspaceRepositories";
 export { globalSettingsSectionMeta, workspaceSettingsSectionMeta, settingsSectionMeta, settingsSections, type SettingsSectionId } from "./settings/settingsMeta";
 
 export function SettingsView(props: SettingsViewProps) {
   const { providerLogin, githubStatusVersion, ProfileSettings } = createProfileSettings(props);
-  const { WorkspaceSettings } = createWorkspaceSettings(props);
 
   const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
-  const hasWorkspace = computed(() => !!props.workspace);
+  const workspaceId = computed(() => props.workspace?.summary.workspaceId);
+  const workspaceSection = () => workspaceSettingsSectionMeta.some(({ id }) => id === props.section);
+  const sectionDirty = (section: SettingsSectionId) => {
+    const draft = props.draftFor(workspaceId()!);
+    if (section === "General") return !!draft.general();
+    if (section === "Repositories") return !!draft.url();
+    if (section === "Storage & Cleanup") return !!draft.policy();
+    return draft.ruleDirty();
+  };
 
   let settingsScroll: ScrollRef | undefined;
   let settingsContainerRef: ViewRef | undefined;
@@ -48,6 +59,7 @@ export function SettingsView(props: SettingsViewProps) {
 
   effect(() => {
     void props.section;
+    void workspaceId();
     settingsScrollY = 0;
     settingsScroll?.scrollTo({ y: 0, animated: false });
   });
@@ -63,7 +75,7 @@ export function SettingsView(props: SettingsViewProps) {
         ref={(node) => { settingsContainerRef = node; }}
         focusable
         onFocusIn={() => setActivePane("settings-body")}
-        class="min-h-0 flex-1 border border-transparent bg-dev-field"
+        class="min-h-0 flex-1 border border-transparent bg-background"
         style={{ ...paneBorderStyle("settings-body"), borderTopRightRadius: 11, borderBottomRightRadius: 11 }}
       >
       <Scroll
@@ -74,13 +86,35 @@ export function SettingsView(props: SettingsViewProps) {
         class="min-h-0 flex-1"
         contentClass="items-center p-5"
       >
-      <View class="w-full max-w-[600px] gap-3.5">
-        {props.section !== "PR Watch Rules" && (
+      <View class="w-full max-w-[840px] gap-4">
+        {workspaceSection() && props.workspace ? (
+          <View class="gap-4">
+            <View class="flex-row items-center gap-3 pr-8">
+              <WorkspaceMark size="large" initials={workspaceInitials(props.workspace.summary.name)}
+                color={props.workspace.summary.accentColor || workspaceAccentColor(props.workspace.summary.workspaceId)} />
+              <View class="min-w-0 flex-1 gap-1">
+                <Text class="line-clamp-1 text-xl font-semibold text-foreground">{props.workspace.summary.name}</Text>
+                <Text class="line-clamp-1 text-xs text-muted-foreground">
+                  {workspaceId() === props.activeWorkspace?.workspaceId ? "Active workspace"
+                    : props.activeWorkspace ? `Editing settings only · ${props.activeWorkspace.name} stays active` : "Workspace settings"}
+                </Text>
+              </View>
+            </View>
+            <Tabs accessibilityLabel="Workspace settings tabs" class="flex-wrap gap-2 rounded-none border-b border-border bg-transparent p-0">
+              {workspaceSettingsSectionMeta.map(({ id }) => (
+                <Tab accessibilityLabel={id} selected={props.section === id} onPress={() => props.onSectionChange(id)}
+                  class="min-h-8 flex-row gap-1 rounded-none border-b-2 border-transparent px-2 selected:border-dev-link selected:bg-transparent">
+                  <Text class={`text-xs font-medium ${props.section === id ? "text-dev-link" : "text-muted-foreground"}`}>{id}</Text>
+                  {id === "Repositories" && <Text class="text-[11px] text-muted-foreground">{props.workspace?.repos.filter((r) => !r.removedAtMs).length}</Text>}
+                  {sectionDirty(id) && <View accessibilityLabel={`Unsaved ${id} changes`} class="size-1.5 rounded-full bg-warning" />}
+                </Tab>
+              ))}
+            </Tabs>
+          </View>
+        ) : (
           <View class="gap-1 pr-8">
-            <Text class="text-[16px] font-semibold text-dev-foreground">{currentMeta().id}</Text>
-            <Text class="text-[12px] text-dev-subtle">{workspaceSettingsSectionMeta.some(({ id }) => id === props.section) && props.workspace
-              ? `${props.workspace.summary.name} · ${currentMeta().subtitle}`
-              : currentMeta().subtitle}</Text>
+            <Text class="text-base font-semibold text-foreground">{currentMeta().id}</Text>
+            <Text class="text-xs text-dev-subtle">{currentMeta().subtitle}</Text>
           </View>
         )}
 
@@ -92,31 +126,27 @@ export function SettingsView(props: SettingsViewProps) {
           <KeybindingsSettings />
         ) : props.section === "Profiles & Providers" ? (
           <ProfileSettings />
-        ) : props.section === "Storage & Cleanup" ? (
-          hasWorkspace() ? (
-            <WorkspaceStorageSettings
-              workspace={props.workspace!}
-              onWorkspaceChanged={props.onWorkspaceChanged}
-            />
-          ) : (
-            <View class={cardClass}>
-              <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to inspect checkout storage and cleanup policies.</Text>
-            </View>
-          )
-        ) : props.section === "PR Watch Rules" ? (
-          hasWorkspace() ? (
-            <PrWatchRulesSettings
-              workspace={props.workspace!}
-              onAddPullRequest={props.onAddPullRequest}
-            />
-          ) : (
-            <View class={cardClass}>
-              <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to configure PR watch rules.</Text>
-            </View>
-          )
-        ) : (
-          <WorkspaceSettings />
-        )}
+        ) : (() => {
+          // Key the mounted page by workspace ID. A tab switch or workspace
+          // change disposes its requests, while edits stay with their owner.
+          const id = workspaceId();
+          if (!id) return <Text class="text-xs text-muted-foreground">Select or create a workspace to manage its settings.</Text>;
+          const draft = props.draftFor(id);
+          if (props.section === "Storage & Cleanup") return (
+            <WorkspaceStorageSettings workspace={props.workspace!} draft={draft} onWorkspaceChanged={props.onWorkspaceChanged} />
+          );
+          if (props.section === "PR Watch Rules") return (
+            <PrWatchRulesSettings workspace={props.workspace!} draft={draft} onAddPullRequest={props.onAddPullRequest} />
+          );
+          if (props.section === "Repositories") return (
+            <WorkspaceRepositories workspace={props.workspace!} draft={draft} onWorkspaceChanged={props.onWorkspaceChanged} />
+          );
+          return (
+            <WorkspaceGeneralSettings workspace={props.workspace!} draft={draft} profiles={props.profiles}
+              onWorkspaceChanged={props.onWorkspaceChanged} onProfilesChanged={props.onProfilesChanged}
+              onWorkspaceDeleted={props.onWorkspaceDeleted} />
+          );
+        })()}
       </View>
       </Scroll>
       </View>

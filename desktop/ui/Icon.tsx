@@ -1,5 +1,6 @@
 import { Image, token, type ImageAsset } from "nsh";
 import agentsSvg from "../assets/icons/ui/agents.svg";
+import botSvg from "../assets/icons/ui/bot.svg";
 import userSvg from "../assets/icons/ui/user.svg";
 import alertSvg from "../assets/icons/ui/alert.svg";
 import fileSvg from "../assets/icons/ui/file.svg";
@@ -28,6 +29,7 @@ import folderSvg from "../assets/icons/ui/folder.svg";
 import terminalSvg from "../assets/icons/ui/terminal.svg";
 import commandSvg from "../assets/icons/ui/command.svg";
 import refreshSvg from "../assets/icons/ui/refresh.svg";
+import swapSvg from "../assets/icons/ui/swap.svg";
 import panelLeftSvg from "../assets/icons/ui/panel-left.svg";
 import listViewSvg from "../assets/icons/ui/list-view.svg";
 import panelRightSvg from "../assets/icons/ui/panel-right.svg";
@@ -64,6 +66,7 @@ import moreSvg from "../assets/icons/ui/more.svg";
 
 const ICON_ASSETS = {
   agents: agentsSvg,
+  bot: botSvg,
   user: userSvg,
   alert: alertSvg,
   file: fileSvg,
@@ -92,6 +95,7 @@ const ICON_ASSETS = {
   terminal: terminalSvg,
   command: commandSvg,
   refresh: refreshSvg,
+  swap: swapSvg,
   panelLeft: panelLeftSvg,
   listView: listViewSvg,
   panelRight: panelRightSvg,

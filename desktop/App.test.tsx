@@ -846,8 +846,10 @@ function buildNativeMocks(state: MockState) {
       ];
       return { ...ws };
     },
+    "WorkspaceHost.repoUsage": async (_id: string) => ({ agentRepoIds: [] as string[], terminalRepoIds: [] as string[] }),
     "WorkspaceHost.removeRepo": async ({ workspaceId: wsId, workspaceRepoId: repoId }: import("devcroft/native").WorkspaceRemoveRepoInput) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      record("WorkspaceHost.removeRepo", [wsId, repoId]);
       ws.repos = ws.repos.filter((r) => r.workspaceRepoId !== repoId);
       return { ...ws };
     },
@@ -2190,6 +2192,37 @@ function buildDesktopMocks(state: MockState) {
   };
 }
 
+test("workspace switcher highlights only the hovered row, including the current workspace", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  state.workspaces.push({ ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
+  const rows = ["General", first.summary.name, "Billing", "New Workspace"];
+  for (const [colorScheme, scale, highlight] of [
+    ["dark", "default", "#ffffff19"],
+    ["light", "xlarge", "#22395510"],
+  ] as const) {
+    const app = await open("./App.tsx", {
+      width: 1440, height: 900, platform: "macos", colorScheme,
+      modules: {
+        "devcroft/native": buildNativeMocks(state),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? scale : null },
+      },
+    });
+    await app.waitFor("Add rate limiting");
+    await app.press("label:Workspace");
+    await app.waitFor("label:New Workspace");
+    await app.keyboard.press("down");
+    expect(app.viewStyle("label:General")?.backgroundColor).toBe(highlight);
+    for (const row of rows) {
+      await app.hover(`label:${row}`);
+      for (const name of rows) {
+        expect(app.viewStyle(`label:${name}`)?.backgroundColor).toBe(name === row ? highlight : undefined);
+      }
+    }
+    expect(app.accessibility(`label:${first.summary.name}`)?.checked).toBe("true");
+  }
+});
+
 test("Settings edits another workspace without switching the main session", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
@@ -2211,17 +2244,29 @@ test("Settings edits another workspace without switching the main session", asyn
   await app.keyboard.press("escape");
   await app.press("label:Settings");
   await app.waitFor("App Settings");
-  await app.press("label:Settings workspace");
-  await app.chooseMenuItem("Billing");
+  expect(app.shows("label:Settings workspace")).toBe(false);
+  await app.waitFor("label:Settings for cluster-platform >> text:Active");
+  await app.press("label:Settings for Billing");
   await app.waitFor("label:Workspace name");
   expect(app.value("label:Workspace name")).toBe("Billing");
   await app.waitFor("label:Workspace bound profile >> text:Work");
   await app.press("label:Workspace bound profile");
   await app.press("Personal");
   await app.waitFor("label:Workspace bound profile >> text:Personal");
-  expect(app.shows("text:Personal")).toBe(true);
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Payments");
+  await app.press("label:Settings for cluster-platform");
+  await app.waitUntil(() => app.value("label:Workspace name") === first.summary.name);
+  await app.clear("label:Workspace name");
+  await app.type("label:Workspace name", "Discard this");
+  await app.press("label:Settings for Billing");
+  await app.waitUntil(() => app.value("label:Workspace name") === "Payments");
+  await app.press("label:Settings for cluster-platform");
+  await app.waitUntil(() => app.value("label:Workspace name") === "Discard this");
+  await app.press("label:Discard workspace changes");
+  expect(app.value("label:Workspace name")).toBe(first.summary.name);
+  await app.press("label:Settings for Billing");
+  await app.waitUntil(() => app.value("label:Workspace name") === "Payments");
   await app.press("label:Save workspace settings");
   await app.waitFor("Workspace settings saved.");
   expect(state.workspaces[1].summary.name).toBe("Payments");
@@ -2231,9 +2276,107 @@ test("Settings edits another workspace without switching the main session", asyn
   await app.waitUntil(() => !app.shows("label:Settings window"));
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Workspace name");
   expect(app.value("label:Workspace name")).toBe(first.summary.name);
+});
+
+test("Workspace repositories keep the selected tab, isolate URL drafts, and confirm removal for the edited workspace", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  state.workspaces.push({ ...clone(first), summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
+  const app = await open("./App.tsx", {
+    width: 1100, height: 780, platform: "macos",
+    modules: { "nsh/desktop": buildDesktopMocks(state), "devcroft/native": buildNativeMocks(state) },
+  });
+  const removals = () => state.calls.filter((call) => call.name === "WorkspaceHost.removeRepo");
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
+  await app.press("label:Repositories");
+  await app.waitFor("label:Remove repository api");
+  expect(app.shows("label:Delete Workspace")).toBe(false);
+  expect(app.shows("# cluster-platform")).toBe(false);
+  await app.press("label:Add repository");
+  await app.type("label:Add repository URL", "/repos/example");
+  await app.press("label:Settings for Billing");
+  await app.waitFor("Editing settings only · cluster-platform stays active");
+  expect(app.shows("label:Add repository URL")).toBe(false);
+  await app.press("label:Remove repository web");
+  await app.waitFor("Remove web from Billing?");
+  await app.press("label:Cancel repository removal");
+  expect(removals()).toHaveLength(0);
+  await app.press("label:Remove repository web");
+  await app.waitFor("label:Confirm repository removal");
+  await app.press("label:Confirm repository removal");
+  await app.waitUntil(() => !app.shows("label:Remove repository web"));
+  expect(removals().map((call) => call.args)).toEqual([["ws-2", "repo-web"]]);
+  expect(first.repos.length).toBe(2);
+  await app.press("label:Settings for cluster-platform");
+  await app.waitFor("label:Remove repository web");
+  expect(app.value("label:Add repository URL")).toBe("/repos/example");
+  await app.press("label:Attach Repository");
+  await app.waitFor("label:Remove repository example");
+  await app.press("label:PR Watch Rules");
+  await app.press("label:Include Draft PRs");
+  await app.waitFor("label:Discard watch rule");
+  await app.press("label:Settings for Billing");
+  await app.waitFor("Editing settings only · cluster-platform stays active");
+  expect(app.shows("label:Discard watch rule")).toBe(false);
+  await app.press("label:Settings for cluster-platform");
+  await app.press("label:Discard watch rule");
+  expect(app.shows("label:Discard watch rule")).toBe(false);
+});
+
+test("Workspace repositories check for active agents and terminals before removal and handle new locks", async () => {
+  const state = createFixtureState();
+  let busy = true;
+  let usageFailed = false;
+  let attempts = 0;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 780, platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
+      "nsh/desktop": buildDesktopMocks(state),
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "WorkspaceHost.repoUsage": async () => {
+          if (usageFailed) throw new Error("Host unavailable");
+          return { agentRepoIds: busy ? ["repo-api"] : [], terminalRepoIds: busy ? ["repo-web"] : [] };
+        },
+        "WorkspaceHost.removeRepo": async () => {
+          attempts++;
+          busy = true;
+          throw new Error("An active terminal now references this repository.");
+        },
+      },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
+  await app.press("label:Repositories");
+  await app.waitFor("In use");
+  for (const [repo, reason] of [["api", "Wait for the agent"], ["web", "Close the terminal"]]) {
+    await app.press(`label:Remove repository ${repo}`);
+    await app.waitUntil(() => app.texts().some((text) => text.includes(reason)));
+    expect(app.shows("label:Confirm repository removal")).toBe(false);
+    await app.press("label:Cancel repository removal");
+  }
+  expect(attempts).toBe(0);
+  busy = false;
+  usageFailed = true;
+  await app.press("label:Remove repository web");
+  await app.waitFor("label:Retry usage check");
+  expect(app.shows("label:Confirm repository removal")).toBe(false);
+  usageFailed = false;
+  await app.press("label:Retry usage check");
+  await app.waitFor("label:Confirm repository removal");
+  await app.press("label:Confirm repository removal");
+  await app.waitFor("An active terminal now references this repository.");
+  await app.press("label:Cancel repository removal");
+  expect(attempts).toBe(1);
+  expect(app.shows("label:Remove repository web")).toBe(true);
 });
 
 test("opens Data Directory and Profile Settings and saves a custom data directory", async () => {
@@ -2252,7 +2395,7 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.press("label:Settings");
   await app.waitFor("label:Profiles & Providers");
   await app.waitFor("label:Profile Name");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Workspace name");
   await app.press("label:Data Directory");
   await app.waitFor("label:Data directory path");
@@ -3086,10 +3229,8 @@ test("drafts implementation sessions from task and subtask headings before sendi
   await app.waitFor("label:Message");
   await app.press("label:Model");
   await app.waitFor("label:GPT-6.2-Astra");
-  await app.press("label:GPT-6.2-Astra");
-  await app.waitFor("label:Reasoning effort: Ultra");
-  await app.press("label:Reasoning effort: Ultra");
-  await app.keyboard.press("escape");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Ultra");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.type("label:Message", " Add regression tests.");
   rejectCreation = true;
   await app.press("label:Send message");
@@ -4590,8 +4731,8 @@ test("provider tabs fit labels, compact icons and reserve overflow slots for the
   expect(providerTabLayout(ids, 104, 301, ["c"], "", "f").visible).toEqual(["c", "f"]);
 });
 
-test("model picker keeps all seven effort labels inside their buttons at default and extra large sizes", async () => {
-  for (const scale of ["default", "xlarge"]) {
+test("model picker keeps all seven effort labels inside their buttons across font sizes", async () => {
+  for (const scale of ["small", "default", "xlarge"]) {
     const app = await open("./App.tsx", {
       width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
       modules: {
@@ -4602,18 +4743,119 @@ test("model picker keeps all seven effort labels inside their buttons at default
     await app.waitFor("Add rate limiting");
     await app.press("label:Model");
     await app.waitFor("label:GPT-6.2-Sol");
-    await app.press("label:GPT-6.2-Sol");
-    await app.waitFor("label:Reasoning effort: Persistent");
-    const group = app.layout("id:effort-options")!;
-    const first = app.layout("label:Reasoning effort: Low")!;
-    const last = app.layout("label:Reasoning effort: Persistent")!;
+    await app.waitFor("label:GPT-6.2-Sol · Codex Work · Persistent");
+    const group = app.layout("id:effort-options-pi-codex-1-gpt-6.2-sol")!;
+    const first = app.layout("label:GPT-6.2-Sol · Codex Work · Low")!;
+    const last = app.layout("label:GPT-6.2-Sol · Codex Work · Persistent")!;
     const label = app.layout("Persistent")!;
     expect(last.x + last.width).toBeLessThanOrEqual(group.x + group.width);
     expect(last.y + last.height).toBeLessThanOrEqual(group.y + group.height);
     expect(label.x - last.x).toBeGreaterThanOrEqual(4);
     expect(last.x + last.width - label.x - label.width).toBeGreaterThanOrEqual(4);
-    if (scale === "default") expect(last.y).toBe(first.y);
+    expect(last.y).toBe(first.y);
   }
+});
+
+test("model picker restores five recent models across accounts and moves reused models to the top", async () => {
+  const state = createFixtureState();
+  const instances = state.profiles[0].providerInstances;
+  instances.push({ ...instances[0], providerInstanceId: "pi-alt", displayName: "Codex Personal" });
+  instances.push({ ...instances[0], providerInstanceId: "pi-old", displayName: "Codex Other" });
+  const key = "devcroft.modelPicker.recentByProfile";
+  const sol = { providerInstanceId: "pi-codex-1", model: "gpt-6.2-sol", effort: "High" };
+  const personal = { ...sol, providerInstanceId: "pi-alt", effort: "Persistent" };
+  const scripted = { providerInstanceId: "pi-scripted-1", model: "scripted-v1", effort: "Fixed" };
+  const astra = { ...sol, model: "gpt-6.2-astra" };
+  const altAstra = { ...astra, providerInstanceId: "pi-alt" };
+  const retired = { ...sol, model: "retired" };
+  const older = { ...sol, providerInstanceId: "pi-old", effort: "Low" };
+  const storage = new Map([[key, JSON.stringify({
+    "prof-work": [retired, scripted, sol, personal, astra, altAstra, older],
+  })]]);
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+    modules: {
+      "devcroft/native": buildNativeMocks(state),
+      "nsh": {
+        "Storage.getItem": async (key: string) => storage.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storage.set(key, value); },
+      },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  await app.press("label:Model");
+  const first = "label:Recent: Scripted v1 · Scripted Local";
+  const work = "label:Recent: GPT-6.2-Sol · Codex Work";
+  const alternate = "label:Recent: GPT-6.2-Sol · Codex Personal";
+  await app.waitFor(first);
+  expect(app.layout(first)!.y).toBeLessThan(app.layout(work)!.y);
+  expect(app.layout("label:Recent: GPT-6.2-Astra · Codex Personal")!.y)
+    .toBeGreaterThan(app.layout(alternate)!.y);
+  expect(app.shows("label:Recent: GPT-6.2-Sol · Codex Other")).toBe(false);
+  expect(app.accessibility("label:GPT-6.2-Sol · Codex Other · Low")?.selected).toBe(true);
+  expect(app.accessibility(work)?.selected).toBe(true);
+  await app.keyboard.press("down");
+  expect(app.accessibility(alternate)?.selected).toBe(true);
+  await app.keyboard.press("enter");
+  await app.type("label:Message", "Use the personal account");
+  await app.press("label:Send message");
+  await app.waitFor("Use the personal account");
+  const created = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
+  expect(created?.args[3]).toBe("pi-alt");
+  expect(created?.args[6]).toBe("persistent");
+  expect(JSON.parse(storage.get(key)!)["prof-work"]).toEqual([personal, retired, scripted, sol, astra, altAstra, older]);
+  await app.press("label:Model");
+  await app.waitFor(alternate);
+  expect(app.layout(alternate)!.y).toBeLessThan(app.layout(first)!.y);
+  await app.press("label:Filter models: Codex");
+  expect(app.shows(alternate)).toBe(false);
+  await app.press("label:Filter models: All");
+  await app.type("label:Search models", "Sol");
+  expect(app.shows(alternate)).toBe(false);
+  await app.waitFor("label:GPT-6.2-Sol");
+});
+
+test("model picker previews efforts, cancels, applies once, and swaps exact combinations", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  const sol = "label:Model >> text:GPT-6.2-Sol";
+  const ultra = "label:GPT-6.2-Astra · Codex Work · Ultra";
+  await app.press("label:Model");
+  await app.waitFor(ultra);
+  await app.keyboard.press("down");
+  await app.keyboard.press("right");
+  expect(app.accessibility(ultra)?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor(sol);
+  await app.waitFor("label:Model >> text:High");
+  await app.press("label:Model");
+  expect(app.accessibility(ultra)?.selected).toBe(false);
+  await app.type("label:Search models", "astra");
+  await app.keyboard.press("right");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("label:Search models"));
+  await app.waitFor("label:Model >> text:Ultra");
+  await app.press("label:Switch to GPT-6.2-Sol · High (Codex Work)");
+  await app.waitFor(sol);
+  await app.press("label:Switch to GPT-6.2-Astra · Ultra (Codex Work)");
+  await app.waitFor("label:Model >> text:Ultra");
+  await app.press("label:Model");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Low");
+  await app.waitFor("label:Model >> text:Low");
+  await app.press("label:Switch to GPT-6.2-Astra · Ultra (Codex Work)");
+  await app.press("label:Model");
+  await app.press("label:Scripted v1");
+  await app.waitFor("label:Model >> text:Fixed");
+  await app.press("label:Model");
+  await app.press("label:GPT-6.2-Astra");
+  await app.waitFor("label:Model >> text:Ultra");
+  expect(state.calls.some(c => c.name === "WorkspaceHost.createSession")).toBe(false);
 });
 
 test("provider tabs keep one-click filters on a single row at both label densities", async () => {
@@ -4626,7 +4868,7 @@ test("provider tabs keep one-click filters on a single row at both label densiti
       }
     }
     const app = await open("./App.tsx", {
-      width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+      width: compact ? 390 : 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
       modules: { "devcroft/native": buildNativeMocks(state) },
     });
     await app.waitFor("Add rate limiting");
@@ -4637,6 +4879,9 @@ test("provider tabs keep one-click filters on a single row at both label densiti
     const last = compact ? "label:Filter models: OpenCode" : "label:Filter models: Scripted";
     await app.waitFor(last);
     expect(app.layout(codex)!.width === 28).toBe(compact);
+    const model = app.layout("label:GPT-6.2-Sol")!;
+    const effort = app.layout("label:GPT-6.2-Sol · Codex Work · Low")!;
+    expect(effort.y >= model.y + model.height).toBe(compact);
     expect(app.layout(last)!.y).toBe(app.layout("label:Filter models: All")!.y);
     await app.press(last);
     expect(app.accessibility(last)?.selected).toBe(true);
@@ -4738,10 +4983,8 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   // Active session: choose live Codex model + Ultra effort.
   await app.press("label:Model");
   await app.waitFor("label:GPT-6.2-Astra");
-  await app.press("label:GPT-6.2-Astra");
-  await app.waitFor("label:Reasoning effort: Ultra");
-  await app.press("label:Reasoning effort: Ultra");
-  await app.keyboard.press("escape");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Ultra");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.type("label:Message", "Run with Astra ultra");
   await app.press("label:Send message");
   const codexEnqueue = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
@@ -4771,11 +5014,11 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   await app.waitFor("label:Gemini 4 Carbon");
   await app.waitFor("label:Refresh Antigravity Personal models");
   await app.press("label:Claude Opus");
-  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.waitFor("label:Usage & Limits >> text:19%");
   await app.press("label:Model");
   await app.press("label:Gemini 4 Carbon");
-  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.waitFor("label:Usage & Limits >> text:92%");
   await app.type("label:Message", "Explore the workspace");
   await app.press("label:Send message");
@@ -4786,8 +5029,7 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   await app.waitFor("Antigravity Personal");
   await app.press("label:Model");
   await app.press("label:Orchestrator (Neon)");
-  await app.waitFor("label:Reasoning effort: Fixed");
-  await app.keyboard.press("escape");
+  await app.waitFor("label:Model >> text:Fixed");
   await app.type("label:Message", "Continue using Orchestrator");
   await app.press("label:Send message");
   const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork").at(-1);
@@ -4798,12 +5040,18 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   // New session: Claude live model selection & persistence across subsequent New Session.
   await app.press("label:New Session");
   await app.press("label:Model");
+  const orchestrator = "label:Recent: Orchestrator (Neon) · Antigravity Personal";
+  const carbon = "label:Recent: Gemini 4 Carbon · Antigravity Personal";
+  const codex = "label:Recent: GPT-6.2-Astra · Codex Work";
+  await app.waitFor(orchestrator);
+  expect(app.layout(orchestrator)!.y).toBeLessThan(app.layout(carbon)!.y);
+  expect(app.layout(carbon)!.y).toBeLessThan(app.layout(codex)!.y);
+  expect(app.shows("label:Recent: Claude Opus · Antigravity Personal")).toBe(false);
   await app.press("label:Filter models: Claude");
   await app.waitFor("label:Sonnet 5.5");
   await app.waitFor("label:Refresh Claude Personal models");
-  await app.press("label:Sonnet 5.5");
-  await app.press("label:Reasoning effort: High");
-  await app.keyboard.press("escape");
+  await app.press("label:Sonnet 5.5 · Claude Personal · High");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.type("label:Message", "Explore with Claude");
   await app.press("label:Send message");
   const claudeFirst = state.calls.filter((call) => call.name === "WorkspaceHost.createSession")[1];
@@ -6640,7 +6888,7 @@ test("cold wake handoff rolls over without sending the draft", async () => {
 test("cold wake Resume Full Context overrides workspace automation for the current wake", async () => {
   const { app, actions } = await openColdSession();
   await app.press("label:Settings");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Automatic context rollover");
   await app.press("label:Automatic context rollover");
   await app.keyboard.press("escape");
@@ -6655,7 +6903,7 @@ for (const fail of [false, true]) {
   test(`cold wake workspace opt-in ${fail ? "keeps the draft on failure" : "rolls over before sending"}`, async () => {
     const { app, actions } = await openColdSession(7_200_000, fail);
     await app.press("label:Settings");
-    await app.press("label:Workspace & Repos");
+    await app.press("label:Settings for cluster-platform");
     await app.waitFor("label:Automatic context rollover");
     await app.press("label:Automatic context rollover");
     await app.keyboard.press("escape");
@@ -7958,7 +8206,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   // 2. Edit workspace name in Workspace Settings.
   await app.keyboard.press("escape");
   await app.press("label:Settings");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Workspace name");
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Renamed Core Workspace");
@@ -10520,16 +10768,19 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Turn approval policy");
-  const askBackground = app.viewStyle("label:Turn approval policy")?.backgroundColor;
+  expect(app.spanStyle("text:Ask").color).toBe("#14161aff");
+  const approvalBackground = () => app.viewStyle("label:Turn approval policy")?.backgroundColor ?? null;
+  expect(approvalBackground()).toBe(null);
   await app.press("label:Turn approval policy");
   await app.waitFor("label:Auto-approve");
+  expect(approvalBackground()).toBe("#dde4f2ff");
   expect(app.shows("Auto-deny")).toBe(false);
   await app.press("label:Auto-approve");
   await app.clock!.runFor(500);
-  expect(app.viewStyle("label:Turn approval policy")?.backgroundColor).toBe(askBackground);
-  expect(app.spanStyle("text:Auto-approve").color).toBe("#885000ff");
+  expect(approvalBackground()).toBe(null);
+  expect(app.spanStyle("text:Auto-approve").color).toBe("#14161aff");
   await app.setColorScheme("dark");
-  expect(app.spanStyle("text:Auto-approve").color).toBe("#eab854ff");
+  expect(app.spanStyle("text:Auto-approve").color).toBe("#f4f5f8ff");
 
   await app.type("label:Message", "Run checks without prompting");
   await app.press("label:Send message");
@@ -12450,7 +12701,9 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Artifact viewer");
 
-  // 1. HTML artifact switches review mode without reloading the document.
+  // 1. HTML opens in Interact and switches modes without reloading the document.
+  await app.waitFor("Use the prototype");
+  await app.press("Annotate");
   await app.waitFor("Select content to attach to chat");
   await app.press("Interact");
   await app.waitFor("Use the prototype");
@@ -12464,6 +12717,10 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.waitFor("label:Chart");
   await app.waitFor("Remote");
   expect(requests).toEqual(["HTML Prototype:v1/chart.png", "Markdown Notes:v1/chart.png"]);
+
+  // Reopening the prototype requires a new opt-in to annotation.
+  await app.press("HTML Prototype");
+  await app.waitFor("Use the prototype");
 
   // 3. Revisioned artifact compares manifests in Diff and restores an older revision after confirmation.
   requests.length = 0;
@@ -12639,6 +12896,7 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Storage & Cleanup");
   await app.press("label:Storage & Cleanup");
 
@@ -12670,6 +12928,9 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
   // Toggle retention policy switches and save.
   await app.press("label:Auto-archive clean sessions after PR merges or closes");
   await app.press("label:Auto-archive clean idle sessions");
+  await app.press("label:General");
+  await app.press("label:Storage & Cleanup");
+  await app.waitFor("label:Discard cleanup policy");
   await app.press("label:Save cleanup policy");
   await app.waitFor("Retention policy saved.");
 

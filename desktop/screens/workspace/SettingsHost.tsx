@@ -1,9 +1,11 @@
+import { createWorkspaceSettingsDrafts } from "../workspaceSettingsDrafts";
+import { workspaceAccentColor, workspaceInitials } from "../hostUtils";
 import { token, Scroll, View, cleanup, effect, keymap, platform, untracked, windowSize } from "nsh";
 import { Text } from "../fontScale";
 import { TitleBar } from "nsh/base";
-import { MenuButton, Button, Dialog } from "../../ui";
+import { Button, Dialog } from "../../ui";
 import { Window as DesktopWindow, isAvailable as desktopAvailable } from "nsh/desktop";
-import { SettingsView, globalSettingsSectionMeta, workspaceSettingsSectionMeta } from "../SettingsView";
+import { SettingsView, globalSettingsSectionMeta } from "../SettingsView";
 import { PaneFocusRing } from "../navigation/PaneFocusRing";
 import {
   isRecordingShortcut,
@@ -20,19 +22,22 @@ import {
   chromePaneSurfaceClass,
   rootWindowSurfaceClass,
   paneMacosProps,
-  toolbarButtonClass,
+  WorkspaceMark,
 } from "../workspaceUI";
 import type { WorkspaceController } from "./workspaceController";
 
 export function createSettingsHost(controller: WorkspaceController) {
   const {
-    settingsPage, restoreJumpLocation, settingsNavigationSections, workspaces, settingsWorkspace,
+    settingsPage, restoreJumpLocation, workspaces, settingsWorkspace,
     selectSettingsWorkspace, settingsLoadError, bindMapRef, settingsNavRowRefs, settingsSection,
     chooseSettingsSection, usage, dataDir, profiles, reloadProfilesAndWorkspaces, activeWorkspace,
     settingsTarget, resetSettingsTarget, navigate, addPrWorkspace,
   } = controller;
 
   const SettingsPanelContent = (panelProps: { inWindow?: boolean }) => {
+    const draftFor = createWorkspaceSettingsDrafts();
+    const selectedWorkspace = (id: string) => settingsPage() === "workspace-settings"
+      && settingsWorkspace()?.summary.workspaceId === id;
     if (panelProps.inWindow) {
       cleanup(
         keymap.bind(
@@ -97,44 +102,41 @@ export function createSettingsHost(controller: WorkspaceController) {
           </View>
         )}
         <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
-          {settingsNavigationSections.map(({ id, icon }) => (
-            <>
-              {id === globalSettingsSectionMeta[0].id && (
-                <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">App Settings</Text>
-              )}
-              {id === workspaceSettingsSectionMeta[0].id && (
-                <View class="mt-2 border-t border-dev-divider">
-                  <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">Workspace</Text>
-                  {!!workspaces().length && (
-                    <MenuButton accessibilityLabel="Settings workspace" class={`${toolbarButtonClass} mb-1 justify-start`}
-                      items={workspaces().map((workspace) => ({
-                        id: workspace.workspaceId, label: workspace.name, checked: workspace.workspaceId === settingsWorkspace()?.summary.workspaceId,
-                      }))}
-                      onSelect={({ id }) => { void selectSettingsWorkspace(id); }}>
-                      <Icon name="folder" size={13} />
-                      <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{settingsWorkspace()?.summary.name ?? "Workspace"}</Text>
-                      <Icon name="chevron" size={11} />
-                    </MenuButton>
-                  )}
-                  {!!settingsLoadError() && <Text class="px-2 text-xs text-dev-error-label">{settingsLoadError()}</Text>}
-                </View>
-              )}
-              <Button embedded
-                ref={bindMapRef(settingsNavRowRefs, id)}
-                accessibilityLabel={id}
-                selected={settingsSection() === id}
-                class="h-[34px] flex-row items-center gap-2 rounded-lg px-2.5 hover:bg-dev-hover selected:bg-dev-selected"
-                onPress={() => chooseSettingsSection(id)}
-              >
-                <Icon name={icon} size={14} color={settingsSection() === id ? token("dev-foreground") : token("dev-caption")} />
-                <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] ${settingsSection() === id ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>{id}</Text>
-              </Button>
-            </>
+          <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">App Settings</Text>
+          {globalSettingsSectionMeta.map(({ id, icon }) => (
+            <Button variant="ghost" ref={bindMapRef(settingsNavRowRefs, id)}
+              accessibilityLabel={id} selected={settingsSection() === id}
+              class="min-h-9 justify-start gap-2 rounded-lg px-2 selected:bg-dev-cursor-fill"
+              onPress={() => chooseSettingsSection(id)}>
+              <Icon name={icon} size={14} color={settingsSection() === id ? token("dev-foreground") : token("dev-caption")} />
+              <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-foreground">{id}</Text>
+            </Button>
           ))}
+          <View class="mt-3 border-t border-dev-divider">
+            <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">Workspaces</Text>
+          </View>
+          {workspaces().map((ws) => (
+            <Button variant="ghost" ref={bindMapRef(settingsNavRowRefs, ws.workspaceId)}
+              accessibilityLabel={`Settings for ${ws.name}`} selected={selectedWorkspace(ws.workspaceId)}
+              class="min-h-9 justify-start gap-2 rounded-lg px-2 selected:bg-dev-cursor-fill"
+              onPress={() => void selectSettingsWorkspace(ws.workspaceId)}>
+              <WorkspaceMark initials={workspaceInitials(ws.name)} color={ws.accentColor || workspaceAccentColor(ws.workspaceId)} />
+              <Text class={`min-w-0 flex-1 line-clamp-1 text-xs ${selectedWorkspace(ws.workspaceId) ? "font-semibold text-dev-link" : "text-foreground"}`}>{ws.name}</Text>
+              {draftFor(ws.workspaceId).dirty() && <View accessibilityLabel="Unsaved changes" class="size-1.5 rounded-full bg-warning" />}
+              {activeWorkspace()?.summary.workspaceId === ws.workspaceId && (
+                <Text class="shrink-0 text-[11px] font-medium text-success">Active</Text>
+              )}
+            </Button>
+          ))}
+          {!workspaces().length && <Text class="px-2 text-xs text-muted-foreground">No workspaces yet</Text>}
+          {!!settingsLoadError() && <Text role="alert" class="px-2 text-xs text-dev-error-label">{settingsLoadError()}</Text>}
         </Scroll>
       </View>
       <SettingsView
         section={settingsSection()}
+        draftFor={draftFor}
+        activeWorkspace={activeWorkspace()?.summary}
+        onSectionChange={chooseSettingsSection}
         usage={usage}
         dataDir={dataDir()}
         profiles={profiles()}
@@ -198,7 +200,7 @@ export function createSettingsHost(controller: WorkspaceController) {
           id: "settings",
           parent: "main",
           title,
-          defaultSize: { width: 840, height: 620 },
+          defaultSize: { width: 1000, height: 680 },
           minSize: { width: 640, height: 480 },
           defaultPosition: "parentCenter",
           backdrop: platform.os === "macos" ? "sidebar" : "none",

@@ -1,3 +1,4 @@
+import { recordModelUse } from "../recentModels";
 import { bindWorkspacePanes } from "./workspacePanes";
 import { resolveFileLink } from "../fileLinks";
 import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveCheckout } from "../SidebarConversationRow";
@@ -1675,7 +1676,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
         if (next === "settings" && isWorkspaceSection) {
           settingsSection.set("Profiles & Providers");
         } else if (next === "workspace-settings" && !isWorkspaceSection) {
-          settingsSection.set("Workspace & Repos");
+          settingsSection.set("General");
         }
         headerDialog.set(undefined);
         settingsPage.set(next);
@@ -1913,6 +1914,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     actionBusy.set(true);
     actionError.set("");
     try {
+      const inst = activeProfile()?.providerInstances.find((item) => item.providerInstanceId === selection.providerInstanceId);
       const session = await WorkspaceHost.createSession({
         continuation: branch,
         commandId,
@@ -1926,6 +1928,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
         anchorsJson: JSON.stringify(anchors),
       }
       );
+      recordModelUse(inst, selection);
       // Starting a task draft is not a status change. Only mark the attached
       // implementation target in progress once its session actually exists.
       if (startTaskId && session.linkedTasks.some((task) => task.taskId === startTaskId && task.status === "todo")) {
@@ -2069,6 +2072,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       expectedRevision: 0,
     }
     );
+    recordModelUse(inst, sel);
     rememberModel(wsId, sel);
     enqueueReceipts.delete(convId);
     if (disposed) return;
@@ -2660,7 +2664,10 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     return nodes[0]?.key ?? "";
   });
 
-  const settingsNavigationSections = [...globalSettingsSectionMeta, ...workspaceSettingsSectionMeta];
+  const settingsNavigationRows = () => [
+    ...globalSettingsSectionMeta.map(({ id }) => ({ key: id, select: () => chooseSettingsSection(id) })),
+    ...workspaces().map(({ workspaceId }) => ({ key: workspaceId, select: () => void selectSettingsWorkspace(workspaceId) })),
+  ];
   const chooseSettingsSection = (id: SettingsSectionId) => batch(() => {
     settingsRequest++;
     settingsLoadError.set("");
@@ -2677,7 +2684,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       if (disposed || request !== settingsRequest || !settingsPage()) return;
       batch(() => {
         settingsTarget.set(target);
-        if (settingsPage() === "settings") chooseSettingsSection("Workspace & Repos");
+        if (settingsPage() === "settings") chooseSettingsSection("General");
       });
     } catch (err) {
       if (request === settingsRequest) settingsLoadError.set(err instanceof Error ? err.message : String(err));
@@ -2779,10 +2786,11 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
 
     if (dest === "settings" || dest === "workspace-settings") {
       const section = settingsSection();
+      const target = dest === "workspace-settings" ? settingsWorkspace()?.summary : undefined;
       return {
-        key: `${dest}:${wsId}:${section}`,
-        label: `Settings · ${section}`,
-        workspaceId: dest === "workspace-settings" ? (wsId || undefined) : undefined,
+        key: `${dest}:${target?.workspaceId ?? ""}:${section}`,
+        label: `${target?.name ?? "Settings"} · ${section}`,
+        workspaceId: target?.workspaceId,
         page: dest,
         settingsSection: section,
       };
@@ -2820,10 +2828,14 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const myGen = ++jumpRestoreGen;
     const release = beginJumpRestore();
     try {
+      let settingsJump: WorkspaceDto | null = null;
       if (loc.workspaceId && loc.workspaceId !== activeWorkspaceIdRef) {
         const targetWs = await WorkspaceHost.get(loc.workspaceId).catch(() => null);
         if (disposed || myGen !== jumpRestoreGen) return;
-        if (targetWs) {
+        if (loc.page === "workspace-settings") {
+          if (!targetWs) return;
+          settingsJump = targetWs;
+        } else if (targetWs) {
           activeJumpOpenWorkspace = true;
           try {
             await openWorkspace(loc.workspaceId, targetWs);
@@ -2887,6 +2899,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
           page.set("wiki");
         } else if (targetPage === "settings" || targetPage === "workspace-settings") {
           resetSettingsTarget();
+          if (settingsJump) settingsTarget.set(settingsJump);
           if (loc.settingsSection) {
             settingsSection.set(loc.settingsSection as SettingsSectionId);
           }
@@ -3260,7 +3273,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     connectToHost, connecting, showStartupStatus, headerDialogBlur, focusRingInChatColumn,
     keepSessionChat, artifactListError, dataDir, reloadProfilesAndWorkspaces, activateWorkspaceState,
     conversationLoaded, currentGlobalDestination, terminalSelection, selectTerminal,
-    settingsNavigationSections, settingsWorkspace, selectSettingsWorkspace, settingsLoadError,
+    settingsNavigationRows, settingsWorkspace, selectSettingsWorkspace, settingsLoadError,
     settingsNavRowRefs, chooseSettingsSection, settingsTarget, resetSettingsTarget, editorScope,
     refreshingRepos, repoPickerOpen, explorerActions, checkoutPickerOpen, editorSourceId, editorOptions,
     checkoutList, repoFolderExpansion, effectiveRepoFileCursorKey, repoFileRowRefs,

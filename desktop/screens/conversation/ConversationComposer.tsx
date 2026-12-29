@@ -1,4 +1,4 @@
-import { Button as ActionButton, Button, Popover } from "../../ui";
+import { Button as ActionButton, Button, Popover, Tooltip } from "../../ui";
 import { Scroll, View, token, windowSize } from "nsh";
 import { Text, Input } from "../fontScale";
 import { popupMotionProps, popupTransitionClass } from "../../ui/motion";
@@ -340,13 +340,16 @@ export function createConversationComposer(controller: ConversationController) {
                   trigger={
                     <Button embedded
                       accessibilityLabel="Turn approval policy"
+                      tooltip={props.toolPane ? (
+                        <Tooltip><Text class="text-xs text-foreground">{currentApprovalOption().label}</Text></Tooltip>
+                      ) : undefined}
                       selected={approvalMenuOpen()}
-                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-transparent px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
+                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg bg-transparent px-2 hover:bg-dev-hover active:bg-dev-selected selected:bg-dev-selected focus-visible:outline-2 focus-visible:outline-ring"
                     >
-                      <Icon name={currentApprovalOption().icon} size={13} color={currentApprovalOption().iconColor} />
+                      <Icon name={currentApprovalOption().icon} size={14} color={currentApprovalOption().iconColor} />
                       {!props.toolPane && (
                         <>
-                          <Text class={`text-[12px] font-medium ${currentApprovalOption().value === "never" ? "text-dev-caution" : "text-dev-secondary"}`}>
+                          <Text class="text-[12px] font-medium text-dev-foreground">
                             {currentApprovalOption().label}
                           </Text>
                           <Icon name={approvalMenuOpen() ? "chevronUp" : "chevron"} size={11} color={token("dev-caption")} />

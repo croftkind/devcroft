@@ -1,4 +1,5 @@
 import { View, cleanup, computed, resource, signal } from "nsh";
+import type { WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
 import { Text } from "./fontScale";
 import {
   WorkspaceHost,
@@ -78,6 +79,7 @@ function summarizeBulkResult(result: BulkCleanupWorkspaceResultDto): string {
 
 export function WorkspaceStorageSettings(props: {
   workspace: WorkspaceDto;
+  draft: WorkspaceSettingsDraft;
   onWorkspaceChanged: (ws: WorkspaceDto) => void;
 }) {
   const refreshTick = signal(0);
@@ -101,21 +103,13 @@ export function WorkspaceStorageSettings(props: {
     return err instanceof Error ? err.message : String(err);
   };
 
-  // Draft overrides keyed by workspaceId so switching workspaces cleanly resets to server policy
-  // without writing signals inside an effect.
-  const policyDraft = signal<{ wsId: string; policy: WorkspaceCleanupPolicyDto } | null>(null);
-  const savedPolicy = () => report()?.policy ?? null;
-  const editablePolicy = computed<WorkspaceCleanupPolicyDto | null>(() => {
-    const wsId = workspaceId();
-    const draft = policyDraft();
-    if (draft && draft.wsId === wsId) return draft.policy;
-    return savedPolicy();
-  });
-
+  const policyDraft = props.draft.policy;
+  const editablePolicy = () => policyDraft() ?? report()?.policy;
   const patchPolicy = (patch: Partial<WorkspaceCleanupPolicyDto>) => {
     const base = editablePolicy();
     if (!base) return;
-    policyDraft.set({ wsId: workspaceId(), policy: { ...base, ...patch } });
+    policyDraft.set({ ...base, ...patch });
+    if (!policyDirty()) policyDraft.set(null);
   };
 
   const autoArchiveMergedPrs = () => editablePolicy()?.autoArchiveMergedPrs ?? false;
@@ -193,8 +187,8 @@ export function WorkspaceStorageSettings(props: {
         pruneStalePrCheckoutsEnabled: current.pruneStalePrCheckoutsEnabled,
         prCheckoutIdleDays: current.prCheckoutIdleDays,
       });
+      if (policyDraft() === current) policyDraft.set(null);
       if (disposed || workspaceId() !== wsId) return;
-      policyDraft.set(null);
       message.set("Retention policy saved.");
       refreshTick.update((n) => n + 1);
     } catch (err) {
@@ -567,7 +561,7 @@ export function WorkspaceStorageSettings(props: {
           )}
         </View>
 
-        <View class="flex-row items-center justify-end gap-2 pt-1">
+        <View class="flex-row flex-wrap items-center justify-end gap-2 pt-1">
           <Button
             accessibilityLabel="Run retention sweep now"
             variant="default"
@@ -577,6 +571,11 @@ export function WorkspaceStorageSettings(props: {
           >
             <Text class="text-xs text-secondary-foreground">Run Sweep Now</Text>
           </Button>
+          {policyDirty() && (
+            <Button accessibilityLabel="Discard cleanup policy" size="sm" disabled={savingPolicy()} onPress={() => policyDraft.set(null)}>
+              <Text class="text-xs text-foreground">Discard</Text>
+            </Button>
+          )}
           <Button
             accessibilityLabel="Save cleanup policy"
             variant="primary"

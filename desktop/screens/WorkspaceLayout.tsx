@@ -512,7 +512,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         items={[{ id: "manage", label: "Manage repositories" }, { id: "root", label: "Workspace Root" }]}
         onSelect={({ id }) => {
           if (id === "root") selectWorkspaceRepo("");
-          else { settingsSection.set("Workspace & Repos"); navigate("workspace-settings"); }
+          else { settingsSection.set("Repositories"); navigate("workspace-settings"); }
         }}>
         <Icon name="more" size={15} />
       </MenuButton>
