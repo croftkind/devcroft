@@ -8,6 +8,16 @@ export type ProviderUsage = {
   context?: ContextUsage | null;
 };
 
+export function subscriptionQuota(provider: string | undefined, usage: ProviderUsage | null) {
+  // Codex can still report a five-hour placeholder for weekly-only ChatGPT Pro plans.
+  const weeklyOnly = provider === "codex" && ["pro", "prolite", "promax"].includes(usage?.plan?.toLowerCase() ?? "");
+  const windows = usage?.windows ?? [];
+  return {
+    windows: weeklyOnly ? windows.filter((win) => win.durationMinutes === 10080) : windows,
+    badgeDurationMinutes: weeklyOnly ? 10080 : 300,
+  };
+}
+
 export type ContextUsage = {
   usedTokens?: number | null;
   capacityTokens: number;

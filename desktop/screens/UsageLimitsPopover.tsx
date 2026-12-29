@@ -9,6 +9,7 @@ import {
   formatWindowCountdown,
   formatWindowResetWeekday,
   parseUsage,
+  subscriptionQuota,
 } from "./providerUsage";
 import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
 import { Icon, glassStyle } from "./workspaceUI";
@@ -17,20 +18,21 @@ import { ProviderIcon } from "./BrandIcons";
 import type { UsageStore } from "./usageStore";
 const LOW_CAPACITY_THRESHOLD = 20;
 
-function usageWindows(entry: ProviderUsageEntryDto | undefined, now: number) {
+function usageWindows(provider: string | undefined, entry: ProviderUsageEntryDto | undefined, now: number) {
   const usage = entry?.status === "observed" ? parseUsage(entry.summaryJson) : null;
-  const windows = (usage?.windows ?? []).filter((win) =>
+  const quota = subscriptionQuota(provider, usage);
+  const windows = quota.windows.filter((win) =>
     (win.durationMinutes === 300 || win.durationMinutes === 10080)
     && win.usedPercent != null && Number.isFinite(win.usedPercent)
     && (win.resetsAtMs == null || win.resetsAtMs > now));
-  return { usage, windows };
+  return { usage, windows, badgeDurationMinutes: quota.badgeDurationMinutes };
 }
 
-function fiveHourRemaining(windows: ReturnType<typeof usageWindows>["windows"], model: string) {
-  const short = windows.filter((win) => win.durationMinutes === 300);
+function badgeRemaining({ windows, badgeDurationMinutes }: ReturnType<typeof usageWindows>, model: string) {
+  const candidates = windows.filter((win) => win.durationMinutes === badgeDurationMinutes);
   const family = model.toLowerCase().match(/\b(gemini|claude|gpt)\b/)?.[1];
-  const matching = family && short.find((win) => win.group?.toLowerCase().includes(family));
-  const win = matching || short.find((win) => !win.group);
+  const matching = family && candidates.find((win) => win.group?.toLowerCase().includes(family));
+  const win = matching || candidates.find((win) => !win.group);
   return win ? Math.round(Math.max(0, Math.min(100, 100 - win.usedPercent!))) : null;
 }
 
@@ -130,8 +132,8 @@ export function UsageLimitsPopover(props: {
     const { providerInstanceId, model } = props.selection ?? { providerInstanceId: "", model: "" };
     const instance = profile?.providerInstances.find((i) => i.providerInstanceId === providerInstanceId);
     const entry = profile && summaries()[profile.profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId);
-    const { windows } = usageWindows(entry, nowMs());
-    return { instance, percent: fiveHourRemaining(windows, instance?.provider === "antigravity" ? model : "") };
+    const limits = usageWindows(instance?.provider, entry, nowMs());
+    return { instance, percent: badgeRemaining(limits, instance?.provider === "antigravity" ? model : "") };
   });
 
   const lastUpdatedLabel = computed(() => {
@@ -240,7 +242,7 @@ export function UsageLimitsPopover(props: {
                           (item) => item.providerInstanceId === instance.providerInstanceId,
                         );
                         const current = instance.providerInstanceId === currentId;
-                        const { usage, windows: activeWindows } = usageWindows(entry, now);
+                        const { usage, windows: activeWindows } = usageWindows(instance.provider, entry, now);
                         const resets = bankedResetLabels(usage, now);
                         const status = entry?.status === "unavailable" ? "Usage unavailable"
                           : !summary && loading() ? "Loading…" : "No usage yet";

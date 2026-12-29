@@ -2,7 +2,7 @@ import { View } from "nsh";
 import { Text } from "./fontScale";
 import { Button } from "nsh/base";
 import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
-import { bankedResetLabels, parseUsage, turnUsageLabels } from "./providerUsage";
+import { bankedResetLabels, parseUsage, subscriptionQuota, turnUsageLabels } from "./providerUsage";
 import { toolbarButtonClass } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 
@@ -14,8 +14,9 @@ const providerNames: Record<string, string> = {
   codex: "Codex", claude: "Claude", antigravity: "Antigravity", opencode: "OpenCode", scripted: "Scripted",
 };
 
-function UsageDetails(props: { entry: ProviderUsageEntryDto }) {
+function UsageDetails(props: { provider: string; entry: ProviderUsageEntryDto }) {
   const usage = parseUsage(props.entry.summaryJson);
+  const { windows } = subscriptionQuota(props.provider, usage);
   const resets = bankedResetLabels(usage, Date.now());
   return (
     <>
@@ -26,7 +27,7 @@ function UsageDetails(props: { entry: ProviderUsageEntryDto }) {
           {resets.details.map((detail) => <Text class={subtleClass}>{detail}</Text>)}
         </View>
       )}
-      {usage.windows?.length ? usage.windows.map((window) => {
+      {windows.length ? windows.map((window) => {
         const reset = window.resetsAtMs ? new Date(window.resetsAtMs) : undefined;
         const expired = !!reset && reset.getTime() <= Date.now();
         const label = window.durationMinutes === 300 ? "5-hour limit" : "7-day limit";
@@ -100,7 +101,7 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: Us
                   </View>
                   {() => {
                     const usage = entry();
-                    if (usage?.status === "observed") return <UsageDetails entry={usage} />;
+                    if (usage?.status === "observed") return <UsageDetails provider={instance.provider} entry={usage} />;
                     const message = usage?.status === "unavailable"
                       ? "Usage reporting unavailable."
                       : !summary() && loading() ? "Loading usage…"
