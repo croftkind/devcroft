@@ -1,6 +1,14 @@
-import { Scroll, View, cleanup, computed, effect, host, signal } from "nsh";
+import { token, Scroll, View, cleanup, computed, effect, host, signal } from "nsh";
+import {
+  workspacePalette,
+  nextCommandId,
+  subscribeWorkspaceCloneProgress,
+  workspaceInitials,
+  workspaceSlug,
+  type RepoClonePhase,
+} from "./hostUtils";
 import { Text, Input } from "./fontScale";
-import { Button, Select } from "nsh/base";
+import { Button, Select } from "../ui";
 import { Application } from "nsh/desktop";
 import { pickFolder } from "./fileDialogs";
 import {
@@ -12,13 +20,6 @@ import {
   type ProviderInstanceInputDto,
   type WorkspaceDto,
 } from "devcroft/native";
-import {
-  nextCommandId,
-  subscribeWorkspaceCloneProgress,
-  workspaceInitials,
-  workspaceSlug,
-  type RepoClonePhase,
-} from "./hostUtils";
 import {
   availabilityBadge,
   ensureModelsLoadedForConfig,
@@ -41,7 +42,6 @@ type SelectedProviderConfig = {
 };
 
 const presetProfiles = ["Personal", "Work", "Open Source"] as const;
-const workspaceAccents = ["#3b82f6", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#06b6d4"] as const;
 const providerCards: { kind: ProviderKindId; tagline: string }[] = [
   { kind: "codex", tagline: "OpenAI Codex CLI & App Server" },
   { kind: "claude", tagline: "Anthropic Claude Code CLI" },
@@ -50,15 +50,15 @@ const providerCards: { kind: ProviderKindId; tagline: string }[] = [
   { kind: "scripted", tagline: "Local scripted provider for testing" },
 ];
 
-const cardClass = "gap-4 rounded-2xl border border-[#24242d] bg-[#111116] p-5";
+const cardClass = "gap-4 rounded-2xl border border-dev-outline bg-dev-panel p-5";
 const inputClass =
   "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
 const monoInputClass =
   "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
 const secondaryBtnClass =
-  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-[#17171d] px-3 hover:bg-[#22222c] disabled:opacity-45";
+  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-dev-card px-3 hover:bg-dev-hover disabled:opacity-45";
 const primaryBtnClass =
-  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-white disabled:opacity-45";
+  "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-dev-action-hover disabled:opacity-45";
 
 function isRepositoryLocation(value: string) {
   return (
@@ -109,7 +109,7 @@ export function OnboardingView(props: {
 
   // --- Step 2: First Workspace ---
   const wsName = signal("");
-  const wsAccent = signal<string>(workspaceAccents[0]);
+  const wsAccent = signal<string>(workspacePalette[0]);
   const repoInput = signal("");
   const repos = signal<string[]>([]);
   const cloneStatusByUrl = signal<Record<string, RepoClonePhase>>({});
@@ -455,7 +455,7 @@ export function OnboardingView(props: {
   return (
     <Scroll
       accessibilityLabel="Onboarding"
-      class="min-h-0 flex-1 bg-[#0a0a0c]"
+      class="min-h-0 flex-1 bg-dev-field"
       contentClass="items-center px-6 py-8"
     >
       <View class="w-full max-w-[700px] gap-6">
@@ -463,59 +463,59 @@ export function OnboardingView(props: {
           <View class="flex-row items-center gap-3">
             <AppLogo size={36} />
             <View class="min-w-0 flex-1">
-              <Text class="text-[20px] font-semibold text-[#f3f3f7]">Welcome to Devcroft</Text>
-              <Text class="text-[12.5px] text-[#8d8d9c]">
+              <Text class="text-[20px] font-semibold text-dev-foreground">Welcome to Devcroft</Text>
+              <Text class="text-[12.5px] text-dev-muted">
                 Set up your profile, storage folder, and first workspace to get started.
               </Text>
             </View>
           </View>
 
           <View class="flex-row items-center gap-2 pt-2">
-            <Button
+            <Button embedded
               accessibilityLabel="Onboarding step 1: Profile & Storage"
               onPress={() => step.set("profile")}
               class={`h-8 flex-row items-center gap-2 rounded-full border px-3 ${
                 step() === "profile"
-                  ? "border-[#4b72b8] bg-[#152238]"
-                  : "border-[#262630] bg-[#121217] hover:bg-[#191922]"
+                  ? "border-dev-link/35 bg-dev-link/10"
+                  : "border-dev-outline bg-dev-panel hover:bg-dev-hover"
               }`}
             >
               <View
                 class={`h-4 w-4 items-center justify-center rounded-full ${
-                  activeProfile() ? "bg-[#214f3c]" : step() === "profile" ? "bg-[#3d64ab]" : "bg-[#262630]"
+                  activeProfile() ? "bg-dev-positive/10" : step() === "profile" ? "bg-dev-link" : "bg-dev-selected"
                 }`}
               >
                 {activeProfile() ? (
-                  <Icon name="check" size={10} color="#74e0b1" />
+                  <Icon name="check" size={10} color={token("dev-positive")} />
                 ) : (
-                  <Text class="font-mono text-[10px] font-semibold text-[#f1f1f5]">1</Text>
+                  <Text class="font-mono text-[10px] font-semibold text-dev-foreground">1</Text>
                 )}
               </View>
-              <Text class={`text-[11.5px] font-medium ${step() === "profile" ? "text-[#eef2ff]" : "text-[#a4a4b3]"}`}>
+              <Text class={`text-[11.5px] font-medium ${step() === "profile" ? "text-dev-foreground" : "text-dev-secondary"}`}>
                 Profile &amp; Storage
               </Text>
             </Button>
 
-            <View class="h-px w-5 bg-[#2a2a34]" />
+            <View class="h-px w-5 bg-dev-selected" />
 
-            <Button
+            <Button embedded
               accessibilityLabel="Onboarding step 2: First Workspace"
               disabled={!activeProfile()}
               onPress={() => { if (activeProfile()) step.set("workspace"); }}
               class={`h-8 flex-row items-center gap-2 rounded-full border px-3 disabled:opacity-45 ${
                 step() === "workspace"
-                  ? "border-[#4b72b8] bg-[#152238]"
-                  : "border-[#262630] bg-[#121217] hover:bg-[#191922]"
+                  ? "border-dev-link/35 bg-dev-link/10"
+                  : "border-dev-outline bg-dev-panel hover:bg-dev-hover"
               }`}
             >
               <View
                 class={`h-4 w-4 items-center justify-center rounded-full ${
-                  step() === "workspace" ? "bg-[#3d64ab]" : "bg-[#262630]"
+                  step() === "workspace" ? "bg-dev-link" : "bg-dev-selected"
                 }`}
               >
-                <Text class="font-mono text-[10px] font-semibold text-[#f1f1f5]">2</Text>
+                <Text class="font-mono text-[10px] font-semibold text-dev-foreground">2</Text>
               </View>
-              <Text class={`text-[11.5px] font-medium ${step() === "workspace" ? "text-[#eef2ff]" : "text-[#a4a4b3]"}`}>
+              <Text class={`text-[11.5px] font-medium ${step() === "workspace" ? "text-dev-foreground" : "text-dev-secondary"}`}>
                 First Workspace
               </Text>
             </Button>
@@ -530,13 +530,13 @@ export function OnboardingView(props: {
                   <Text class="text-[13px] font-semibold text-dev-foreground">Profile Name</Text>
                   <View class="flex-row items-center gap-1.5">
                     {presetProfiles.map((preset) => (
-                      <Button
+                      <Button embedded
                         accessibilityLabel={`Use profile preset ${preset}`}
                         selected={profileName() === preset}
                         onPress={() => profileName.set(preset)}
-                        class="h-6 items-center justify-center rounded-full border border-[#2a2a34] bg-[#16161c] px-2.5 hover:bg-[#20202a] selected:border-[#4b72b8] selected:bg-[#17243b]"
+                        class="h-6 items-center justify-center rounded-full border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
                       >
-                        <Text class="text-[10.5px] text-[#c8c8d6]">{preset}</Text>
+                        <Text class="text-[10.5px] text-dev-body">{preset}</Text>
                       </Button>
                     ))}
                   </View>
@@ -553,7 +553,7 @@ export function OnboardingView(props: {
                 </Text>
               </View>
 
-              <View class="gap-2.5 border-t border-[#22222a] pt-4">
+              <View class="gap-2.5 border-t border-dev-outline pt-4">
                 <View class="gap-0.5">
                   <Text class="text-[13px] font-semibold text-dev-foreground">AI Providers</Text>
                   <Text class="text-[11.5px] text-dev-subtle">
@@ -566,41 +566,41 @@ export function OnboardingView(props: {
                     const active = () => isProviderSelected(kind);
                     const status = () => providerDetectionStatus(kind);
                     return (
-                      <Button
+                      <Button embedded
                         accessibilityLabel={`Toggle provider ${providers[kind].name}`}
                         selected={active()}
                         onPress={() => toggleProvider(kind)}
-                        class="min-w-[280px] flex-1 gap-1.5 rounded-xl border border-[#262630] bg-[#0d0d12] p-3 hover:bg-[#15151d] selected:border-[#4c75be] selected:bg-[#141d2e]"
+                        class="min-w-[280px] flex-1 gap-1.5 rounded-xl border border-dev-outline bg-dev-canvas p-3 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
                       >
                         <View class="flex-row items-center justify-between gap-2">
                           <View class="flex-row items-center gap-2">
                             <View
                               class={`h-4 w-4 items-center justify-center rounded border ${
                                 active()
-                                  ? "border-[#5d8ce0] bg-[#2a4980]"
-                                  : "border-[#3a3a46] bg-[#14141a]"
+                                  ? "border-dev-link/35 bg-dev-link"
+                                  : "border-dev-outline bg-dev-panel"
                               }`}
                             >
-                              {active() && <Icon name="check" size={10} color="#eef3ff" />}
+                              {active() && <Icon name="check" size={10} color={token("dev-foreground")} />}
                             </View>
                             <ProviderIcon provider={kind} size={15} />
-                            <Text class="text-[12.5px] font-semibold text-[#eeeef4]">
+                            <Text class="text-[12.5px] font-semibold text-dev-foreground">
                               {providers[kind].name}
                             </Text>
                           </View>
                           <Text
                             class={`rounded-full px-2 py-0.5 font-mono text-[9.5px] ${
                               status().tone === "green"
-                                ? "bg-[#132b21] text-[#6cd09d]"
+                                ? "bg-dev-positive/10 text-dev-positive"
                                 : status().tone === "blue"
-                                  ? "bg-[#16233a] text-[#8ab4fb]"
-                                  : "bg-dev-card text-[#7f7f8f]"
+                                  ? "bg-dev-link/10 text-dev-link"
+                                  : "bg-dev-card text-dev-muted"
                             }`}
                           >
                             {status().label}
                           </Text>
                         </View>
-                        <Text class="pl-6 text-[11px] text-[#8a8a99]">{tagline}</Text>
+                        <Text class="pl-6 text-[11px] text-dev-muted">{tagline}</Text>
                       </Button>
                     );
                   })}
@@ -621,8 +621,8 @@ export function OnboardingView(props: {
                         chosenModel.efforts.find((eff) => eff.value === inst.defaultEffort)
                         ?? chosenModel.efforts[0];
                       return (
-                        <View class="flex-row flex-wrap items-center gap-2 rounded-xl border border-[#22222c] bg-[#0c0c10] px-3 py-2">
-                          <Text class="min-w-[120px] flex-1 text-[11.5px] font-medium text-[#d8d8e4]">
+                        <View class="flex-row flex-wrap items-center gap-2 rounded-xl border border-dev-outline bg-dev-canvas px-3 py-2">
+                          <Text class="min-w-[120px] flex-1 text-[11.5px] font-medium text-dev-body">
                             {providers[inst.kind].name} defaults
                             {cacheEntry?.status === "loading" ? " (loading…)" : ""}
                           </Text>
@@ -630,12 +630,12 @@ export function OnboardingView(props: {
                             <Text
                               class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
                                 availBadge.tone === "green"
-                                  ? "border-[#214a39] bg-[#11241c] text-[#5cc494]"
+                                  ? "border-dev-positive/35 bg-dev-positive/10 text-dev-positive"
                                   : availBadge.tone === "amber"
-                                    ? "border-[#5e4419] bg-[#261d0e] text-[#eab854]"
+                                    ? "border-dev-caution/35 bg-dev-caution/10 text-dev-caution"
                                     : availBadge.tone === "red"
-                                      ? "border-[#5b232a] bg-[#271216] text-dev-error"
-                                      : "border-dev-outline bg-[#17171e] text-[#9b9ba8]"
+                                      ? "border-dev-negative/35 bg-dev-negative/10 text-dev-error"
+                                      : "border-dev-outline bg-dev-card text-dev-muted"
                               }`}
                             >
                               {availBadge.label}
@@ -663,11 +663,11 @@ export function OnboardingView(props: {
                             cover={false}
                             offset={4}
                             popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
-                            itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                            itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
                             trigger={(
                               <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                                <Text class="text-[11px] font-medium text-[#e5e5ef]">{chosenModel.label}</Text>
-                                <Icon name="chevron" size={10} color="#7c7c8a" />
+                                <Text class="text-[11px] font-medium text-dev-foreground">{chosenModel.label}</Text>
+                                <Icon name="chevron" size={10} color={token("dev-caption")} />
                               </View>
                             )}
                           />
@@ -680,13 +680,13 @@ export function OnboardingView(props: {
                               cover={false}
                               offset={4}
                               popupClass={`${workspaceSurfaceClass} min-w-[120px] rounded-xl p-1.5 shadow-xl`}
-                              itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#e8e8ed] hover:bg-[#27272e]"
+                              itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
                               trigger={(
                                 <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                                  <Text class="text-[11px] font-medium text-[#e5e5ef]">
+                                  <Text class="text-[11px] font-medium text-dev-foreground">
                                     {chosenEffort?.label ?? "Default"}
                                   </Text>
-                                  <Icon name="chevron" size={10} color="#7c7c8a" />
+                                  <Icon name="chevron" size={10} color={token("dev-caption")} />
                                 </View>
                               )}
                             />
@@ -699,7 +699,7 @@ export function OnboardingView(props: {
                 )}
               </View>
 
-              <View class="gap-2 border-t border-[#22222a] pt-4">
+              <View class="gap-2 border-t border-dev-outline pt-4">
                 <View class="gap-0.5">
                   <Text class="text-[13px] font-semibold text-dev-foreground">Storage Folder</Text>
                   <Text class="text-[11.5px] text-dev-subtle">
@@ -717,62 +717,62 @@ export function OnboardingView(props: {
                     autoCapitalize="none"
                     class={`${monoInputClass} min-w-0 flex-1`}
                   />
-                  <Button
+                  <Button embedded
                     accessibilityLabel="Browse onboarding storage folder"
                     disabled={storageBusy()}
                     onPress={() => void browseStorageDir()}
                     class={secondaryBtnClass}
                   >
-                    <Icon name="folder" size={13} color="#8ab4fb" />
-                    <Text class="text-[12px] font-medium text-[#e4e4ec]">Browse…</Text>
+                    <Icon name="folder" size={13} color={token("dev-link")} />
+                    <Text class="text-[12px] font-medium text-dev-foreground">Browse…</Text>
                   </Button>
                 </View>
 
                 {props.dataDir?.overriddenByEnv ? (
-                  <Text class="text-[11px] text-[#f0cf88]">
+                  <Text class="text-[11px] text-dev-caution">
                     DEVCROFT_DATA_DIR is currently set in your environment ({props.dataDir.activeDir}).
                   </Text>
                 ) : props.dataDir?.restartRequired ? (
-                  <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2d4a3c] bg-[#102019] px-3 py-2">
-                    <Text class="min-w-0 flex-1 text-[11.5px] text-[#9be3be]">
+                  <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-lg border border-dev-positive/35 bg-dev-positive/10 px-3 py-2">
+                    <Text class="min-w-0 flex-1 text-[11.5px] text-dev-positive">
                       Restart Devcroft to initialize your profile in {props.dataDir.savedDir}.
                     </Text>
-                    <Button
+                    <Button embedded
                       accessibilityLabel="Restart for new storage folder"
                       disabled={storageBusy()}
                       onPress={() => void restartForNewStorage()}
-                      class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-[#35634d] bg-[#173326] px-2.5 hover:bg-[#1e4332]"
+                      class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2.5 hover:bg-dev-positive/20"
                     >
-                      <Icon name="refresh" size={11} color="#74e0b1" />
-                      <Text class="text-[11px] font-medium text-[#8ee6bd]">Restart &amp; Continue</Text>
+                      <Icon name="refresh" size={11} color={token("dev-positive")} />
+                      <Text class="text-[11px] font-medium text-dev-positive">Restart &amp; Continue</Text>
                     </Button>
                   </View>
                 ) : (
-                  <Text class="font-mono text-[10.5px] text-[#6d6d7b]">
+                  <Text class="font-mono text-[10.5px] text-dev-caption">
                     Default: {props.dataDir?.defaultDir || "$HOME/devcroft"}
                   </Text>
                 )}
 
                 {storageError() ? <Text role="alert" class="text-[11.5px] text-dev-error">{storageError()}</Text> : null}
                 {storageMessage() && !props.dataDir?.restartRequired ? (
-                  <Text class="text-[11.5px] text-[#6cd09d]">{storageMessage()}</Text>
+                  <Text class="text-[11.5px] text-dev-positive">{storageMessage()}</Text>
                 ) : null}
               </View>
 
-              <View class="gap-2 border-t border-[#22222a] pt-3">
-                <Button
+              <View class="gap-2 border-t border-dev-outline pt-3">
+                <Button embedded
                   accessibilityLabel="Toggle advanced profile options"
                   onPress={() => showAdvanced.update((v) => !v)}
                   class="flex-row items-center gap-1.5 self-start py-1"
                 >
-                  <Icon name={showAdvanced() ? "chevron" : "right"} size={11} color="#858594" />
-                  <Text class="text-[11.5px] font-medium text-[#a8a8b8]">
+                  <Icon name={showAdvanced() ? "chevron" : "right"} size={11} color={token("dev-muted")} />
+                  <Text class="text-[11.5px] font-medium text-dev-secondary">
                     Advanced (Git identity, GitHub config &amp; separate accounts)
                   </Text>
                 </Button>
 
                 {showAdvanced() && (
-                  <View class="gap-3 rounded-xl border border-[#22222c] bg-[#0c0c10] p-3.5">
+                  <View class="gap-3 rounded-xl border border-dev-outline bg-dev-canvas p-3.5">
                     <View class="flex-row flex-wrap gap-3">
                       <View class="min-w-[200px] flex-1 gap-1">
                         <Text class="text-[11px] text-dev-muted">Git Author Name</Text>
@@ -810,12 +810,12 @@ export function OnboardingView(props: {
                           autoCapitalize="none"
                           class={`${monoInputClass} min-w-0 flex-1`}
                         />
-                        <Button
+                        <Button embedded
                           accessibilityLabel="Browse GH_CONFIG_DIR"
                           onPress={() => void browseFieldDir("Choose GH_CONFIG_DIR", ghConfigDir(), (dir) => ghConfigDir.set(dir))}
                           class={secondaryBtnClass}
                         >
-                          <Text class="text-[11.5px] text-[#d8d8e4]">Browse…</Text>
+                          <Text class="text-[11.5px] text-dev-body">Browse…</Text>
                         </Button>
                       </View>
                     </View>
@@ -852,13 +852,13 @@ export function OnboardingView(props: {
 
               <View class="flex-row items-center justify-between gap-2 pt-1">
                 {props.onSkip ? (
-                  <Button onPress={props.onSkip} class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card">
-                    <Text class="text-[12px] text-[#8a8a98]">Skip for now</Text>
+                  <Button accessibilityLabel="Skip for now" embedded onPress={props.onSkip} class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card">
+                    <Text class="text-[12px] text-dev-muted">Skip for now</Text>
                   </Button>
                 ) : (
                   <View />
                 )}
-                <Button
+                <Button embedded
                   accessibilityLabel="Save profile and continue"
                   disabled={!canSaveProfile()}
                   onPress={() => void submitProfileStep()}
@@ -875,21 +875,21 @@ export function OnboardingView(props: {
           <View class="gap-4">
             <View class={cardClass}>
               {activeProfile() && (
-                <View class="flex-row items-center justify-between gap-2 rounded-xl border border-[#22342c] bg-[#0f1d17] px-3 py-2">
+                <View class="flex-row items-center justify-between gap-2 rounded-xl border border-dev-positive/35 bg-dev-positive/10 px-3 py-2">
                   <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                    <Icon name="checkCircle" size={13} color="#6cd09d" />
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-[#bfead4]">
-                      Profile ready: <Text class="font-semibold text-[#e6faef]">{activeProfile()!.name}</Text>
+                    <Icon name="checkCircle" size={13} color={token("dev-positive")} />
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-positive">
+                      Profile ready: <Text class="font-semibold text-dev-foreground">{activeProfile()!.name}</Text>
                       {" · "}
                       {activeProfile()!.providerInstances.map((p) => p.displayName).join(", ") || "No providers"}
                     </Text>
                   </View>
-                  <Button
+                  <Button embedded
                     accessibilityLabel="Back to profile step"
                     onPress={() => step.set("profile")}
-                    class="h-6 items-center justify-center rounded-md px-2 hover:bg-[#193025]"
+                    class="h-6 items-center justify-center rounded-md px-2 hover:bg-dev-positive/20"
                   >
-                    <Text class="text-[11px] font-medium text-[#82dfb0]">Edit</Text>
+                    <Text class="text-[11px] font-medium text-dev-positive">Edit</Text>
                   </Button>
                 </View>
               )}
@@ -913,15 +913,15 @@ export function OnboardingView(props: {
                 </View>
                 {props.dataDir?.activeDir ? (
                   <View class="min-w-0 flex-row items-center gap-1.5 pl-[46px]">
-                    <Icon name="folder" size={11} color="#6b6b78" />
+                    <Icon name="folder" size={11} color={token("dev-caption")} />
                     <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-caption">
                       {props.dataDir.activeDir}/workspaces/{workspaceSlug(wsName())}
                     </Text>
                   </View>
                 ) : null}
                 <View class="flex-row items-center gap-1.5 pt-0.5">
-                  {workspaceAccents.map((color) => (
-                    <Button
+                  {workspacePalette.map((color) => (
+                    <Button embedded
                       accessibilityLabel={`Select workspace accent ${color}`}
                       selected={wsAccent() === color}
                       onPress={() => wsAccent.set(color)}
@@ -934,7 +934,7 @@ export function OnboardingView(props: {
                 </View>
               </View>
 
-              <View class="gap-2 border-t border-[#22222a] pt-4">
+              <View class="gap-2 border-t border-dev-outline pt-4">
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-[13px] font-semibold text-dev-foreground">Repositories</Text>
                   <Text class="font-mono text-[10.5px] text-dev-subtle">
@@ -954,7 +954,7 @@ export function OnboardingView(props: {
 
                 <View class="flex-row items-center gap-2">
                   <View class="h-9 min-w-0 flex-1 flex-row items-center gap-2 rounded-lg border border-dev-outline bg-dev-field pl-3 pr-1">
-                    <Icon name="link" size={12} color="#6f6f7d" />
+                    <Icon name="link" size={12} color={token("dev-caption")} />
                     <Input
                       accessibilityLabel="Onboarding repository URL"
                       value={repoInput()}
@@ -967,23 +967,23 @@ export function OnboardingView(props: {
                       readonly={wsBusy()}
                       class="h-full min-w-0 flex-1 font-mono text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
                     />
-                    <Button
+                    <Button embedded
                       accessibilityLabel="Add onboarding repository"
                       disabled={wsBusy() || !repoInput().trim()}
                       onPress={() => appendRepo(repoInput())}
-                      class="h-7 shrink-0 items-center justify-center rounded-md bg-[#1d1d24] px-2.5 hover:bg-[#272732] disabled:opacity-45"
+                      class="h-7 shrink-0 items-center justify-center rounded-md bg-dev-hover px-2.5 hover:bg-dev-hover disabled:opacity-45"
                     >
-                      <Text class="text-[11.5px] font-medium text-[#d8d8e2]">Add</Text>
+                      <Text class="text-[11.5px] font-medium text-dev-body">Add</Text>
                     </Button>
                   </View>
-                  <Button
+                  <Button embedded
                     accessibilityLabel="Browse local repository"
                     disabled={wsBusy()}
                     onPress={() => void browseLocalRepo()}
                     class={secondaryBtnClass}
                   >
-                    <Icon name="folder" size={13} color="#8ab4fb" />
-                    <Text class="text-[12px] font-medium text-[#e4e4ec]">Browse…</Text>
+                    <Icon name="folder" size={13} color={token("dev-link")} />
+                    <Text class="text-[12px] font-medium text-dev-foreground">Browse…</Text>
                   </Button>
                 </View>
 
@@ -998,16 +998,16 @@ export function OnboardingView(props: {
                         <View
                           class={`min-h-[36px] flex-row items-center gap-2 rounded-lg border pl-2.5 pr-2 ${
                             phase() === "cloning"
-                              ? "border-[#365a96] bg-[#121c2e]"
+                              ? "border-dev-link/35 bg-dev-link/10"
                               : phase() === "completed"
-                                ? "border-[#234d39] bg-[#0f1f18]"
+                                ? "border-dev-positive/35 bg-dev-positive/10"
                                 : phase() === "failed"
-                                  ? "border-[#632f34] bg-[#241316]"
-                                  : "border-[#24242d] bg-[#0d0d11]"
+                                  ? "border-dev-negative/35 bg-dev-negative/10"
+                                  : "border-dev-outline bg-dev-canvas"
                           }`}
                         >
-                          <Icon name="branch" size={12} color="#7aa2f7" />
-                          <Text class="shrink-0 font-mono text-[11.5px] font-medium text-[#ececf2]">
+                          <Icon name="branch" size={12} color={token("dev-link")} />
+                          <Text class="shrink-0 font-mono text-[11.5px] font-medium text-dev-foreground">
                             {label}
                           </Text>
                           <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-subtle">{url}</Text>
@@ -1016,7 +1016,7 @@ export function OnboardingView(props: {
                             if (current === "cloning") {
                               return (
                                 <View class="h-6 w-6 shrink-0 items-center justify-center">
-                                  <Spinner size={14} color="#7aa2f7" label={`Cloning: ${label}`} />
+                                  <Spinner size={14} color={token("dev-link")} label={`Cloning: ${label}`} />
                                 </View>
                               );
                             }
@@ -1026,7 +1026,7 @@ export function OnboardingView(props: {
                                   accessibilityLabel={`Cloned: ${label}`}
                                   class="h-6 w-6 shrink-0 items-center justify-center"
                                 >
-                                  <Icon name="checkCircle" size={14} color="#6cd09d" />
+                                  <Icon name="checkCircle" size={14} color={token("dev-positive")} />
                                 </View>
                               );
                             }
@@ -1036,7 +1036,7 @@ export function OnboardingView(props: {
                                   accessibilityLabel={`Failed: ${label}`}
                                   class="h-6 w-6 shrink-0 items-center justify-center"
                                 >
-                                  <Icon name="alert" size={14} color="#f07178" />
+                                  <Icon name="alert" size={14} color={token("dev-negative")} />
                                 </View>
                               );
                             }
@@ -1046,7 +1046,7 @@ export function OnboardingView(props: {
                                   accessibilityLabel={`Queued: ${label}`}
                                   class="h-6 w-6 shrink-0 items-center justify-center"
                                 >
-                                  <Icon name="clock" size={13} color="#767686" />
+                                  <Icon name="clock" size={13} color={token("dev-caption")} />
                                 </View>
                               );
                             }
@@ -1054,7 +1054,7 @@ export function OnboardingView(props: {
                               <IconButton
                                 label={`Remove onboarding repository ${url}`}
                                 icon="trash"
-                                size={12}
+                                iconSize={12}
                                 class="h-6 w-6"
                                 disabled={wsBusy()}
                                 onPress={() => {
@@ -1073,8 +1073,8 @@ export function OnboardingView(props: {
                     })}
                   </View>
                 ) : (
-                  <View class="rounded-lg border border-dashed border-[#282832] bg-[#0c0c10] px-3 py-2.5">
-                    <Text class="text-[11.5px] text-[#6d6d7b]">
+                  <View class="rounded-lg border border-dashed border-dev-outline bg-dev-canvas px-3 py-2.5">
+                    <Text class="text-[11.5px] text-dev-caption">
                       Start with a single repo or group multiple related repositories together in one workspace.
                     </Text>
                   </View>
@@ -1085,27 +1085,27 @@ export function OnboardingView(props: {
 
               <View class="flex-row items-center justify-between gap-2 pt-1">
                 {props.onSkip ? (
-                  <Button
+                  <Button embedded
                     accessibilityLabel="Skip workspace setup"
                     disabled={wsBusy()}
                     onPress={props.onSkip}
                     class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card"
                   >
-                    <Text class="text-[12px] text-[#8a8a98]">Skip for now</Text>
+                    <Text class="text-[12px] text-dev-muted">Skip for now</Text>
                   </Button>
                 ) : (
                   <View />
                 )}
-                <Button
+                <Button embedded
                   accessibilityLabel="Create first workspace"
                   disabled={!canCreateWorkspace()}
                   onPress={() => void submitWorkspaceStep()}
                   class={primaryBtnClass}
                 >
                   {wsBusy() ? (
-                    <Spinner size={13} color="#141419" label="Cloning repositories" />
+                    <Spinner size={13} color={token("primary-foreground")} label="Cloning repositories" />
                   ) : (
-                    <Icon name="check" size={13} color="#141419" />
+                    <Icon name="check" size={13} color={token("primary-foreground")} />
                   )}
                   <Text class="text-[12.5px] font-semibold text-dev-on-primary">
                     {wsBusy() ? "Cloning Repositories…" : "Create Workspace"}

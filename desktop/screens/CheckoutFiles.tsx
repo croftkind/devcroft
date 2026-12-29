@@ -1,6 +1,6 @@
 import { View, computed, effect, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button } from "nsh/base";
+import { Button } from "../ui";
 import { WorkspaceHost, type SessionRepoDto } from "devcroft/native";
 import { bufferKeyFor, type EditorStore } from "./editorStore";
 import { parseUnifiedPatch } from "./hostUtils";
@@ -228,37 +228,37 @@ export function CheckoutFiles(props: {
     <View class="min-h-0 flex-1">
       {props.actionsOpen && (
         <View class="mx-1.5 mb-1 flex-row flex-wrap items-center gap-1">
-          <Button
+          <Button embedded
             accessibilityLabel="New file"
             disabled={isLocked()}
             onPress={() => openTreeAction("create-file")}
-            class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
+            class="h-5 items-center justify-center rounded border border-dev-outline bg-dev-panel px-1.5 hover:bg-dev-hover disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-[#c8c8d4]">+ File</Text>
+            <Text class="text-[10px] font-medium text-dev-body">+ File</Text>
           </Button>
-          <Button
+          <Button embedded
             accessibilityLabel="New folder"
             disabled={isLocked()}
             onPress={() => openTreeAction("create-folder")}
-            class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
+            class="h-5 items-center justify-center rounded border border-dev-outline bg-dev-panel px-1.5 hover:bg-dev-hover disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-[#c8c8d4]">+ Folder</Text>
+            <Text class="text-[10px] font-medium text-dev-body">+ Folder</Text>
           </Button>
-          <Button
+          <Button embedded
             accessibilityLabel="Rename selected entry"
             disabled={isLocked() || !activeTreeTarget()}
             onPress={() => openTreeAction("rename")}
-            class="h-5 items-center justify-center rounded border border-[#27272e] bg-dev-panel px-1.5 hover:bg-[#202028] disabled:opacity-40"
+            class="h-5 items-center justify-center rounded border border-dev-outline bg-dev-panel px-1.5 hover:bg-dev-hover disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-[#c8c8d4]">Rename</Text>
+            <Text class="text-[10px] font-medium text-dev-body">Rename</Text>
           </Button>
-          <Button
+          <Button embedded
             accessibilityLabel="Delete selected entry"
             disabled={isLocked() || !activeTreeTarget()}
             onPress={() => openTreeAction("delete")}
-            class="h-5 items-center justify-center rounded border border-[#3a262a] bg-[#1a1316] px-1.5 hover:bg-[#2a1a1f] disabled:opacity-40"
+            class="h-5 items-center justify-center rounded border border-dev-negative/35 bg-dev-panel px-1.5 hover:bg-dev-negative/20 disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-[#e69ca1]">Delete</Text>
+            <Text class="text-[10px] font-medium text-dev-negative">Delete</Text>
           </Button>
         </View>
       )}
@@ -275,8 +275,8 @@ export function CheckoutFiles(props: {
                 ? "Rename file"
                 : `Delete ${action.targetPath}?`;
         return (
-          <View class="mx-2 mb-2 gap-1.5 rounded-lg border border-[#2e2e38] bg-[#14141a] p-2">
-            <Text class="text-[10.5px] font-medium text-[#d8d8e4]">{title}</Text>
+          <View class="mx-2 mb-2 gap-1.5 rounded-lg border border-dev-outline bg-dev-panel p-2">
+            <Text class="text-[10.5px] font-medium text-dev-body">{title}</Text>
             {action.kind !== "delete" && (
               <Input
                 accessibilityLabel="File tree mutation path"
@@ -285,34 +285,34 @@ export function CheckoutFiles(props: {
                 submitBehavior="submit"
                 onSubmit={() => void submitTreeAction()}
                 placeholder="src/new_file.ts"
-                class="h-7 rounded border border-[#2d2d37] bg-[#0f0f13] px-2 font-mono text-[11px] text-dev-foreground"
+                class="h-7 rounded border border-dev-outline bg-dev-canvas px-2 font-mono text-[11px] text-dev-foreground"
               />
             )}
             {treeError() && (
               <Text role="alert" class="text-[10.5px] text-dev-error-label">{treeError()}</Text>
             )}
             <View class="flex-row items-center justify-end gap-1.5">
-              <Button
+              <Button embedded
                 accessibilityLabel="Cancel file tree action"
                 onPress={() => {
                   treeAction.set(null);
                   treeError.set("");
                 }}
-                class="h-6 items-center justify-center rounded border border-[#2a2a33] bg-[#17171d] px-2 hover:bg-[#23232c]"
+                class="h-6 items-center justify-center rounded border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
               >
-                <Text class="text-[10.5px] text-[#b4b4c2]">Cancel</Text>
+                <Text class="text-[10.5px] text-dev-secondary">Cancel</Text>
               </Button>
-              <Button
+              <Button embedded
                 accessibilityLabel="Confirm file tree action"
                 disabled={treeBusy()}
                 onPress={() => void submitTreeAction()}
                 class={`h-6 items-center justify-center rounded px-2 ${
                   action.kind === "delete"
-                    ? "bg-[#9c323b] hover:bg-[#b53d47]"
-                    : "bg-[#3d6ee8] hover:bg-[#4c7cf0]"
+                    ? "bg-destructive hover:bg-destructive"
+                    : "bg-primary hover:bg-primary"
                 }`}
               >
-                <Text class="text-[10.5px] font-medium text-white">
+                <Text class={`text-[10.5px] font-medium ${action.kind === "delete" ? "text-destructive-foreground" : "text-primary-foreground"}`}>
                   {treeBusy() ? "…" : action.kind === "delete" ? "Delete" : "Apply"}
                 </Text>
               </Button>

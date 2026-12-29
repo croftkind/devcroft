@@ -1,4 +1,4 @@
-import { ErrorBoundary, View, type JSX } from "nsh";
+import { token, ErrorBoundary, View, type JSX } from "nsh";
 import { Text } from "../screens/fontScale";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
@@ -31,7 +31,7 @@ export function PaneErrorBoundary(props: PaneErrorBoundaryProps) {
           <View class="w-full max-w-[420px] gap-3 rounded-2xl corner-squircle border border-destructive/35 bg-card p-5 shadow-lg">
             <View class="flex-row items-center gap-2.5">
               <View class="size-8 shrink-0 items-center justify-center rounded-lg corner-squircle bg-destructive/15">
-                <Icon name="alert" size={16} color="#ee526a" />
+                <Icon name="alert" size={16} color={token("dev-negative")} />
               </View>
               <View class="min-w-0 flex-1 gap-0.5">
                 <Text class="text-sm font-semibold text-foreground">{`${props.name} couldn’t render`}</Text>

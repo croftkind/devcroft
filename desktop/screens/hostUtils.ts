@@ -1,14 +1,13 @@
-import { host } from "nsh";
-import {
-  ThreadHost,
-  type EventEnvelopeDto,
-  type EventSubscription,
-  type RepoDiffDto,
-} from "devcroft/native";
+import { token, host } from "nsh";
+import { ThreadHost, type EventEnvelopeDto, type EventSubscription, type RepoDiffDto } from "devcroft/native";
 
 export type TaskStatusLabel = "To Do" | "In Progress" | "Done";
 
-const workspacePalette = ["#059669", "#2563eb", "#6d28d9", "#b45309", "#0e7490", "#be185d"];
+// Workspace accents are persisted as opaque RGB values.
+export const workspacePalette = [
+  token("dev-workspace-green"), token("dev-workspace-blue"), token("dev-workspace-violet"),
+  token("dev-workspace-amber"), token("dev-workspace-teal"), token("dev-workspace-pink"),
+].map(color => color.slice(0, 7));
 
 export function nextCommandId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
@@ -57,9 +56,9 @@ export function formatRelativeTime(ms: number): string {
 }
 
 export const taskStatusColors: Record<TaskStatusLabel, string> = {
-  "To Do": "#a4a4b1",
-  "In Progress": "#7ea9f4",
-  Done: "#6ac999",
+  get "To Do"() { return token("dev-secondary"); },
+  get "In Progress"() { return token("dev-link"); },
+  get Done() { return token("dev-positive"); },
 };
 
 export function taskStateToLabel(userState: string): TaskStatusLabel {
@@ -449,4 +448,12 @@ export async function subscribeWorkspaceCloneProgress(
       sub.close();
     }
   };
+}
+
+export function formatBranchRef(ref: string): string {
+  return ref
+    .trim()
+    .replace(/^refs\/remotes\/origin\//, "")
+    .replace(/^origin\//, "")
+    .replace(/^refs\/heads\//, "");
 }

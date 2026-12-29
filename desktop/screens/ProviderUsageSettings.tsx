@@ -1,15 +1,14 @@
-import { View } from "nsh";
+import { effect, View } from "nsh";
 import { Text } from "./fontScale";
-import { Button } from "nsh/base";
-import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
+import { Button } from "../ui";
+import type { ProfileDto, ProviderUsageEntryDto } from "devcroft/native";
 import { bankedResetLabels, parseUsage, subscriptionQuota, turnUsageLabels } from "./providerUsage";
 import { toolbarButtonClass } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
-
 import type { UsageStore } from "./usageStore";
 
-const detailClass = "text-[12px] text-[#b4b4bf]";
-const subtleClass = "text-[11px] text-[#9292a0]";
+const detailClass = "text-[12px] text-dev-secondary";
+const subtleClass = "text-[11px] text-dev-muted";
 const providerNames: Record<string, string> = {
   codex: "Codex", claude: "Claude", antigravity: "Antigravity", opencode: "OpenCode", scripted: "Scripted",
 };
@@ -41,8 +40,8 @@ function UsageDetails(props: { provider: string; entry: ProviderUsageEntryDto })
               </Text>
             </View>
             {!expired && window.usedPercent !== null && (
-              <View class="h-1.5 overflow-hidden rounded bg-[#2a2a33]">
-                <View class="h-full rounded bg-[#7fa8ed]" style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }} />
+              <View class="h-1.5 overflow-hidden rounded bg-dev-selected">
+                <View class="h-full rounded bg-dev-link" style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }} />
               </View>
             )}
             {reset && <Text class={subtleClass}>{expired ? "Reported reset" : "Resets"} {reset.toLocaleString()}</Text>}
@@ -70,14 +69,15 @@ function UsageDetails(props: { provider: string; entry: ProviderUsageEntryDto })
 }
 
 export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: UsageStore }) {
+  effect(() => props.usage.observe());
   const { summaries, loading, refreshUsage } = props.usage;
   return (
     <View class="gap-4">
       <View class="flex-row items-center justify-between">
         <Text class="text-sm font-semibold text-dev-body">Usage and limits</Text>
-        <Button accessibilityLabel="Refresh provider usage" class={`${toolbarButtonClass} disabled:opacity-40`}
+        <Button embedded accessibilityLabel="Refresh provider usage" class={`${toolbarButtonClass} disabled:opacity-40`}
           disabled={loading()} onPress={refreshUsage}>
-          <Text class="text-[11px] text-[#dedee7]">Refresh</Text>
+          <Text class="text-[11px] text-dev-body">Refresh</Text>
         </Button>
       </View>
       {!props.profiles.length && <Text class={detailClass}>Add a profile to see provider usage.</Text>}
@@ -85,17 +85,17 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: Us
         const summary = () => summaries()[profile.profileId];
         return (
           <View class="gap-2.5">
-            <Text class="text-[13px] font-semibold text-[#ececf2]">{profile.name}</Text>
-            {summary()?.error && <Text role="alert" class="text-[12px] text-[#f1a6ad]">Could not load usage. {summary()?.error}</Text>}
+            <Text class="text-[13px] font-semibold text-dev-foreground">{profile.name}</Text>
+            {summary()?.error && <Text role="alert" class="text-[12px] text-dev-negative">Could not load usage. {summary()?.error}</Text>}
             {!profile.providerInstances.length && <Text class={subtleClass}>No provider instances.</Text>}
             {profile.providerInstances.map((instance) => {
               const entry = () => summary()?.entries.find((item) => item.providerInstanceId === instance.providerInstanceId);
               return (
-                <View class="gap-2.5 rounded-xl border border-[#292931] bg-[#111115] p-3.5">
+                <View class="gap-2.5 rounded-xl border border-dev-outline bg-dev-panel p-3.5">
                   <View class="flex-row flex-wrap items-center justify-between gap-x-3">
                     <View class="flex-row items-center gap-2">
                       <ProviderIcon provider={instance.provider} size={15} />
-                      <Text class="text-[13px] font-semibold text-[#ececf2]">{instance.displayName}</Text>
+                      <Text class="text-[13px] font-semibold text-dev-foreground">{instance.displayName}</Text>
                     </View>
                     <Text class={subtleClass}>{providerNames[instance.provider] ?? instance.provider}</Text>
                   </View>

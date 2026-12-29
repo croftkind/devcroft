@@ -1,10 +1,20 @@
 import { token, View, effect, keymap, signal } from "nsh";
 import { Text } from "./fontScale";
-import { Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { Menu, MenuItem, MenuSeparator } from "../ui";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, popupMacosProps } from "./workspaceUI";
+import {
+  Icon,
+  StatusDot,
+  WorkspaceBadge,
+  WorkspaceMark,
+  glassControlClass,
+  glassControlStyle,
+  glassPopupClass,
+  glassStyle,
+  popupMacosProps,
+} from "./workspaceUI";
 import { popupMotionProps } from "../ui/motion";
 
 const newWorkspaceShortcut = "shift+w";

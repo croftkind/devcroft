@@ -1,6 +1,6 @@
 import { token, View, signal } from "nsh";
 import { Text } from "./fontScale";
-import { Button, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "../ui";
 import { formatPrDiffRange, type FileAttachmentAnchor, type MessageAnchor } from "./artifactAnchors";
 import { ImagePreview } from "./ImagePreview";
 import { Icon, IconButton } from "./workspaceUI";
@@ -19,7 +19,7 @@ export function ArtifactAttachmentChips(props: {
           const rangeLabel = formatPrDiffRange(anchor);
           return (
             <View class="max-w-full flex-row items-center rounded-md border border-dev-link/35 bg-dev-card">
-              <Button
+              <Button embedded
                 accessibilityLabel={`Open PR diff selection ${anchor.file_path} ${rangeLabel}`}
                 class="min-w-0 max-w-[330px] shrink flex-row items-center gap-1 px-1.5 py-0.5 hover:bg-dev-link/16"
                 onPress={() => props.onOpen(anchor)}
@@ -32,7 +32,7 @@ export function ArtifactAttachmentChips(props: {
                 )}
               </Button>
               {props.onRemove && (
-                <IconButton label="Remove PR diff selection" icon="close" size={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
+                <IconButton label="Remove PR diff selection" icon="close" iconSize={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
               )}
             </View>
           );
@@ -44,7 +44,7 @@ export function ArtifactAttachmentChips(props: {
           const displayName = isClipboardImage ? "Clipboard image" : anchor.name;
           return (
             <View class="max-w-full flex-row items-center rounded-md border border-dev-positive/35 bg-dev-panel">
-              <Button
+              <Button embedded
                 accessibilityLabel={`Attached ${isImage ? "image" : "file"} ${anchor.name}`}
                 tooltip={isClipboardImage ? (
                   <Tooltip delay={250} class="rounded-md border border-dev-outline bg-dev-card px-2 py-1">
@@ -58,14 +58,14 @@ export function ArtifactAttachmentChips(props: {
                 <Text class={`min-w-0 shrink line-clamp-1 text-dev-positive ${isClipboardImage ? "text-[11px] font-medium" : "font-mono text-[10.5px]"}`}>{displayName}</Text>
               </Button>
               {props.onRemove && (
-                <IconButton label={`Remove attachment ${anchor.name}`} icon="close" size={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
+                <IconButton label={`Remove attachment ${anchor.name}`} icon="close" iconSize={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
               )}
             </View>
           );
         }
         return (
           <View class="max-w-full flex-row items-center rounded-md border border-dev-divider bg-dev-panel">
-            <Button
+            <Button embedded
               accessibilityLabel={`Open artifact selection, revision ${anchor.rev}`}
               class="min-w-0 max-w-[300px] flex-row items-center gap-1.5 px-2 py-1 hover:bg-dev-link/16"
               onPress={() => props.onOpen(anchor)}
@@ -75,7 +75,7 @@ export function ArtifactAttachmentChips(props: {
               <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-dev-body">{anchor.selection.quote}</Text>
             </Button>
             {props.onRemove && (
-              <IconButton label="Remove artifact selection" icon="close" size={11} onPress={() => props.onRemove?.(anchor)} />
+              <IconButton label="Remove artifact selection" icon="close" iconSize={11} onPress={() => props.onRemove?.(anchor)} />
             )}
           </View>
         );

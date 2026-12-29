@@ -1,5 +1,5 @@
-import { Scroll, View, cleanup, computed, keymap, signal, windowSize, type InputRef, type ScrollRef } from "nsh";
-import { Button, Dialog } from "nsh/base";
+import { token, Scroll, View, cleanup, computed, keymap, signal, windowSize, type InputRef, type ScrollRef } from "nsh";
+import { Button, Dialog } from "../../ui";
 import { Input, Text } from "../fontScale";
 import { Icon } from "../workspaceUI";
 import type { ActionCategory, ActionRegistry } from "./actionRegistry";
@@ -208,49 +208,48 @@ export function KeybindingsHelpModal(props: {
   return (
     <Dialog
       accessibilityLabel="Keyboard Shortcuts Help"
-      animation="fade"
       class="absolute inset-0 items-center justify-start"
       style={{ paddingTop: top() }}
-      backdropClass="bg-[#000000a6]"
+      backdropClass="bg-dev-scrim"
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
-        class="overflow-hidden rounded-xl border border-[#36363c] bg-[#151518] shadow-2xl"
+        class="overflow-hidden rounded-xl border border-dev-outline bg-dev-panel shadow-2xl"
         style={{
           width: Math.min(720, windowSize().width - 32),
           height: Math.min(600, windowSize().height - top() - 24),
         }}
       >
-        <View class="h-[48px] shrink-0 flex-row items-center justify-between gap-2 border-b border-[#27272c] bg-[#121215] px-4">
+        <View class="h-[48px] shrink-0 flex-row items-center justify-between gap-2 border-b border-dev-outline bg-dev-panel px-4">
           <View class="flex-row items-center gap-2">
-            <Icon name="command" size={14} color="#83abf5" />
-            <Text class="text-[13.5px] font-semibold text-[#f0f0f5]">Keyboard Shortcuts</Text>
-            <View class="rounded-md border border-[#324c7d] bg-[#152036] px-2 py-0.5">
-              <Text class="font-mono text-[10px] font-semibold text-[#9ec0ff]">
+            <Icon name="command" size={14} color={token("dev-link")} />
+            <Text class="text-[13.5px] font-semibold text-dev-foreground">Keyboard Shortcuts</Text>
+            <View class="rounded-md border border-dev-link/35 bg-dev-link/10 px-2 py-0.5">
+              <Text class="font-mono text-[10px] font-semibold text-dev-link">
                 {navigationPreset() === "neovim" ? "Neovim Preset" : "Default Preset"}
               </Text>
             </View>
           </View>
           <View class="flex-row items-center gap-1.5">
-            <Button
+            <Button embedded
               accessibilityLabel="Open Keybindings Settings"
-              class="h-6 items-center justify-center rounded-md border border-[#2b2b34] bg-[#18181f] px-2 hover:bg-[#23232c]"
+              class="h-6 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
               onPress={props.onOpenSettings}
             >
-              <Text class="text-[11px] font-medium text-[#c8d6f6]">Customize…</Text>
+              <Text class="text-[11px] font-medium text-dev-link">Customize…</Text>
             </Button>
-            <Button
+            <Button embedded
               accessibilityLabel="Close Keyboard Shortcuts Help"
-              class="h-6 items-center justify-center rounded border border-[#29292f] px-1.5 hover:bg-[#222229]"
+              class="h-6 items-center justify-center rounded border border-dev-outline px-1.5 hover:bg-dev-hover"
               onPress={props.onClose}
             >
-              <Text class="font-mono text-[10px] text-[#9b9bab]">Esc</Text>
+              <Text class="font-mono text-[10px] text-dev-muted">Esc</Text>
             </Button>
           </View>
         </View>
 
-        <View class="h-[40px] shrink-0 flex-row items-center gap-2 border-b border-[#222228] bg-[#111114] px-3.5">
-          <Icon name="search" size={12} color="#7c7c8a" />
+        <View class="h-[40px] shrink-0 flex-row items-center gap-2 border-b border-dev-outline bg-dev-canvas px-3.5">
+          <Icon name="search" size={12} color={token("dev-caption")} />
           <Input
             ref={(node) => { filterRef = node; }}
             accessibilityLabel="Filter keyboard shortcuts"
@@ -258,15 +257,15 @@ export function KeybindingsHelpModal(props: {
             value={query()}
             onChange={({ value }) => query.set(value)}
             placeholder="Filter shortcuts by action, category, or key…"
-            class="h-full min-w-0 flex-1 text-[12px] text-[#ededf2] placeholder:text-[#7c7c8a]"
+            class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-caption"
           />
           {query() ? (
-            <Button
+            <Button embedded
               accessibilityLabel="Clear shortcut filter"
-              class="rounded px-1.5 py-0.5 hover:bg-[#202028]"
+              class="rounded px-1.5 py-0.5 hover:bg-dev-hover"
               onPress={() => query.set("")}
             >
-              <Text class="font-mono text-[10px] text-[#9b9bab]">Clear</Text>
+              <Text class="font-mono text-[10px] text-dev-muted">Clear</Text>
             </Button>
           ) : null}
         </View>
@@ -279,30 +278,30 @@ export function KeybindingsHelpModal(props: {
           contentClass="gap-4 p-4"
         >
           {sections().length === 0 ? (
-            <Text class="py-8 text-center text-[12px] text-[#858594]">
+            <Text class="py-8 text-center text-[12px] text-dev-muted">
               No shortcuts match "{query()}".
             </Text>
           ) : (
             sections().map((section) => (
               <View class="gap-1.5">
-                <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-[#858593]">
+                <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-muted">
                   {section.title}
                 </Text>
-                <View class="overflow-hidden rounded-lg border border-[#23232b] bg-[#0e0e12]">
+                <View class="overflow-hidden rounded-lg border border-dev-outline bg-dev-canvas">
                   {section.rows.map((row, idx) => (
                     <View
                       class={`flex-row items-center justify-between gap-3 px-3 py-1.5 ${
-                        idx > 0 ? "border-t border-[#1b1b22]" : ""
+                        idx > 0 ? "border-t border-dev-divider" : ""
                       }`}
                     >
                       <View class="min-w-0 flex-1">
-                        <Text class="text-[12px] text-[#e2e2ea]">{row.title}</Text>
+                        <Text class="text-[12px] text-dev-foreground">{row.title}</Text>
                         {row.subtitle ? (
-                          <Text class="text-[10.5px] text-[#7c7c8a]">{row.subtitle}</Text>
+                          <Text class="text-[10.5px] text-dev-caption">{row.subtitle}</Text>
                         ) : null}
                       </View>
-                      <View class="shrink-0 rounded border border-[#2d3242] bg-[#151822] px-2 py-0.5">
-                        <Text class="font-mono text-[11px] font-medium text-[#9ec0ff]">{row.binding}</Text>
+                      <View class="shrink-0 rounded border border-dev-link/35 bg-dev-link/10 px-2 py-0.5">
+                        <Text class="font-mono text-[11px] font-medium text-dev-link">{row.binding}</Text>
                       </View>
                     </View>
                   ))}

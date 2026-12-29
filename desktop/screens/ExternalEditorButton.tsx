@@ -1,5 +1,5 @@
-import { View, batch, signal } from "nsh";
-import { Button, Menu, MenuItem } from "nsh/base";
+import { token, View, batch, signal } from "nsh";
+import { Button, Menu, MenuItem } from "../ui";
 import { HostBridge } from "devcroft/native";
 import { preferredExternalEditor } from "./editorPreference";
 import { EditorIcon } from "./BrandIcons";
@@ -24,24 +24,24 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
   };
 
   return (
-    <View class="h-7 shrink-0 flex-row items-center overflow-hidden rounded-lg border border-[#29292e] bg-[#1d1e22]">
-      <Button
+    <View class="h-7 shrink-0 flex-row items-center overflow-hidden rounded-lg border border-dev-outline bg-dev-card">
+      <Button embedded
         accessibilityLabel={`Open in ${externalEditor()}`}
         onPress={() => void openExternal()}
-        class="h-full flex-row items-center gap-1 px-2 hover:bg-[#1e2433]"
+        class="h-full flex-row items-center gap-1 px-2 hover:bg-dev-link/20"
       >
-        <EditorIcon editor={externalEditor()} size={13} fallbackColor="#7aa2f7" />
-        <Text class="text-[11px] font-medium text-[#dce4f7]">{editorStatus() || externalEditor()}</Text>
+        <EditorIcon editor={externalEditor()} size={13} fallbackColor={token("dev-link")} />
+        <Text class="text-[11px] font-medium text-dev-foreground">{editorStatus() || externalEditor()}</Text>
       </Button>
       <Menu
         align="end"
         offset={4}
-        popupClass={`rounded-lg border border-[#303037] bg-[#151518] p-1 shadow-xl ${popupTransitionClass}`}
+        popupClass={`rounded-lg border border-dev-outline bg-dev-panel p-1 shadow-xl ${popupTransitionClass}`}
         popupStyle={{ width: 132 }}
         {...popupMotionProps("bottom")}
         trigger={
-          <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-[#29292e] px-1.5 hover:bg-[#1e2433]">
-            <Icon name="chevron" size={10} color="#7f93c2" />
+          <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-dev-outline px-1.5 hover:bg-dev-link/20">
+            <Icon name="chevron" size={10} color={token("dev-link")} />
           </View>
         }
       >
@@ -50,12 +50,12 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
             accessibilityLabel={name}
             role="menuitemradio"
             checked={externalEditor() === name}
-            class="relative h-7 flex-row items-center gap-1.5 rounded-md px-2 pr-6 hover:bg-[#202026]"
+            class="relative h-7 flex-row items-center gap-1.5 rounded-md px-2 pr-6 hover:bg-dev-hover"
             indicatorClass="absolute right-2"
-            indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color="#62c99d" />}</View>}
+            indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color={token("dev-positive")} />}</View>}
             onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
           >
-            <EditorIcon editor={name} size={13} fallbackColor="#8b96b0" />
+            <EditorIcon editor={name} size={13} fallbackColor={token("dev-link")} />
             <Text class="text-[11px] text-dev-body">{name}</Text>
           </MenuItem>
         ))}

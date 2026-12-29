@@ -1,8 +1,7 @@
-import { View, effect, signal } from "nsh";
-import { MenuButton } from "nsh/base";
+import { MenuButton } from "../ui";
+import { token, View, effect, signal } from "nsh";
 import { TaskHost, type TaskSummaryDto } from "devcroft/native";
 import { Text } from "./fontScale";
-import { nextCommandId } from "./hostUtils";
 import { Icon, toolbarButtonClass } from "./workspaceUI";
 
 export function TaskLinkMenu(props: {
@@ -79,10 +78,10 @@ export function TaskLinkMenu(props: {
         disabled={busy() || !options().length}
         items={options().map((task) => ({ id: task.taskId, label: `#${task.taskNumber} ${task.title}` }))}
         onSelect={({ id }) => void link(id)}>
-        <Icon name="checkCircle" size={11} color="#9fb8ee" />
-        <Text class="text-[11px] text-[#c6d5f2]">Link task</Text>
+        <Icon name="checkCircle" size={11} color={token("dev-link")} />
+        <Text class="text-[11px] text-dev-link">Link task</Text>
       </MenuButton>
-      {!!message() && <Text class="text-[11px] text-[#9acdb7]">{message()}</Text>}
+      {!!message() && <Text class="text-[11px] text-dev-positive">{message()}</Text>}
       {!!error() && <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>}
     </View>
   );

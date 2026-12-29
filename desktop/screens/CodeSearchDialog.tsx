@@ -1,6 +1,6 @@
-import { List, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
+import { token, List, View, batch, cleanup, computed, effect, keymap, signal, windowSize, type InputRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Dialog } from "nsh/base";
+import { Button, Dialog } from "../ui";
 import { ContentHost, type FileSearchMatchDto } from "devcroft/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon } from "./workspaceUI";
@@ -214,13 +214,13 @@ export function CodeSearchDialog(props: {
       onOpenChange={({ open }) => {
         if (!open) props.onClose();
       }}
-      backdropClass="bg-black/50"
-      class="w-[620px] max-w-[92%] overflow-hidden rounded-2xl corner-squircle border border-[#2e2e37] bg-[#131318] shadow-2xl"
+      backdropClass="bg-dev-scrim"
+      class="w-[620px] max-w-[92%] overflow-hidden rounded-2xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl"
       style={{ marginTop: top() }}
       accessibilityLabel={props.mode === "quick-open" ? "Quick Open File" : "Search in Files"}
     >
-      <View class="flex-row items-center gap-2 border-b border-[#25252d] px-3.5 py-2.5">
-        <Icon name="search" size={14} color="#7aa2f7" />
+      <View class="flex-row items-center gap-2 border-b border-dev-outline px-3.5 py-2.5">
+        <Icon name="search" size={14} color={token("dev-link")} />
         <Input
           ref={(r) => {
             input = r;
@@ -236,37 +236,37 @@ export function CodeSearchDialog(props: {
               ? "Jump to file by name or path…"
               : "Search text across repository files…"
           }
-          class="min-w-0 flex-1 bg-transparent text-[13px] text-[#f0f0f5]"
+          class="min-w-0 flex-1 bg-transparent text-[13px] text-dev-foreground"
         />
         {props.mode === "search" && (
-          <Button
+          <Button embedded
             accessibilityLabel="Toggle case sensitive search"
             onPress={() => caseSensitive.set(!caseSensitive())}
             class={`h-6 items-center justify-center rounded border px-1.5 ${
               caseSensitive()
-                ? "border-[#4b76e8] bg-[#1a2642]"
-                : "border-[#2a2a33] bg-[#18181f] hover:bg-[#23232c]"
+                ? "border-dev-link/35 bg-dev-link/10"
+                : "border-dev-outline bg-dev-card hover:bg-dev-hover"
             }`}
           >
-            <Text class={`font-mono text-[10.5px] font-semibold ${caseSensitive() ? "text-[#9bb8ff]" : "text-[#8e8e9c]"}`}>
+            <Text class={`font-mono text-[10.5px] font-semibold ${caseSensitive() ? "text-dev-link" : "text-dev-muted"}`}>
               Aa
             </Text>
           </Button>
         )}
-        <Text class="font-mono text-[10px] text-[#6d6d7b]">
+        <Text class="font-mono text-[10px] text-dev-caption">
           {props.sessionId ? "Session" : "Workspace"}
         </Text>
       </View>
 
       {error() && (
-        <View class="border-b border-[#4a262a] bg-[#221215] px-3.5 py-2">
+        <View class="border-b border-dev-negative/35 bg-dev-negative/10 px-3.5 py-2">
           <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
         </View>
       )}
 
       {loading() && itemCount() === 0 ? (
         <View class="px-3 py-6">
-          <Text class="text-center text-[12px] text-[#7e7e8c]">Searching…</Text>
+          <Text class="text-center text-[12px] text-dev-muted">Searching…</Text>
         </View>
       ) : props.mode === "quick-open" ? (
         <List
@@ -277,26 +277,26 @@ export function CodeSearchDialog(props: {
           contentClass="p-1.5 gap-0.5"
           empty={
             <View class="px-3 py-6">
-              <Text class="text-center text-[12px] text-[#7e7e8c]">No matching files.</Text>
+              <Text class="text-center text-[12px] text-dev-muted">No matching files.</Text>
             </View>
           }
         >
           {(item, idx) => (
-            <Button
+            <Button embedded
               accessibilityLabel={`Open ${item().repoName}/${item().relPath}`}
               onPress={() => {
                 props.onClose();
                 props.onOpenFile(item().workspaceRepoId, item().relPath);
               }}
               class={`flex-row items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                idx() === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
+                idx() === selectedIndex() ? "bg-dev-link/10" : "hover:bg-dev-card"
               }`}
             >
-              <Icon name="file" size={12} color="#7aa2f7" />
-              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#e8e8f0]">
+              <Icon name="file" size={12} color={token("dev-link")} />
+              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-dev-foreground">
                 {item().relPath}
               </Text>
-              <Text class="shrink-0 font-mono text-[10px] text-[#7e7e8e]">{item().repoName}</Text>
+              <Text class="shrink-0 font-mono text-[10px] text-dev-muted">{item().repoName}</Text>
             </Button>
           )}
         </List>
@@ -309,40 +309,40 @@ export function CodeSearchDialog(props: {
           contentClass="p-1.5 gap-0.5"
           empty={
             <View class="px-3 py-6">
-              <Text class="text-center text-[12px] text-[#7e7e8c]">
+              <Text class="text-center text-[12px] text-dev-muted">
                 {query().trim() ? "No matches found." : "Type to search across files."}
               </Text>
             </View>
           }
         >
           {(match, idx) => (
-            <Button
+            <Button embedded
               accessibilityLabel={`Match ${match().repoName}/${match().relPath}:${match().lineNumber}`}
               onPress={() => {
                 props.onClose();
                 props.onOpenFile(match().workspaceRepoId, match().relPath);
               }}
               class={`gap-0.5 rounded-lg px-2.5 py-1.5 ${
-                idx() === selectedIndex() ? "bg-[#222638]" : "hover:bg-dev-card"
+                idx() === selectedIndex() ? "bg-dev-link/10" : "hover:bg-dev-card"
               }`}
             >
               <View class="flex-row items-center gap-2">
-                <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-[#b8c8f5]">
+                <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-dev-link">
                   {match().repoName}/{match().relPath}:{match().lineNumber}
                 </Text>
               </View>
-              <Text class="line-clamp-1 font-mono text-[11px] text-[#c8c8d4]">{match().lineText}</Text>
+              <Text class="line-clamp-1 font-mono text-[11px] text-dev-body">{match().lineText}</Text>
             </Button>
           )}
         </List>
       )}
 
-      <View class="flex-row items-center justify-between border-t border-[#22222a] bg-[#101015] px-3.5 py-1.5">
-        <Text class="text-[10.5px] text-[#757584]">
+      <View class="flex-row items-center justify-between border-t border-dev-outline bg-dev-panel px-3.5 py-1.5">
+        <Text class="text-[10.5px] text-dev-caption">
           {itemCount()} {props.mode === "quick-open" ? "files" : "matches"}
           {truncated() ? " (more available — refine query)" : ""}
         </Text>
-        <Text class="text-[10.5px] text-[#6d6d7b]">↑↓ navigate · Enter open · Esc close</Text>
+        <Text class="text-[10.5px] text-dev-caption">↑↓ navigate · Enter open · Esc close</Text>
       </View>
     </Dialog>
   );

@@ -1,7 +1,9 @@
-import { View, split, type JSX, type ViewRef } from "nsh";
-import { Button as BaseButton, type ButtonProps as BaseButtonProps } from "nsh/base";
+import { Text } from "../screens/fontScale";
+import { Tooltip } from "./Overlay";
+import { View, token, split, type ViewStyle, type JSX, type ViewRef } from "nsh";
+import { Button as BaseButton, MenuButton as BaseMenuButton, type ButtonProps as BaseButtonProps, type MenuButtonProps } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
-import { buttonPressClass, iconButtonPressClass } from "./motion";
+import { buttonPressClass, iconButtonPressClass, rowPressClass } from "./motion";
 
 export type ButtonVariant = "default" | "primary" | "secondary" | "outline" | "ghost" | "danger";
 export type ButtonSize = "xs" | "sm" | "md" | "lg";
@@ -33,18 +35,43 @@ export interface ButtonProps extends Omit<BaseButtonProps, "class"> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   class?: string;
+  /** Rows and embedded controls supply their own sizing and surface. */
+  embedded?: boolean;
+  iconOnly?: boolean;
 }
 
 export function Button(props: ButtonProps) {
-  const [local, rest] = split(props, ["variant", "size", "class"]);
-  const classes = () =>
-    `shrink-0 flex-row items-center justify-center corner-squircle font-medium focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${buttonPressClass} ${VARIANT_CLASSES[local.variant ?? "default"]} ${SIZE_CLASSES[local.size ?? "md"]} ${local.class ?? ""}`;
-  return <BaseButton {...rest} class={classes()} />;
+  const [local, rest] = split(props, ["variant", "size", "class", "embedded", "iconOnly", "tooltip"]);
+  const classes = () => local.embedded
+    ? `focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 hover:bg-dev-row-hover ${rowPressClass} ${local.class ?? ""}`
+    : `shrink-0 flex-row items-center justify-center corner-squircle font-medium focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 ${buttonPressClass} ${VARIANT_CLASSES[local.variant ?? "default"]} ${SIZE_CLASSES[local.size ?? "md"]} ${local.class ?? ""}`;
+  const hint = () => local.tooltip ?? (local.iconOnly ? props.accessibilityLabel : undefined);
+  return <BaseButton {...rest} class={classes()} tooltip={buttonTooltip(hint())} />;
+}
+
+function buttonTooltip(content: JSX.Element) {
+  return typeof content === "string"
+    ? <Tooltip><Text class="text-xs text-foreground">{content}</Text></Tooltip>
+    : content;
+}
+
+/** Keep system menu behavior and provide the same focus and help affordances as buttons. */
+export function MenuButton(props: MenuButtonProps) {
+  const [local, rest] = split(props, ["class", "tooltip"]);
+  return (
+    <BaseMenuButton
+      {...rest}
+      class={`focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 hover:bg-dev-row-hover ${rowPressClass} ${local.class ?? ""}`}
+      tooltip={buttonTooltip(local.tooltip ?? props.accessibilityLabel)}
+    />
+  );
 }
 
 export interface IconButtonProps {
   label: string;
   icon: IconName;
+  tooltip?: JSX.Element;
+  style?: ViewStyle;
   variant?: ButtonVariant;
   size?: ButtonSize;
   iconSize?: number;
@@ -64,13 +91,15 @@ export function IconButton(props: IconButtonProps) {
   return (
     <BaseButton
       ref={props.buttonRef}
+      tooltip={buttonTooltip(props.tooltip ?? props.label)}
+      style={props.style}
       accessibilityLabel={props.label}
       selected={props.selected}
       disabled={props.disabled}
       onPress={props.onPress}
       class={classes()}
     >
-      <Icon name={props.icon} size={props.iconSize ?? 14} color={props.color} />
+      <Icon name={props.icon} size={props.iconSize ?? 14} color={props.selected ? token("dev-body") : props.color} />
       {props.children}
       {props.badgeColor && (
         <View

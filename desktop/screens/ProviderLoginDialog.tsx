@@ -1,6 +1,6 @@
 import { View, effect, signal, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, Dialog } from "nsh/base";
+import { Button, Dialog } from "../ui";
 import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { ensureModelsLoadedForInstance } from "./workspaceModels";
@@ -82,26 +82,26 @@ export function ProviderLoginDialog(props: {
       accessibilityLabel="Provider sign-in"
       open={!!props.target}
       class="absolute inset-0 items-center justify-center"
-      backdropClass="bg-[#00000099]"
+      backdropClass="bg-dev-scrim"
       onOpenChange={({ open }) => { if (!open) close(); }}
     >
       <View
-        class="overflow-hidden rounded-xl border border-[#33333a] bg-[#0e0e11]"
+        class="overflow-hidden rounded-xl border border-dev-outline bg-dev-canvas"
         style={{ width: Math.min(800, windowSize().width - 32), height: Math.min(480, windowSize().height - 56) }}
       >
-        <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-[#27272c] bg-[#121215] px-3">
+        <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-dev-outline bg-dev-panel px-3">
           <View class="flex-row items-center gap-2">
             {props.target && !("github" in props.target) && (
               <ProviderIcon provider={props.target.instance.provider} size={15} />
             )}
-            <Text class="text-[12px] font-medium text-[#f1f1f4]">Sign in to {title()}</Text>
+            <Text class="text-[12px] font-medium text-dev-foreground">Sign in to {title()}</Text>
           </View>
-          <Button
+          <Button embedded
             accessibilityLabel="Close provider sign-in"
-            class="h-7 items-center justify-center rounded-md border border-[#30303a] px-2"
+            class="h-7 items-center justify-center rounded-md border border-dev-outline px-2"
             onPress={close}
           >
-            <Text class="text-[11px] text-[#dedee7]">{exited() ? "Done" : "Close"}</Text>
+            <Text class="text-[11px] text-dev-body">{exited() ? "Done" : "Close"}</Text>
           </Button>
         </View>
         <View class="min-h-0 flex-1">
@@ -115,7 +115,7 @@ export function ProviderLoginDialog(props: {
               onExit={refreshAccount}
             />
           ) : (
-            <Text class="p-4 text-[12px] text-[#a3a3b1]" role={error() ? "alert" : undefined}>
+            <Text class="p-4 text-[12px] text-dev-secondary" role={error() ? "alert" : undefined}>
               {error() || "Opening sign-in terminal…"}
             </Text>
           )}

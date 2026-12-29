@@ -1,10 +1,10 @@
 import { autoIdleMs, autoRollover, isColdWake, minimumColdTokens } from "./coldWake";
-import { computed, effect, signal } from "nsh";
+import { cleanup, computed, effect, signal } from "nsh";
 import { createStreamingBuffers } from "./conversationStream";
-import { type TaskSummaryDto, type ConversationSnapshotDto, type ConversationSummaryDto, type SessionDto } from "devcroft/native";
-import { type MessageAnchor } from "./artifactAnchors";
-import { type DiffModeOption } from "./SessionDiff";
-import { type ThreadModelSelection, type TurnExecutionOptions } from "./workspaceModels";
+import type { TaskSummaryDto, ConversationSnapshotDto, ConversationSummaryDto, SessionDto } from "devcroft/native";
+import type { MessageAnchor } from "./artifactAnchors";
+import type { DiffModeOption } from "./SessionDiff";
+import type { ThreadModelSelection, TurnExecutionOptions } from "./workspaceModels";
 
 export type SessionDraftTask = Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">;
 
@@ -73,6 +73,7 @@ export function createSessionStore() {
   const enqueueReceipts = new Map<string, { key: string; commandId: string }>();
   const modelSelections = signal<Record<string, ThreadModelSelection>>({});
   const stream = createStreamingBuffers();
+  cleanup(stream.dispose);
   const actionBusy = signal(false);
   const actionError = signal("");
 

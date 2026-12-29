@@ -1,6 +1,6 @@
-import { Scroll, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
+import { token, Scroll, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Dialog } from "nsh/base";
+import { Button, Dialog } from "../ui";
 import {
   ThreadHost,
   type ConversationSnapshotDto,
@@ -149,26 +149,25 @@ export function CreateChildThreadDialog(props: {
   return (
     <Dialog
       accessibilityLabel="New Child Thread"
-      animation="fade"
-      backdropClass="bg-[#000000a6]"
+      backdropClass="bg-dev-scrim"
       closeOnBackdropPress={false}
       class="absolute inset-0 items-center justify-center"
       onOpenChange={({ open }) => { if (!open) dismiss(); }}
     >
       <View
-        class="overflow-hidden rounded-2xl corner-squircle border border-[#2f2f38] bg-dev-panel shadow-2xl"
+        class="overflow-hidden rounded-2xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl"
         style={{ width: Math.min(624, windowSize().width - 24), maxHeight: windowSize().height - 24 }}
       >
-        <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-[#26262e] px-4">
-          <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[#2b426b] bg-[#142038]">
-            <Icon name="chip" size={13} color="#7ea9f4" />
+        <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-dev-outline px-4">
+          <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-dev-link/35 bg-dev-link/10">
+            <Icon name="chip" size={13} color={token("dev-link")} />
           </View>
-          <Text class="shrink-0 text-[14px] font-semibold text-[#f1f1f5]">New Child Thread</Text>
-          <Text class="shrink-0 text-[12px] text-[#5c5c6a]">·</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-[#838391]">
+          <Text class="shrink-0 text-[14px] font-semibold text-dev-foreground">New Child Thread</Text>
+          <Text class="shrink-0 text-[12px] text-dev-subtle">·</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-dev-muted">
             {props.session.summary.title}
           </Text>
-          <IconButton label="Close dialog" icon="close" size={13} disabled={submitting()} onPress={dismiss} />
+          <IconButton label="Close dialog" icon="close" iconSize={13} disabled={submitting()} onPress={dismiss} />
         </View>
 
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
@@ -179,7 +178,7 @@ export function CreateChildThreadDialog(props: {
               autoFocus
               readonly={submitting()}
               placeholder="e.g. api · token bucket middleware"
-              class="h-10 rounded-xl border border-dev-field-outline bg-[#0c0c0f] px-3 text-[13px] text-dev-foreground placeholder:text-dev-placeholder focus:border-[#6a6a78]"
+              class="h-10 rounded-xl border border-dev-field-outline bg-dev-field px-3 text-[13px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-outline"
               value={title()}
               onChange={({ value }) => title.set(value)}
             />
@@ -188,20 +187,20 @@ export function CreateChildThreadDialog(props: {
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12px] font-medium text-dev-secondary">Focused Instruction</Text>
-              <Text class="text-[11px] text-[#6f6f7d]">Reports results &amp; blockers back to Main</Text>
+              <Text class="text-[11px] text-dev-caption">Reports results &amp; blockers back to Main</Text>
             </View>
             <Input
               accessibilityLabel="Child thread prompt"
               multiline
               readonly={submitting()}
               placeholder="Describe the scoped work for this child thread..."
-              class="h-[96px] rounded-xl border border-dev-field-outline bg-[#0c0c0f] p-3 text-[13px] leading-[20px] text-dev-foreground placeholder:text-dev-placeholder focus:border-[#6a6a78]"
+              class="h-[96px] rounded-xl border border-dev-field-outline bg-dev-field p-3 text-[13px] leading-[20px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-outline"
               value={prompt()}
               onChange={({ value }) => prompt.set(value)}
             />
           </View>
 
-          <View class="gap-2 rounded-xl border border-[#262630] bg-[#0f0f13] p-3">
+          <View class="gap-2 rounded-xl border border-dev-outline bg-dev-canvas p-3">
             <View class="flex-row items-center justify-between gap-2">
               <Text class="text-[12px] font-medium text-dev-secondary">Write-Lock Target Repositories (optional)</Text>
               <Text class="text-[10.5px] text-dev-subtle">
@@ -210,7 +209,7 @@ export function CreateChildThreadDialog(props: {
                   : "None selected (read-only or on-demand)"}
               </Text>
             </View>
-            <Text class="text-[11px] leading-[16px] text-[#838391]">
+            <Text class="text-[11px] leading-[16px] text-dev-muted">
               Sibling repositories remain readable. If a selected repository is currently locked by another thread, this child queues automatically until the lock releases.
             </Text>
             <View class="flex-row flex-wrap gap-1.5 pt-0.5">
@@ -218,19 +217,19 @@ export function CreateChildThreadDialog(props: {
                 const chosen = () => selectedRepos().includes(repo.repoName);
                 const busy = () => repo.locked;
                 return (
-                  <Button
+                  <Button embedded
                     accessibilityLabel={`Target repo: ${repo.repoName}`}
                     selected={chosen()}
                     disabled={submitting()}
                     onPress={() => toggleRepo(repo.repoName)}
-                    class="h-7 flex-row items-center gap-1.5 rounded-lg border border-[#2b2b35] bg-[#14141a] px-2.5 hover:bg-[#1c1c24] selected:border-[#3f629c] selected:bg-[#182640]"
+                    class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-panel px-2.5 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
                   >
-                    <StatusDot color={chosen() ? "#7ea9f4" : busy() ? "#eba736" : "#5e5e6d"} />
-                    <Text class={`font-mono text-[11px] ${chosen() ? "font-semibold text-[#e6efff]" : "text-dev-secondary"}`}>
+                    <StatusDot color={chosen() ? token("dev-link") : busy() ? token("dev-caution") : token("dev-subtle")} />
+                    <Text class={`font-mono text-[11px] ${chosen() ? "font-semibold text-dev-foreground" : "text-dev-secondary"}`}>
                       {repo.repoName}
                     </Text>
                     {busy() && (
-                      <Text class="font-mono text-[9.5px] text-[#e9bd52]">locked</Text>
+                      <Text class="font-mono text-[9.5px] text-dev-caution">locked</Text>
                     )}
                   </Button>
                 );
@@ -238,7 +237,7 @@ export function CreateChildThreadDialog(props: {
             </View>
           </View>
 
-          <View class="gap-2.5 rounded-xl border border-[#262630] bg-[#0f0f13] px-3 py-2.5">
+          <View class="gap-2.5 rounded-xl border border-dev-outline bg-dev-canvas px-3 py-2.5">
             <View class="flex-row items-center justify-between gap-2">
               <View class="min-w-0 flex-1 gap-0.5">
                 <Text class="text-[12px] text-dev-secondary">Provider &amp; Model</Text>
@@ -257,26 +256,26 @@ export function CreateChildThreadDialog(props: {
           {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
         </Scroll>
 
-        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-[#26262e] bg-[#121216] px-4">
-          <Text class="font-mono text-[11px] text-[#727280]">
+        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-outline bg-dev-panel px-4">
+          <Text class="font-mono text-[11px] text-dev-caption">
             {submitting() ? "Launching child thread…" : "⌘↵ to start child thread"}
           </Text>
           <View class="flex-row items-center gap-3">
-            <Button
+            <Button embedded
               accessibilityLabel="Cancel"
               disabled={submitting()}
               onPress={dismiss}
               class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover"
             >
-              <Text class="text-[12.5px] font-medium text-[#b8b8c4]">Cancel</Text>
+              <Text class="text-[12.5px] font-medium text-dev-secondary">Cancel</Text>
             </Button>
-            <Button
+            <Button embedded
               accessibilityLabel="Create Child Thread"
               disabled={!valid()}
               onPress={() => void launch()}
-              class="h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-white disabled:opacity-45"
+              class="h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-dev-action-hover disabled:opacity-45"
             >
-              <Icon name="chip" size={13} color="#16161c" />
+              <Icon name="chip" size={13} color={token("primary-foreground")} />
               <Text class="text-[12.5px] font-semibold text-dev-on-primary">
                 {submitting() ? "Starting…" : "Start Child Thread"}
               </Text>

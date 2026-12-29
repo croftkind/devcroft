@@ -1,6 +1,5 @@
 import { batch, signal } from "nsh";
 import { ContentHost, type FileEntryDto } from "devcroft/native";
-import { nextCommandId } from "./hostUtils";
 
 export type EditorScopeKind = "session_repo" | "workspace_root";
 
@@ -552,25 +551,27 @@ export function createEditorStore() {
     );
     const rKey = repoKeyFor(scope, workspaceId, sessionId, workspaceRepoId);
     const prefix = `${relPath}/`;
-    const openTabs = openTabsByRepo()[rKey] ?? [];
-    for (const tab of openTabs) {
-      if (tab === relPath || tab.startsWith(prefix)) {
-        closeTab(scope, workspaceId, sessionId, workspaceRepoId, tab);
-      }
-    }
-    const exactBufKey = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, relPath);
-    const prefixBufKey = `${rKey}::${prefix}`;
-    buffers.update((prev) => {
-      let changed = false;
-      const next: Record<string, EditorBuffer> = {};
-      for (const [key, buf] of Object.entries(prev)) {
-        if (key === exactBufKey || key.startsWith(prefixBufKey)) {
-          changed = true;
-          continue;
+    batch(() => {
+      const openTabs = openTabsByRepo()[rKey] ?? [];
+      for (const tab of openTabs) {
+        if (tab === relPath || tab.startsWith(prefix)) {
+          closeTab(scope, workspaceId, sessionId, workspaceRepoId, tab);
         }
-        next[key] = buf;
       }
-      return changed ? next : prev;
+      const exactBufKey = bufferKeyFor(scope, workspaceId, sessionId, workspaceRepoId, relPath);
+      const prefixBufKey = `${rKey}::${prefix}`;
+      buffers.update((prev) => {
+        let changed = false;
+        const next: Record<string, EditorBuffer> = {};
+        for (const [key, buf] of Object.entries(prev)) {
+          if (key === exactBufKey || key.startsWith(prefixBufKey)) {
+            changed = true;
+            continue;
+          }
+          next[key] = buf;
+        }
+        return changed ? next : prev;
+      });
     });
     await loadFiles(scope, workspaceId, sessionId, workspaceRepoId);
     return res;

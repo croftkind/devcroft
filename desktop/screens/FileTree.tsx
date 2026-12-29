@@ -1,4 +1,4 @@
-import { View, signal, type ViewRef } from "nsh";
+import { token, View, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import type { JSX } from "nsh/jsx-runtime";
 import { Icon } from "./workspaceUI";
@@ -142,22 +142,22 @@ export function FileTree<T>(props: {
                 props.expansion.toggle(folder.path);
                 props.onSelectFolder?.(folder.path);
               }}
-              class={`h-7 min-w-0 flex-row items-center gap-1 rounded-md border px-1 hover:bg-[#17171e] ${
+              class={`h-7 min-w-0 flex-row items-center gap-1 rounded-md border px-1 hover:bg-dev-hover ${
                 selected()
-                  ? "border-[#2b3857] bg-[#171f31]"
+                  ? "border-dev-link/35 bg-dev-link/10"
                   : cursor()
-                    ? "border-[#4b679e] bg-[#192030]"
+                    ? "border-dev-cursor bg-dev-link/10"
                     : "border-transparent"
               }`}
             >
-              <Icon name={open() ? "chevron" : "right"} size={10} color="#6a6a78" />
-              <Icon name="folder" size={12} color={selected() || cursor() ? "#7aa2f7" : "#858591"} />
-              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-[#eaedf7]" : "text-[#a2a2ae]"}`}>
+              <Icon name={open() ? "chevron" : "right"} size={10} color={token("dev-caption")} />
+              <Icon name="folder" size={12} color={selected() || cursor() ? token("dev-link") : token("dev-muted")} />
+              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                 {folder.name}
               </Text>
             </View>
             {() => open() && (
-              <View class="ml-2 min-w-0 border-l border-[#24242a] pl-0.5">
+              <View class="ml-2 min-w-0 border-l border-dev-outline pl-0.5">
                 <FileTree
                   branch={folder}
                   expansion={props.expansion}

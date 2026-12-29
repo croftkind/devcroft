@@ -511,7 +511,7 @@ export function WorkspaceInbox(props: {
             {unread() && detail() && <Text class={`line-clamp-1 ${detailClass}`}>{detail()}</Text>}
           </View>
         </Button>
-        <Button variant="ghost" size="xs" accessibilityLabel={`Mark ${title()} as ${unread() ? "read" : "unread"}`}
+        <Button iconOnly variant="ghost" size="xs" accessibilityLabel={`Mark ${title()} as ${unread() ? "read" : "unread"}`}
           disabled={busy()} onPress={() => void markRead()} class={hoverActionClass}>
           <Icon name={unread() ? "check" : "inbox"} size={11} color={token("dev-secondary")} />
         </Button>
@@ -642,7 +642,7 @@ export function WorkspaceInbox(props: {
                 }}
               </Each>
               {visible("Running now") && allRunning().length > RUNNING_PREVIEW && (
-                <Button variant="ghost" size="xs" class={actionClass} onPress={() => expanded.set(!expanded())}>
+                <Button accessibilityLabel={expanded() ? "Show fewer running" : "Show more running"} variant="ghost" size="xs" class={actionClass} onPress={() => expanded.set(!expanded())}>
                   <Text class="text-[10.5px] text-muted-foreground">
                     {expanded() ? "Show fewer running" : `Show ${allRunning().length - RUNNING_PREVIEW} more running`}
                   </Text>

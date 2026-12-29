@@ -1,5 +1,5 @@
 import { Storage, View, computed, signal } from "nsh";
-import { Button } from "nsh/base";
+import { Button } from "../ui";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { Menu, MenuItem, Tooltip } from "../ui/Overlay";
 import { ProviderIcon } from "./BrandIcons";
@@ -35,7 +35,7 @@ export function ModelProviderTabs(props: {
 
   return (
     <View class="flex-row items-center gap-0.5 border-b border-dev-divider bg-dev-card px-2 py-[5px]">
-      <Button accessibilityLabel="Filter models: All" selected={!props.filter}
+      <Button embedded accessibilityLabel="Filter models: All" selected={!props.filter}
         onPress={() => props.onFilter("")} class={`${tabClass} px-2`}>
         <Text class={`text-[11px] ${props.filter ? "text-dev-muted" : "text-dev-foreground"}`}>All</Text>
       </Button>
@@ -56,7 +56,7 @@ export function ModelProviderTabs(props: {
           const name = providerMeta(id).name;
           const pinAction = () => pins().includes(id) ? "Unpin" : "Pin";
           return (
-            <Button accessibilityLabel={`Filter models: ${name}`} selected={props.filter === id}
+            <Button embedded accessibilityLabel={`Filter models: ${name}`} selected={props.filter === id}
               accessibilityHint={`Right-click to ${pinAction().toLowerCase()}`}
               tooltip={<Tooltip delay={0}><Text class="text-xs text-foreground">{name} · Right-click to {pinAction().toLowerCase()}</Text></Tooltip>}
               onContextMenu={({ pagePosition }) => {

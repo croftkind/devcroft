@@ -1,9 +1,16 @@
 import { token, View, cleanup, computed, effect, openUrl, signal, untracked, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Collapsible, MenuButton, Select } from "nsh/base";
-import { ContentHost, TaskHost, type SessionDto, type SessionLinkedTaskDto, type TaskPullRequestLinkDto, type WorkspaceRepoDto } from "devcroft/native";
+import { Collapsible } from "nsh/base";
+import { MenuButton, Button, Select } from "../ui";
+import {
+  ContentHost,
+  TaskHost,
+  type SessionDto,
+  type SessionLinkedTaskDto,
+  type TaskPullRequestLinkDto,
+  type WorkspaceRepoDto,
+} from "devcroft/native";
 import { checkColors } from "./ReviewChecks";
-import { nextCommandId } from "./hostUtils";
 import { Icon, sessionSectionClass } from "./workspaceUI";
 
 const actionClass = "h-5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus";
@@ -71,7 +78,7 @@ function PullRequestCard(props: {
         props.cursor ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"
       }`}
     >
-      <Button
+      <Button embedded
         accessibilityLabel={`Open Review for PR #${props.pr.prNumber}`}
         class="min-w-0 flex-row items-center gap-1.5 rounded focus-visible:border-dev-focus"
         onPress={props.onOpenReview ?? openOnGitHub}
@@ -81,7 +88,7 @@ function PullRequestCard(props: {
         <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-dev-body">{props.pr.title}</Text>
       </Button>
       <View class="ml-[17px] flex-row items-center gap-1.5">
-        <Button
+        <Button embedded
           accessibilityLabel="CI check details"
           accessibilityHint={label()}
           disabled={!checks().length}
@@ -96,7 +103,7 @@ function PullRequestCard(props: {
         </Button>
         <Text class="font-mono text-[10px]" style={{ color: stateColor() }}>{state()}</Text>
         {!!props.pr.url && (
-          <Button class="h-4 w-4 items-center justify-center rounded hover:bg-dev-hover" accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
+          <Button iconOnly embedded class="h-4 w-4 items-center justify-center rounded hover:bg-dev-hover" accessibilityLabel="Open on GitHub" onPress={openOnGitHub}>
             <Icon name="externalLink" size={10} color={token("dev-muted")} />
           </Button>
         )}
@@ -340,7 +347,7 @@ export function SessionPullRequests(props: {
               />
               <View class="flex-row flex-wrap items-center gap-1">
                 {prTasks().map((task) => (
-                  <Button class={actionClass} accessibilityLabel={`Remove PR task #${task.taskNumber}`} disabled={!!busy()}
+                  <Button embedded class={actionClass} accessibilityLabel={`Remove PR task #${task.taskNumber}`} disabled={!!busy()}
                     onPress={() => prTasks.update((tasks) => tasks.filter((item) => item.taskId !== task.taskId))}>
                     <Text class="text-[11px] text-dev-link">#{task.taskNumber} ×</Text>
                   </Button>
@@ -356,7 +363,7 @@ export function SessionPullRequests(props: {
                 </MenuButton>
               </View>
               <View class="flex-row items-center gap-1">
-                <Button
+                <Button embedded
                   accessibilityLabel="Toggle draft pull request"
                   selected={prDraft()}
                   disabled={!!busy()}
@@ -366,10 +373,10 @@ export function SessionPullRequests(props: {
                   <Text class="text-[10.5px] text-dev-secondary">{prDraft() ? "Draft: On" : "Draft: Off"}</Text>
                 </Button>
                 <View class="flex-1" />
-                <Button class={actionClass} accessibilityLabel="Create pull request" disabled={!prTitle().trim() || !!busy()} onPress={createPr}>
+                <Button embedded class={actionClass} accessibilityLabel="Create pull request" disabled={!prTitle().trim() || !!busy()} onPress={createPr}>
                   <Text class={actionText}>{busy() === "create" ? "Creating…" : "Create"}</Text>
                 </Button>
-                <Button class={actionClass} disabled={!!busy()} onPress={() => { creating.set(false); error.set(""); }}>
+                <Button accessibilityLabel="Cancel" embedded class={actionClass} disabled={!!busy()} onPress={() => { creating.set(false); error.set(""); }}>
                   <Text class={actionText}>Cancel</Text>
                 </Button>
               </View>
@@ -392,7 +399,7 @@ export function SessionPullRequests(props: {
       }
     >
       <View class="h-6 flex-row items-center gap-1">
-        <Button
+        <Button embedded
           ref={props.headerRef}
           accessibilityLabel="Session pull requests"
           accessibilityState={{ expanded: props.open }}
@@ -406,12 +413,12 @@ export function SessionPullRequests(props: {
           <Text class="shrink-0 font-mono text-[10.5px] text-dev-placeholder">{props.session.pullRequests.length}</Text>
         </Button>
         {props.open && canCreate() && !creating() && (
-          <Button class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
+          <Button iconOnly embedded class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card" accessibilityLabel="Create PR" disabled={!!busy()} onPress={openCreateForm}>
             <Icon name="plus" size={11} color={token("dev-muted")} />
           </Button>
         )}
         {props.open && (hasLinks() || canCreate()) && (
-          <Button class="h-5 w-5 items-center justify-center rounded hover:bg-dev-card disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
+          <Button iconOnly embedded class="h-5 w-5 items-center justify-center rounded hover:bg-dev-card disabled:opacity-40" accessibilityLabel="Refresh PR checks" disabled={!!busy()} onPress={refresh}>
             <Icon name="refresh" size={11} color={token("dev-muted")} />
           </Button>
         )}

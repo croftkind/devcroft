@@ -2,21 +2,19 @@ import { fileLinkPath } from "./fileLinks";
 import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
 import { Text, TextView } from "./fontScale";
 import { Clipboard, Image, Scroll, View, computed, effect, openUrl, signal, type ViewRef } from "nsh";
-import {
-  Button,
-  type MarkdownExtension,
-  type TextViewBlock,
-  type TextViewCodeBlock,
-  type TextViewCustomNode,
-  type TextViewDocument,
-  type TextViewImage,
-  type TextViewInline,
+import type {
+  MarkdownExtension,
+  TextViewBlock,
+  TextViewCodeBlock,
+  TextViewCustomNode,
+  TextViewDocument,
+  TextViewImage,
+  TextViewInline,
 } from "nsh/base";
+import { Button } from "../ui";
 import { ContentHost, DiagramRenderer } from "devcroft/native";
 import { ImagePreview } from "./ImagePreview";
 import { showToast } from "./navigation/navigationStore";
-
-let nextRichMessageId = 0;
 
 const maxBase64Length = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
@@ -129,66 +127,48 @@ function hasInlineImage(inlines: TextViewInline[]): boolean {
   return false;
 }
 
-function instrumentRichDocument(doc: TextViewDocument, richId: string, files: boolean): TextViewDocument {
-  let linkIdx = 0;
-  let codeIdx = 0;
-
-  const mapInlines = (inlines: TextViewInline[]): TextViewInline[] =>
-    inlines.map((node) => {
+// TextView.parse returns a fresh document. Only replace actionable inline links,
+// leaving code blocks, images and the rest of the parsed tree intact.
+function bindMessageLinks(doc: TextViewDocument, files: boolean) {
+  function visitInlines(inlines: TextViewInline[]) {
+    inlines.forEach((node, index) => {
       if (node.type === "link" && isActionableLink(node.url, files) && !hasInlineImage(node.content)) {
-        const label = inlinePlainText(node.content) || node.url;
-        return {
-          type: "custom",
-          name: "flashLink",
-          text: label,
-          attributes: { url: node.url, id: `${richId}:link:${linkIdx++}` },
+        inlines[index] = {
+          type: "custom", name: "flashLink",
+          text: inlinePlainText(node.content) || node.url,
+          attributes: { url: node.url },
         };
+      } else if ("content" in node && Array.isArray(node.content)) {
+        visitInlines(node.content);
       }
-      if ("content" in node && Array.isArray(node.content)) {
-        return { ...node, content: mapInlines(node.content) } as TextViewInline;
-      }
-      return node;
     });
+  }
 
-  const mapBlocks = (blocks: TextViewBlock[]): TextViewBlock[] =>
-    blocks.map((block) => {
+  function visitBlocks(blocks: TextViewBlock[]) {
+    for (const block of blocks) {
       switch (block.type) {
         case "paragraph":
         case "heading":
-          return { ...block, content: mapInlines(block.content) };
+          visitInlines(block.content);
+          break;
         case "blockquote":
-          return { ...block, children: mapBlocks(block.children) };
+          visitBlocks(block.children);
+          break;
         case "list":
-          return {
-            ...block,
-            items: block.items.map((item) => ({ ...item, children: mapBlocks(item.children) })),
-          };
-        case "codeBlock":
-          return { ...block, id: `${richId}:code:${codeIdx++}` };
+          block.items.forEach(item => visitBlocks(item.children));
+          break;
         case "table":
-          return {
-            ...block,
-            head: block.head.map((cell) => ({ ...cell, content: mapInlines(cell.content) })),
-            rows: block.rows?.map((row) =>
-              row.map((cell) => ({ ...cell, content: mapInlines(cell.content) })),
-            ),
-          };
+          block.head.forEach(cell => visitInlines(cell.content));
+          block.rows?.forEach(row => row.forEach(cell => visitInlines(cell.content)));
+          break;
         case "details":
-          return {
-            ...block,
-            summary: mapInlines(block.summary),
-            children: mapBlocks(block.children),
-          };
-        default:
-          return block;
+          visitInlines(block.summary);
+          visitBlocks(block.children);
       }
-    });
-
-  return {
-    ...doc,
-    blocks: mapBlocks(doc.blocks),
-    footnotes: doc.footnotes?.map((fn) => ({ ...fn, children: mapBlocks(fn.children) })),
-  };
+    }
+  }
+  visitBlocks(doc.blocks);
+  doc.footnotes?.forEach(fn => visitBlocks(fn.children));
 }
 
 export type PreviewImage = { src: string; alt: string; trigger?: ViewRef | null };
@@ -201,7 +181,7 @@ export function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
   return (
     <>
       {failedSrc() === props.src ? <Text>{props.alt}</Text> : (
-        <Button ref={(node) => { trigger = node; }} accessibilityLabel={`Enlarge ${props.alt}`}
+        <Button embedded ref={(node) => { trigger = node; }} accessibilityLabel={`Enlarge ${props.alt}`}
           onPress={() => props.onPreview({ src: props.src, alt: props.alt, trigger })}
           class="max-w-full self-start rounded-md focus-visible:bg-dev-hover">
           <Image
@@ -319,8 +299,6 @@ export function RichMessage(props: {
   onOpenWiki?: (slug: string) => void;
   onOpenArtifact?: (artifactId: string, rev: number) => void;
 }) {
-  const richId = `rich-${++nextRichMessageId}`;
-
   const activateLink = (url: string) => {
     const wiki = wikiLinkTarget(url);
     if (wiki) {
@@ -381,7 +359,8 @@ export function RichMessage(props: {
       { html: false, math: false, streaming: props.streaming },
       mermaidExtension,
     );
-    return instrumentRichDocument(raw, richId, !!props.onOpenFile);
+    if (source.includes("[") || source.includes(":")) bindMessageLinks(raw, !!props.onOpenFile);
+    return raw;
   });
 
   const preview = signal<PreviewImage>();
@@ -396,7 +375,6 @@ export function RichMessage(props: {
   const renderCustom = (node: TextViewCustomNode) => {
     if (node.name === "flashLink") {
       const url = node.attributes?.url ?? "";
-      const id = node.attributes?.id ?? `${richId}:link:${url}`;
       const label = node.text || url;
       return (
         <Text
@@ -431,7 +409,7 @@ export function RichMessage(props: {
       >
         <View class="flex-row items-center justify-between border-b border-dev-divider bg-dev-card px-2.5 py-1">
           <Text class="font-mono text-[10.5px] text-dev-muted">{block.language || "code"}</Text>
-          <Button
+          <Button embedded
             accessibilityLabel={`Copy ${label}`}
             onPress={copyCode}
             class="h-5 items-center justify-center rounded px-1.5 hover:bg-dev-hover"

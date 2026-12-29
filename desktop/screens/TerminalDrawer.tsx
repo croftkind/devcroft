@@ -324,7 +324,7 @@ export function TerminalDrawer(props: {
     <Dialog
       accessibilityLabel="Workspace Terminal dialog"
       open={props.open}
-      backdropClass="bg-black/40"
+      backdropClass="bg-dev-scrim"
       closeOnEscape={false}
       class="absolute inset-0"
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
@@ -335,7 +335,7 @@ export function TerminalDrawer(props: {
         style={isNeovimPreset() && navigationMode() !== "terminal" ? paneBorderStyle("terminal") : undefined}
       >
         <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-terminal-border bg-terminal-toolbar px-3">
-          <IconButton label="Hide terminal" icon="close" size={16} color={token("dev-secondary")}
+          <IconButton label="Hide terminal" icon="close" iconSize={16} color={token("dev-secondary")}
             class={`h-7 w-7 focus-visible:outline-2 focus-visible:outline-ring ${actionClass}`}
             tooltip={<Tooltip><Text class="text-xs text-foreground">Hide terminal {keymap.label(terminalShortcut)}</Text></Tooltip>}
             onPress={props.onClose} />

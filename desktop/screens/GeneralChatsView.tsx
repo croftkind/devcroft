@@ -1,5 +1,5 @@
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { Menu, MenuItem, Select } from "../ui";
+import { Menu, MenuItem, Select, Button, Dialog } from "../ui";
 import { activityBuckets, sidebarRowBase, sidebarRowTone } from "./SidebarConversationRow";
 import { SidebarSearch } from "./SidebarSearch";
 import { hasBackgroundWork } from "./threadUiHelpers";
@@ -7,7 +7,6 @@ import { token, Scroll, View, batch, cleanup, computed, effect, signal, untracke
 import { isPaneFocused, paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { registerShortcutScope, setActivePane } from "./navigation/navigationStore";
 import { Text, Input } from "./fontScale";
-import { Button, Dialog } from "nsh/base";
 import {
   ThreadHost,
   type ConversationSnapshotDto,
@@ -25,9 +24,7 @@ import {
   createStreamingBuffers,
   listenHostEvents,
   parseEventPayload,
-  parseTextDelta,
-  parseThoughtDelta,
-  parseToolCallEvent,
+  routeStreamEvent,
   payloadString,
 } from "./conversationStream";
 import { applyContextUpdate } from "./providerUsage";
@@ -39,11 +36,7 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "./workspaceModels";
-import {
-  Icon,
-  StatusDot,
-  type SidebarSlot,
-} from "./workspaceUI";
+import { Icon, StatusDot, type SidebarSlot } from "./workspaceUI";
 
 const timelinePageSize = 100;
 
@@ -280,29 +273,7 @@ export function createGeneralChatsView(props: {
       return;
     }
 
-    if (event.kind === "thought_delta") {
-      const delta = parseThoughtDelta(payload);
-      if (delta && delta.conversationId === activeId) {
-        stream.pushThoughtDelta(delta.conversationId, delta.text, delta.timestampMs);
-      }
-      return;
-    }
-
-    if (event.kind === "text_delta") {
-      const delta = parseTextDelta(payload);
-      if (delta && delta.conversationId === activeId) {
-        stream.pushTextDelta(delta.conversationId, delta.text, delta.timestampMs);
-      }
-      return;
-    }
-
-    if (event.kind === "tool_call") {
-      const toolEvent = parseToolCallEvent(payload);
-      if (toolEvent && toolEvent.conversationId === activeId) {
-        stream.applyToolCall(toolEvent);
-      }
-      return;
-    }
+    if (routeStreamEvent(stream, event.kind, payload, activeId)) return;
 
     if (
       event.kind === "conversation_created"
@@ -643,7 +614,7 @@ export function createGeneralChatsView(props: {
       <Text class="text-[12.5px] text-dev-muted">
         Create a profile and connect a provider to start a General Chat.
       </Text>
-      <Button
+      <Button accessibilityLabel="Open Profiles and Providers" embedded
         class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
         onPress={props.onOpenProfiles}
       >
@@ -758,7 +729,7 @@ export function createGeneralChatsView(props: {
                           ], pagePosition);
                         }}
                       >
-                        <Button
+                        <Button accessibilityLabel={chat.title || "New general chat"} embedded
                           class="min-w-0 flex-1 flex-row items-center gap-2 text-left"
                           onPress={() => {
                             actionError.set("");
@@ -823,13 +794,13 @@ export function createGeneralChatsView(props: {
   }, render: () => !selectedProfile() ? noProfiles() : (
       <View class="min-h-0 min-w-0 flex-1">
         {props.visible && deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
-          backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
+          backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
           <View class="w-[380px] gap-3 rounded-xl border border-dev-divider bg-dev-card p-4">
             <Text class="text-sm font-semibold text-dev-body">Permanently delete “{deleting()!.title || "New general chat"}”?</Text>
             <Text class="text-xs text-dev-caption">This removes the entire conversation and cannot be undone.</Text>
             <View class="flex-row justify-end gap-3">
-              <Button accessibilityLabel="Cancel chat deletion" onPress={() => deleting.set(undefined)}><Text class="text-dev-body">Cancel</Text></Button>
-              <Button accessibilityLabel="Permanently delete chat" disabled={actionBusy()} onPress={() => {
+              <Button embedded accessibilityLabel="Cancel chat deletion" onPress={() => deleting.set(undefined)}><Text class="text-dev-body">Cancel</Text></Button>
+              <Button embedded accessibilityLabel="Permanently delete chat" disabled={actionBusy()} onPress={() => {
                 const id = deleting()!.conversationId;
                 deleting.set(undefined);
                 void deleteChat(id);
@@ -848,7 +819,7 @@ export function createGeneralChatsView(props: {
                 onChange={(e) => renamingTitle.set(e.value)}
                 onSubmit={() => void commitRename()}
               />
-              <Button
+              <Button embedded
                 accessibilityLabel="Save chat name"
                 class="rounded-md bg-dev-link/10 px-2 py-1 hover:bg-dev-link/16"
                 disabled={actionBusy()}
@@ -856,7 +827,7 @@ export function createGeneralChatsView(props: {
               >
                 <Text class="text-[11.5px] font-medium text-dev-foreground">Save</Text>
               </Button>
-              <Button
+              <Button embedded
                 accessibilityLabel="Cancel rename"
                 class="rounded-md bg-dev-hover px-2 py-1 hover:bg-dev-hover"
                 onPress={() => renaming.set(undefined)}

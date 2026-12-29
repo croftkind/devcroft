@@ -2,7 +2,7 @@ import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type
 import { Text, Input } from "./fontScale";
 import { ModelProviderTabs } from "./ModelProviderTabs";
 import { ProviderIcon } from "./BrandIcons";
-import { Button, Popover } from "nsh/base";
+import { Button, Popover } from "../ui";
 import type { ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
@@ -227,7 +227,7 @@ export function WorkspaceModelPicker(props: {
       popupMacos={popoverMacosProps}
       {...popupMotionProps("top")}
       trigger={
-        <Button
+        <Button embedded
           accessibilityLabel={props.accessibilityLabel ?? "Model"}
           accessibilityHint={`${activeProvider().name} · ${activeModel().label} · ${activeEffortLabel()}`}
           disabled={props.disabled}
@@ -274,7 +274,7 @@ export function WorkspaceModelPicker(props: {
             <Icon name="lock" size={10} color={token("dev-caption")} />
             <Text class="flex-1 text-[11px] text-dev-subtle">Locked to thread</Text>
             {props.onNewChildThread && (
-              <Button accessibilityLabel="New Child Thread" onPress={() => {
+              <Button embedded accessibilityLabel="New Child Thread" onPress={() => {
                 setOpen(false);
                 props.onNewChildThread?.();
               }}>
@@ -301,7 +301,7 @@ export function WorkspaceModelPicker(props: {
                   <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-medium text-dev-subtle">{name}</Text>
                   {cache?.status === "loading" && <Text class="text-[10px] text-dev-subtle">Loading…</Text>}
                   {canRefreshModels(inst) && (
-                    <Button
+                    <Button iconOnly embedded
                       accessibilityLabel={`Refresh ${name} models`}
                       onPress={() => void ensureModelsLoadedForInstance(inst, true)}
                       class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
@@ -314,7 +314,7 @@ export function WorkspaceModelPicker(props: {
                 {models.map((row) => {
                   const context = row.model.description?.match(/\b(\d+(?:\.\d+)?[km])(?:[- ]tokens?)? context\b/i)?.[1];
                   return (
-                    <Button
+                    <Button embedded
                       accessibilityLabel={row.model.label}
                       accessibilityHint={name}
                       selected={row.key === highlighted()?.key}
@@ -351,7 +351,7 @@ export function WorkspaceModelPicker(props: {
                 ? "Med"
                 : effort.label;
               return (
-                <Button
+                <Button embedded
                   accessibilityLabel={`Reasoning effort: ${effort.label}`}
                   selected={active}
                   disabled={onlyOption}

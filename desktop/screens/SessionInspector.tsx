@@ -1,7 +1,9 @@
+import { formatBranchRef, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { token, Scroll, View, computed, effect, untracked, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
-import { Button, Collapsible, MenuButton, Tooltip } from "nsh/base";
+import { Collapsible } from "nsh/base";
+import { MenuButton, Button, Tooltip } from "../ui";
 import {
   ContentHost,
   TaskHost,
@@ -17,7 +19,6 @@ import {
   type WorkspaceRepoDto,
 } from "devcroft/native";
 import { artifactFormat } from "./ArtifactView";
-import { nextCommandId, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import {
   buildReviewRepoPills,
   providerBadgeLabel,
@@ -26,13 +27,22 @@ import {
   threadStatusMeta,
 } from "./threadUiHelpers";
 import { SessionPullRequests } from "./SessionPullRequests";
-import { appInspectorWidth, Icon, IconButton, Spinner, runningColor, StatusDot, inspectorBodyClass, sessionSectionClass, chromePaneSurfaceClass, isWindowInactive, overlayPaneGlassStyle, paneGlassStyle, paneMacosProps } from "./workspaceUI";
 import {
-  getPaneCursor,
-  isPaneFocused,
-  registerPane,
-  setPaneCursor,
-} from "./navigation/paneRegistry";
+  appInspectorWidth,
+  Icon,
+  IconButton,
+  Spinner,
+  runningColor,
+  StatusDot,
+  inspectorBodyClass,
+  sessionSectionClass,
+  chromePaneSurfaceClass,
+  isWindowInactive,
+  overlayPaneGlassStyle,
+  paneGlassStyle,
+  paneMacosProps,
+} from "./workspaceUI";
+import { getPaneCursor, isPaneFocused, registerPane, setPaneCursor } from "./navigation/paneRegistry";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { setActivePane } from "./navigation/navigationStore";
 
@@ -52,7 +62,7 @@ function ArtifactInspectorRow(props: {
   onOpen: () => void;
 }) {
   return (
-    <Button
+    <Button embedded
       ref={props.rowRef}
       accessibilityLabel={props.artifact.title}
       accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
@@ -76,14 +86,6 @@ function ArtifactInspectorRow(props: {
 }
 
 const MAX_BASE_SUGGESTIONS = 8;
-
-function formatBranchRef(ref: string): string {
-  return ref
-    .trim()
-    .replace(/^refs\/remotes\/origin\//, "")
-    .replace(/^origin\//, "")
-    .replace(/^refs\/heads\//, "");
-}
 
 function isSameLocalBranch(candidateRef: string, currentBranch: string): boolean {
   if (!currentBranch) return false;
@@ -255,7 +257,7 @@ function RepoCard(props: {
 
       <View class="min-w-0 flex-row flex-wrap items-center gap-1">
         <Icon name="branch" size={10} color={token("dev-muted")} />
-        <Button
+        <Button embedded
           accessibilityLabel={`Base branch: ${props.repo.repoName}`}
           accessibilityHint={props.editable && !failed() ? `Base branch ${baseLabel()}. Press to change base branch.` : `Base branch ${baseLabel()}`}
           disabled={!props.editable || failed() || !props.onUpdateBase}
@@ -279,7 +281,7 @@ function RepoCard(props: {
           {filteredCandidateBases().items.length > 0 && (
             <View class="flex-row flex-wrap items-center gap-1">
               {filteredCandidateBases().items.map((branch) => (
-                <Button
+                <Button embedded
                   accessibilityLabel={`Use base branch ${branch} for ${props.repo.repoName}`}
                   disabled={baseBusy()}
                   onPress={() => void applyBase(branch)}
@@ -313,7 +315,7 @@ function RepoCard(props: {
               readonly={baseBusy()}
               class="h-6 min-w-0 flex-1 rounded border border-dev-outline bg-dev-field px-1.5 font-mono text-[10.5px] text-dev-foreground placeholder:text-dev-placeholder"
             />
-            <Button
+            <Button embedded
               accessibilityLabel={`Save base branch: ${props.repo.repoName}`}
               disabled={baseBusy() || !baseDraft().trim()}
               onPress={() => void applyBase(baseDraft())}
@@ -321,7 +323,7 @@ function RepoCard(props: {
             >
               <Text class="text-[10.5px] font-medium text-dev-foreground">{baseBusy() ? "…" : "Set"}</Text>
             </Button>
-            <Button
+            <Button embedded
               accessibilityLabel={`Cancel base branch: ${props.repo.repoName}`}
               disabled={baseBusy()}
               onPress={closeBaseEditor}
@@ -343,7 +345,7 @@ function RepoCard(props: {
       )}
 
       <View class="pointer-events-none absolute right-1 top-1 flex-row items-center gap-0.5 rounded-md bg-dev-panel opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-        <Button
+        <Button embedded
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Diff")}
           onPress={() => props.onOpenDiff(props.repo)}
@@ -351,7 +353,7 @@ function RepoCard(props: {
         >
           <Icon name="code" size={13} />
         </Button>
-        <Button
+        <Button embedded
           accessibilityLabel={`Editor: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Editor")}
           onPress={() => props.onOpenEditor(props.repo)}
@@ -359,7 +361,7 @@ function RepoCard(props: {
         >
           <Icon name="fileCode" size={13} />
         </Button>
-        <Button
+        <Button embedded
           accessibilityLabel={`Terminal: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Terminal")}
           onPress={() => props.onTerminal(props.repo)}
@@ -394,7 +396,7 @@ function ThreadRow(props: {
   const isRunning = () => status().tone === "running";
 
   return (
-    <Button
+    <Button embedded
       ref={props.rowRef}
       accessibilityLabel={props.accessibilityLabel}
       selected={props.selected}
@@ -633,7 +635,7 @@ export function SessionInspector(props: {
   });
   const RunSubtask = (item: { parent: TaskDetailDto; subtask: SubtaskDto }) => (
     editable() && item.subtask.status !== "done" ? (
-      <Button accessibilityLabel={`Run subtask #${item.subtask.taskNumber} in Child`}
+      <Button embedded accessibilityLabel={`Run subtask #${item.subtask.taskNumber} in Child`}
         class="rounded px-1 py-1 hover:bg-dev-hover focus-visible:outline-2 focus-visible:outline-ring"
         onPress={() => props.onRunSubtask(item.parent, item.subtask)}>
         <Text class="text-[11px] text-dev-link">Run in Child</Text>
@@ -895,7 +897,7 @@ export function SessionInspector(props: {
       <PaneFocusRing pane="inspector" />
       <View class="h-[52px] shrink-0 flex-row items-center justify-between px-3">
         <Text class="text-[13px] font-semibold text-dev-foreground">Session</Text>
-        {props.overlay && <IconButton label="Close inspector" icon="close" size={12} onPress={props.onClose} />}
+        {props.overlay && <IconButton label="Close inspector" icon="close" iconSize={12} onPress={props.onClose} />}
       </View>
       <Scroll
         ref={(node) => { scrollRef = node; }}
@@ -969,7 +971,7 @@ export function SessionInspector(props: {
           }
         >
           <View class="h-6 flex-row items-center gap-1">
-            <Button
+            <Button embedded
               ref={bindRowRef("section:threads")}
               accessibilityLabel="Threads & Reviews"
               accessibilityState={{ expanded: threadsOpen() }}
@@ -983,7 +985,7 @@ export function SessionInspector(props: {
               <Text class={`${mono} shrink-0 text-dev-placeholder`}>{totalThreads()}</Text>
             </Button>
             {editable() && props.onNewChild && (
-              <Button
+              <Button embedded
                 accessibilityLabel="New Child Thread"
                 onPress={props.onNewChild}
                 class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-dev-card focus-visible:border-dev-focus"
@@ -1029,7 +1031,7 @@ export function SessionInspector(props: {
             }
           >
             <View class="h-6 flex-row items-center gap-1">
-              <Button
+              <Button embedded
                 ref={bindRowRef("section:repositories")}
                 accessibilityLabel="Repositories"
                 accessibilityState={{ expanded: reposOpen() }}
@@ -1072,11 +1074,11 @@ export function SessionInspector(props: {
               autoCorrect={false} autoCapitalize="none" readonly={checkoutBusy()} submitBehavior="submit"
               onSubmit={() => { if (branchDraft().trim()) void checkout(additionalRepo(), branchDraft().trim()); }}
               class="h-6 min-w-0 flex-1 rounded border border-dev-outline bg-dev-field px-1.5 font-mono text-[10.5px] text-dev-foreground" />
-            <Button accessibilityLabel="Create checkout" disabled={checkoutBusy() || !branchDraft().trim()}
+            <Button embedded accessibilityLabel="Create checkout" disabled={checkoutBusy() || !branchDraft().trim()}
               onPress={() => void checkout(additionalRepo(), branchDraft().trim())} class="h-6 justify-center rounded px-1 hover:bg-dev-hover">
               <Text class="text-[11px] text-dev-link">Check out</Text>
             </Button>
-            <Button accessibilityLabel="Cancel checkout" disabled={checkoutBusy()} onPress={() => { additionalRepo.set(""); checkoutError.set(""); }}
+            <Button embedded accessibilityLabel="Cancel checkout" disabled={checkoutBusy()} onPress={() => { additionalRepo.set(""); checkoutError.set(""); }}
               class="h-6 justify-center rounded px-1 hover:bg-dev-hover">
               <Text class="text-[11px] text-dev-caption">Cancel</Text>
             </Button>
@@ -1118,7 +1120,7 @@ export function SessionInspector(props: {
               </View>
             }
           >
-            <Button
+            <Button embedded
               ref={bindRowRef("section:artifacts")}
               accessibilityLabel="Artifacts"
               accessibilityState={{ expanded: artifactsOpen() }}
@@ -1142,14 +1144,14 @@ export function SessionInspector(props: {
                 {linkChoices() !== null && (
                   <View class="gap-1 rounded-md border border-dev-divider p-1">
                     {(linkChoices() ?? []).filter((task) => !props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)).map((task) => (
-                      <Button disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-dev-card">
+                      <Button accessibilityLabel={`Link task #${task.taskNumber}`} embedded disabled={taskBusy()} onPress={() => void linkTask(task.taskId)} class="rounded px-1 py-1 hover:bg-dev-card">
                         <Text class={rowText}>#{task.taskNumber} {task.title}</Text>
                       </Button>
                     ))}
                     {(linkChoices() ?? []).every((task) => props.session.linkedTasks.some((entry) => entry.taskId === task.taskId)) && (
                       <Text class="p-1 text-[11px] text-dev-muted">No other active tasks.</Text>
                     )}
-                    <Button onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-dev-card">
+                    <Button accessibilityLabel="Close" embedded onPress={() => linkChoices.set(null)} class="rounded px-1 py-1 hover:bg-dev-card">
                       <Text class="text-[11px] text-dev-muted">Close</Text>
                     </Button>
                   </View>
@@ -1163,7 +1165,7 @@ export function SessionInspector(props: {
                     <View>
                       <View ref={bindRowRef(`task:${task.taskId}`)}
                         class={`group min-w-0 flex-row items-center gap-1.5 rounded border px-1 py-0.5 ${isRowCursor(`task:${task.taskId}`) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}>
-                        <Button class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-dev-hover"
+                        <Button embedded class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5 hover:bg-dev-hover"
                           accessibilityLabel={`Open linked task #${task.taskNumber}`} onPress={() => props.onOpenTask(task.taskId)}>
                           <Icon name={status === "Done" ? "checkCircle" : "circle"} size={13} color={taskStatusColors[status]} />
                           <Text class={rowText} style={status === "Done" ? { textDecorationLine: "line-through", color: token("dev-caption") } : undefined}>#{task.taskNumber} {task.title}</Text>
@@ -1175,7 +1177,7 @@ export function SessionInspector(props: {
                           class="h-5 w-5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                           label={`Unlink task #${task.taskNumber}`}
                           icon="close"
-                          size={10}
+                          iconSize={10}
                           disabled={taskBusy()}
                           onPress={() => void updateTasks((workspaceId, sessionId) =>
                             TaskHost.unlinkSession({
@@ -1188,7 +1190,7 @@ export function SessionInspector(props: {
                       {taskDetails().filter((detail) => detail.summary.taskId === task.taskId).map((parent) =>
                         parent.subtasks.map((subtask) => (
                           <View class="min-w-0 flex-row items-center gap-1 pl-4">
-                            <Button class="min-w-0 flex-1 rounded px-1 py-1 hover:bg-dev-hover"
+                            <Button embedded class="min-w-0 flex-1 rounded px-1 py-1 hover:bg-dev-hover"
                               accessibilityLabel={`Open subtask #${subtask.taskNumber}`} onPress={() => props.onOpenTask(subtask.taskId)}>
                               <Text class={rowText}>#{subtask.taskNumber} {subtask.title}</Text>
                             </Button>
@@ -1202,7 +1204,7 @@ export function SessionInspector(props: {
             }
           >
             <View class="h-6 flex-row items-center gap-1">
-              <Button
+              <Button embedded
                 ref={bindRowRef("section:tasks")}
                 accessibilityLabel="Tasks"
                 accessibilityState={{ expanded: tasksOpen() }}
@@ -1217,10 +1219,10 @@ export function SessionInspector(props: {
               </Button>
               {editable() && (
                 <>
-                  <Button accessibilityLabel="Link Task" disabled={taskBusy()} onPress={openTaskLinker} class="rounded px-1.5 py-1 hover:bg-dev-card">
+                  <Button embedded accessibilityLabel="Link Task" disabled={taskBusy()} onPress={openTaskLinker} class="rounded px-1.5 py-1 hover:bg-dev-card">
                     <View class="flex-row items-center gap-1"><Icon name="link" size={10} /><Text class="text-[10.5px] text-dev-caption">Link</Text></View>
                   </Button>
-                  <Button accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={openTaskCreator} class="rounded px-1.5 py-1 hover:bg-dev-card">
+                  <Button embedded accessibilityLabel="Create linked task" disabled={taskBusy()} onPress={openTaskCreator} class="rounded px-1.5 py-1 hover:bg-dev-card">
                     <Text class="text-[10.5px] text-dev-caption">+ New</Text>
                   </Button>
                 </>

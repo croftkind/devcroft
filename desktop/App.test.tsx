@@ -1,9 +1,9 @@
+import { createEventCursor } from "./screens/conversationStream";
 import { fileLinkPath, resolveFileLink } from "./screens/fileLinks";
 import { isColdWake } from "./screens/coldWake";
 import { providerTabLayout } from "./screens/providerTabLayout";
 import { expect, open, test } from "nsh/test";
 import {
-  createVimEditorController,
   findCharOnLine,
   findMatchingBracket,
   findTextObjectRange,
@@ -33,7 +33,6 @@ import type {
   TimelineItemDto,
   DataDirectoryInfoDto,
   EventEnvelopeDto,
-  InboxCursorDto,
   InboxItemDto,
   PrDraftCommentDto,
   PrGitHubCommentDto,
@@ -45,21 +44,22 @@ import type {
   SessionDto,
   TaskDetailDto,
   TaskSummaryDto,
-  TaskUpdateDto,
   TerminalInfoDto,
   WorkspaceDto,
   WikiEntryDto,
   WikiSummaryDto,
 } from "devcroft/native";
-import { markdownEditorRange, markdownPreviewRange, parseArtifactAnchors, parseMessageAnchors, revealMarkdownRange } from "./screens/artifactAnchors";
+import {
+  markdownEditorRange,
+  markdownPreviewRange,
+  parseArtifactAnchors,
+  parseMessageAnchors,
+  revealMarkdownRange,
+} from "./screens/artifactAnchors";
 import { buildSafeNotificationContent } from "./screens/notificationCenter";
 import { renderWikiLinks, suggestWikiSlug, wikiLinkTarget } from "./screens/wikiLinks";
 import { extractHunkPatch, parseUnifiedPatch } from "./screens/hostUtils";
-import {
-  ensureModelsLoadedForConfig,
-  getCachedModelsForConfig,
-  resetModelCatalogCache,
-} from "./screens/workspaceModels";
+import { ensureModelsLoadedForConfig, getCachedModelsForConfig, resetModelCatalogCache } from "./screens/workspaceModels";
 
 type MockState = {
   dataDir: DataDirectoryInfoDto;
@@ -2215,10 +2215,10 @@ test("Settings edits another workspace without switching the main session", asyn
   await app.chooseMenuItem("Billing");
   await app.waitFor("label:Workspace name");
   expect(app.value("label:Workspace name")).toBe("Billing");
-  const workLabels = app.count("text:Work");
+  await app.waitFor("label:Workspace bound profile >> text:Work");
   await app.press("label:Workspace bound profile");
   await app.press("Personal");
-  await app.waitUntil(() => app.count("text:Work") === workLabels - 1);
+  await app.waitFor("label:Workspace bound profile >> text:Personal");
   expect(app.shows("text:Personal")).toBe(true);
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Payments");
@@ -6438,8 +6438,8 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   await app.waitFor("7-day limit");
   await app.waitFor("3% used");
   expect(app.shows("5-hour limit")).toBe(false);
-  await app.keyboard.press("escape");
 
+  // The Usage tab keeps the store live even when its popover is closed.
   plan = "pro";
   weeklyUsed = 100;
   await app.wait(60_000);
@@ -6448,13 +6448,15 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   weeklyUsed = 85;
   await app.wait(60_000);
   await app.waitFor("label:Usage & Limits >> text:15%");
-  // Once the weekly reading expires, the five-hour placeholder must stay hidden.
+  await app.press("label:Profile MCP");
+  await app.waitUntil(() => !app.shows("7-day limit"));
+  // The cached badge expires locally after leaving the Usage tab. Never fall back to the placeholder.
   await app.wait(60_000);
   expect(app.shows("label:Usage & Limits >> text:15%")).toBe(false);
   expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
 });
 
-test("usage badge refreshes every minute, popover discloses active profile via keyboard, and hides expired windows", async () => {
+test("usage polls only while active and visible, supports keyboard disclosure and hides expired windows", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
   const now = Date.now();
@@ -6495,12 +6497,12 @@ test("usage badge refreshes every minute, popover discloses active profile via k
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Usage & Limits >> text:58%");
-  // Live quota refreshes every minute even while the popover stays closed.
+  // The toolbar badge keeps its cached value while no usage view is visible.
   fiveHourUsedPercent = 35;
   await app.wait(60_000);
-  await app.waitFor("label:Usage & Limits >> text:65%");
-
+  expect(observedUsed).toBe(42);
   await app.press("label:Usage & Limits");
+  await app.waitFor("label:Usage & Limits >> text:65%");
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
   await app.waitFor("Remaining");
@@ -6542,6 +6544,12 @@ test("usage badge refreshes every minute, popover discloses active profile via k
   expect(app.shows("label:Usage & Limits >> text:0%")).toBe(false);
   expect(app.shows("label:Usage & Limits >> text:70%")).toBe(false);
   expect(app.shows("id:usage-limits-popover >> text:70%")).toBe(true);
+  await app.setLifecycle("inactive");
+  fiveHourUsedPercent = 5;
+  await app.wait(60_000);
+  expect(observedUsed).toBe(100);
+  await app.setLifecycle("active");
+  await app.waitUntil(() => observedUsed === 5);
 });
 
 test("cold wake requires a large context and strictly exceeds the provider idle estimate", () => {
@@ -8066,6 +8074,7 @@ test("Phase 4: parseUnifiedPatch handles pure renames and extractHunkPatch strip
 test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar, CommandPalette filters, and Global Jumplist", async () => {
   const state = createFixtureState();
   const storageMap = new Map<string, string>();
+  let prQueries = 0;
   const samplePr = {
     pullRequestId: "pr-42",
     workspaceId: "ws-1",
@@ -8106,7 +8115,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
       },
       "devcroft/native": {
         ...buildNativeMocks(state),
-        "ContentHost.listPullRequests": async () => [samplePr],
+        "ContentHost.listPullRequests": async () => { prQueries++; return [samplePr]; },
         "ContentHost.getPullRequest": async () => samplePr,
         "ContentHost.getPullRequestDiff": async () => ({ files: [], truncated: false }),
         "WikiHost.list": async () => [
@@ -8138,8 +8147,12 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.keyboard.press("mod+k");
   await app.waitFor("label:Search Command Palette");
 
-  await app.type("label:Search Command Palette", "# token");
+  expect(prQueries).toBe(0);
+  await app.type("label:Search Command Palette", "# tok");
   await app.waitFor("Add adaptive token bucket");
+  await app.type("label:Search Command Palette", "en");
+  await app.waitFor("Add adaptive token bucket");
+  expect(prQueries).toBe(1);
 
   await app.clear("label:Search Command Palette");
   await app.type("label:Search Command Palette", "@ Add rate");
@@ -10444,6 +10457,7 @@ test("Global UI font size uses crisp integer presets and updates settings readou
       expect(Number.isInteger(scaled)).toBe(true);
       expect(scaled).toBeGreaterThanOrEqual(8);
     }
+    expect(scaleLineHeight(25, 12)).toBe(Math.round(25 * preset.factor));
     const line = scaleLineHeight(22, 14);
     expect(Number.isInteger(line)).toBe(true);
     expect(line).toBeGreaterThanOrEqual(scaleFont(14) + 2);
@@ -10672,6 +10686,20 @@ test("event coalescing: ignores ephemeral command_completed, refreshes sidebar o
   expect(getSessionCount).toBe(1);
 });
 
+test("dual delivery deduplicates replayed events and preserves repeated live tokens", () => {
+  for (const first of ["subscription", "host"] as const) {
+    const second = first === "host" ? "subscription" : "host";
+    const accept = createEventCursor(10);
+    expect(accept(10, first)).toBe(false);
+    expect(accept(11, first)).toBe(true);
+    expect(accept(11, second)).toBe(false);
+    expect(accept(0, first)).toBe(true);
+    expect(accept(0, second)).toBe(false);
+    expect(accept(0, first)).toBe(true);
+    expect(accept(12, second)).toBe(true);
+  }
+});
+
 test("PR review conversation streams canonical text_delta, tool_activity, and clears on attempt_settled while refreshing snapshot and drafts", async () => {
   const state = createFixtureState();
   const prRecord: PullRequestDto = {
@@ -10838,13 +10866,20 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   );
 
   // Emit canonical host text_delta chunks and tool_activity events.
-  await app.host.send("devcroft:event", {
-    seq: 0,
+  // A sequenced chunk can arrive on both the subscription and the host channel.
+  const chunk = {
+    seq: state.conversations[prConvId].highWaterSeq + 1,
     scope: `conversation:${prConvId}`,
     kind: "text_delta",
     payloadJson: JSON.stringify({ conversation_id: prConvId, text: "Reviewing burst " }),
     resnapshotRequired: false,
-  });
+  };
+  await app.host.send("devcroft:event", chunk);
+  await app.host.send("devcroft:event", chunk);
+  const live = { ...chunk, seq: 0, payloadJson: JSON.stringify({ conversation_id: prConvId, text: "very " }) };
+  for (let i = 0; i < 2; i++) {
+    await app.host.send("devcroft:event", live);
+  }
   await app.host.send("devcroft:event", {
     seq: 0,
     scope: `conversation:${prConvId}`,
@@ -10852,7 +10887,8 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
     payloadJson: JSON.stringify({ conversation_id: prConvId, text: "limit check." }),
     resnapshotRequired: false,
   });
-  await app.waitFor("Reviewing burst limit check.");
+  await app.waitFor("Reviewing burst very very limit check.");
+  expect(app.shows("Reviewing burst Reviewing burst")).toBe(false);
 
   await app.host.send("devcroft:event", {
     seq: 0,
@@ -10930,7 +10966,7 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
 
   await app.waitFor("PR #77 final review summary.");
   await app.waitFor("Check edge case when tokens == 0.");
-  await app.waitUntil(() => !app.shows("Reviewing burst limit check."));
+  await app.waitUntil(() => !app.shows("Reviewing burst very very limit check."));
   await app.waitUntil(() => !app.shows(activityLabel));
   expect(prConvGetCount).toBe(1);
   expect(draftListCount).toBe(1);

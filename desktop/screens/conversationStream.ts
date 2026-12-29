@@ -1,6 +1,5 @@
 import { batch, host, signal, type Signal } from "nsh";
 import { ThreadHost, type EventEnvelopeDto } from "devcroft/native";
-import { nextCommandId } from "./hostUtils";
 
 export const CONVERSATION_LIFECYCLE_EVENTS = new Set<string>([
   "attempt_started",
@@ -202,19 +201,6 @@ export function parseTextDelta(
   };
 }
 
-export function parseThoughtDelta(
-  payload: Record<string, unknown>,
-): { conversationId: string; text: string; timestampMs: number } | null {
-  const conversationId = payloadString(payload, "conversation_id");
-  const text = payloadString(payload, "text");
-  if (!conversationId || !text) return null;
-  return {
-    conversationId,
-    text,
-    timestampMs: payloadNumber(payload, "timestamp_ms") ?? Date.now(),
-  };
-}
-
 export function parseToolCallEvent(
   payload: Record<string, unknown>,
 ): ToolCallStreamEvent | null {
@@ -373,6 +359,46 @@ export type StreamingBuffers = {
   dispose: () => void;
 };
 
+/** Persisted events replay from the snapshot cursor. Live deltas have seq=0,
+ * so use one transport per subscription, preserving repeated identical tokens. */
+export function createEventCursor(afterSeq: number) {
+  let lastSeq = afterSeq;
+  let liveSource: "host" | "subscription" | undefined;
+  return (seq: number, source: "host" | "subscription") => {
+    if (seq === 0) {
+      liveSource ??= source;
+      return liveSource === source;
+    }
+    if (seq <= lastSeq) return false;
+    lastSeq = seq;
+    return true;
+  };
+}
+
+export function routeStreamEvent(
+  stream: StreamingBuffers,
+  kind: string,
+  payload: Record<string, unknown>,
+  conversationId?: string,
+  onTool?: (tool: ToolCallStreamEvent) => void,
+): boolean {
+  if (kind === "text_delta" || kind === "thought_delta") {
+    const delta = parseTextDelta(payload);
+    if (delta && (conversationId === undefined || conversationId === delta.conversationId)) {
+      const push = kind === "text_delta" ? stream.pushTextDelta : stream.pushThoughtDelta;
+      push(delta.conversationId, delta.text, delta.timestampMs);
+    }
+    return true;
+  }
+  if (kind !== "tool_call") return false;
+  const tool = parseToolCallEvent(payload);
+  if (tool && (conversationId === undefined || conversationId === tool.conversationId)) {
+    stream.applyToolCall(tool);
+    onTool?.(tool);
+  }
+  return true;
+}
+
 export function createStreamingBuffers(): StreamingBuffers {
   const stepsByConv = signal<Record<string, TurnStep[]>>({});
   const pendingDeltas = new Map<string, Array<{ kind: "text" | "thought"; text: string; ts: number }>>();
@@ -415,6 +441,7 @@ export function createStreamingBuffers(): StreamingBuffers {
   };
 
   const dispose = () => {
+    pendingDeltas.clear();
     if (deltaFrame !== undefined && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(deltaFrame);
     }
@@ -458,7 +485,6 @@ export function createStreamingBuffers(): StreamingBuffers {
     },
     resetAll: () => {
       dispose();
-      pendingDeltas.clear();
       stepsByConv.set({});
     },
     stepsFor: (conversationId) => (conversationId ? (stepsByConv()[conversationId] ?? []) : []),

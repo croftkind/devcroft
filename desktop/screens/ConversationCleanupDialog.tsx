@@ -1,6 +1,6 @@
-import { Scroll, View, cleanup, keymap, resource, signal, windowSize } from "nsh";
+import { token, Scroll, View, cleanup, keymap, resource, signal, windowSize } from "nsh";
 import { Text } from "./fontScale";
-import { Button, Checkbox, Dialog } from "nsh/base";
+import { Button, Checkbox, Dialog } from "../ui";
 import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft/native";
 import { Icon, IconButton } from "./workspaceUI";
 import { registerShortcutScope } from "./navigation/navigationStore";
@@ -86,8 +86,7 @@ export function ConversationCleanupDialog(props: {
   return (
     <Dialog
       accessibilityLabel={label()}
-      animation="fade"
-      backdropClass="bg-[#000000ba]"
+      backdropClass="bg-dev-scrim"
       closeOnBackdropPress={false}
       class="absolute inset-0 items-center justify-center"
       onOpenChange={({ open }) => { if (!open) void cancelAndClose(); }}
@@ -97,9 +96,9 @@ export function ConversationCleanupDialog(props: {
         style={{ width: Math.min(478, windowSize().width - 24), maxHeight: windowSize().height - 32 }}
       >
         <View class="min-h-[44px] shrink-0 flex-row items-center gap-2 border-b border-border bg-muted px-4 py-2">
-          <Icon name={archive() ? "archive" : "trash"} size={15} color={archive() ? "#a0a0ac" : "#ee526a"} />
+          <Icon name={archive() ? "archive" : "trash"} size={15} color={archive() ? token("dev-muted") : token("dev-negative")} />
           <Text class="flex-1 text-sm font-semibold text-foreground">{label()}</Text>
-          <IconButton label="Close cleanup dialog" icon="close" size={13} disabled={busy()} onPress={() => void cancelAndClose()} />
+          <IconButton label="Close cleanup dialog" icon="close" iconSize={13} disabled={busy()} onPress={() => void cancelAndClose()} />
         </View>
 
         <Scroll class="min-h-0 shrink">
@@ -112,7 +111,7 @@ export function ConversationCleanupDialog(props: {
               </Text>
             ) : preview()?.warnings.length ? (
               <View class="flex-row items-start gap-2 rounded-xl corner-squircle border border-warning/40 bg-warning/10 p-3">
-                <Icon name="alert" size={15} color="#f1aa43" />
+                <Icon name="alert" size={15} color={token("dev-caution")} />
                 <View class="min-w-0 flex-1 gap-1">
                   <Text class="text-xs font-semibold text-warning">
                     {archive() ? "Local work will be discarded:" : "Unpushed work detected in session checkouts"}
@@ -139,7 +138,7 @@ export function ConversationCleanupDialog(props: {
                   onChange={({ checked }) => deleteArtifacts.set(checked)}
                   class="flex-row items-start gap-2.5 rounded-xl corner-squircle border border-border bg-dev-field p-2.5 hover:bg-accent"
                   indicatorClass="mt-0.5 h-[14px] w-[14px] items-center justify-center rounded border border-input bg-card checked:border-destructive checked:bg-destructive"
-                  indicator={deleteArtifacts() ? <Icon name="check" color="#ffffff" size={11} /> : undefined}
+                  indicatorColor={token("destructive-foreground")}
                 >
                   <View class="min-w-0 flex-1 gap-1">
                     <View class="flex-row items-center justify-between gap-3">
@@ -160,7 +159,7 @@ export function ConversationCleanupDialog(props: {
         </Scroll>
 
         <View class="shrink-0 flex-row items-center justify-end gap-2 border-t border-border bg-muted px-4 py-2.5">
-          <Button
+          <Button embedded
             accessibilityLabel="Cancel cleanup"
             disabled={busy()}
             onPress={() => void cancelAndClose()}
@@ -168,7 +167,7 @@ export function ConversationCleanupDialog(props: {
           >
             <Text class="text-xs font-medium text-muted-foreground">Cancel</Text>
           </Button>
-          <Button
+          <Button embedded
             accessibilityLabel={confirmLabel()}
             disabled={!canConfirm()}
             onPress={() => void confirmCleanup()}

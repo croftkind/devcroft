@@ -1,7 +1,7 @@
 import { Scroll, View, token } from "nsh";
 import { Text } from "./fontScale";
-import { Button, Popover } from "nsh/base";
-import { type PullRequestDto } from "devcroft/native";
+import { Button, Popover } from "../ui";
+import type { PullRequestDto } from "devcroft/native";
 import { shortSha } from "./hostUtils";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 
@@ -58,7 +58,7 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
         popupStyle={{ ...glassStyle(), width: Math.min(270, props.width - 24) }}
         popupMacos={popoverMacosProps}
         trigger={
-          <Button accessibilityLabel="Toggle PR CI checks" selected={props.open}
+          <Button embedded accessibilityLabel="Toggle PR CI checks" selected={props.open}
             class="h-5 shrink-0 flex-row items-center gap-1 rounded-md border px-1.5"
             style={{ borderColor: checkColors[rollup].slice(0, 7) + "55", backgroundColor: checkColors[rollup].slice(0, 7) + "14" }}>
             {rollup === "pending"
