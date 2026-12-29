@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{db::WorkspaceDb, error::HostError, profiles::ProfileGitIdentity};
+use crate::{db::WorkspaceDb, error::HostError, git::GitCmd, profiles::ProfileGitIdentity};
 
 /// Shared in-memory serialization locks protecting session checkout layout transitions
 /// (`AddWorkspaceRepo` materialization vs. root-writable attempt admission) and per-repo
@@ -771,10 +771,8 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let output = GitCmd::at(repo_path)
+        .command()
         .args(args)
         .output()
         .with_context(|| format!("execute git in {}", repo_path.display()))?;
@@ -796,11 +794,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let output = GitCmd::at(repo_path)
+        .command()
         .env("GIT_INDEX_FILE", index_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .output()
         .with_context(|| format!("execute git with temp index in {}", repo_path.display()))?;
@@ -816,11 +812,9 @@ where
 /// Returns `Ok(true)` if `temp_index` matches `target_ref` (no differences),
 /// `Ok(false)` if differences exist, and `Err` on actual Git failure.
 fn git_index_diff_quiet(repo_path: &Path, index_path: &Path, target_ref: &str) -> Result<bool> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let output = GitCmd::at(repo_path)
+        .command()
         .env("GIT_INDEX_FILE", index_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(["diff", "--cached", "--quiet", target_ref, "--"])
         .output()
         .with_context(|| format!("execute git diff --quiet in {}", repo_path.display()))?;
@@ -848,12 +842,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_path).env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(ssh) = ssh_command.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.env("GIT_SSH_COMMAND", ssh);
-    }
-    let output = cmd
+    let output = GitCmd::at(repo_path)
+        .ssh(ssh_command)
+        .command()
         .args(args)
         .output()
         .with_context(|| format!("execute git in {}", repo_path.display()))?;
@@ -882,12 +873,12 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new("git")
+    let output = GitCmd::default()
+        .command()
         .arg("--git-dir")
         .arg(git_dir)
         .arg("--work-tree")
         .arg(work_tree)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .output()
         .with_context(|| {
@@ -911,11 +902,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let output = GitCmd::at(repo_path)
+        .command()
         .env("GIT_INDEX_FILE", index_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .output()
         .with_context(|| format!("execute git with temp index in {}", repo_path.display()))?;
@@ -941,11 +930,9 @@ where
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let mut child = GitCmd::at(repo_path)
+        .command()
         .env("GIT_INDEX_FILE", index_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -970,9 +957,8 @@ where
 }
 
 fn git_commit_tree(repo_path: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let output = GitCmd::at(repo_path)
+        .command()
         .env("GIT_AUTHOR_NAME", "Devcroft Checkpoint")
         .env("GIT_AUTHOR_EMAIL", "checkpoint@devcroft.local")
         .env("GIT_COMMITTER_NAME", "Devcroft Checkpoint")

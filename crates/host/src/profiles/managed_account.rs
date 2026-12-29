@@ -1,9 +1,10 @@
+#[cfg(test)]
+use std::process::Command;
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{ErrorKind, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use devcroft_agent_runtime::{
@@ -14,7 +15,10 @@ use devcroft_protocol::v1::{Profile, ProviderInstance};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
-use crate::error::{HostError, hash_payload};
+use crate::{
+    error::{HostError, hash_payload},
+    git::GitCmd,
+};
 
 // Keep the login marker outside the provider's managed home.
 fn open_login_marker(home: &Path) -> Result<File, HostError> {
@@ -189,7 +193,8 @@ impl ProfileGitIdentity {
         }
         // Startup reconciles every checkout. Let Git parse the file once and avoid
         // launching a writer (and taking config.lock) for each unchanged setting.
-        let config = Command::new("git")
+        let config = GitCmd::default()
+            .command()
             .args(["config", "--null", "--list", "--file"])
             .arg(config_path)
             .output()?;
@@ -233,11 +238,8 @@ fn set_or_unset_git_config(
     key: &str,
     value: Option<&str>,
 ) -> Result<(), HostError> {
-    let mut cmd = Command::new("git");
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .arg("config")
-        .arg("--file")
-        .arg(config_path);
+    let mut cmd = GitCmd::default().command();
+    cmd.arg("config").arg("--file").arg(config_path);
     match value {
         Some(v) => {
             let output = cmd.args([key, v]).output().map_err(|err| {
@@ -315,7 +317,7 @@ pub(crate) fn profile_terminal_env(
 }
 
 pub(crate) fn inherit_git_defaults(home: &Path, cwd: &Path) -> anyhow::Result<PathBuf> {
-    let output = Command::new("git")
+    let output = GitCmd::default().command()
         .args([
             "config",
             "--global",

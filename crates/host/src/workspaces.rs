@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex},
 };
 
@@ -41,6 +40,7 @@ use crate::{
         append_stream_event,
     },
     error::{HostError, now_ms, require_text},
+    git::GitCmd,
     inbox::{resolve_for_session_in_tx, resolve_for_workspace_in_tx},
     profiles::{ProfileGitIdentity, ProfileManager},
     terminal::TerminalManager,

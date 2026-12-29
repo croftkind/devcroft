@@ -54,7 +54,8 @@ impl WorkspaceManager {
         if !req.continue_branch
             || branch.starts_with('-')
             || branch == "HEAD"
-            || !Command::new("git")
+            || !GitCmd::default()
+                .command()
                 .args(["check-ref-format", &format!("refs/heads/{branch}")])
                 .output()?
                 .status
@@ -104,12 +105,11 @@ impl WorkspaceManager {
         // Fetch into only the disposable clone. Never reset a live checkout or
         // fall back to a stale mirror ref when the requested branch is missing.
         let mut fetch = vec![
-            "-c",
-            "core.hooksPath=/dev/null",
             "fetch",
             "--no-tags",
             "--no-recurse-submodules",
             "--prune",
+            "--",
             &from,
             &refspec,
         ];
@@ -140,14 +140,13 @@ impl WorkspaceManager {
         git_output(
             path,
             [
-                "-c",
-                "core.hooksPath=/dev/null",
                 "checkout",
                 "--force",
                 "--no-track",
                 "-B",
                 branch,
                 oid.trim(),
+                "--",
             ],
         )?;
         for key in ["remote", "merge", "pushRemote"] {
@@ -162,7 +161,12 @@ impl WorkspaceManager {
         {
             git_output(
                 path,
-                ["branch", &format!("--set-upstream-to={remote}"), branch],
+                [
+                    "branch",
+                    &format!("--set-upstream-to={remote}"),
+                    "--",
+                    branch,
+                ],
             )?;
         }
         let spec = CheckoutSpec {

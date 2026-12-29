@@ -39,6 +39,11 @@ pub(super) fn materialize_pr_checkout_blocking(
     head_oid: &str,
     git_identity: &ProfileGitIdentity,
 ) -> Result<bool, HostError> {
+    if !matches!(head_oid.len(), 40 | 64) || !head_oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(HostError::InvalidArgument(
+            "Expected a full PR head commit ID".into(),
+        ));
+    }
     fs::create_dir_all(checkout_dir).map_err(|err| {
         HostError::Internal(anyhow::anyhow!(
             "create PR checkout dir {}: {err}",
@@ -49,9 +54,9 @@ pub(super) fn materialize_pr_checkout_blocking(
     let ssh_command = git_identity.ssh_command();
     let git_dir = checkout_dir.join(".git");
     if git_dir.exists() {
-        if let Ok(out) = StdCommand::new("git")
+        if let Ok(out) = GitCmd::at(checkout_dir)
+            .command()
             .args(["rev-parse", "HEAD"])
-            .current_dir(checkout_dir)
             .output()
             && out.status.success()
             && String::from_utf8_lossy(&out.stdout).trim() == head_oid
@@ -71,7 +76,11 @@ pub(super) fn materialize_pr_checkout_blocking(
                 let _ = fs::write(&alternates, format!("{}\n", objects.display()));
             }
         }
-        run_git(checkout_dir, &["remote", "add", "origin", clone_url], None)?;
+        run_git(
+            checkout_dir,
+            &["remote", "add", "--", "origin", clone_url],
+            None,
+        )?;
     }
 
     let refspec = format!("+refs/pull/{pr_number}/head:refs/remotes/origin/pr-{pr_number}");
@@ -79,13 +88,13 @@ pub(super) fn materialize_pr_checkout_blocking(
     // the commit object (e.g. fake GitHub URL), fall back to checking out directly when present.
     let fetch_res = run_git(
         checkout_dir,
-        &["fetch", "--no-tags", "origin", &refspec],
+        &["fetch", "--no-tags", "--", "origin", &refspec],
         ssh_command,
     );
     if let Err(fetch_err) = fetch_res {
-        let has_obj = StdCommand::new("git")
+        let has_obj = GitCmd::at(checkout_dir)
+            .command()
             .args(["cat-file", "-e", &format!("{head_oid}^{{commit}}")])
-            .current_dir(checkout_dir)
             .status()
             .is_ok_and(|s| s.success());
         if !has_obj {
@@ -94,7 +103,7 @@ pub(super) fn materialize_pr_checkout_blocking(
     }
     run_git(
         checkout_dir,
-        &["checkout", "--detach", "--force", head_oid],
+        &["checkout", "--detach", "--force", head_oid, "--"],
         None,
     )?;
     git_identity.apply_to_repo(checkout_dir)?;
@@ -106,14 +115,10 @@ pub(super) fn run_git(
     args: &[&str],
     ssh_command: Option<&str>,
 ) -> Result<(), HostError> {
-    let mut cmd = StdCommand::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(ssh) = ssh_command.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.env("GIT_SSH_COMMAND", ssh);
-    }
-    let out = cmd
+    let out = GitCmd::at(cwd)
+        .ssh(ssh_command)
+        .command()
+        .args(args)
         .output()
         .map_err(|err| HostError::Internal(anyhow::anyhow!("run git {:?}: {err}", args)))?;
     if !out.status.success() {

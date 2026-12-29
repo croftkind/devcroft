@@ -415,13 +415,7 @@ impl WorkspaceRegistry {
 }
 
 pub fn validate_workspace_id(workspace_id: &str) -> Result<(), HostError> {
-    if workspace_id.is_empty()
-        || workspace_id.contains('/')
-        || workspace_id.contains('\\')
-        || workspace_id == "."
-        || workspace_id == ".."
-        || workspace_id.chars().any(char::is_control)
-    {
+    if !devcroft_protocol::valid_workspace_id(workspace_id) {
         return Err(HostError::InvalidArgument(format!(
             "invalid workspace_id '{workspace_id}'"
         )));

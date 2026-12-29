@@ -1,9 +1,8 @@
 use super::*;
 
 pub(super) fn check_ref_format(repo_path: &Path, full_ref: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    GitCmd::at(repo_path)
+        .command()
         .args(["--no-optional-locks", "check-ref-format", full_ref])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -15,9 +14,8 @@ pub(super) fn verify_exact_branch_ref(repo_path: &Path, full_ref: &str) -> Optio
     if !check_ref_format(repo_path, full_ref) {
         return None;
     }
-    let exists = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let exists = GitCmd::at(repo_path)
+        .command()
         .args([
             "--no-optional-locks",
             "show-ref",
@@ -192,9 +190,8 @@ pub fn repo_has_commit_object(repo_path: &Path, oid: &str) -> bool {
         return false;
     }
     let spec = format!("{trimmed}^{{commit}}");
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    GitCmd::at(repo_path)
+        .command()
         .args(["--no-optional-locks", "cat-file", "-e", &spec])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -221,12 +218,11 @@ pub fn fetch_branch_ref_from_local_repo(
         )));
     }
     let refspec = format!("{full_ref}:{full_ref}");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .args(["-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "--"])
-        .arg(source_repo_path)
-        .arg(&refspec)
+    let output = GitCmd::at(repo_path)
+        .with_operands(
+            &["fetch", "--no-tags"],
+            [source_repo_path.as_os_str(), OsStr::new(&refspec)],
+        )
         .output()
         .map_err(|err| {
             HostError::FailedPrecondition(format!(
@@ -249,9 +245,8 @@ pub fn fetch_branch_ref_from_local_repo(
 /// and explicitly stripping `refs/heads/` (avoiding ambiguous Git short names when a branch and
 /// tag share a name). Distinguishes detached `HEAD` from Git errors.
 pub fn inspect_repo_current_branch(repo_path: &Path) -> Result<RepoBranchState> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let output = GitCmd::at(repo_path)
+        .command()
         .args(["--no-optional-locks", "symbolic-ref", "--quiet", "HEAD"])
         .output()
         .with_context(|| {
@@ -459,17 +454,8 @@ pub(crate) fn fetch_discovery_repo(
     repo_path: &Path,
     ssh_command: Option<&str>,
 ) -> Result<(), HostError> {
-    git_output_with_ssh(
-        repo_path,
-        [
-            "-c",
-            "core.hooksPath=/dev/null",
-            "fetch",
-            "--prune",
-            "origin",
-        ],
-        ssh_command,
-    )
-    .map_err(|err| HostError::FailedPrecondition(format!("git fetch origin failed: {err:#}")))?;
+    git_output_with_ssh(repo_path, ["fetch", "--prune", "--", "origin"], ssh_command).map_err(
+        |err| HostError::FailedPrecondition(format!("git fetch origin failed: {err:#}")),
+    )?;
     Ok(())
 }

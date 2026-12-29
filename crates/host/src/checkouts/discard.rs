@@ -54,11 +54,9 @@ pub(super) fn ensure_parent_contained(repo_path: &Path, rel: &Path) -> Result<()
 }
 
 pub(super) fn git_head_object_type(repo_path: &Path, rel_path: &str) -> Option<String> {
-    let out = Command::new("git")
+    let out = GitCmd::at(repo_path)
+        .command()
         .arg("--literal-pathspecs")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(["cat-file", "-t", &format!("HEAD:{rel_path}")])
         .output()
         .ok()?;
@@ -76,11 +74,9 @@ pub(super) fn run_git_apply_stdin(
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let mut child = Command::new("git")
+    let mut child = GitCmd::at(repo_path)
+        .command()
         .arg("--literal-pathspecs")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -186,11 +182,9 @@ pub(super) fn build_overlapping_staged_u0_patch(
     if target_spans.is_empty() {
         return Ok(None);
     }
-    let diff_out = Command::new("git")
+    let diff_out = GitCmd::at(repo_path)
+        .command()
         .arg("--literal-pathspecs")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args([
             "diff",
             "--cached",
@@ -298,11 +292,9 @@ pub fn discard_file_changes(
     let in_head = head_type.is_some();
 
     if in_head {
-        let output = Command::new("git")
+        let output = GitCmd::at(repo_path)
+            .command()
             .arg("--literal-pathspecs")
-            .arg("-C")
-            .arg(repo_path)
-            .env("GIT_TERMINAL_PROMPT", "0")
             .args(["checkout", "HEAD", "--", &rel_str])
             .output()
             .with_context(|| format!("git checkout HEAD -- {rel_str}"))?;
@@ -313,11 +305,9 @@ pub fn discard_file_changes(
         );
     } else {
         // Untracked or newly staged file: unstage if needed and remove from worktree.
-        let _ = Command::new("git")
+        let _ = GitCmd::at(repo_path)
+            .command()
             .arg("--literal-pathspecs")
-            .arg("-C")
-            .arg(repo_path)
-            .env("GIT_TERMINAL_PROMPT", "0")
             .args([
                 "rm",
                 "--cached",
@@ -335,11 +325,9 @@ pub fn discard_file_changes(
 
     if let Some(old_str) = validated_old {
         if git_head_object_type(repo_path, &old_str).as_deref() == Some("blob") {
-            let output = Command::new("git")
+            let output = GitCmd::at(repo_path)
+                .command()
                 .arg("--literal-pathspecs")
-                .arg("-C")
-                .arg(repo_path)
-                .env("GIT_TERMINAL_PROMPT", "0")
                 .args(["checkout", "HEAD", "--", &old_str])
                 .output()
                 .with_context(|| format!("git checkout HEAD -- {old_str}"))?;

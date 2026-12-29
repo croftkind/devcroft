@@ -1,28 +1,15 @@
-use std::{
-    path::Path,
-    process::{Command, Output},
-};
+use std::{path::Path, process::Output};
 
-use crate::error::HostError;
+use crate::{error::HostError, git::GitCmd};
 
 use super::{metadata, regular_file, replace_file};
 
 fn command(root: &Path, args: &[&str]) -> Result<Output, HostError> {
-    let mut cmd = Command::new("git");
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            cmd.env_remove(key);
-        }
-    }
-    Ok(cmd
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .current_dir(root)
+    Ok(GitCmd::at(root)
+        .isolated()
+        .command()
         .args([
             "--literal-pathspecs",
-            "-c",
-            "core.hooksPath=/dev/null",
             "-c",
             "commit.gpgsign=false",
             "-c",

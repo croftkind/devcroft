@@ -1,39 +1,10 @@
-const channel = "devcroft-artifact-v1";
 const normalize = (text) => text.replace(/\s+/gu, " ").trim();
-const validLocator = (value) =>
-  value && Array.isArray(value.path) && value.path.length <= 24 &&
-  value.path.every((n) => Number.isInteger(n) && n >= 0 && n <= 65535) &&
-  typeof value.quote === "string" && value.quote.length <= 1024 &&
-  value.quote.trim().length > 0 && new TextEncoder().encode(value.quote).length <= 1024;
 
-if (window === parent) {
-  window.__devcroftMode = (mode) => {
-    document.getElementById("artifact-frame")?.contentWindow?.postMessage({ channel, token, kind: "mode", mode }, "*");
-  };
-  window.__devcroftReveal = (nextLocator) => {
-    const frame = document.getElementById("artifact-frame");
-    if (frame?.contentWindow) {
-      frame.contentWindow.postMessage({ channel, token, kind: "reveal_request", locator: nextLocator ?? null }, "*");
-    }
-  };
-  addEventListener("message", (event) => {
-    const frame = document.getElementById("artifact-frame");
-    const msg = event.data;
-    if (!frame || event.origin !== "null" || event.source !== frame.contentWindow ||
-        !msg || msg.channel !== channel || msg.token !== token) return;
-    let data;
-    if (msg.kind === "ready") data = { kind: "ready", token };
-    if (msg.kind === "reveal" && typeof msg.found === "boolean") {
-      data = { kind: "reveal", token, found: msg.found };
-    }
-    if (msg.kind === "selection" && (msg.selection === null || validLocator(msg.selection))) {
-      const selection = msg.selection && { path: Array.from(msg.selection.path), quote: msg.selection.quote };
-      data = { kind: "selection", token, selection };
-    }
-    if (data) window.webkit.messageHandlers.artifact.postMessage(JSON.stringify(data));
-  });
-} else if (location.href === "devcroft-artifact://document/index.html") {
-  const send = (message) => parent.postMessage({ channel, token, ...message }, "*");
+// Both directions stay in the artifact frame's isolated WKContentWorld.
+if (window !== parent && location.href === "devcroft-artifact://document/index.html") {
+  const send = (message) => window.webkit.messageHandlers.artifact.postMessage(
+    JSON.stringify({ token, ...message })
+  );
   const text = (element) => normalize(element.innerText ?? element.textContent ?? "");
   let annotate = initialMode === "annotate";
   let selected = null;
@@ -63,7 +34,7 @@ if (window === parent) {
       event.stopImmediatePropagation();
     }
   }, true);
-  const applyReveal = (targetLocator) => {
+  window.__devcroftReveal = (targetLocator) => {
     highlight(null);
     if (!targetLocator) return;
     let element = document.body;
@@ -75,22 +46,14 @@ if (window === parent) {
     }
     send({ kind: "reveal", found });
   };
-  addEventListener("message", (event) => {
-    const msg = event.data;
-    if (event.source !== parent || !msg || msg.channel !== channel || msg.token !== token) return;
-    event.stopImmediatePropagation();
-    if (msg.kind === "mode" && (msg.mode === "annotate" || msg.mode === "interact")) {
-      if (annotate === (msg.mode === "annotate")) return;
-      annotate = msg.mode === "annotate";
-      if (!annotate) {
-        highlight(null);
-        window.getSelection()?.removeAllRanges();
-      }
+  window.__devcroftMode = (mode) => {
+    if (annotate === (mode === "annotate")) return;
+    annotate = mode === "annotate";
+    if (!annotate) {
+      highlight(null);
+      window.getSelection()?.removeAllRanges();
     }
-    if (msg.kind === "reveal_request") {
-      applyReveal(msg.locator && validLocator(msg.locator) ? msg.locator : null);
-    }
-  });
+  };
   const locate = (element, quote) => {
     if (!element || !document.body?.contains(element) || !quote) return null;
     const path = [];
@@ -128,6 +91,5 @@ if (window === parent) {
   document.addEventListener("keyup", select, { capture: true, passive: true });
   addEventListener("load", () => {
     send({ kind: "ready" });
-    applyReveal(locator);
   }, { once: true });
 }

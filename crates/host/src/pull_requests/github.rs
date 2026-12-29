@@ -1,4 +1,31 @@
 use super::*;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+
+// Only RFC 3986 unreserved bytes may appear literally inside a URL component.
+const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+fn open_pr_endpoint(slug: &str, head: &str, base: &str) -> Option<String> {
+    let (owner, _) = slug.split_once('/')?;
+    Some(format!(
+        "repos/{slug}/pulls?head={owner}:{}&base={}&state=open",
+        utf8_percent_encode(head, COMPONENT),
+        utf8_percent_encode(base, COMPONENT),
+    ))
+}
+
+fn delete_branch_endpoint(slug: &str, head_ref: &str) -> Option<String> {
+    if matches!(head_ref, "" | "." | "..") {
+        return None;
+    }
+    Some(format!(
+        "repos/{slug}/git/refs/heads/{}",
+        utf8_percent_encode(head_ref, COMPONENT)
+    ))
+}
 
 pub(super) fn snapshot_from_gh(
     repo: &GitHubRepo,
@@ -299,11 +326,7 @@ pub(super) async fn find_open_pr_for_head_and_base(
     head: &str,
     base: &str,
 ) -> Option<Value> {
-    let owner = repo.slug.split_once('/').map(|(o, _)| o)?;
-    let ep = format!(
-        "repos/{}/pulls?head={owner}:{head}&base={base}&state=open",
-        repo.slug
-    );
+    let ep = open_pr_endpoint(&repo.slug, head, base)?;
     let out = run_gh_read(
         cwd,
         gh,
@@ -399,7 +422,7 @@ pub(super) async fn fetch_pr_head_delete_target(
     gh: &GitHubCli,
     repo: &GitHubRepo,
     number: i64,
-) -> Option<(String, String)> {
+) -> Option<String> {
     let ep = format!("repos/{}/pulls/{number}", repo.slug);
     let out = run_gh_read(
         cwd,
@@ -410,19 +433,9 @@ pub(super) async fn fetch_pr_head_delete_target(
     .await
     .ok()?;
     let v: Value = serde_json::from_slice(&out).ok()?;
-    let head_repo = v
-        .pointer("/head/repo/full_name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let head_ref = v
-        .pointer("/head/ref")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    Some((head_repo, head_ref))
+    let head_repo = v.pointer("/head/repo/full_name")?.as_str()?;
+    let slug = GitHubRepo::parse_repo(head_repo, gh.host())?.slug;
+    delete_branch_endpoint(&slug, v.pointer("/head/ref")?.as_str()?)
 }
 
 pub(super) async fn fetch_pr_review_thread_meta(
@@ -692,5 +705,25 @@ pub(super) fn gh_error(code: Option<i32>, stderr: &[u8]) -> &'static str {
         "This pull request is unavailable to the workspace Profile. Check the PR number and account access."
     } else {
         "Could not read the pull request from GitHub. Check the connection and the workspace Profile's GitHub access."
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn branch_names_cannot_change_github_paths_or_query_parameters() {
+        assert_eq!(
+            open_pr_endpoint("org/repo", "feature/a+b&state=all", "main#x?y=%2F").unwrap(),
+            "repos/org/repo/pulls?head=org:feature%2Fa%2Bb%26state%3Dall&base=main%23x%3Fy%3D%252F&state=open"
+        );
+        assert_eq!(
+            delete_branch_endpoint("fork/repo", "fix/é?#%2f").unwrap(),
+            "repos/fork/repo/git/refs/heads/fix%2F%C3%A9%3F%23%252f"
+        );
+        for invalid in ["", ".", ".."] {
+            assert!(delete_branch_endpoint("org/repo", invalid).is_none());
+        }
     }
 }

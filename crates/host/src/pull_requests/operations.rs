@@ -1,5 +1,14 @@
 use super::*;
 
+fn validate_comment_id(id: &str) -> Result<(), HostError> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(HostError::InvalidArgument(
+            "comment_id must contain only ASCII digits".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl PullRequestManager {
     pub async fn get_diff(
         &self,
@@ -90,11 +99,9 @@ impl PullRequestManager {
         let pr_id = require_text(&req.pull_request_id, "pull_request_id is required")?;
         let body = require_text(&req.body, "Reply body is required")?;
         let thread_id = req.thread_id.trim().to_owned();
-        let comment_id = req.comment_id.trim().to_owned();
-        if thread_id.is_empty() && comment_id.is_empty() {
-            return Err(HostError::InvalidArgument(
-                "thread_id or comment_id is required".into(),
-            ));
+        let comment_id = &req.comment_id;
+        if thread_id.is_empty() {
+            validate_comment_id(comment_id)?;
         }
 
         let pr = db
@@ -343,7 +350,7 @@ impl PullRequestManager {
         tokio::task::spawn_blocking(move || {
             run_git(
                 &repo_path,
-                &["push", "-u", "origin", &format!("HEAD:{push_head}")],
+                &["push", "-u", "--", "origin", &format!("HEAD:{push_head}")],
                 ssh_cmd.as_deref(),
             )
         })
@@ -515,8 +522,7 @@ impl PullRequestManager {
         .await
         .map_err(HostError::FailedPrecondition)?;
 
-        if let Some((head_repo_slug, head_ref)) = delete_target {
-            let ref_ep = format!("repos/{head_repo_slug}/git/refs/heads/{head_ref}");
+        if let Some(ref_ep) = delete_target {
             let _ = run_gh_api_json(
                 self.registry.data_root(),
                 &gh,
@@ -639,5 +645,31 @@ impl PullRequestManager {
             rerun_count,
             pull_request: updated,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rest_reply_requires_an_ascii_numeric_comment_id() {
+        assert!(validate_comment_id("1234567890").is_ok());
+        for id in [
+            "",
+            " ",
+            " 123",
+            "1/../../issues",
+            "%2e%2e",
+            "12?x",
+            "12#x",
+            "+1",
+            "１２",
+        ] {
+            assert!(matches!(
+                validate_comment_id(id),
+                Err(HostError::InvalidArgument(_))
+            ));
+        }
     }
 }

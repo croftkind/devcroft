@@ -11,7 +11,7 @@ use nsh_platform_macos::{
     objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString},
 };
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKNavigationAction,
+    WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKFrameInfo, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
     WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
@@ -95,8 +95,12 @@ impl Message {
     }
 }
 
+fn is_document_frame(main_frame: bool, url: Option<&str>) -> bool {
+    !main_frame && url == Some(DOCUMENT_URL)
+}
+
 struct HandlerState {
-    context: ComponentContext,
+    preview: std::rc::Weak<Preview>,
     view_token: String,
     bridge_token: String,
     shell_started: Cell<bool>,
@@ -151,7 +155,13 @@ define_class!(
             _controller: &WKUserContentController,
             message: &WKScriptMessage,
         ) {
-            if !unsafe { message.frameInfo().isMainFrame() } {
+            let Some(preview) = self.ivars().preview.upgrade() else {
+                return;
+            };
+            let frame = unsafe { message.frameInfo() };
+            let url = unsafe { frame.request().URL().and_then(|url| url.absoluteString()) };
+            let url = url.map(|url| url.to_string());
+            if !is_document_frame(unsafe { frame.isMainFrame() }, url.as_deref()) {
                 return;
             }
             let Ok(body) = unsafe { message.body() }.downcast::<NSString>() else {
@@ -163,18 +173,37 @@ define_class!(
             let Ok(msg) = serde_json::from_str::<Message>(&body.to_string()) else {
                 return;
             };
-            if msg.valid(&self.ivars().bridge_token) {
-                let mut event = json!(msg);
-                event["token"] = json!(self.ivars().view_token);
-                self.ivars().context.emit("message", event);
+            if !msg.valid(&self.ivars().bridge_token) {
+                return;
             }
+            {
+                let mut current = preview.current.borrow_mut();
+                let Some(active) = current.as_mut().filter(|a| std::ptr::eq(&*a.handler, self))
+                else {
+                    return;
+                };
+                if matches!(msg, Message::Ready { .. }) {
+                    active.frame = Some(frame);
+                    // Props can change while the rule list or document loads.
+                    active.evaluate(format!(
+                        "window.__devcroftMode({}); window.__devcroftReveal({});",
+                        json!(preview.mode.get()),
+                        json!(&*preview.pending_reveal.borrow())
+                    ));
+                }
+            }
+            let mut event = json!(msg);
+            event["token"] = json!(self.ivars().view_token);
+            preview.context.emit("message", event);
         }
     }
 );
 
 struct ActivePreview {
     web: Retained<WKWebView>,
-    _handler: Retained<ArtifactWebHandler>,
+    handler: Retained<ArtifactWebHandler>,
+    world: Retained<WKContentWorld>,
+    frame: Option<Retained<WKFrameInfo>>,
     _scheme: SchemeServer,
 }
 
@@ -182,29 +211,61 @@ struct Preview {
     container: Retained<NSView>,
     current: RefCell<Option<ActivePreview>>,
     pending_reveal: RefCell<Option<Locator>>,
+    mode: Cell<ReviewMode>,
     generation: Cell<u64>,
     context: ComponentContext,
     mtm: MainThreadMarker,
 }
 
-impl Preview {
+impl ActivePreview {
     fn evaluate(&self, script: String) {
-        let Some(active) = self.current.borrow().as_ref().map(|a| a.web.clone()) else {
+        // None targets the shell. Only address the frame that sent Ready.
+        let Some(frame) = self.frame.as_deref() else {
             return;
         };
         unsafe {
-            let world =
-                WKContentWorld::worldWithName(&NSString::from_str("DevcroftArtifact"), self.mtm);
-            active.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-                &NSString::from_str(&script),
-                None,
-                &world,
-                None,
-            );
+            self.web
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(&script),
+                    Some(frame),
+                    &self.world,
+                    None,
+                );
+        }
+    }
+}
+
+impl Drop for ActivePreview {
+    fn drop(&mut self) {
+        // ActivePreview owns registration for exactly one document, including on unmount.
+        unsafe {
+            self.web
+                .configuration()
+                .userContentController()
+                .removeScriptMessageHandlerForName_contentWorld(
+                    &NSString::from_str("artifact"),
+                    &self.world,
+                );
+            self.web.setNavigationDelegate(None);
+            self.web.stopLoading();
+        }
+        self.web.removeFromSuperview();
+    }
+}
+
+impl Preview {
+    fn evaluate(&self, script: String) {
+        if let Some(active) = self.current.borrow().as_ref() {
+            active.evaluate(script);
         }
     }
 
-    fn install(&self, document: Document, scheme: WebUrlScheme, rules: &WKContentRuleList) {
+    fn install(
+        self: &Rc<Self>,
+        document: Document,
+        scheme: WebUrlScheme,
+        rules: &WKContentRuleList,
+    ) {
         let mtm = self.mtm;
         // These configuration APIs are called on the main thread before creating the view.
         unsafe {
@@ -219,7 +280,7 @@ impl Preview {
             let world = WKContentWorld::worldWithName(&NSString::from_str("DevcroftArtifact"), mtm);
             let bridge_token = uuid::Uuid::new_v4().to_string();
             let this = ArtifactWebHandler::alloc(mtm).set_ivars(HandlerState {
-                context: self.context.clone(),
+                preview: Rc::downgrade(self),
                 view_token: document.token.clone(),
                 bridge_token: bridge_token.clone(),
                 shell_started: Cell::new(false),
@@ -232,15 +293,11 @@ impl Preview {
                 &world,
                 &NSString::from_str("artifact"),
             );
-            let initial_reveal = document
-                .reveal
-                .or_else(|| self.pending_reveal.borrow().clone());
             let bridge = format!(
-                "((token, locator, initialMode) => {{ {} }})({}, {}, {});",
+                "((token, initialMode) => {{ {} }})({}, {});",
                 include_str!("artifact_webview.js"),
                 json!(bridge_token),
-                json!(initial_reveal),
-                json!(document.initial_mode),
+                json!(self.mode.get()),
             );
             controller.addUserScript(
                 &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -259,7 +316,7 @@ impl Preview {
                     if (location.protocol === "devcroft-artifact:") {
                       for (const api of ["RTCPeerConnection", "webkitRTCPeerConnection",
                                          "RTCIceGatherer", "RTCIceTransport", "WebTransport"]) {
-                        Object.defineProperty(globalThis, api, { value: undefined });
+                        Object.defineProperty(globalThis, api, { value: undefined, writable: false, configurable: false });
                       }
                     }
                 "#,
@@ -284,7 +341,9 @@ impl Preview {
             web.loadHTMLString_baseURL(&NSString::from_str(SHELL), None);
             self.current.replace(Some(ActivePreview {
                 web,
-                _handler: handler,
+                handler,
+                world,
+                frame: None,
                 _scheme: scheme,
             }));
         }
@@ -319,6 +378,7 @@ impl NativeComponent for ArtifactWebView {
     fn set_prop(&mut self, name: &str, value: Option<&Value>) {
         if name == "mode" {
             if let Some(mode) = value.and_then(review_mode) {
+                self.0.mode.set(mode);
                 self.0
                     .evaluate(format!("window.__devcroftMode?.({});", json!(mode)));
             }
@@ -339,10 +399,7 @@ impl NativeComponent for ArtifactWebView {
         }
         let generation = self.0.generation.get() + 1;
         self.0.generation.set(generation);
-        if let Some(active) = self.0.current.take() {
-            unsafe { active.web.stopLoading() };
-            active.web.removeFromSuperview();
-        }
+        drop(self.0.current.take());
         let Some(value) = value else { return };
         let token = value
             .get("token")
@@ -356,6 +413,10 @@ impl NativeComponent for ArtifactWebView {
             self.0.error(token);
             return;
         };
+        self.0.mode.set(document.initial_mode);
+        if document.reveal.is_some() {
+            self.0.pending_reveal.replace(document.reveal.take());
+        }
         let mtm = self.0.mtm;
         let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
             self.0.error(token);
@@ -452,6 +513,7 @@ pub fn register(components: &Components) {
                 container: NSView::new(mtm),
                 current: RefCell::new(None),
                 pending_reveal: RefCell::new(None),
+                mode: Cell::new(ReviewMode::Interact),
                 generation: Cell::new(0),
                 context,
                 mtm,
@@ -463,6 +525,26 @@ pub fn register(components: &Components) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bridge_only_accepts_the_artifact_subframe() {
+        assert!(is_document_frame(false, Some(DOCUMENT_URL)));
+        assert!(!is_document_frame(true, Some(DOCUMENT_URL)));
+        assert!(!is_document_frame(true, Some("about:blank")));
+        assert!(!is_document_frame(false, None));
+        assert!(!is_document_frame(
+            false,
+            Some("devcroft-artifact://assets/index.html")
+        ));
+        assert!(!is_document_frame(
+            false,
+            Some("devcroft-artifact://document/index.html?other")
+        ));
+        let ready = Message::Ready {
+            token: "previous".into(),
+        };
+        assert!(!ready.valid("current"));
+    }
+
     #[test]
     fn mode_and_selection_require_valid_values() {
         assert_eq!(review_mode(&json!("interact")), Some(ReviewMode::Interact));

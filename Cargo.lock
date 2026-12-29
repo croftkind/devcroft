@@ -217,6 +217,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "libghostty-vt",
+ "percent-encoding",
  "portable-pty",
  "prost",
  "pulldown-cmark",

@@ -166,11 +166,9 @@ pub(super) fn clear_hidden_index_flags(repo_path: &Path, temp_index: &Path) -> R
     )
     .ok()
     .is_some_and(|v| v.trim() == "true");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
+    let output = GitCmd::at(repo_path)
+        .command()
         .env("GIT_INDEX_FILE", temp_index)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .args(["ls-files", "-v", "-z"])
         .output()
         .with_context(|| format!("inspect disposable git index in {}", repo_path.display()))?;
