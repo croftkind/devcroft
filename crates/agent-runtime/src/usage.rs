@@ -36,10 +36,10 @@ impl ProviderUsage {
         if let Some(mut windows) = update.windows {
             if !windows.is_empty() {
                 for previous in self.windows.take().into_iter().flatten() {
-                    if !windows
-                        .iter()
-                        .any(|window| window.duration_minutes == previous.duration_minutes)
-                    {
+                    if !windows.iter().any(|window| {
+                        window.group == previous.group
+                            && window.duration_minutes == previous.duration_minutes
+                    }) {
                         windows.push(previous);
                     }
                 }
@@ -408,7 +408,7 @@ pub(crate) fn antigravity_plan(session: &Value) -> ProviderUsage {
     }
 }
 
-pub(crate) fn antigravity_context(update: &Value) -> ProviderUsage {
+pub(crate) fn acp_context(update: &Value) -> ProviderUsage {
     ProviderUsage {
         context: update["size"].as_u64().map(|capacity_tokens| ContextUsage {
             used_tokens: update["used"].as_u64(),
@@ -419,7 +419,7 @@ pub(crate) fn antigravity_context(update: &Value) -> ProviderUsage {
     }
 }
 
-pub(crate) fn antigravity_turn(usage: &Value) -> ProviderUsage {
+pub(crate) fn acp_turn(usage: &Value) -> ProviderUsage {
     let turn = TurnUsage {
         input_tokens: usage["inputTokens"].as_u64().map(|tokens| {
             tokens.saturating_add(usage["cachedReadTokens"].as_u64().unwrap_or_default())
@@ -446,6 +446,36 @@ mod tests {
             let mut frame: Value = serde_json::from_str(line).unwrap();
             (frame["direction"] == "provider_to_client").then(|| frame["message"].take())
         })
+    }
+
+    #[test]
+    fn partial_quota_updates_only_replace_the_matching_group_and_duration() {
+        let window = |group: &str, duration_minutes, percent| RateLimitWindow {
+            group: Some(group.into()),
+            duration_minutes,
+            used_percent: Some(percent),
+            resets_at_ms: None,
+        };
+        let mut usage = ProviderUsage {
+            windows: Some(vec![
+                window("A", 300, 10.),
+                window("B", 300, 20.),
+                window("A", 10080, 30.),
+            ]),
+            ..Default::default()
+        };
+        usage.merge(ProviderUsage {
+            windows: Some(vec![window("A", 300, 40.)]),
+            ..Default::default()
+        });
+        assert_eq!(
+            usage.windows.unwrap(),
+            [
+                window("A", 300, 40.),
+                window("B", 300, 20.),
+                window("A", 10080, 30.),
+            ]
+        );
     }
 
     #[test]
@@ -594,11 +624,11 @@ mod tests {
         let update = messages(fixture)
             .find(|frame| frame["params"]["update"]["sessionUpdate"] == "usage_update")
             .unwrap();
-        usage.merge(antigravity_context(&update["params"]["update"]));
+        usage.merge(acp_context(&update["params"]["update"]));
         let result = messages(fixture)
             .find(|frame| frame["result"]["usage"].is_object())
             .unwrap();
-        usage.merge(antigravity_turn(&result["result"]["usage"]));
+        usage.merge(acp_turn(&result["result"]["usage"]));
         assert_eq!(usage.plan.as_deref(), Some("Google AI Pro"));
         let context = usage.context.unwrap();
         assert_eq!(context.capacity_tokens, 1_048_576);

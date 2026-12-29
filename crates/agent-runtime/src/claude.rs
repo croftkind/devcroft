@@ -732,6 +732,19 @@ struct ClaudeOutput {
     last_context_input: Option<(String, u64)>,
 }
 impl ClaudeOutput {
+    fn finish(self, msg: &Value) -> Result<String, String> {
+        let result = msg["result"].as_str().filter(|text| !text.is_empty());
+        if msg["is_error"] == true || msg["subtype"] != "success" {
+            let message = msg["errors"][0]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .or(result)
+                .unwrap_or("Claude turn failed");
+            return Err(message.to_owned());
+        }
+        Ok(result.map(str::to_owned).unwrap_or(self.accumulated_text))
+    }
+
     fn observe(&mut self, msg: &Value, events: &mpsc::UnboundedSender<ProviderEvent>) {
         match msg["type"].as_str().unwrap_or_default() {
             "stream_event" => {
@@ -1065,24 +1078,10 @@ async fn run_turn(
                     if cancel_requested {
                         return Ok(ProviderEvent::Cancelled);
                     }
-                    let is_error = msg["is_error"].as_bool().unwrap_or(false)
-                        || msg["subtype"].as_str() != Some("success");
-                    if is_error {
-                        let err_msg = msg["errors"]
-                            .as_array()
-                            .and_then(|arr| arr.first())
-                            .and_then(Value::as_str)
-                            .or_else(|| msg["result"].as_str())
-                            .unwrap_or("Claude turn failed")
-                            .to_owned();
-                        return Ok(ProviderEvent::Failed { message: err_msg });
-                    }
-                    let final_text = msg["result"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .unwrap_or(output.accumulated_text);
-                    return Ok(ProviderEvent::Completed { final_text });
+                    return Ok(match output.finish(&msg) {
+                        Ok(final_text) => ProviderEvent::Completed { final_text },
+                        Err(message) => ProviderEvent::Failed { message },
+                    });
                 }
                 _ => {}
             }

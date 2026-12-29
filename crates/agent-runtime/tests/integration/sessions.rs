@@ -125,6 +125,46 @@ async fn launch(
 }
 
 #[tokio::test]
+async fn resident_claude_drains_stderr_and_preserves_text_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, mut rx) = launch(dir.path(), r#"
+replay(read())
+sys.stderr.write('x' * 1024 * 1024)
+sys.stderr.flush()
+send(type='assistant',message=dict(content=[dict(type='text',text='streamed')]))
+result('')
+replay(read())
+send(type='result',subtype='error',is_error=True,result='fallback',errors=['first error','second error'])
+sys.stdin.read()
+"#).await;
+    handle.send_turn(turn("second")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "streamed"));
+    assert_eq!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted {
+            final_text: "streamed".into()
+        }
+    );
+    handle.send_turn(turn("third")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert_eq!(
+        next(&mut rx).await,
+        ProviderEvent::TurnFailed {
+            message: "first error".into()
+        }
+    );
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}
+
+#[tokio::test]
 async fn replay_race_and_never_policy_hold_output_and_tools_until_admission() {
     let dir = tempfile::tempdir().unwrap();
     let (handle,mut rx)=launch(dir.path(),r#"
@@ -450,6 +490,46 @@ async fn codex_persistent_session_tracks_background_command_followup_and_cleanup
     assert_eq!(next(&mut rx).await, ProviderEvent::TurnCancelled);
     assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
     assert_eq!(fs::read_to_string(&clean_marker).unwrap(), "ok");
+}
+
+#[tokio::test]
+async fn resident_codex_compacts_the_active_thread_on_followup() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = mock_codex(
+        dir.path(),
+        r#"        else:
+            raise AssertionError("compact must not be sent as a user turn")
+    elif method == "thread/compact/start":
+        assert params == {"threadId": "thr-1"}
+        send({"method":"turn/started","params":{"threadId":"thr-1","turn":{"id":"compact-1"}}})
+        send({"id":mid,"result":{}})
+        send({"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"compact-1","status":"completed"}}})
+    elif method == "thread/backgroundTerminals/clean":
+        send({"id":mid,"result":{}})"#,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .start_session(start(dir.path(), ProviderDriver::Codex), tx)
+        .unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    while !matches!(next(&mut rx).await, ProviderEvent::TurnCompleted { .. }) {}
+    handle
+        .send_turn(SendTurnRequest {
+            prompt: "/compact".into(),
+            ..turn("second")
+        })
+        .unwrap();
+    assert!(
+        matches!(next(&mut rx).await, ProviderEvent::Acknowledged { native_turn_id, .. } if native_turn_id == "compact-1")
+    );
+    assert_eq!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted {
+            final_text: String::new()
+        }
+    );
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
 }
 
 #[tokio::test]
@@ -930,10 +1010,9 @@ async fn antigravity_and_opencode_resumed_sessions_keep_stable_mcp_names_and_ski
     let data_root = dir.path().join("data");
     fs::create_dir_all(&data_root).unwrap();
 
-    let agy_home = dir.path().join("agy-home");
-    fs::create_dir_all(agy_home.join(".gemini/antigravity-cli")).unwrap();
-    let oc_home = dir.path().join("oc-home");
-    fs::create_dir_all(&oc_home).unwrap();
+    // The host may persist a symlinked path while the adapter launches in the real cwd.
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
 
     let bridge_bin = dir.path().join("mcp-bridge");
     fs::write(&bridge_bin, "#!/bin/sh\nexit 0\n").unwrap();
@@ -1012,16 +1091,19 @@ for line in sys.stdin:
 
     for driver in [ProviderDriver::Antigravity, ProviderDriver::OpenCode] {
         let _ = fs::remove_file(&log_file);
-        let home = if driver == ProviderDriver::Antigravity {
-            agy_home.clone()
-        } else {
-            oc_home.clone()
-        };
+        let home = alias
+            .join("data/profiles/personal/instance")
+            .join(driver.as_str());
+        fs::create_dir_all(&home).unwrap();
+        if driver == ProviderDriver::Antigravity {
+            fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+        }
 
         let make_req = |conv_id: &str, resume: Option<NativeSessionRecord>| {
             let mut req = start(&repo_dir, driver);
             req.conversation_id = conv_id.to_owned();
-            req.account.home_dir = Some(home.clone());
+            req.account.home_dir = Some(home.canonicalize().unwrap());
+            req.account.managed_home = Some(home.clone());
             req.mcp_servers = vec![mcp.clone()];
             req.launch_context.developer_instructions =
                 "## Static System Instructions\nNever repeat on resume.".into();
@@ -1081,7 +1163,7 @@ for line in sys.stdin:
             native_session_id: "ns-1".into(),
             conversation_id: "conv-stable".into(),
             provider_instance_id: "instance".into(),
-            cwd: repo_dir.canonicalize().unwrap(),
+            cwd: alias.join("repo"),
             native_ref,
             coverage_item_seq: 1,
         };

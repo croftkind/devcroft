@@ -23,6 +23,11 @@ impl ProviderSession for ClaudeAdapter {
             .args(["--replay-user-messages", "--system-prompt-snapshot", "off"])
             .spawn()?;
         let pid = child.id().context("Claude has no PID")?;
+        let stderr = Arc::default();
+        let reader = tokio::spawn(collect_stderr(
+            child.stderr.take().expect("piped stderr"),
+            Arc::clone(&stderr),
+        ));
         let (handle, commands) = ProviderSessionHandle::channel(Some(pid));
         let stream = ClaudeStream::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
         let _ = events.send(ProviderEvent::ProcessStarted {
@@ -50,9 +55,10 @@ impl ProviderSession for ClaudeAdapter {
                 force,
             )
             .await;
+            let stderr = drain_stderr_bounded(reader, &stderr).await;
             if let Err(err) = outcome {
                 let _ = session.events.send(ProviderEvent::TurnFailed {
-                    message: format!("{err:#}"),
+                    message: append_stderr_context(format!("{err:#}"), &stderr),
                 });
             }
             let _ = session.events.send(if stopped {
@@ -371,26 +377,17 @@ impl ClaudeSession {
                         .as_ref()
                         .map(|(m, n)| (m.as_str(), *n));
                     crate::usage::report(&self.events, crate::usage::claude_turn(&msg, last));
+                    let finished = std::mem::take(&mut output);
                     let event = if cancelled.take().is_some() {
                         ProviderEvent::TurnCancelled
-                    } else if msg["is_error"] == true || msg["subtype"] != "success" {
-                        ProviderEvent::TurnFailed {
-                            message: msg["result"]
-                                .as_str()
-                                .unwrap_or("Claude turn failed")
-                                .into(),
-                        }
                     } else {
-                        ProviderEvent::TurnCompleted {
-                            final_text: msg["result"]
-                                .as_str()
-                                .unwrap_or(&output.accumulated_text)
-                                .into(),
+                        match finished.finish(&msg) {
+                            Ok(final_text) => ProviderEvent::TurnCompleted { final_text },
+                            Err(message) => ProviderEvent::TurnFailed { message },
                         }
                     };
                     active = false;
                     pending.clear();
-                    output = ClaudeOutput::default();
                     self.events.send(event)?;
                 }
                 _ => output.observe(&msg, &self.events),
