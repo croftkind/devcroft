@@ -123,9 +123,11 @@ Choose **General** at the top of the workspace switcher to use Chat or Wiki. Onl
 - The drawer opens in the current checkout when available. Use the repository and branch menus to choose a different checkout, the workspace root, or a global shell. Switching contexts or hiding the drawer leaves shell tabs running.
 
 ### Header activity
-- The right side of the header shows **Terminal**, **Quick Switcher**, **Agents**, and **Inbox** in that order.
-- **Agents** shows running and completed sessions across workspaces, with blocked and live counts in the header. It surfaces approvals, questions, and blockers and links directly to the conversation that needs attention.
-- **Global Inbox** shows non-agent notifications across workspaces, such as activity on watched PRs. Its unread count covers those notifications.
+- **Inbox** brings together agent activity and notifications from across workspaces. The toolbar shows the running count separately from the notification count.
+- **Needs attention** lists approvals, questions, and blockers. **Running now** shows live elapsed times and the repositories in use. A repository name is omitted when it repeats the workspace name.
+- The remaining updates are grouped by date. A blue dot marks unread updates, and **Mark all read** appears while there are unread updates.
+
+<img src="images/inbox.png" width="440" alt="Inbox with two running sessions and updates grouped by date" />
 
 ---
 

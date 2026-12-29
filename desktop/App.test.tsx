@@ -1804,10 +1804,13 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("The result is ready.");
   expect(app.shows("Superseded result")).toBe(false);
   const inboxTitle = app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:${task.summary.title}`);
-  expect(inboxTitle.fontSize).toBe(12);
+  expect(inboxTitle.fontSize).toBe(13);
   expect(inboxTitle.fontWeight).toBe(500);
   expect(app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:Inbox destination`).fontSize).toBe(11);
-  await app.waitFor("2 urgent · 1 running");
+  await app.waitFor("label:Collapse Running now >> text:1");
+  expect(app.spanStyle("id:inbox-popover >> text:Inbox >> nth=0").fontSize).toBe(15);
+  expect(app.texts().includes("2 urgent · 1 running")).toBe(false);
+  await app.waitFor("label:Mark visible Inbox updates read");
   await app.waitFor("label:Open next");
   const updatesHeading = app.layout("Today")!;
   const inboxLeft = app.layout("id:inbox-popover >> text:Inbox")!.x;
@@ -1821,9 +1824,12 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   };
   for (const heading of ["Needs attention", "Running now", "Today", "Yesterday"]) checkHeader(heading);
   expect(app.layout("id:inbox-running-spinner")!.x).toBe(inboxLeft);
-  expect(app.layout("text:Run workspace checks")!.x).toBeGreaterThan(inboxLeft);
+  const titleLeft = app.layout("text:Run workspace checks")!.x;
+  expect(titleLeft).toBeGreaterThan(inboxLeft);
+  expect(app.layout("label:PR checks passed >> id:inbox-unread-dot")!.x).toBeLessThan(titleLeft);
+  expect(app.shows("text:Inbox destination / api")).toBe(true);
   for (const title of ["Approve workspace test run", task.summary.title, "PR checks passed"]) {
-    expect(app.layout(`id:inbox-popover >> text:${title}`)!.x).toBe(inboxLeft);
+    expect(app.layout(`id:inbox-popover >> text:${title}`)!.x).toBe(titleLeft);
   }
   expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Needs attention")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Run workspace checks")!.y);
@@ -1864,7 +1870,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("label:Collapse Older");
   await app.waitFor("Previous checks passed");
   checkHeader("Older");
-  expect(app.layout("text:Previous checks passed")!.x).toBe(inboxLeft);
+  expect(app.layout("text:Previous checks passed")!.x).toBe(titleLeft);
   expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
@@ -1920,18 +1926,17 @@ test("Inbox deduplicates live requests and checks permission status before Allow
   });
   await app.waitFor("Add rate limiting");
   await app.press("label:Inbox");
-  await app.waitFor("5 urgent");
-  expect(app.shows("5 urgent · 0 running")).toBe(false);
+  await app.waitFor("label:Collapse Needs attention >> text:5");
   await app.waitFor("label:Allow: Request allow");
   expect(app.shows("label:Allow: Request question")).toBe(false);
   await app.press("label:Allow: Request allow");
-  await app.waitFor("4 urgent");
+  await app.waitFor("label:Collapse Needs attention >> text:4");
   await app.press("label:Deny: Request deny");
-  await app.waitFor("3 urgent");
+  await app.waitFor("label:Collapse Needs attention >> text:3");
   snapshot.pendingRequests = snapshot.pendingRequests.filter(r => r.runtimeRequestId !== "stale");
   await app.press("label:Allow: Request stale");
   await app.waitFor("This permission is no longer pending.");
-  await app.waitFor("2 urgent");
+  await app.waitFor("label:Collapse Needs attention >> text:2");
   await app.press("label:Deny: Request error");
   await app.waitUntil(() => app.texts().some(text => text.includes("Cannot submit decision")));
   expect(answered).toEqual(["ws-1/allow/allow", "ws-1/deny/deny"]);
@@ -1949,7 +1954,7 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   const sessions = ["running", "dispatching", "cancelling", "background_running", "waiting_for_input"].map((status, i) => ({
     workspaceId: i < 2 ? "ws-1" : "ws-2", sessionId: "session-1", conversationId: "conv-session-1",
     title: `Running job ${i + 1}`, attemptId: `job-${i + 1}`, status, providerInstanceId: "pi-codex-1",
-    model: "gpt-6", lockedRepos: [], createdAtMs: Date.now(),
+    model: "gpt-6", lockedRepos: i === 0 ? ["Cluster-Platform"] : [], createdAtMs: Date.now(),
   }));
   let active = sessions.slice(0, 4);
   const opened: string[] = [];
@@ -1974,7 +1979,11 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   expect(app.shows("Running now")).toBe(false);
 
   await app.press("label:Inbox");
-  await app.waitFor("2 urgent · 4 running");
+  await app.waitFor("label:Collapse Needs attention >> text:2");
+  await app.waitFor("label:Collapse Running now >> text:4");
+  expect(app.shows("label:Mark visible Inbox updates read")).toBe(false);
+  expect(app.shows("label:Jump to thread: Running job 1 >> text:cluster-platform")).toBe(true);
+  expect(app.texts().includes("cluster-platform / Cluster-Platform")).toBe(false);
   expect(app.layout(lock.title)!.y).toBeLessThan(app.layout(review.title)!.y);
   expect(app.shows("label:Collapse Older")).toBe(false);
   expect(app.shows("Running job 4")).toBe(false);
