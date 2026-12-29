@@ -2192,6 +2192,37 @@ function buildDesktopMocks(state: MockState) {
   };
 }
 
+test("workspace switcher highlights only the hovered row, including the current workspace", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  state.workspaces.push({ ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
+  const rows = ["General", first.summary.name, "Billing", "New Workspace"];
+  for (const [colorScheme, scale, highlight] of [
+    ["dark", "default", "#ffffff19"],
+    ["light", "xlarge", "#22395510"],
+  ] as const) {
+    const app = await open("./App.tsx", {
+      width: 1440, height: 900, platform: "macos", colorScheme,
+      modules: {
+        "devcroft/native": buildNativeMocks(state),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? scale : null },
+      },
+    });
+    await app.waitFor("Add rate limiting");
+    await app.press("label:Workspace");
+    await app.waitFor("label:New Workspace");
+    await app.keyboard.press("down");
+    expect(app.viewStyle("label:General")?.backgroundColor).toBe(highlight);
+    for (const row of rows) {
+      await app.hover(`label:${row}`);
+      for (const name of rows) {
+        expect(app.viewStyle(`label:${name}`)?.backgroundColor).toBe(name === row ? highlight : undefined);
+      }
+    }
+    expect(app.accessibility(`label:${first.summary.name}`)?.checked).toBe("true");
+  }
+});
+
 test("Settings edits another workspace without switching the main session", async () => {
   const state = createFixtureState();
   const first = state.workspaces[0];
