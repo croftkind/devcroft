@@ -1934,7 +1934,7 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   };
   const review = { ...lock, inboxItemId: "review", sourceKind: "pull_request_update",
     sourceId: "pr-1:review_requested:abcdef", severity: "attention", title: "Review PR #1", createdAtMs: 20 };
-  const sessions = ["running", "running", "running", "background_running", "waiting_for_input"].map((status, i) => ({
+  const sessions = ["running", "dispatching", "cancelling", "background_running", "waiting_for_input"].map((status, i) => ({
     workspaceId: i < 2 ? "ws-1" : "ws-2", sessionId: "session-1", conversationId: "conv-session-1",
     title: `Running job ${i + 1}`, attemptId: `job-${i + 1}`, status, providerInstanceId: "pi-codex-1",
     model: "gpt-6", lockedRepos: [], createdAtMs: Date.now(),
@@ -1968,6 +1968,9 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   expect(app.shows("Running job 4")).toBe(false);
   await app.press("Show 1 more running");
   await app.waitFor("Running job 4");
+  expect(app.shows("id:inbox-popover >> text:Running")).toBe(false);
+  expect(app.shows("id:inbox-popover >> text:Starting")).toBe(true);
+  expect(app.shows("id:inbox-popover >> text:Stopping")).toBe(true);
   await app.press("Show fewer running");
   expect(app.shows("Running job 4")).toBe(false);
   await app.press("label:Open next");

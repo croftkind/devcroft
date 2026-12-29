@@ -51,8 +51,8 @@ const itemKey = (item: InboxItemDto) => item.inboxItemId;
 
 const sessionStatuses: Record<string, string> = {
   dispatching: "Starting",
-  running: "Running",
-  background_running: "Running",
+  running: "",
+  background_running: "",
   cancelling: "Stopping",
 };
 
@@ -605,7 +605,9 @@ export function WorkspaceInbox(props: {
                             <Text class={`${ageClass} ${canStop() ? "group-hover:opacity-0" : ""}`}>{elapsed(row().createdAtMs)}</Text>
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">
-                            <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
+                            {row().statusLabel && (
+                              <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
+                            )}
                             <WorkspaceLabel id={row().workspaceId}
                               suffix={row().session.lockedRepos.length ? ` / ${row().session.lockedRepos.join(", ")}` : ""} />
                           </View>
