@@ -1,12 +1,12 @@
 import { TaskDescriptionEditor } from "./TaskDescription";
 import { View, cleanup, keymap, signal } from "nsh";
-import { Button, Dialog } from "nsh/base";
+import { Button, Dialog } from "../ui";
 import { Input, Text } from "./fontScale";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { toolbarButtonClass } from "./workspaceUI";
 
-const labelClass = "text-[12px] font-medium text-[#d6d6e2]";
-const fieldClass = "min-w-0 rounded-lg border border-[#363641] bg-[#101015] px-2.5 text-[12px] text-[#e9e9f0] placeholder:text-[#757585]";
+const labelClass = "text-[12px] font-medium text-dev-body";
+const fieldClass = "min-w-0 rounded-lg border border-dev-outline bg-dev-panel px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-caption";
 
 type TaskFormProps = {
   workspaceId: string;
@@ -18,7 +18,7 @@ type TaskFormProps = {
 };
 
 export function CreateTaskDialog(props: TaskFormProps) {
-  return <Dialog accessibilityLabel="Create task dialog" animation="fade" backdropClass="bg-[#000000ba]"
+  return <Dialog accessibilityLabel="Create task dialog" backdropClass="bg-dev-scrim"
     class="absolute inset-0 items-center justify-center" onOpenChange={({ open }) => { if (!open && !props.busy) props.onCancel(); }}>
     <View class="w-[440px]"><TaskForm {...props} /></View>
   </Dialog>;
@@ -46,16 +46,16 @@ export function TaskForm(props: TaskFormProps) {
     }),
   }));
   return (
-      <View accessibilityLabel={heading + " form"} class="shrink-0 gap-3 rounded-xl border border-[#363640] bg-[#17171d] p-4">
-        <Text class="text-[15px] font-semibold text-[#f0f0f6]">{heading}</Text>
+      <View accessibilityLabel={heading + " form"} class="shrink-0 gap-3 rounded-xl border border-dev-outline bg-dev-card p-4">
+        <Text class="text-[15px] font-semibold text-dev-foreground">{heading}</Text>
         <Input autoFocus accessibilityLabel={label} placeholder={label} class={`${fieldClass} h-8`}
           onChange={({ value: next }) => title.set(next)} onSubmit={submit} readonly={props.busy} />
         <TaskDescriptionEditor workspaceId={props.workspaceId} label="New task description"
           markdown={description()} busy={props.busy} onChange={description.set} onPending={pending.set} />
         {!!props.error && <Text role="alert" class="text-[12px] text-dev-error">{props.error}</Text>}
         <View class="flex-row justify-end gap-2">
-          <Button accessibilityLabel={props.subtask ? "Cancel subtask" : "Cancel new task"} class={toolbarButtonClass} disabled={props.busy} onPress={cancel}><Text class={labelClass}>Cancel</Text></Button>
-          <Button class={toolbarButtonClass} disabled={props.busy || pending() || !title().trim()} accessibilityLabel={heading} onPress={submit}>
+          <Button embedded accessibilityLabel={props.subtask ? "Cancel subtask" : "Cancel new task"} class={toolbarButtonClass} disabled={props.busy} onPress={cancel}><Text class={labelClass}>Cancel</Text></Button>
+          <Button embedded class={toolbarButtonClass} disabled={props.busy || pending() || !title().trim()} accessibilityLabel={heading} onPress={submit}>
             <Text class={labelClass}>{heading}</Text>
           </Button>
         </View>

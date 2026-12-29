@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { token, signal } from "nsh";
 import {
   HostBridge,
   type ProfileDto,
@@ -26,11 +26,11 @@ export type EffortOption = {
 };
 
 export const providers = {
-  codex: { id: "codex", name: "Codex", label: "OpenAI Codex", color: "#44c797" },
-  claude: { id: "claude", name: "Claude", label: "Anthropic Claude", color: "#e17c46" },
-  antigravity: { id: "antigravity", name: "Antigravity", label: "Google Antigravity", color: "#5c8ef7" },
-  opencode: { id: "opencode", name: "OpenCode", label: "OpenCode", color: "#94a3b8" },
-  scripted: { id: "scripted", name: "Scripted", label: "Scripted Test Provider", color: "#a78bfa" },
+  codex: { id: "codex", name: "Codex", label: "OpenAI Codex", get color() { return token("dev-positive"); } },
+  claude: { id: "claude", name: "Claude", label: "Anthropic Claude", get color() { return token("dev-provider-claude"); } },
+  antigravity: { id: "antigravity", name: "Antigravity", label: "Google Antigravity", get color() { return token("dev-link"); } },
+  opencode: { id: "opencode", name: "OpenCode", label: "OpenCode", get color() { return token("dev-muted"); } },
+  scripted: { id: "scripted", name: "Scripted", label: "Scripted Test Provider", get color() { return token("dev-violet"); } },
 } as const;
 
 export type ProviderKindId = keyof typeof providers;

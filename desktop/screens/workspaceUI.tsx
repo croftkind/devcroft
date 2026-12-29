@@ -1,13 +1,23 @@
-import { token, Canvas, Storage, View, createMotion, platform, reduceMotion, signal, type MacOsBackdrop, type ViewRef, type ViewStyle } from "nsh";
+import {
+  token,
+  effect,
+  Canvas,
+  Storage,
+  View,
+  createMotion,
+  reduceMotion,
+  signal,
+  type ViewStyle,
+} from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
-import { Button } from "nsh/base";
 import { isAvailable as desktopAvailable, windowState } from "nsh/desktop";
 import type { PaneId } from "./navigation/navigationStore";
-import { Icon, type IconName } from "../ui/Icon";
-import { buttonPressClass, colorTransitionClass, iconButtonPressClass, popupTransitionClass } from "../ui/motion";
+import { buttonPressClass, colorTransitionClass, iconButtonPressClass } from "../ui/motion";
+import { isMacos } from "../ui/glass";
 
-export { Icon, type IconName };
+export { isMacos, isPreLiquidMacos, paneMacosProps, popupMacosProps, popoverMacosProps, glassPopupClass, glassStyle } from "../ui/glass";
+export { Icon, type IconName } from "../ui/Icon";
 
 export interface WorkspaceScreen {
   sidebar?: SidebarSlot;
@@ -66,11 +76,6 @@ export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const floatingWorkspaceMarginClass = "mx-6 mt-11 mb-6";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = () => token("dev-link");
-export const isMacos = platform.os === "macos";
-const macosMajorVersion = isMacos ? parseInt(platform.version, 10) : 0;
-/** macOS 26+ renders native Liquid Glass (`glassEffect`); earlier macOS uses `NSVisualEffectView` backdrops. */
-export const isPreLiquidMacos = isMacos && (Number.isNaN(macosMajorVersion) || macosMajorVersion < 26);
-
 /** True when the desktop window is unfocused so glass chrome can paint calmly opaque. */
 export const isWindowInactive = () => desktopAvailable && windowState()?.focused === false;
 
@@ -90,16 +95,6 @@ export const overlayPaneGlassStyle = (): ViewStyle => isMacos
       borderCurve: "continuous",
     }
   : { backdropFilter: "blur(40px)" };
-
-const preLiquidBackdrop = (material: MacOsBackdrop["material"]): { backdrop: MacOsBackdrop } | undefined =>
-  isPreLiquidMacos
-    ? { backdrop: { material, blending: "behindWindow", state: "followsWindowActiveState" } }
-    : undefined;
-
-/** Explicit `NSVisualEffectView` backdrops are only set on macOS < 26 so they never override Liquid Glass on macOS 26+. */
-export const paneMacosProps = preLiquidBackdrop("sidebar");
-export const popupMacosProps = preLiquidBackdrop("menu");
-export const popoverMacosProps = preLiquidBackdrop("popover");
 
 export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;
 export const rightPaneSurfaceClass = () => `border-l border-dev-divider ${chromePaneSurfaceClass()}`;
@@ -125,16 +120,6 @@ export const sidebarTabsClass = `${sidebarControlSurfaceClass} min-h-[30px] shri
 export const sidebarTabClass = `relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${colorTransitionClass}`;
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${iconButtonPressClass}`;
 
-export const glassPopupClass = isMacos
-  ? `overflow-hidden rounded-2xl corner-squircle bg-dev-glass-fill ${popupTransitionClass}`
-  : `overflow-hidden rounded-2xl corner-squircle border border-dev-divider bg-dev-panel shadow-xl ${popupTransitionClass}`;
-export const glassStyle = (): ViewStyle => ({
-  glassEffect: "regular",
-  glassTintColor: token("dev-glass"),
-  backdropFilter: "blur(24px) saturate(1.4)",
-  borderCurve: "continuous",
-  boxShadow: `0 0 0 0.5px ${token("dev-glass-edge")}, 0 10px 28px ${token("dev-glass-shadow")}`,
-});
 export const glassControlStyle: ViewStyle = {
   glassEffect: "regular interactive",
   backdropFilter: "blur(24px)",
@@ -183,17 +168,21 @@ export const appInspectorWidth =
   storedPaneWidth("devcroft.ui.sessionInspectorWidth", 320, INSPECTOR_MIN_WIDTH, INSPECTOR_MAX_WIDTH);
 
 export function Spinner(props: { size?: number; color?: string; label?: string }) {
-  const size = props.size ?? 14;
-  const motion = reduceMotion() ? null : createMotion({ enter: "spin" });
+  const size = () => props.size ?? 14;
+  const motion = createMotion();
+  effect(() => {
+    if (!reduceMotion()) void motion.play("spin");
+    return () => motion.reset();
+  });
   return (
     <View
       accessibilityLabel={props.label ?? "Loading"}
       class="shrink-0 items-center justify-center"
-      style={reduceMotion() || !motion ? { width: size, height: size } : { width: size, height: size, ...motion.style }}
+      style={reduceMotion() ? { width: size(), height: size() } : { width: size(), height: size(), ...motion.style }}
     >
       <Canvas
         accessibilityElementsHidden
-        style={{ width: size, height: size }}
+        style={{ width: size(), height: size() }}
         draw={(ctx, bounds) => {
           const cx = bounds.width / 2;
           const cy = bounds.height / 2;
@@ -214,60 +203,25 @@ export function Spinner(props: { size?: number; color?: string; label?: string }
   );
 }
 
-export function IconButton(props: {
-  tooltip?: JSX.Element;
-  label: string;
-  icon: IconName;
-  class?: string;
-  style?: ViewStyle;
-  size?: number;
-  color?: string;
-  selected?: boolean;
-  disabled?: boolean;
-  badgeColor?: string;
-  buttonRef?: (node: ViewRef) => void;
-  onPress?: () => void;
-}) {
-  return (
-    <Button
-      ref={props.buttonRef}
-      tooltip={props.tooltip}
-      accessibilityLabel={props.label}
-      onPress={props.onPress}
-      selected={props.selected}
-      disabled={props.disabled}
-      style={props.style}
-      class={`relative h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus disabled:opacity-40 ${iconButtonPressClass} ${props.class ?? ""}`}
-    >
-      <Icon name={props.icon} size={props.size} color={props.selected ? token("dev-body") : props.color} />
-      {props.badgeColor && (
-        <View
-          accessibilityElementsHidden
-          class="pointer-events-none absolute right-1 top-1 h-[5px] w-[5px] rounded-full"
-          style={{ backgroundColor: props.badgeColor }}
-        />
-      )}
-    </Button>
-  );
-}
+export { IconButton } from "../ui/Button";
 
 export function WorkspaceMark(props: { initials: string; color: string; size?: "large" | "small"; round?: boolean }) {
-  const large = props.size === "large";
-  const dimensions = large ? "h-10 w-10" : props.size === "small" ? "h-4 w-4" : "h-[19px] w-[19px]";
+  const large = () => props.size === "large";
+  const dimensions = () => large() ? "h-10 w-10" : props.size === "small" ? "h-4 w-4" : "h-[19px] w-[19px]";
   return (
     <View
-      class={`shrink-0 items-center justify-center ${dimensions} ${props.round ? "rounded-full" : large ? "rounded-[10px]" : "rounded-[5px]"}`}
+      class={`shrink-0 items-center justify-center ${dimensions()} ${props.round ? "rounded-full" : large() ? "rounded-[10px]" : "rounded-[5px]"}`}
       style={{ backgroundColor: props.color }}
     >
-      <Text class={`font-bold text-dev-badge-label ${large ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
+      <Text class={`font-bold text-dev-badge-label ${large() ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
     </View>
   );
 }
 
 export function WorkspaceBadge(props: { label: string; compact?: boolean }) {
-  const isWork = props.label.toLowerCase().includes("work");
+  const isWork = () => props.label.toLowerCase().includes("work");
   return (
-    <Text class={`shrink-0 rounded border text-[10px] ${props.compact ? "max-w-[78px] line-clamp-1 px-1 font-medium" : "px-1.5 py-0.5 font-semibold"} ${isWork
+    <Text class={`shrink-0 rounded border text-[10px] ${props.compact ? "max-w-[78px] line-clamp-1 px-1 font-medium" : "px-1.5 py-0.5 font-semibold"} ${isWork()
       ? "border-dev-link/35 bg-dev-link/10 text-dev-link"
       : "border-dev-violet/35 bg-dev-violet/10 text-dev-violet"}`}>
       {props.label}

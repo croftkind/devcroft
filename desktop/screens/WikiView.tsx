@@ -1,28 +1,22 @@
 import { token, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
-import { setActivePane } from "./navigation/navigationStore";
-import { registerShortcutScope } from "./navigation/navigationStore";
-import { Button, Menu, MenuItem } from "../ui";
+import { setActivePane, registerShortcutScope } from "./navigation/navigationStore";
+import { Button, Menu, MenuItem, Dialog } from "../ui";
 import { SidebarSearch } from "./SidebarSearch";
 import { markdownSections } from "./MarkdownPreview";
 import { TextView, Text, Input, scaleFont } from "./fontScale";
+import { DiffView, Editor, Tree, type EditorRef, type TreeItem } from "nsh/base";
 import {
-  Dialog,
-  DiffView,
-  Editor,
-  Tree,
-  type EditorRef,
-  type TreeItem,
-} from "nsh/base";
-import {
-  WikiHost, type EventSubscription, type WikiDiffDto, type WikiEntryDto,
-  type WikiMutationDto, type WikiSummaryDto, type WikiVersionDto,
+  WikiHost,
+  type EventSubscription,
+  type WikiDiffDto,
+  type WikiEntryDto,
+  type WikiMutationDto,
+  type WikiSummaryDto,
+  type WikiVersionDto,
 } from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
-import {
-  Icon,
-  type SidebarSlot,
-} from "./workspaceUI";
+import { Icon, type SidebarSlot } from "./workspaceUI";
 import { WikiButton, RichMarkdownEditor, wikiAssetPrefix } from "./RichMarkdownEditor";
 import { suggestWikiSlug, validWikiSlug } from "./wikiLinks";
 
@@ -709,7 +703,7 @@ export function createWikiView(props: {
 
       {props.visible !== false && versions() && !conflict() && !confirming() && (
         <Dialog accessibilityLabel="Wiki history" class="absolute inset-0 items-center justify-center"
-          backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open) closeHistory(); }}>
+          backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open) closeHistory(); }}>
           <View class={`${dialogClass} h-[520px] max-h-[86%]`}>
             <View class="flex-row items-center justify-between">
               <Text class="text-[15px] font-semibold text-dev-foreground">History</Text>
@@ -753,7 +747,7 @@ export function createWikiView(props: {
 
       {props.visible !== false && confirming() && !conflict() && (
         <Dialog accessibilityLabel="Confirm Wiki change" class="absolute inset-0 items-center justify-center"
-          backdropClass="bg-[#00000099]" onOpenChange={({ open }) => { if (!open && !locked()) confirming.set(undefined); }}>
+          backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open && !locked()) confirming.set(undefined); }}>
           <View class={`${dialogClass} max-w-[420px]`}>
             <Text class="text-[15px] font-semibold text-dev-foreground">
               {confirming()!.kind === "delete" ? "Delete Wiki entry?" : "Apply this history change?"}
@@ -772,7 +766,7 @@ export function createWikiView(props: {
 
       {props.visible !== false && conflict() && (
         <Dialog accessibilityLabel="Wiki save conflict" class="absolute inset-0 items-center justify-center"
-          backdropClass="bg-[#00000099]" onOpenChange={({ open }) => {
+          backdropClass="bg-dev-scrim" onOpenChange={({ open }) => {
             if (!open && !locked()) { conflict.set(undefined); compare.set(false); }
           }}>
           <View class={`${dialogClass} ${compare() ? "h-[480px] max-h-[86%]" : "max-w-[500px]"}`}>

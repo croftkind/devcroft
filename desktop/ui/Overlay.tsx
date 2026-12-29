@@ -18,8 +18,8 @@ import {
   type ToastProps,
   type TooltipProps,
 } from "nsh/base";
-import { glassPopupClass, glassStyle, popoverMacosProps, popupMacosProps } from "../screens/workspaceUI";
-import { dialogAnimation, popupMotionProps, popupTransitionClass, rowPressClass } from "./motion";
+import { glassPopupClass, glassStyle, popoverMacosProps, popupMacosProps } from "./glass";
+import { dialogAnimation, popupMotionProps, rowPressClass } from "./motion";
 
 export function Menu(props: MenuProps) {
   const [local, rest] = split(props, [
@@ -35,7 +35,7 @@ export function Menu(props: MenuProps) {
     <BaseMenu
       {...rest}
       offset={local.offset ?? 4}
-      popupClass={local.popupClass ?? `${glassPopupClass} ${popupTransitionClass} min-w-[180px] gap-0.5 p-1`}
+      popupClass={local.popupClass ?? `${glassPopupClass} min-w-[180px] gap-0.5 p-1`}
       popupStyle={local.popupStyle ?? glassStyle()}
       popupMacos={local.popupMacos ?? popupMacosProps}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
@@ -73,7 +73,7 @@ export function Popover(props: PopoverProps) {
     <BasePopover
       {...rest}
       offset={local.offset ?? 6}
-      popupClass={local.popupClass ?? `${glassPopupClass} ${popupTransitionClass} p-1.5`}
+      popupClass={local.popupClass ?? `${glassPopupClass} p-1.5`}
       popupStyle={local.popupStyle ?? glassStyle()}
       popupMacos={local.popupMacos ?? popoverMacosProps}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
@@ -88,7 +88,7 @@ export function Dialog(props: DialogProps) {
     <BaseDialog
       {...rest}
       animation={local.animation ?? dialogAnimation("fade")}
-      backdropClass={local.backdropClass ?? "bg-black/60"}
+      backdropClass={local.backdropClass ?? "bg-dev-scrim"}
       class={local.class ?? "absolute inset-0 items-center justify-center"}
     />
   );

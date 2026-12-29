@@ -1,8 +1,6 @@
 import { View, token, type ViewRef } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Tooltip } from "../ui";
 import type { ProviderInstanceDto } from "devcroft/native";
-import { Tooltip } from "../ui/Overlay";
-import { rowPressClass } from "../ui/motion";
 import { ProviderIcon } from "./BrandIcons";
 import { Text, appFontScale } from "./fontScale";
 import { Icon } from "./workspaceUI";
@@ -41,13 +39,13 @@ export function ModelPickerRow(props: {
   const cells = standard
     ? columns.map((label) => model.efforts.find((e) => e.label === label))
     : model.efforts;
-  const buttonClass = `rounded-md hover:bg-dev-hover focus-visible:outline-2 focus-visible:outline-ring ${rowPressClass}`;
+  const buttonClass = "rounded-md hover:bg-dev-hover";
   return (
     <View
       ref={props.rowRef}
       class={`gap-1 rounded-lg border p-1 ${props.stacked ? "" : "flex-row items-center"} ${props.highlighted ? "border-dev-outline bg-dev-selected" : "border-transparent"}`}
     >
-      <Button
+      <Button embedded
         accessibilityLabel={label}
         accessibilityHint={`${name} · ${effort}`}
         selected={props.highlighted}
@@ -72,7 +70,7 @@ export function ModelPickerRow(props: {
           const selected = () => (props.preview ?? effort) === option.label;
           const active = () => props.current && effort === option.label;
           return (
-            <Button
+            <Button embedded
               accessibilityLabel={`${model.label} · ${name} · ${option.label}`}
               accessibilityHint={option.description}
               tooltip={option.description ? <Tooltip><Text class="text-xs text-foreground">{option.description}</Text></Tooltip> : undefined}

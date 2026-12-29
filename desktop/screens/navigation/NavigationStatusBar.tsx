@@ -1,10 +1,20 @@
 import { Overlay, Scroll, Text, View, cleanup, keymap, signal, windowSize } from "nsh";
-import { Button, Input } from "nsh/base";
-import { Toast } from "../../ui";
+import { Input } from "nsh/base";
+import { Button, Toast } from "../../ui";
 import type { ActionRegistry } from "./actionRegistry";
 import { resolveStatusBarShortcuts, type PaneShortcut } from "./keymapEngine";
 import { navigationModeStyle } from "./modeStyle";
-import { focusNormalSink, setNavigationMode, showToast, activePane, navigationMode, feedbackToast, isNeovimPreset, pendingKeys, type StatusBarShortcut } from "./navigationStore";
+import {
+  focusNormalSink,
+  setNavigationMode,
+  showToast,
+  activePane,
+  navigationMode,
+  feedbackToast,
+  isNeovimPreset,
+  pendingKeys,
+  type StatusBarShortcut,
+} from "./navigationStore";
 
 const commands: Record<string, string> = {
   sessions: "nav.sessions", chat: "nav.sessions", tasks: "nav.tasks", prs: "nav.pullRequests",
@@ -87,7 +97,7 @@ export function NavigationStatusBar(props: {
             testID="navigation-status-bar"
             class="h-[24px] shrink-0 flex-row items-center gap-2 border-t border-dev-divider bg-dev-chrome px-2"
           >
-            <Button
+            <Button embedded
               accessibilityLabel={`Navigation mode: ${style.label}`}
               accessibilityHint={pending ? `Pending keys: ${pending}` : "Open keybindings settings"}
               onPress={props.onPress}
@@ -117,10 +127,10 @@ export function NavigationStatusBar(props: {
                   <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
                   <Text class="font-mono text-[10.5px] text-dev-caption">{area} · {props.viewLabel}</Text>
                 </View>
-                <Button accessibilityLabel="Open commands" class="h-5 justify-center" onPress={props.onCommands}>
+                <Button embedded accessibilityLabel="Open commands" class="h-5 justify-center" onPress={props.onCommands}>
                   {renderShortcut({ key: showActionKeys ? ":" : "", label: "Cmd" })}
                 </Button>
-                <Button accessibilityLabel="Open keyboard shortcuts" class="h-5 justify-center" onPress={props.onHelp}>
+                <Button embedded accessibilityLabel="Open keyboard shortcuts" class="h-5 justify-center" onPress={props.onHelp}>
                   {renderShortcut({ key: showActionKeys ? "?" : "", label: "Help" })}
                 </Button>
               </View>

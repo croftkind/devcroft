@@ -1,6 +1,6 @@
-import { Scroll, computed, type ViewRef } from "nsh";
+import { token, Scroll, computed, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
-import { Button } from "nsh/base";
+import { Button } from "../ui";
 import type { RepoFileListState } from "./editorStore";
 import { FileLanguageIcon } from "./FileIcon";
 import { buildFileTree, FileTree, type FolderExpansion } from "./FileTree";
@@ -67,36 +67,36 @@ export function EditorFileList(props: {
               const selected = () => props.activePath === path;
               const cursor = () => props.cursorKey?.() === fileKey;
               return (
-                <Button
+                <Button embedded
                   ref={(node) => props.onRowRef?.(fileKey, node)}
                   accessibilityLabel={`${props.repository ? "Open repo file" : "Open file"} ${name}`}
                   selected={selected()}
                   onPress={() => props.onOpen(path)}
-                  class={`min-w-0 flex-row items-center gap-1.5 rounded-md pr-2 hover:bg-[#17171e] ${
+                  class={`min-w-0 flex-row items-center gap-1.5 rounded-md pr-2 hover:bg-dev-hover ${
                     props.repository
                       ? `h-7 border pl-[18px] ${
                           selected()
-                            ? "border-[#2b3857] bg-[#171f31]"
+                            ? "border-dev-link/35 bg-dev-link/10"
                             : cursor()
-                              ? "border-[#4b679e] bg-[#192030]"
+                              ? "border-dev-cursor bg-dev-link/10"
                               : "border-transparent"
                         }`
                       : `h-[26px] border pl-1.5 ${
                           selected()
-                            ? "border-transparent bg-[#26262d]"
+                            ? "border-transparent bg-dev-selected"
                             : cursor()
-                              ? "border-[#4b679e] bg-[#192030]"
+                              ? "border-dev-cursor bg-dev-link/10"
                               : "border-transparent"
                         }`
                   }`}
                 >
                   <FileLanguageIcon name={name} size={13} />
-                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-[#eaedf7]" : "text-dev-muted"}`}>
+                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                     {name}
                   </Text>
-                  {!!change()?.additions && <Text class="shrink-0 font-mono text-[10px] text-[#58dbaa]">+{change()!.additions}</Text>}
-                  {!!change()?.deletions && <Text class="shrink-0 font-mono text-[10px] text-[#ff5364]">−{change()!.deletions}</Text>}
-                  {props.isDirty(path) && <StatusDot color="#e9b343" />}
+                  {!!change()?.additions && <Text class="shrink-0 font-mono text-[10px] text-dev-positive">+{change()!.additions}</Text>}
+                  {!!change()?.deletions && <Text class="shrink-0 font-mono text-[10px] text-dev-negative">−{change()!.deletions}</Text>}
+                  {props.isDirty(path) && <StatusDot color={token("dev-caution")} />}
                 </Button>
               );
             }}

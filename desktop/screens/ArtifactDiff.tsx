@@ -1,5 +1,6 @@
+import { MenuButton } from "../ui";
 import { Image, Scroll, View, effect, signal } from "nsh";
-import { DiffView, MenuButton } from "nsh/base";
+import { DiffView } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto } from "devcroft/native";
 import { Text, scaleFont } from "./fontScale";
 import { toolbarButtonClass } from "./workspaceUI";

@@ -1,8 +1,8 @@
-import { token, View, cleanup, createMotion, reduceMotion, signal, type ViewRef } from "nsh";
+import { token, View, effect, createMotion, reduceMotion, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
-import { Button } from "nsh/base";
+import { Button } from "../ui";
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { type ConversationSummaryDto, type SessionSummaryDto } from "devcroft/native";
+import type { ConversationSummaryDto, SessionSummaryDto } from "devcroft/native";
 import { Tooltip } from "../ui/Overlay";
 import { colorTransitionClass } from "../ui/motion";
 import { Icon, Spinner, runningColor, glassPopupClass, headerIconButtonClass } from "./workspaceUI";
@@ -63,15 +63,21 @@ export function conversationTitle(conversation: ConversationSummaryDto) {
 }
 
 function UnreadResult(props: { completedAt: number }) {
-  const remaining = props.completedAt + 650 - Date.now();
-  const justFinished = signal(remaining > 0);
-  if (remaining > 0) {
+  const justFinished = signal(false);
+  effect(() => {
+    const remaining = props.completedAt + 650 - Date.now();
+    justFinished.set(remaining > 0);
+    if (remaining <= 0) return;
     const timer = setTimeout(() => justFinished.set(false), Math.min(650, remaining));
-    cleanup(() => clearTimeout(timer));
-  }
-  const motion = reduceMotion() ? null : createMotion({ enter: "popIn" });
+    return () => clearTimeout(timer);
+  });
+  const motion = createMotion();
+  effect(() => {
+    if (!reduceMotion()) void motion.play("popIn");
+    return () => motion.reset();
+  });
   return (
-    <View style={reduceMotion() || !motion ? undefined : motion.style}>
+    <View style={reduceMotion() ? undefined : motion.style}>
       {justFinished() ? <Icon name="checkCircle" size={13} color={token("dev-positive")} />
         : <Icon name="mail" size={13} color={token("dev-positive")} />}
     </View>
@@ -151,7 +157,7 @@ export function SidebarConversationRow(props: {
           class="pointer-events-none absolute bottom-2 left-0 top-2 w-[2px] rounded-full bg-dev-positive/70"
         />
       )}
-      <Button
+      <Button embedded
         accessibilityLabel={props.entry.title}
         accessibilityHint={[
           sidebarSessionStatusLabels[props.status],
@@ -222,15 +228,15 @@ export function SidebarConversationRow(props: {
       </Button>
 
       {hasHoverActions() && (
-        <View class="pointer-events-none absolute right-[9px] top-1.5 z-10 flex-row items-center gap-0.5 rounded-md bg-dev-panel pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100">
+        <View class="pointer-events-none absolute right-[9px] top-1.5 z-10 flex-row items-center gap-0.5 rounded-md bg-dev-panel pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
           {props.onToggleRead && (
-            <Button accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
+            <Button iconOnly embedded accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
               onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover">
               <Icon name={props.unread ? "eye" : "mail"} size={12} color={token("dev-link")} />
             </Button>
           )}
           {props.onTogglePin && session().cleanupPhase === "active" && (
-            <Button
+            <Button embedded
               accessibilityLabel={`${session().pinned ? "Unpin" : "Pin"} ${props.entry.title}`}
               tooltip={<Tooltip><Text class="text-xs text-foreground">{session().pinned ? "Unpin session" : "Pin session"}</Text></Tooltip>}
               onPress={props.onTogglePin}
@@ -240,7 +246,7 @@ export function SidebarConversationRow(props: {
             </Button>
           )}
           {props.onRename && session().cleanupPhase === "active" && (
-            <Button
+            <Button iconOnly embedded
               accessibilityLabel={`Rename ${props.entry.title}`}
               onPress={props.onRename}
               class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
@@ -249,7 +255,7 @@ export function SidebarConversationRow(props: {
             </Button>
           )}
           {props.onArchive && session().cleanupPhase === "active" && (
-            <Button
+            <Button iconOnly embedded
               accessibilityLabel={`Archive ${props.entry.title}`}
               onPress={props.onArchive}
               class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
@@ -258,7 +264,7 @@ export function SidebarConversationRow(props: {
             </Button>
           )}
           {props.onDelete && (
-            <Button
+            <Button iconOnly embedded
               accessibilityLabel={`Delete ${props.entry.title}`}
               onPress={props.onDelete}
               class="h-5 w-5 items-center justify-center rounded hover:bg-dev-negative/16"

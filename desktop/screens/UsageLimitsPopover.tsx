@@ -1,6 +1,6 @@
-import { Scroll, View, computed, effect, keymap, signal, untracked, windowSize, type ViewRef } from "nsh";
+import { Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { Button, Popover, Spinner, Tooltip } from "../ui";
-import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
+import type { ProfileDto, ProviderUsageEntryDto } from "devcroft/native";
 import { Text, scaleFont } from "./fontScale";
 import { formatRelativeTime } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
@@ -14,8 +14,8 @@ import {
 import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
 import { Icon, glassStyle } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
-
 import type { UsageStore } from "./usageStore";
+
 const LOW_CAPACITY_THRESHOLD = 20;
 
 function usageWindows(provider: string | undefined, entry: ProviderUsageEntryDto | undefined, now: number) {
@@ -28,12 +28,11 @@ function usageWindows(provider: string | undefined, entry: ProviderUsageEntryDto
   return { usage, windows, badgeDurationMinutes: quota.badgeDurationMinutes };
 }
 
-function badgeRemaining({ windows, badgeDurationMinutes }: ReturnType<typeof usageWindows>, model: string) {
+function badgeWindow({ windows, badgeDurationMinutes }: ReturnType<typeof usageWindows>, model: string) {
   const candidates = windows.filter((win) => win.durationMinutes === badgeDurationMinutes);
   const family = model.toLowerCase().match(/\b(gemini|claude|gpt)\b/)?.[1];
   const matching = family && candidates.find((win) => win.group?.toLowerCase().includes(family));
-  const win = matching || candidates.find((win) => !win.group);
-  return win ? Math.round(Math.max(0, Math.min(100, 100 - win.usedPercent!))) : null;
+  return matching || candidates.find((win) => !win.group);
 }
 
 export function UsageLimitsPopover(props: {
@@ -123,9 +122,7 @@ export function UsageLimitsPopover(props: {
     };
   });
 
-  effect(() => {
-    if (open()) untracked(refreshUsage);
-  });
+  effect(() => open() ? props.usage.observe() : undefined);
 
   const provider = computed(() => {
     const profile = props.profiles.find((p) => p.profileId === activeId());
@@ -133,7 +130,17 @@ export function UsageLimitsPopover(props: {
     const instance = profile?.providerInstances.find((i) => i.providerInstanceId === providerInstanceId);
     const entry = profile && summaries()[profile.profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId);
     const limits = usageWindows(instance?.provider, entry, nowMs());
-    return { instance, percent: badgeRemaining(limits, instance?.provider === "antigravity" ? model : "") };
+    const badge = badgeWindow(limits, instance?.provider === "antigravity" ? model : "");
+    const percent = badge ? Math.round(Math.max(0, Math.min(100, 100 - badge.usedPercent!))) : null;
+    return { instance, percent, expires: badge?.resetsAtMs };
+  });
+
+  // The badge can outlive its cached window while polling is paused.
+  effect(() => {
+    const expires = provider().expires;
+    if (!expires) return;
+    const timer = setTimeout(() => nowMs.set(Date.now()), Math.max(0, expires - Date.now()));
+    return () => clearTimeout(timer);
   });
 
   const lastUpdatedLabel = computed(() => {

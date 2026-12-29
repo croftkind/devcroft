@@ -1,5 +1,6 @@
 import { computed, Scroll, View, signal, type ScrollEvent, type ScrollRef, type ViewRef } from "nsh";
-import { Button, type TextViewDocument } from "nsh/base";
+import type { TextViewDocument } from "nsh/base";
+import { Button } from "../ui";
 import { Text, TextView } from "./fontScale";
 import type { ArtifactBodyDto } from "devcroft/native";
 import { AttachmentImage, MermaidDiagram, mermaidExtension, type PreviewImage } from "./RichMessage";
@@ -146,10 +147,10 @@ function MarkdownDocument(props: { sections: Section[]; rendered: string; previe
       {headings.length > 0 && (
         <View class={wide()
           ? "min-h-0 shrink-0 bg-dev-canvas px-1 pt-2"
-          : "shrink-0 border-t border-[#24242a] bg-[#111115]"}
+          : "shrink-0 border-t border-dev-outline bg-dev-panel"}
           style={wide() ? { width: collapsed() ? 40 : outlineWidth } : undefined}>
           {wide() && artifact ? (
-            <Button accessibilityLabel={collapsed() ? "Show outline" : "Hide outline"}
+            <Button embedded accessibilityLabel={collapsed() ? "Show outline" : "Hide outline"}
               tooltip={<Tooltip><Text class="text-xs text-foreground">{collapsed() ? "Show outline" : "Hide outline"}</Text></Tooltip>}
               onPress={() => collapsed.update(value => !value)}
               class="mb-2 h-8 flex-row items-center justify-center gap-2 rounded-md px-2 hover:bg-dev-hover active:bg-dev-selected focus-visible:outline-2 focus-visible:outline-ring">
@@ -162,8 +163,8 @@ function MarkdownDocument(props: { sections: Section[]; rendered: string; previe
               <Text class="flex-1 text-[10.5px] font-semibold uppercase tracking-[0.8px] text-dev-caption">On this page</Text>
             </View>
           ) : (
-            <Button accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
-              class="h-8 items-center justify-center px-3 hover:bg-[#1c1c24]">
+            <Button embedded accessibilityLabel="On this page" selected={outlineOpen()} onPress={() => outlineOpen.update((open) => !open)}
+              class="h-8 items-center justify-center px-3 hover:bg-dev-hover">
               <Text class="text-[11px] font-semibold text-dev-body">On this page</Text>
             </Button>
           )}
@@ -171,7 +172,7 @@ function MarkdownDocument(props: { sections: Section[]; rendered: string; previe
             <Scroll accessibilityLabel="Markdown outline" class={wide() ? "min-h-0 flex-1" : "max-h-[160px]"}
               contentClass={artifact ? "px-2 pb-2" : "gap-0.5 px-2 pb-2"}>
               {visibleHeadings().map(({ title, level, index }) => (
-                <Button
+                <Button embedded
                   accessibilityLabel={`Jump to ${title}`}
                   selected={index === currentHeading()}
                   onPress={() => jumpTo(index)}

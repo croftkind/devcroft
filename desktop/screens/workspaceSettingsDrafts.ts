@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { cleanup, signal } from "nsh";
 import type { WorkspaceCleanupPolicyDto } from "devcroft/native";
 
 type GeneralDraft = {
@@ -19,7 +19,7 @@ type PendingClone = {
 
 // The settings window owns these signals. Switching tabs can dispose a page and
 // its requests without losing edits or reusing them for a different workspace.
-function createDraft() {
+function createDraft(isDisposed: () => boolean) {
   const general = signal<GeneralDraft | null>(null);
   const url = signal("");
   const clones = signal<PendingClone[]>([]);
@@ -34,17 +34,19 @@ function createDraft() {
   const ruleDirty = () => rule.kind() !== "authored_by_me" || !!rule.repoId() || !!rule.match()
     || !rule.autoWatch() || rule.includeDrafts();
   const dirty = () => !!general() || !!url() || !!policy() || ruleDirty();
-  return { general, url, clones, policy, rule, ruleDirty, dirty };
+  return { isDisposed, general, url, clones, policy, rule, ruleDirty, dirty };
 }
 
 export type WorkspaceSettingsDraft = ReturnType<typeof createDraft>;
 
 export function createWorkspaceSettingsDrafts() {
+  let disposed = false;
+  cleanup(() => { disposed = true; });
   const drafts = new Map<string, WorkspaceSettingsDraft>();
   return (id: string) => {
     let draft = drafts.get(id);
     if (!draft) {
-      draft = createDraft();
+      draft = createDraft(() => disposed);
       drafts.set(id, draft);
     }
     return draft;

@@ -1,11 +1,11 @@
-import { Scroll, View } from "nsh";
-import { Button } from "nsh/base";
+import { token, Scroll, View } from "nsh";
+import { Button } from "../ui";
 import { bufferKeyFor, type EditorScopeKind, type EditorStore } from "./editorStore";
 import { Text } from "./fontScale";
 import { FileLanguageIcon } from "./FileIcon";
 import { Icon, StatusDot } from "./workspaceUI";
 
-export const editorTabBarClass = "h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-[#24242a] bg-dev-field pr-2";
+export const editorTabBarClass = "h-[35px] shrink-0 flex-row items-center gap-1.5 border-b border-dev-outline bg-dev-field pr-2";
 
 export function EditorTabs(props: {
   store: EditorStore;
@@ -33,28 +33,28 @@ export function EditorTabs(props: {
             }}
             class={`group h-full shrink-0 flex-row items-center rounded-t-md border border-b-0 ${
               active()
-                ? "border-[#24242a] bg-dev-canvas"
-                : "border-transparent hover:bg-[#15151b]"
+                ? "border-dev-outline bg-dev-canvas"
+                : "border-transparent hover:bg-dev-hover"
             }`}
           >
-            <Button
+            <Button embedded
               accessibilityLabel={`${repository ? "Repo tab" : "Tab"} ${name}`}
               selected={active()}
               onPress={() => props.store.openFile(...target)}
               class="h-full flex-row items-center gap-1.5 pl-2 pr-1"
             >
               <FileLanguageIcon name={name} size={13} />
-              <Text class={`max-w-[152px] line-clamp-1 font-mono text-[11px] ${active() ? "font-medium text-[#ececf2]" : "text-dev-caption"}`}>
+              <Text class={`max-w-[152px] line-clamp-1 font-mono text-[11px] ${active() ? "font-medium text-dev-foreground" : "text-dev-caption"}`}>
                 {name}
               </Text>
-              {dirty() && <StatusDot color="#e9b343" />}
+              {dirty() && <StatusDot color={token("dev-caution")} />}
             </Button>
-            <Button
+            <Button iconOnly embedded
               accessibilityLabel={`${repository ? "Close repo tab" : "Close tab"} ${name}`}
               onPress={() => props.store.closeTab(...target)}
-              class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-[#23232d] ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
+              class={`mr-1.5 h-5 w-5 items-center justify-center rounded hover:bg-dev-hover ${active() ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
             >
-              <Icon name="close" size={10} color={active() ? "#9696a5" : "#747484"} />
+              <Icon name="close" size={10} color={active() ? token("dev-muted") : token("dev-caption")} />
             </Button>
           </View>
         );

@@ -1,5 +1,6 @@
-import { View, cleanup, computed, effect, signal, type JSX } from "nsh";
-import { Button, Editor, type EditorRef, type EditorSelection } from "nsh/base";
+import { token, View, cleanup, computed, effect, signal, type JSX } from "nsh";
+import { Editor, type EditorRef, type EditorSelection } from "nsh/base";
+import { Button } from "../ui";
 import type { EditorBuffer } from "./editorStore";
 import { Input, Text, scaleFont } from "./fontScale";
 import { Icon } from "./workspaceUI";
@@ -116,9 +117,9 @@ export function FileEditor(props: {
 
   return (
     <>
-      <View class="min-h-[33px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-[#1f1f26] bg-dev-canvas px-3">
+      <View class="min-h-[33px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-dev-divider bg-dev-canvas px-3">
         <View class="min-w-0 flex-1 flex-row items-center">
-          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-[#747484]">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-caption">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
           <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-dev-body">{name()}</Text>
         </View>
         <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">
@@ -126,23 +127,23 @@ export function FileEditor(props: {
         </Text>
         {props.readOnly ? (
           <View class="h-6 shrink-0 flex-row items-center gap-1 border-l border-dev-divider pl-2">
-            <Icon name="lock" size={10} color="#efb742" />
-            <Text class="text-[11px] text-[#efb742]">Read-only</Text>
+            <Icon name="lock" size={10} color={token("dev-caution")} />
+            <Text class="text-[11px] text-dev-caution">Read-only</Text>
           </View>
         ) : <Text class="shrink-0 text-[11px] text-dev-muted">{isDirty() ? "Modified" : "Writable"}</Text>}
         {props.onAsk && (
-          <Button accessibilityLabel="Ask about file" onPress={ask}
-            class="h-6 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-[#ffffff08]">
-            <Icon name="bubble" size={11} color="#8fbdf1" /><Text class="text-[11px] text-[#bed2ed]">Ask</Text>
+          <Button embedded accessibilityLabel="Ask about file" onPress={ask}
+            class="h-6 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-dev-row-hover">
+            <Icon name="bubble" size={11} color={token("dev-link")} /><Text class="text-[11px] text-dev-link">Ask</Text>
           </Button>
         )}
         {isMarkdown() && (
-          <Button
+          <Button embedded
             accessibilityLabel={previewOpen() ? "Show raw Markdown" : "Show Markdown preview"}
             onPress={props.onTogglePreview}
-            class="h-5 shrink-0 items-center justify-center rounded border border-[#303545] bg-[#171a23] px-2 hover:bg-[#232838]"
+            class="h-5 shrink-0 items-center justify-center rounded border border-dev-link/35 bg-dev-hover px-2 hover:bg-dev-link/20"
           >
-            <Text class="text-[10.5px] font-medium text-[#c5d5f8]">{previewOpen() ? "Raw Markdown" : "Preview"}</Text>
+            <Text class="text-[10.5px] font-medium text-dev-link">{previewOpen() ? "Raw Markdown" : "Preview"}</Text>
           </Button>
         )}
       </View>
@@ -168,7 +169,7 @@ export function FileEditor(props: {
           search={searchQuery() ? { query: searchQuery() } : null}
           classes={{
             gutter: "bg-dev-canvas px-3",
-            lineNumber: "text-[#545462]",
+            lineNumber: "text-dev-subtle",
             content: "bg-dev-canvas px-2",
           }}
           onSelectionChange={({ selections }) => {
@@ -182,9 +183,9 @@ export function FileEditor(props: {
         {promptKind() && (
           <View
             accessibilityLabel={promptKind() === "command" ? "Editor ex command bar" : "Editor search bar"}
-            class="h-7 shrink-0 flex-row items-center gap-1.5 border-t border-[#282b3a] bg-[#101219] px-2.5"
+            class="h-7 shrink-0 flex-row items-center gap-1.5 border-t border-dev-link/35 bg-dev-panel px-2.5"
           >
-            <Text class="font-mono text-[12px] font-semibold text-[#8ab4fb]">
+            <Text class="font-mono text-[12px] font-semibold text-dev-link">
               {promptKind() === "command" ? ":" : promptKind() === "search-forward" ? "/" : "?"}
             </Text>
             <Input
@@ -201,7 +202,7 @@ export function FileEditor(props: {
               onSubmit={submitPrompt}
               onBlur={cancelPrompt}
               placeholder={promptKind() === "command" ? "w, q, wq, or line number…" : "Search in buffer…"}
-              class="h-6 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-[#eef0f8] placeholder:text-[#666b7d]"
+              class="h-6 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-dev-foreground placeholder:text-dev-link"
             />
           </View>
         )}

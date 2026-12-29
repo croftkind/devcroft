@@ -1,5 +1,12 @@
 import { batch, cleanup, host, signal } from "nsh";
-import { InboxHost, type AgentSessionsDto, type EventEnvelopeDto, type EventSubscription, type InboxCursorDto, type InboxItemDto } from "devcroft/native";
+import {
+  InboxHost,
+  type AgentSessionsDto,
+  type EventEnvelopeDto,
+  type EventSubscription,
+  type InboxCursorDto,
+  type InboxItemDto,
+} from "devcroft/native";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -79,8 +86,10 @@ export function createInboxStore(globalNotifications: boolean, options: InboxSto
 
   const reconnect = (message: string) => {
     stop();
-    error.set(message);
-    loading.set(false);
+    batch(() => {
+      error.set(message);
+      loading.set(false);
+    });
     retry = setTimeout(() => void refresh(), 1000);
   };
 

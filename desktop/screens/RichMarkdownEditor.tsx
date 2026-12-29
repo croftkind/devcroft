@@ -2,10 +2,24 @@ import { Buffer } from "buffer";
 import { Text, scaleFont, scaleLineHeight } from "./fontScale";
 import { View, cleanup, computed, effect, signal, untracked, type ViewRef } from "nsh";
 import {
-  Button, Highlight, RichEditor, RichImage, RichLink, StarterKit, TableKit,
-  TaskItem, TaskList, Typography, command, createRichEditor, setSuggestionOpen, setTextSelection, suggestion,
-  type RichEditorFile, type RichNodeJSON,
+  Highlight,
+  RichEditor,
+  RichImage,
+  RichLink,
+  StarterKit,
+  TableKit,
+  TaskItem,
+  TaskList,
+  Typography,
+  command,
+  createRichEditor,
+  setSuggestionOpen,
+  setTextSelection,
+  suggestion,
+  type RichEditorFile,
+  type RichNodeJSON,
 } from "nsh/base";
+import { Button } from "../ui";
 import type { WikiSummaryDto } from "devcroft/native";
 import { toolbarButtonClass } from "./workspaceUI";
 import { collectRichTextblocks, createRichVimController } from "./navigation/vimRichEditor";
@@ -26,7 +40,7 @@ export function WikiButton(props: {
   buttonRef?: (node: ViewRef) => void;
 }) {
   return (
-    <Button ref={props.buttonRef} class={`${toolbarButtonClass} h-7 disabled:opacity-40`}
+    <Button accessibilityLabel={props.label} embedded ref={props.buttonRef} class={`${toolbarButtonClass} h-7 disabled:opacity-40`}
       onPress={props.onPress} disabled={props.disabled} selected={props.selected}>
       <Text class="text-[11px] font-medium text-dev-body">{props.label}</Text>
     </Button>
@@ -231,12 +245,12 @@ export function RichMarkdownEditor(props: {
   return (
     <View class="min-h-0 flex-1">
       {suggestions().length > 0 && (
-        <View class="max-h-[214px] shrink-0 gap-0.5 rounded-lg border border-[#34343e] bg-[#19191f] p-1.5">
+        <View class="max-h-[214px] shrink-0 gap-0.5 rounded-lg border border-dev-outline bg-dev-card p-1.5">
           {suggestions().map((entry, index) => (
-            <Button class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-[#252530] selected:bg-[#293449]"
+            <Button accessibilityLabel={entry.title} embedded class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-hover selected:bg-dev-link/10"
               selected={index === selected()} onPress={() => insertLink(entry)}>
-              <Text class="text-[12px] text-[#e7e7ef]">{entry.title}</Text>
-              <Text class="font-mono text-[10px] text-[#9b9baa]">{entry.slug}</Text>
+              <Text class="text-[12px] text-dev-foreground">{entry.title}</Text>
+              <Text class="font-mono text-[10px] text-dev-muted">{entry.slug}</Text>
             </Button>
           ))}
         </View>
@@ -244,9 +258,9 @@ export function RichMarkdownEditor(props: {
       <RichEditor class="min-h-0 flex-1" editor={editor} editable={props.editable && !pending()}
         accessibilityLabel={props.label} placeholder={props.placeholder} autoFocus={props.autoFocus} pasteMaxSize={editorImageLimit}
         classes={{
-          content: "px-5 py-3", placeholder: "text-[#838392]",
-          nodes: { paragraph: "text-[#dfdfe8]", heading: "text-[#eef0f9]" },
-          marks: { link: "text-[#91b7ff]" },
+          content: "px-5 py-3", placeholder: "text-dev-muted",
+          nodes: { paragraph: "text-dev-body", heading: "text-dev-foreground" },
+          marks: { link: "text-dev-link" },
         }}
         styles={{
           content: { fontSize: scaleFont(14), lineHeight: scaleLineHeight(22, 14) },
@@ -269,7 +283,7 @@ export function RichMarkdownEditor(props: {
           else void pasteImages(paste.files);
         }}
         bubbleMenu={hasSelection() && props.editable && !pending() ? (
-          <View class="flex-row items-center gap-1 rounded-lg border border-[#363641] bg-[#17171d] p-1 shadow-xl">
+          <View class="flex-row items-center gap-1 rounded-lg border border-dev-outline bg-dev-card p-1 shadow-xl">
             <WikiButton label="Bold" onPress={() => style("toggleBold")} />
             <WikiButton label="Italic" onPress={() => style("toggleItalic")} />
             <WikiButton label="Code" onPress={() => style("toggleCode")} />

@@ -1,5 +1,5 @@
 import { token, Canvas, View, computed, signal, windowSize } from "nsh";
-import { Button, Popover } from "nsh/base";
+import { Button, Popover } from "../ui";
 import { Text } from "./fontScale";
 import { formatCompactTokens, type ContextUsage } from "./providerUsage";
 import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
@@ -89,7 +89,7 @@ export function ComposerStatus(props: {
         popupStyle={{ ...glassStyle(), width: Math.min(312, windowSize().width - 24) }}
         popupMacos={popoverMacosProps}
         trigger={
-          <Button
+          <Button embedded
             testID="composer-context-trigger"
             accessibilityLabel={data.accessibilityLabel}
             selected={open()}
@@ -185,7 +185,7 @@ export function ComposerStatus(props: {
           {props.onCompact && (
             <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider px-3.5 py-2.5">
               <Text class="text-[11.5px] text-dev-subtle">Summarize older turns</Text>
-              <Button
+              <Button embedded
                 accessibilityLabel="Compact session context"
                 onPress={() => {
                   open.set(false);

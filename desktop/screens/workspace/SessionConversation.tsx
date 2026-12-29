@@ -1,0 +1,304 @@
+import { View, batch } from "nsh";
+import { Text, Input } from "../fontScale";
+import { MenuButton, Button } from "../../ui";
+import { ContentHost, type ConversationSnapshotDto, type SessionDto } from "devcroft/native";
+import { maxArtifactAnchors } from "../artifactAnchors";
+import { WorkspaceConversation } from "../WorkspaceConversation";
+import { Icon, toolbarButtonClass } from "../workspaceUI";
+import { type WorkspaceController, draftComposerId } from "./workspaceController";
+
+export function createSessionConversation(controller: WorkspaceController) {
+  const {
+    sessionDraft, actionBusy, branchChoices, continuation, taskChoices, taskChoiceError, activeProfile,
+    unreadAttempt, onResultSeen, inboxFocus, loadEarlierTimeline, openChatFile, openWikiEntry,
+    openArtifact, tool, chatStartRequest, stackedHeader, floatingChatToolbarHeight, collapsedChatTitle,
+    currentSelectionForConversation, draftModelSelection, executionOptionsByConv, newSessionOptions,
+    workspaceArtifacts, activeWorkspace, profiles, actionError, providerLogin, draftAnchors, drafts,
+    openPullRequest, stream, sendMessage, sendFirstSessionMessage, activeConversationId, warmCompaction,
+    canRollover, coldWake, resumeFullContext, rolloverContext, modelSelections, convActions,
+    retrySessionCheckouts, selectSessionConversation, returnToArtifactConversation, openCheckpointDiff,
+    startReviewDialog, addressReviewInMain, createChildDialog, renameTarget, renameBusy, renameValue,
+    submitRename, renameError, openRenameSession, openTask, sessionColumns, sessionSurfaceOpen,
+  } = controller;
+
+  const DraftTaskPicker = () => (
+    <View class="flex-row flex-wrap items-center gap-1.5 border-b border-dev-divider px-4 py-2">
+      {(sessionDraft()?.tasks ?? []).map((task) => (
+        <Button embedded
+          accessibilityLabel={`Remove task #${task.taskNumber}`}
+          disabled={actionBusy()}
+          class={toolbarButtonClass}
+          onPress={() => batch(() => {
+            if (sessionDraft()?.tasks[0]?.taskId === task.taskId) {
+              branchChoices.set([]);
+              continuation.set(undefined);
+            }
+            sessionDraft.update((draft) => draft && ({
+              ...draft, tasks: draft.tasks.filter((entry) => entry.taskId !== task.taskId),
+              startTaskId: draft.startTaskId === task.taskId ? undefined : draft.startTaskId,
+            }));
+          })}
+        >
+          <Text class="text-[11px] text-dev-link">#{task.taskNumber} {task.title}</Text>
+          <Icon name="close" size={9} />
+        </Button>
+      ))}
+      <MenuButton
+        accessibilityLabel="Attach Task"
+        class={toolbarButtonClass}
+        disabled={actionBusy() || taskChoices().every((task) => sessionDraft()?.tasks.some((entry) => entry.taskId === task.taskId))}
+        items={taskChoices().filter((task) => !sessionDraft()?.tasks.some((entry) => entry.taskId === task.taskId))
+          .map((task) => ({ id: task.taskId, label: `#${task.taskNumber} ${task.title}` }))}
+        onSelect={({ id }) => {
+          const task = taskChoices().find((entry) => entry.taskId === id);
+          if (task) sessionDraft.update((draft) => draft && ({ ...draft, tasks: [...draft.tasks, task] }));
+        }}
+      >
+        <Icon name="plus" size={10} />
+        <Text class="text-[11px] text-dev-secondary">Attach task</Text>
+      </MenuButton>
+      {branchChoices().length > 0 && (
+        <MenuButton accessibilityLabel="Continue existing branch" class={toolbarButtonClass} disabled={actionBusy()}
+          items={[{ id: "fresh", label: "New branch" }, ...branchChoices().map((choice, index) => ({ id: String(index), label: choice.label }))]}
+          onSelect={({ id }) => continuation.set(id === "fresh" ? undefined : branchChoices()[Number(id)])}>
+          <Icon name="branch" size={10} />
+          <Text class="text-[11px] text-dev-secondary">{continuation()?.label ?? "New branch · Continue existing branch…"}</Text>
+        </MenuButton>
+      )}
+      {taskChoiceError() && <Text role="alert" class="text-[11px] text-dev-error">{taskChoiceError()}</Text>}
+    </View>
+  );
+
+  const ConversationSurface = (props: {
+    inactive?: boolean;
+    workspaceId: string;
+    snapshot?: ConversationSnapshotDto;
+    session: SessionDto | null;
+    sidePane?: boolean;
+    inSessionTool?: boolean;
+    focusRingInColumn?: boolean;
+  }) => {
+    const convId = () => props.snapshot?.summary.conversationId ?? draftComposerId;
+    const profileInstances = () => activeProfile()?.providerInstances ?? [];
+    const showTimelineTitle = () => !!props.session && !!props.snapshot && !props.sidePane;
+    return (
+      <WorkspaceConversation
+        inactive={props.inactive}
+        unreadAttemptId={unreadAttempt(convId())}
+        onResultSeen={(attemptId) => onResultSeen(convId(), attemptId)}
+        snapshot={props.snapshot}
+        composerFocusRequest={!props.snapshot ? sessionDraft()?.focus : undefined}
+        inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
+        workspaceId={props.workspaceId}
+        onLoadEarlier={() => props.snapshot ? loadEarlierTimeline(props.workspaceId, convId()) : Promise.resolve()}
+        onOpenFile={(path) => openChatFile(props.session, path)}
+        onOpenWiki={openWikiEntry}
+        onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
+        sidePane={props.sidePane}
+        toolPane={props.inSessionTool ? tool() : undefined}
+        focusRingInColumn={props.focusRingInColumn}
+        startRequested={showTimelineTitle() && chatStartRequest() === convId()}
+        onStartHandled={() => chatStartRequest.set(null)}
+        timelineHeader={showTimelineTitle()
+          ? <SessionTitle session={props.session!} />
+          : undefined}
+        toolbarInset={showTimelineTitle() && !stackedHeader() ? floatingChatToolbarHeight() : 0}
+        onTimelineHeaderHiddenChange={showTimelineTitle()
+          ? (hidden) => collapsedChatTitle.set(hidden ? convId() : null)
+          : undefined}
+        instances={profileInstances()}
+        selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : draftModelSelection()}
+        executionOptions={executionOptionsByConv()[convId()] ?? (convId() === draftComposerId ? newSessionOptions(draftModelSelection()) : undefined)}
+        onExecutionOptionsChange={(next) =>
+          executionOptionsByConv.update((current) => ({ ...current, [convId()]: next }))}
+        artifacts={workspaceArtifacts()?.entries ?? []}
+        onLoadMentionFiles={async (query = "") => {
+          const ws = activeWorkspace();
+          if (!ws) return { files: [], truncated: false };
+          const sessionId = props.snapshot?.summary.sessionId || "";
+          const checkedOut = new Set(props.session?.repos.filter((repo) => repo.checkoutPhase === "ready").map((repo) => repo.workspaceRepoId));
+          const trimmedQuery = query.trim();
+          const activeRepos = ws.repos.filter((r) => !r.removedAtMs);
+          const perRepo = await Promise.all(
+            activeRepos.map(async (repo) => {
+              let repoQuery = trimmedQuery;
+              if (trimmedQuery) {
+                const repoPrefixHead = `${repo.repoName.toLowerCase()}/`;
+                if (trimmedQuery.toLowerCase() === repo.repoName.toLowerCase()) {
+                  repoQuery = "";
+                } else if (trimmedQuery.toLowerCase().startsWith(repoPrefixHead)) {
+                  repoQuery = trimmedQuery.slice(repoPrefixHead.length);
+                }
+              }
+              try {
+                const res = await ContentHost.listFiles({
+                  workspaceId: ws.summary.workspaceId,
+                  scope: checkedOut.has(repo.workspaceRepoId) ? "session_repo" : "workspace_root",
+                  sessionId: checkedOut.has(repo.workspaceRepoId) ? sessionId : "",
+                  workspaceRepoId: repo.workspaceRepoId,
+                  relPrefix: "",
+                  maxEntries: 5000,
+                  query: repoQuery,
+                }
+                );
+                const files: string[] = [];
+                for (const entry of res.entries) {
+                  if (!entry.isDir) {
+                    files.push(`${repo.repoName}/${entry.relPath}`);
+                  }
+                }
+                return { files, truncated: res.truncated };
+              } catch {
+                // Ignore repo listing errors during autocomplete.
+                return { files: [] as string[], truncated: false };
+              }
+            }),
+          );
+          const results: string[] = [];
+          let anyTruncated = false;
+          for (const part of perRepo) {
+            if (part.truncated) anyTruncated = true;
+            for (const file of part.files) results.push(file);
+          }
+          return { files: results, truncated: anyTruncated };
+        }}
+        onOpenProviderLogin={() => {
+          const ws = activeWorkspace();
+          const snap = props.snapshot;
+          if (!ws) return;
+          const sel = snap ? currentSelectionForConversation(snap) : draftModelSelection();
+          const profile = profiles().find((item) => item.profileId === ws.summary.profileId);
+          const instance = profile?.providerInstances.find((item) => item.providerInstanceId === sel.providerInstanceId);
+          if (!profile || !instance || instance.provider === "scripted") {
+            actionError.set("Select a provider that supports sign-in on this workspace’s profile.");
+            return;
+          }
+          batch(() => {
+            actionError.set("");
+            providerLogin.set({ profileId: profile.profileId, instance });
+          });
+        }}
+        onAddDraftAnchor={(anchor) => {
+          const cid = convId();
+          if (!cid) return;
+          draftAnchors.update((prev) => {
+            const list = prev[cid] ?? [];
+            if (list.length >= maxArtifactAnchors) return prev;
+            if (anchor.kind === "file_attachment" && list.some((a) => a.kind === "file_attachment" && a.path === anchor.path)) {
+              return prev;
+            }
+            return { ...prev, [cid]: [...list, anchor] };
+          });
+        }}
+        onClearDraft={() => {
+          const cid = convId();
+          if (!cid) return;
+          draftAnchors.update((prev) => ({ ...prev, [cid]: [] }));
+        }}
+        draft={drafts()[convId()] ?? ""}
+        draftAnchors={draftAnchors()[convId()] ?? []}
+        onOpenArtifactAnchor={(anchor) => {
+          if (anchor.kind === "artifact") {
+            openArtifact(props.workspaceId, anchor.artifact_id, anchor.rev, anchor, convId());
+          } else if (anchor.kind === "pr_diff") {
+            void openPullRequest(props.workspaceId, anchor.pull_request_id);
+          }
+        }}
+        onOpenArtifact={(artifact) => openArtifact(props.workspaceId, artifact.artifactId, artifact.rev, undefined, convId())}
+        onRemoveArtifactAnchor={(anchor) => draftAnchors.update((all) => ({
+          ...all,
+          [convId()]: (all[convId()] ?? []).filter((item) => item !== anchor),
+        }))}
+        liveSteps={stream.stepsFor(convId())}
+        actionBusy={actionBusy()}
+        actionError={actionError()}
+        sessionRepos={props.session?.repos}
+        childConversations={props.session?.childConversations}
+        reviewConversations={props.session?.reviewConversations}
+        onDraft={(value) => drafts.update((prev) => ({ ...prev, [convId()]: value }))}
+        onSubmit={(text) => props.snapshot ? void sendMessage(text) : void sendFirstSessionMessage(text)}
+        warmCompaction={props.snapshot && convId() === activeConversationId() ? warmCompaction() : undefined}
+        coldWake={props.snapshot && canRollover() && convId() === activeConversationId()
+          ? coldWake(currentSelectionForConversation(props.snapshot).providerInstanceId) : undefined}
+        onResumeFullContext={resumeFullContext}
+        onRollover={canRollover() ? () => void rolloverContext() : undefined}
+        onCompact={() => void sendMessage("/compact")}
+        onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
+        onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
+        onCancelAttempt={(attId) => void convActions.cancelAttempt(attId)}
+        onCancelQueuedWork={(reqId) => void convActions.cancelQueuedWork(reqId)}
+        onRetryRequest={(reqId) => void convActions.retryRequest(reqId)}
+        onResolveUncertain={(attId, res) => void convActions.resolveUncertain(attId, res)}
+        onAnswerRequest={(reqId, dec, ans) => void convActions.answerRequest(reqId, dec, ans)}
+        onRetryCheckouts={props.session ? () => void retrySessionCheckouts() : undefined}
+        onBackToMain={
+          props.session && props.snapshot?.summary.kind !== "session_main"
+            ? () => selectSessionConversation(props.session!.mainConversationId, props.inSessionTool)
+            : undefined
+        }
+        onOpenThread={props.session ? (targetId) => selectSessionConversation(targetId, props.inSessionTool) : undefined}
+        onOpenCheckpointDiff={props.session ? (attemptId, repoName) => {
+          if (props.sidePane && !props.inSessionTool) returnToArtifactConversation(true);
+          openCheckpointDiff(attemptId, repoName);
+        } : undefined}
+        onStartReview={
+          props.session
+            ? (targetRepos) => startReviewDialog.set({ targetRepos })
+            : undefined
+        }
+        onAddressReviewInMain={props.session ? (req) => void addressReviewInMain(req) : undefined}
+        onNewChildWithOtherProvider={
+          props.session && profileInstances().length > 1
+            ? () =>
+                createChildDialog.set({
+                  preferAlternateProviderId: props.snapshot?.summary.providerInstanceId || undefined,
+                })
+            : undefined
+        }
+      />
+    );
+  };
+
+  const SessionTitle = (props: { session: SessionDto }) => (
+    <View class="group min-w-0 gap-1.5 pb-2 pt-4">
+      {renameTarget()?.sessionId === props.session.summary.sessionId ? (
+        <>
+          <Input accessibilityLabel="Edit session title" autoFocus readonly={renameBusy()}
+            value={renameValue()} onChange={({ value }) => renameValue.set(value)}
+            submitBehavior="submit" onSubmit={() => void submitRename()}
+            onBlur={() => { if (renameTarget()) void submitRename(); }}
+            class="h-9 rounded-md border border-dev-focus bg-dev-field px-1.5 text-[22px] font-semibold text-dev-foreground" />
+          {!!renameError() && <Text role="alert" class="text-xs text-dev-error">{renameError()}</Text>}
+        </>
+      ) : (
+        <Button embedded
+          accessibilityLabel={`Rename session ${props.session.summary.title}`}
+          disabled={props.session.summary.cleanupPhase !== "active"}
+          class="flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-dev-row-hover"
+          onPress={() => openRenameSession(props.session.summary)}
+        >
+          <Text class="min-w-0 shrink text-[22px] font-semibold text-dev-foreground">{props.session.summary.title}</Text>
+          <View class="shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"><Icon name="edit" size={13} /></View>
+        </Button>
+      )}
+      <View class="flex-row flex-wrap items-center gap-2">
+        {props.session.linkedTasks.map((task) => (
+          <Button embedded accessibilityLabel={`Open session task #${task.taskNumber}`} class="h-5 justify-center rounded border border-dev-outline bg-dev-panel px-1" onPress={() => openTask(task.taskId)}>
+            <Text class="font-mono text-[11px] text-dev-body">#{task.taskNumber}</Text>
+          </Button>
+        ))}
+        {!props.session.repos.length && <Text class="font-mono text-[11px] text-dev-muted">read-only</Text>}
+        {!!props.session.repos[0]?.branchName && (
+          <View class="min-w-0 shrink flex-row items-center gap-1">
+            <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-[11px] text-dev-muted">{props.session.repos[0].branchName}</Text>
+          </View>
+        )}
+      </View>
+      {sessionColumns() && !sessionSurfaceOpen() && <View class="mt-1.5 h-px bg-dev-divider" />}
+    </View>
+  );
+
+  return {
+    ConversationSurface, DraftTaskPicker,
+  };
+}

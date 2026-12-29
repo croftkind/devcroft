@@ -1,4 +1,4 @@
-import { effect, keymap, signal } from "nsh";
+import { batch, effect, keymap, signal } from "nsh";
 import type { ActionRegistry } from "./actionRegistry";
 import { commandPaletteShortcut } from "./CommandPalette";
 import {
@@ -32,12 +32,7 @@ import {
   type StatusBarShortcut,
   type StatusBarShortcuts,
 } from "./navigationStore";
-import {
-  cyclePaneFocus,
-  getActivePaneController,
-  getPaneController,
-  movePaneFocus,
-} from "./paneRegistry";
+import { cyclePaneFocus, getActivePaneController, getPaneController, movePaneFocus } from "./paneRegistry";
 
 type NormalPrefix = "" | "g" | "z" | "[" | "]";
 
@@ -335,21 +330,16 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
   const runIfUnblocked = (actionId: string) => runGlobalShortcut(actionId);
 
-  const clearPrefix = () => {
-    if (_pendingPrefix()) {
-      _pendingPrefix.set("");
-    }
+  const clearPrefix = () => batch(() => {
+    _pendingPrefix.set("");
     clearPendingKeys();
-  };
+  });
 
   // Clear pending prefix if we leave NORMAL mode or become blocked.
   effect(() => {
     const blocked = !canRunGlobalShortcut({ allowInSettings: true });
     if (navigationMode() !== "normal" || blocked) {
-      if (_pendingPrefix()) {
-        _pendingPrefix.set("");
-        clearPendingKeys();
-      }
+      if (_pendingPrefix()) clearPrefix();
     }
   });
 
@@ -464,9 +454,11 @@ export function mountKeymapEngine(options: KeymapEngineOptions): () => void {
 
     const startPrefix = (next: Exclude<NormalPrefix, "">) => {
       if (isSettingsOpen() && next !== "g") return;
-      clearPendingKeys();
-      _pendingPrefix.set(next);
-      setPendingKeys(next);
+      batch(() => {
+        clearPendingKeys();
+        _pendingPrefix.set(next);
+        setPendingKeys(next);
+      });
     };
 
     const runPaneAction = (key: string) => {

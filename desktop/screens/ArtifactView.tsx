@@ -1,8 +1,26 @@
-import { Clipboard, Image, Scroll, View, batch, keymap, computed, effect, platform, signal, untracked, type JSX, type ScrollRef, type Signal, type ViewRef } from "nsh";
+import {
+  token,
+  Clipboard,
+  Image,
+  Scroll,
+  View,
+  batch,
+  keymap,
+  computed,
+  effect,
+  platform,
+  signal,
+  untracked,
+  type JSX,
+  type ScrollRef,
+  type Signal,
+  type ViewRef,
+} from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane, showToast } from "./navigation/navigationStore";
 import { Text, scaleFont } from "./fontScale";
-import { Button, Dialog, Editor, MenuButton, Popover, type EditorRef } from "nsh/base";
+import { Editor, type EditorRef } from "nsh/base";
+import { MenuButton, Button, Dialog, Popover } from "../ui";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft/native";
 import { ArtifactDiff } from "./ArtifactDiff";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -10,10 +28,7 @@ import { ArtifactHtmlPreview, type ReviewMode } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime, nextCommandId } from "./hostUtils";
-import {
-  Icon, glassControlStyle, headerPillButtonClass,
-  toolbarButtonClass, type CenterHeaderSlot,
-} from "./workspaceUI";
+import { Icon, glassControlStyle, headerPillButtonClass, toolbarButtonClass, type CenterHeaderSlot } from "./workspaceUI";
 
 export function artifactFormat(mimeType: string) {
   return mimeType === "text/markdown" ? "Markdown" : mimeType === "text/html" ? "HTML" : "Image";
@@ -232,7 +247,7 @@ export function createArtifactView(props: {
       <View class="min-w-0 shrink flex-row items-center">
         <MenuButton
           accessibilityLabel="Revision history"
-          class="min-w-0 shrink flex-row items-center gap-2 rounded-md px-1 py-1 hover:bg-[#ffffff0a]"
+          class="min-w-0 shrink flex-row items-center gap-2 rounded-md px-1 py-1 hover:bg-dev-row-hover"
           disabled={!history().length}
           items={history().map((revision, index) => ({
             id: String(revision.rev),
@@ -249,7 +264,7 @@ export function createArtifactView(props: {
             if (selectedId) props.onOpenRevision(props.workspaceId, selectedId, Number(id));
           }}
         >
-          <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? "#34d399" : "#aa92ff"} />
+          <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? token("dev-positive") : token("dev-violet")} />
           <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-dev-foreground">{currentBody()?.title || metadata()?.title || "Artifact"}</Text>
           {latest() > 1 && <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>}
           {metadata()?.archived && <Text class="text-[11px] text-dev-muted">Archived</Text>}
@@ -257,22 +272,22 @@ export function createArtifactView(props: {
       </View>
     ),
     center: () => () => (currentBody() && canPreview() ? (
-      <View role="toolbar" accessibilityLabel="Artifact display mode" class="shrink-0 flex-row items-center rounded-md border border-dev-divider bg-[#ffffff08] p-px">
-        <Button
-          class="h-5 justify-center rounded px-2 hover:bg-[#ffffff0a] selected:bg-[#ffffff24]"
+      <View role="toolbar" accessibilityLabel="Artifact display mode" class="shrink-0 flex-row items-center rounded-md border border-dev-divider bg-dev-row-hover p-px">
+        <Button accessibilityLabel="Preview" embedded
+          class="h-5 justify-center rounded px-2 hover:bg-dev-row-hover selected:bg-dev-row-selected"
           selected={mode() === "preview"}
           onPress={() => changeMode("preview")}
         >
-          <Text class="text-[11px] text-[#d8d8e1]">Preview</Text>
+          <Text class="text-[11px] text-dev-body">Preview</Text>
         </Button>
-        {!image() && <Button
-          class="h-5 justify-center rounded px-2 hover:bg-[#ffffff0a] selected:bg-[#ffffff24]"
+        {!image() && <Button accessibilityLabel="Source" embedded
+          class="h-5 justify-center rounded px-2 hover:bg-dev-row-hover selected:bg-dev-row-selected"
           selected={sourceVisible()}
           onPress={() => changeMode("source")}
         >
-          <Text class="text-[11px] text-[#d8d8e1]">Source</Text>
+          <Text class="text-[11px] text-dev-body">Source</Text>
         </Button>}
-        {latest() > 1 && <Button class={toolbarButtonClass} selected={mode() === "diff"} onPress={() => changeMode("diff")}>
+        {latest() > 1 && <Button accessibilityLabel="Diff" embedded class={toolbarButtonClass} selected={mode() === "diff"} onPress={() => changeMode("diff")}>
           <Text class="text-xs text-dev-body">Diff</Text>
         </Button>}
       </View>
@@ -280,20 +295,20 @@ export function createArtifactView(props: {
     trailing: () => (
       <>
         {selected() && (
-          <Button accessibilityLabel="Attach selection" class={toolbarButtonClass} onPress={attach}>
-            <Icon name="clip" size={12} color="#69a7ff" />
-            <Text class="text-[11px] text-[#c8d7ff]">Attach selection</Text>
+          <Button embedded accessibilityLabel="Attach selection" class={toolbarButtonClass} onPress={attach}>
+            <Icon name="clip" size={12} color={token("dev-link")} />
+            <Text class="text-[11px] text-dev-link">Attach selection</Text>
           </Button>
         )}
         <Popover placement="bottom" align="end" offset={6} open={actionsOpen()}
           onOpenChange={({ open }) => { actionsOpen.set(open); detailsOpen.set(false); }}
           popupClass="rounded-lg border border-dev-divider bg-dev-panel p-1 shadow-xl"
-          trigger={<Button accessibilityLabel="Artifact actions" class="h-[22px] w-[22px] items-center justify-center rounded-md border border-dev-divider bg-[#ffffff08] hover:bg-[#ffffff14]">
+          trigger={<Button iconOnly embedded accessibilityLabel="Artifact actions" class="h-[22px] w-[22px] items-center justify-center rounded-md border border-dev-divider bg-dev-row-hover hover:bg-dev-row-hover">
             <Icon name="more" size={13} />
           </Button>}>
           <View class="gap-1">
             {() => props.originControls?.(() => actionsOpen.set(false))}
-            <Button class={toolbarButtonClass} onPress={() => detailsOpen.update(open => !open)}>
+            <Button accessibilityLabel="Artifact details" embedded class={toolbarButtonClass} onPress={() => detailsOpen.update(open => !open)}>
               <Icon name={detailsOpen() ? "chevron" : "chevronRight"} size={12} />
               <Text class="text-xs text-dev-body">Artifact details</Text>
             </Button>
@@ -301,18 +316,18 @@ export function createArtifactView(props: {
               <Text class="text-xs text-dev-caption">{[metadata() && artifactFormat(metadata()!.mimeType), `v${rev()}`, selectedRevision() && formatRelativeTime(selectedRevision()!.createdAtMs)].filter(Boolean).join(" · ")}</Text>
               {!!selectedRevision()?.summary && <Scroll class="max-h-48"><View selectable><Text class="text-xs text-dev-body">{selectedRevision()?.summary}</Text></View></Scroll>}
             </View>}
-            <Button class={toolbarButtonClass} disabled={!currentBody()} onPress={() => { actionsOpen.set(false); attach(); }}>
-              <Icon name="clip" size={12} color="#69a7ff" />
+            <Button accessibilityLabel={selected() ? "Reference selection in chat" : "Reference in chat"} embedded class={toolbarButtonClass} disabled={!currentBody()} onPress={() => { actionsOpen.set(false); attach(); }}>
+              <Icon name="clip" size={12} color={token("dev-link")} />
               <Text class="text-[11px] text-dev-body">{selected() ? "Reference selection in chat" : "Reference in chat"}</Text>
             </Button>
             {currentBody() && !image() && (
-              <Button class={toolbarButtonClass} onPress={() => void copyContent()}>
+              <Button accessibilityLabel="Copy content" embedded class={toolbarButtonClass} onPress={() => void copyContent()}>
                 <Icon name="copy" size={12} />
                 <Text class="text-xs text-dev-body">Copy content</Text>
               </Button>
             )}
             {currentBody() && currentBody()!.rev < latest() && (
-              <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => {
+              <Button accessibilityLabel="Restore this revision" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => {
                 actionsOpen.set(false);
                 confirmation.set({ artifactId: artifactId()!, rev: rev()!, expectedRev: latest(), commandId: nextCommandId("restore-artifact") });
               }}>
@@ -338,10 +353,10 @@ export function createArtifactView(props: {
       onFocusIn={() => setActivePane("center")}
     >
       {htmlPreview() && <View role="toolbar" accessibilityLabel="HTML review mode" class="flex-row items-center gap-1 border-b border-dev-divider px-3 py-1">
-        <Button class={toolbarButtonClass} selected={reviewMode() === "annotate"} onPress={() => setReviewMode("annotate")}>
+        <Button accessibilityLabel="Annotate" embedded class={toolbarButtonClass} selected={reviewMode() === "annotate"} onPress={() => setReviewMode("annotate")}>
           <Text class="text-xs text-dev-body">Annotate</Text>
         </Button>
-        <Button class={toolbarButtonClass} selected={reviewMode() === "interact"} onPress={() => setReviewMode("interact")}>
+        <Button accessibilityLabel="Interact" embedded class={toolbarButtonClass} selected={reviewMode() === "interact"} onPress={() => setReviewMode("interact")}>
           <Text class="text-xs text-dev-body">Interact</Text>
         </Button>
         <Text class="text-xs text-dev-caption">{keymap.label("mod+alt+a")}</Text>
@@ -353,20 +368,20 @@ export function createArtifactView(props: {
           <Text class="text-sm font-semibold text-dev-foreground">Restore revision {confirmation()?.rev}?</Text>
           <Text class="text-xs text-dev-body">This creates a new revision and keeps all earlier versions.</Text>
           <View class="flex-row justify-end gap-2">
-            <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => confirmation.set(undefined)}><Text>Cancel</Text></Button>
-            <Button class={toolbarButtonClass} disabled={restoring()} onPress={() => void restore()}><Text>Restore</Text></Button>
+            <Button accessibilityLabel="Cancel" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => confirmation.set(undefined)}><Text>Cancel</Text></Button>
+            <Button accessibilityLabel="Restore" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => void restore()}><Text>Restore</Text></Button>
           </View>
         </View>
       </Dialog>}
       {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">{attachError()}</Text>}
       {previewRangeUnavailable() && (
-        <Text class="px-3 py-2 text-[12px] text-[#9696a3]">Select this passage in Source to attach it.</Text>
+        <Text class="px-3 py-2 text-[12px] text-dev-muted">Select this passage in Source to attach it.</Text>
       )}
       {!!historyError() && (
-        <View class="flex-row items-center gap-2 border-b border-[#32282d] px-3 py-2">
+        <View class="flex-row items-center gap-2 border-b border-dev-outline px-3 py-2">
           <Text role="alert" class="flex-1 text-[12px] text-dev-error-label">Could not load revision history. {historyError()}</Text>
-          <Button class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
-            <Text class="text-[11px] text-[#d8d8e1]">Retry history</Text>
+          <Button accessibilityLabel="Retry history" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
+            <Text class="text-[11px] text-dev-body">Retry history</Text>
           </Button>
         </View>
       )}
@@ -378,11 +393,11 @@ export function createArtifactView(props: {
               {bodyError() ? (
                 <>
                   <Text role="alert" class="text-[12px] text-dev-error-label">Could not open revision {rev()}. {bodyError()}</Text>
-                  <Button class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
-                    <Text class="text-[11px] text-[#d8d8e1]">Retry revision</Text>
+                  <Button accessibilityLabel="Retry revision" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
+                    <Text class="text-[11px] text-dev-body">Retry revision</Text>
                   </Button>
                 </>
-              ) : <Text class="text-[12px] text-[#9696a3]">Loading revision {rev()}…</Text>}
+              ) : <Text class="text-[12px] text-dev-muted">Loading revision {rev()}…</Text>}
             </View>
           );
         }
@@ -391,7 +406,7 @@ export function createArtifactView(props: {
           <Image class="min-h-0 flex-1 object-contain" accessibilityLabel="Artifact image" src={value.content} />
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs text-dev-caption">{value.artifact.mimeType} · {value.sizeBytes} B · v{value.rev}</Text>
-            <Button class={toolbarButtonClass} onPress={attach}><Text class="text-xs text-dev-body">Reference in chat</Text></Button>
+            <Button accessibilityLabel="Reference in chat" embedded class={toolbarButtonClass} onPress={attach}><Text class="text-xs text-dev-body">Reference in chat</Text></Button>
           </View>
         </View>;
         const target = requested();

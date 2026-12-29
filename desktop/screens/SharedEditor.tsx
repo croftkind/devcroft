@@ -1,6 +1,7 @@
-import { type JSX, signal, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
+import { token, type JSX, signal, View, cleanup, computed, effect, keymap, type ViewRef } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, DiffView, type EditorRef } from "nsh/base";
+import { DiffView, type EditorRef } from "nsh/base";
+import { Button } from "../ui";
 import type { SessionDto, WorkspaceRepoDto } from "devcroft/native";
 import { bufferKeyFor, repoKeyFor, type EditorStore } from "./editorStore";
 import { FileEditor, type FileExcerpt } from "./FileEditor";
@@ -78,15 +79,15 @@ export function createSharedEditor(props: {
   });
   const LockNotice = () => () => isLocked() && activeRepo() && (
     <View accessibilityLabel="Write lock warning"
-      class="shrink-0 flex-row items-center gap-2 border-b border-[#49361c] bg-[#231c12] px-3 py-1.5">
-      <Icon name="lock" size={12} color="#eaa735" />
-      <Text class="min-w-0 flex-1 text-[11px] text-[#f1cb75]">
+      class="shrink-0 flex-row items-center gap-2 border-b border-dev-caution/35 bg-dev-caution/10 px-3 py-1.5">
+      <Icon name="lock" size={12} color={token("dev-caution")} />
+      <Text class="min-w-0 flex-1 text-[11px] text-dev-caution">
         Read-only — {owner()?.title || "An agent"} holds the write lock on {activeRepo()!.repoName}.
       </Text>
       {owner() && (
-        <Button accessibilityLabel="Open lock owner thread" onPress={() => props.onOpenThread(owner()!.conversationId)}
-          class="h-6 shrink-0 justify-center rounded-md border border-[#694b20] bg-[#352611] px-2 hover:bg-[#463418]">
-          <Text class="text-[11px] text-[#ffe295]">Open thread</Text>
+        <Button embedded accessibilityLabel="Open lock owner thread" onPress={() => props.onOpenThread(owner()!.conversationId)}
+          class="h-6 shrink-0 justify-center rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2 hover:bg-dev-caution/20">
+          <Text class="text-[11px] text-dev-caution">Open thread</Text>
         </Button>
       )}
     </View>
@@ -159,40 +160,40 @@ export function createSharedEditor(props: {
         {() => activeBuffer()?.diskChangedWhileDirty && (
           <View
             accessibilityLabel="Repository dirty draft conflict banner"
-            class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-[#5f471c] bg-[#261c0e] px-3 py-1.5"
+            class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-dev-caution/35 bg-dev-caution/10 px-3 py-1.5"
           >
-            <Icon name="alert" size={12} color="#f6b64b" />
-            <Text class="min-w-0 flex-1 text-[11px] text-[#f5d28c]">
+            <Icon name="alert" size={12} color={token("dev-caution")} />
+            <Text class="min-w-0 flex-1 text-[11px] text-dev-caution">
               File changed on disk while you have unsaved edits.
             </Text>
-            <Button
+            <Button embedded
               accessibilityLabel="Compare repository disk changes"
               onPress={() => props.store.toggleCompare(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#6e5225] bg-[#332613] px-2"
+              class="h-6 items-center justify-center rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2"
             >
-              <Text class="text-[10.5px] font-medium text-[#f6deb0]">
+              <Text class="text-[10.5px] font-medium text-dev-caution">
                 {activeBuffer()!.compareOpen ? "Hide Compare" : "Compare"}
               </Text>
             </Button>
-            <Button
+            <Button embedded
               accessibilityLabel="Reload repository file from disk"
               onPress={() => props.store.reloadFromDisk(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#355c4c] bg-[#162922] px-2"
+              class="h-6 items-center justify-center rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2"
             >
-              <Text class="text-[10.5px] font-medium text-[#82dfb0]">Reload from disk</Text>
+              <Text class="text-[10.5px] font-medium text-dev-positive">Reload from disk</Text>
             </Button>
-            <Button
+            <Button embedded
               accessibilityLabel="Keep repository draft"
               onPress={() => props.store.keepDraft(activeBufferKey())}
-              class="h-6 items-center justify-center rounded-md border border-[#363644] bg-dev-card px-2"
+              class="h-6 items-center justify-center rounded-md border border-dev-link/35 bg-dev-card px-2"
             >
-              <Text class="text-[10.5px] font-medium text-[#d8d8e4]">Keep draft</Text>
+              <Text class="text-[10.5px] font-medium text-dev-body">Keep draft</Text>
             </Button>
           </View>
         )}
 
         {() => (activeBuffer()?.error ? (
-          <View class="shrink-0 border-b border-[#5f3134] bg-[#241315] px-3 py-1.5">
+          <View class="shrink-0 border-b border-dev-negative/35 bg-dev-negative/10 px-3 py-1.5">
             <Text role="alert" class="text-[11px] text-dev-error-label">{activeBuffer()!.error}</Text>
           </View>
         ) : null)}
@@ -211,15 +212,15 @@ export function createSharedEditor(props: {
           if (state === "empty") {
             return (
               <View class="min-h-0 flex-1 items-center justify-center gap-2 p-6">
-                <Icon name="file" size={20} color="#585866" />
-                <Text class="text-xs text-[#8a8a98]">Select a file from the Explorer to open it.</Text>
+                <Icon name="file" size={20} color={token("dev-subtle")} />
+                <Text class="text-xs text-dev-muted">Select a file from the Explorer to open it.</Text>
               </View>
             );
           }
           if (state === "loading") {
             return (
               <View class="min-h-0 flex-1 items-center justify-center">
-                <Text class="text-xs text-[#8a8a98]">Loading {activePath()}…</Text>
+                <Text class="text-xs text-dev-muted">Loading {activePath()}…</Text>
               </View>
             );
           }

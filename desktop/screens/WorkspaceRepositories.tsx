@@ -1,4 +1,4 @@
-import { View, computed, resource, signal, token } from "nsh";
+import { View, cleanup, computed, resource, signal, token } from "nsh";
 import { WorkspaceHost, type WorkspaceDto, type WorkspaceRepoDto } from "devcroft/native";
 import { Button, Dialog, Icon, IconButton, Spinner, Surface, Tooltip } from "../ui";
 import { Input, Text } from "./fontScale";
@@ -16,7 +16,10 @@ export function WorkspaceRepositories(props: {
   onWorkspaceChanged: (ws: WorkspaceDto) => void;
 }) {
   const workspaceId = props.workspace.summary.workspaceId;
-  const { url, clones } = props.draft;
+  // Clone results belong to the settings window, while notices belong to this tab.
+  const { url, clones, isDisposed } = props.draft;
+  let mounted = true;
+  cleanup(() => { mounted = false; });
   const repos = computed(() => props.workspace.repos.filter((repo) => !repo.removedAtMs));
   const adding = signal(!!url());
   const expanded = signal(false);
@@ -49,10 +52,12 @@ export function WorkspaceRepositories(props: {
     clones.update((list) => [...list.filter((item) => item.id !== id), { id, repoName, cloneUrl }]);
     try {
       const updated = await WorkspaceHost.addRepo({ workspaceId, cloneUrl });
+      if (isDisposed()) return;
       clones.update((list) => list.filter((item) => item.id !== id));
       props.onWorkspaceChanged(updated);
-      message.set(`Added ${repoName}.`);
+      if (mounted) message.set(`Added ${repoName}.`);
     } catch (err) {
+      if (isDisposed()) return;
       const reason = err instanceof Error ? err.message : String(err);
       clones.update((list) => list.map((item) => item.id === id ? { ...item, error: reason || "Clone failed." } : item));
     }

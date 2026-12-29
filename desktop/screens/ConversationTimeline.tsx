@@ -1,17 +1,43 @@
 import { Clipboard, View, cleanup, computed, effect, signal, token, untracked, windowSize, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Popover } from "nsh/base";
+import { Button, Popover } from "../ui";
 import type { JSX } from "nsh/jsx-runtime";
-import { type ArtifactPublicationDto, type AttemptDto, type ConversationSummaryDto, type InboxItemDto, type ProviderInstanceDto, type RuntimeRequestDto, type SessionRepoDto, type TimelineItemDto, type WorkRequestDto } from "devcroft/native";
+import type {
+  ArtifactPublicationDto,
+  AttemptDto,
+  ConversationSummaryDto,
+  InboxItemDto,
+  ProviderInstanceDto,
+  RuntimeRequestDto,
+  SessionRepoDto,
+  TimelineItemDto,
+  WorkRequestDto,
+} from "devcroft/native";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";
 import { formatRelativeTime } from "./hostUtils";
-import { computeTurnUsageBreakdown, formatCompactTokens, formatCostUsd, formatDurationCompact, parseUsage, turnUsageLabels } from "./providerUsage";
+import {
+  computeTurnUsageBreakdown,
+  formatCompactTokens,
+  formatCostUsd,
+  formatDurationCompact,
+  parseUsage,
+  turnUsageLabels,
+} from "./providerUsage";
 import { RichMessage } from "./RichMessage";
 import { parseTurnSteps } from "./conversationStream";
 import { TurnActivityRail } from "./TurnActivityRail";
-import { buildReviewRepoPills, parseCoordinationCard, parseMetadataObject, providerBadgeLabel, reviewPillText, threadStatusMeta, type CoordinationCardData, type ReviewRepoPill } from "./threadUiHelpers";
+import {
+  buildReviewRepoPills,
+  parseCoordinationCard,
+  parseMetadataObject,
+  providerBadgeLabel,
+  reviewPillText,
+  threadStatusMeta,
+  type CoordinationCardData,
+  type ReviewRepoPill,
+} from "./threadUiHelpers";
 import { formatEffortLabel } from "./workspaceModels";
 import { Icon, StatusDot } from "./workspaceUI";
 
@@ -87,7 +113,7 @@ export function RuntimeRequestCard(props: {
           {props.request.options.length > 0 && (
             <View class="flex-row flex-wrap gap-1.5">
               {props.request.options.map((opt) => (
-                <Button
+                <Button embedded
                   accessibilityLabel={`Answer: ${opt}`}
                   disabled={props.busy}
                   onPress={() => props.onAnswer(props.request.runtimeRequestId, "answer", JSON.stringify(opt))}
@@ -112,7 +138,7 @@ export function RuntimeRequestCard(props: {
               }}
               class="h-8 min-w-0 flex-1 rounded-lg border border-dev-caution/35 bg-dev-panel px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
             />
-            <Button
+            <Button embedded
               accessibilityLabel="Submit answer"
               disabled={props.busy || !answerText().trim()}
               onPress={() => props.onAnswer(props.request.runtimeRequestId, "answer", JSON.stringify(answerText().trim()))}
@@ -124,7 +150,7 @@ export function RuntimeRequestCard(props: {
         </View>
       ) : (
         <View class="flex-row flex-wrap items-center gap-2">
-          <Button
+          <Button embedded
             accessibilityLabel="Allow request"
             disabled={props.busy}
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "allow", "{}")}
@@ -132,7 +158,7 @@ export function RuntimeRequestCard(props: {
           >
             <Text class="text-[11.5px] font-semibold text-warning-foreground">Allow</Text>
           </Button>
-          <Button
+          <Button embedded
             accessibilityLabel="Allow for session"
             disabled={props.busy}
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "allow_session", "{}")}
@@ -140,7 +166,7 @@ export function RuntimeRequestCard(props: {
           >
             <Text class="text-[11.5px] font-medium text-dev-caution">Allow Session</Text>
           </Button>
-          <Button
+          <Button embedded
             accessibilityLabel="Deny request"
             disabled={props.busy}
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "deny", "{}")}
@@ -156,7 +182,7 @@ export function RuntimeRequestCard(props: {
 
 export function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDto; onOpen: () => void }) {
   return (
-    <Button
+    <Button embedded
       accessibilityLabel={`Open artifact: ${props.artifact.title}, revision ${props.artifact.rev}`}
       class={`my-1.5 ${threadCardClass} hover:bg-dev-hover focus-visible:border-dev-focus`}
       onPress={props.onOpen}
@@ -187,302 +213,304 @@ function CoordinationCard(props: {
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReviewInMain?: (req: AddressReviewRequest) => void;
 }) {
-  const card = props.card;
-  const timestamp = formatRelativeTime(props.item.createdAtMs);
+  return () => {
+    const card = props.card;
+    const timestamp = formatRelativeTime(props.item.createdAtMs);
 
-  if (card.type === "delegation_created") {
-    const liveChild = computed(() => props.childConversations.find((c) => c.conversationId === card.childConversationId));
-    const status = () => threadStatusMeta(liveChild());
-    const provider = computed(() => providerBadgeLabel(card.providerInstanceId || liveChild()?.providerInstanceId, props.instances));
-    const metaLine = () => {
-      const parts: string[] = [];
-      if (provider()) parts.push(provider()!.name);
-      if (card.model) parts.push(card.model);
-      if (card.targetRepos.length > 0) parts.push(card.targetRepos.join(", "));
-      return parts.join(" · ");
-    };
-    return (
-      <View accessibilityLabel={`Delegated child card: ${card.childTitle}`} class="my-2 gap-1.5">
-        <View class="flex-row items-center gap-1.5">
-          <StatusDot color={token("dev-link")} />
-          <Text class="text-[11.5px] text-dev-metadata">
-            {timestamp ? `${timestamp} · ` : ""}Child delegated
-          </Text>
-        </View>
-        <View class={threadCardClass}>
-          <View class="flex-row items-center gap-2">
-            <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-card">
-              <Icon name="chip" size={14} color={token("dev-link")} />
-            </View>
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
-              {card.childTitle}
+    if (card.type === "delegation_created") {
+      const liveChild = computed(() => props.childConversations.find((c) => c.conversationId === card.childConversationId));
+      const status = () => threadStatusMeta(liveChild());
+      const provider = computed(() => providerBadgeLabel(card.providerInstanceId || liveChild()?.providerInstanceId, props.instances));
+      const metaLine = () => {
+        const parts: string[] = [];
+        if (provider()) parts.push(provider()!.name);
+        if (card.model) parts.push(card.model);
+        if (card.targetRepos.length > 0) parts.push(card.targetRepos.join(", "));
+        return parts.join(" · ");
+      };
+      return (
+        <View accessibilityLabel={`Delegated child card: ${card.childTitle}`} class="my-2 gap-1.5">
+          <View class="flex-row items-center gap-1.5">
+            <StatusDot color={token("dev-link")} />
+            <Text class="text-[11.5px] text-dev-metadata">
+              {timestamp ? `${timestamp} · ` : ""}Child delegated
             </Text>
-            <Text class="shrink-0 text-[10.5px] text-dev-caption">{status().label}</Text>
-            {card.childConversationId && props.onOpenThread && (
-              <Button
-                accessibilityLabel={`Open thread: ${card.childTitle}`}
-                onPress={() => props.onOpenThread?.(card.childConversationId)}
-                class={threadCardActionClass}
-              >
-                <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
-              </Button>
-            )}
           </View>
-          {metaLine() ? (
-            <Text class="pl-7 font-mono text-[11px] text-dev-muted">{metaLine()}</Text>
-          ) : null}
-          {card.content ? (
-            <Text class="pl-7 text-[12px] leading-[19px] text-dev-secondary">{card.content}</Text>
-          ) : null}
-        </View>
-      </View>
-    );
-  }
-
-  if (card.type === "child_completed") {
-    const hasStats = card.totalAdded > 0 || card.totalDeleted > 0;
-    const liveChild = computed(() => props.childConversations.find((c) => c.conversationId === card.childConversationId));
-    const provider = computed(() => providerBadgeLabel(liveChild()?.providerInstanceId, props.instances));
-    const metaLine = () => {
-      const parts: string[] = [];
-      if (provider()) parts.push(provider()!.name);
-      if (card.checkpointRepos.length > 0) parts.push(card.checkpointRepos.join(", "));
-      return parts.join(" · ");
-    };
-    return (
-      <View accessibilityLabel={`Child completion card: ${card.childTitle}`} class="my-2 gap-1.5">
-        <View class="flex-row items-center gap-1.5">
-          <StatusDot color={token("dev-positive")} />
-          <Text class="text-[11.5px] text-dev-metadata">
-            {timestamp ? `${timestamp} · ` : ""}Child completed
-          </Text>
-        </View>
-        <View class={threadCardClass}>
-          <View class="flex-row items-center gap-2">
-            <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-panel">
-              <Icon name="check" size={13} color={token("dev-positive")} />
-            </View>
-            <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
-              {card.childTitle}
-            </Text>
-            {card.childAttemptId && props.onOpenCheckpointDiff ? (
-              <Button
-                accessibilityLabel={`View checkpoint diff: ${card.childTitle}`}
-                onPress={() => props.onOpenCheckpointDiff?.(card.childAttemptId, card.checkpointRepos[0])}
-                class="h-5 shrink-0 flex-row items-center gap-1 rounded px-1.5 hover:bg-dev-hover"
-              >
-                {hasStats ? (
-                  <>
-                    <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
-                    <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
-                  </>
-                ) : (
-                  <Text class="font-mono text-[10.5px] text-dev-positive">diff</Text>
-                )}
-              </Button>
-            ) : hasStats ? (
-              <View class="shrink-0 flex-row items-center gap-1">
-                <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
-                <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
+          <View class={threadCardClass}>
+            <View class="flex-row items-center gap-2">
+              <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-card">
+                <Icon name="chip" size={14} color={token("dev-link")} />
               </View>
-            ) : null}
-            <View class="flex-1" />
-            {card.childConversationId && props.onOpenThread && (
-              <Button
-                accessibilityLabel={`Open thread: ${card.childTitle}`}
-                onPress={() => props.onOpenThread?.(card.childConversationId)}
-                class={threadCardActionClass}
-              >
-                <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
-              </Button>
-            )}
-          </View>
-          {metaLine() ? (
-            <Text class="pl-7 font-mono text-[11px] text-dev-muted">{metaLine()}</Text>
-          ) : null}
-          {card.summary ? (
-            <Text class="pl-7 text-[12px] leading-[19px] text-dev-secondary">{card.summary}</Text>
-          ) : null}
-        </View>
-      </View>
-    );
-  }
-
-  if (card.type === "child_blocker" || card.type === "child_approval_needed") {
-    const isBlocker = card.type === "child_blocker";
-    return (
-      <View
-        accessibilityLabel={`${isBlocker ? "Child blocker" : "Child approval"} card: ${card.childTitle}`}
-        class="my-1.5 gap-2 rounded-xl border border-dev-caution/35 bg-dev-caution/10 p-3"
-      >
-        <View class="flex-row items-center gap-2">
-          <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-caution/10">
-            <Icon name="alert" size={12} color={token("dev-caution")} />
-          </View>
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-caution">
-            {isBlocker ? `Blocker · ${card.childTitle}` : `Approval Needed · ${card.childTitle}`}
-          </Text>
-          {card.childConversationId && props.onOpenThread && (
-            <Button
-              accessibilityLabel={`Jump to child thread: ${card.childTitle}`}
-              onPress={() => props.onOpenThread?.(card.childConversationId)}
-              class="h-6 shrink-0 items-center justify-center rounded-md bg-warning px-2.5 hover:bg-warning/90"
-            >
-              <Text class="text-[10.5px] font-semibold text-warning-foreground">Jump to child thread</Text>
-            </Button>
-          )}
-        </View>
-        <Text class="pl-7 text-[12px] leading-[18px] text-dev-caution">
-          {isBlocker ? card.reason : `${card.title}${card.detail ? ` — ${card.detail}` : ""}`}
-        </Text>
-        {isBlocker && card.suggestedOptions.length > 0 && (
-          <View class="flex-row flex-wrap gap-1.5 pl-7">
-            {card.suggestedOptions.map((opt) => (
-              <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-2 py-0.5 text-[10.5px] text-dev-caution">
-                {opt}
+              <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
+                {card.childTitle}
               </Text>
-            ))}
+              <Text class="shrink-0 text-[10.5px] text-dev-caption">{status().label}</Text>
+              {card.childConversationId && props.onOpenThread && (
+                <Button embedded
+                  accessibilityLabel={`Open thread: ${card.childTitle}`}
+                  onPress={() => props.onOpenThread?.(card.childConversationId)}
+                  class={threadCardActionClass}
+                >
+                  <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
+                </Button>
+              )}
+            </View>
+            {metaLine() ? (
+              <Text class="pl-7 font-mono text-[11px] text-dev-muted">{metaLine()}</Text>
+            ) : null}
+            {card.content ? (
+              <Text class="pl-7 text-[12px] leading-[19px] text-dev-secondary">{card.content}</Text>
+            ) : null}
           </View>
-        )}
-      </View>
-    );
-  }
-
-  if (card.type === "child_failed" || card.type === "child_uncertain" || card.type === "child_cancelled") {
-    const isRed = card.type === "child_failed" || card.type === "child_uncertain";
-    return (
-      <View
-        accessibilityLabel={`Child status card: ${card.childTitle}`}
-        class={`my-1.5 gap-1.5 rounded-xl border p-3 ${
-          isRed ? "border-dev-negative/35 bg-dev-negative/10" : "border-dev-outline bg-dev-panel"
-        }`}
-      >
-        <View class="flex-row items-center gap-2">
-          <Icon name={isRed ? "alert" : "stop"} size={12} color={isRed ? token("dev-negative") : token("dev-muted")} />
-          <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] font-semibold ${isRed ? "text-dev-negative" : "text-dev-body"}`}>
-            {card.childTitle} · {card.type === "child_uncertain" ? "Uncertain" : card.type === "child_failed" ? "Failed" : "Cancelled"}
-          </Text>
-          {card.childConversationId && props.onOpenThread && (
-            <Button
-              accessibilityLabel={`Open thread: ${card.childTitle}`}
-              onPress={() => props.onOpenThread?.(card.childConversationId)}
-              class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
-            >
-              <Text class="text-[10.5px] font-medium text-dev-body">Open thread</Text>
-            </Button>
-          )}
         </View>
-        {card.message ? (
-          <Text class={`pl-5 text-[11.5px] leading-[17px] ${isRed ? "text-dev-negative" : "text-dev-muted"}`}>
-            {card.message}
-          </Text>
-        ) : null}
-      </View>
-    );
-  }
+      );
+    }
 
-  if (card.type === "review_started" || card.type === "review_completed" || card.type === "review_failed") {
-    const pills = computed(() => buildReviewRepoPills(
-      card.pinnedRefsRaw ?? props.reviewConversations.find((r) => r.conversationId === card.reviewConversationId)?.pinnedRefsJson,
-      props.sessionRepos,
-      true,
-    ));
-    const isFailed = card.type === "review_failed";
-    const isCompleted = card.type === "review_completed";
-    return (
-      <View accessibilityLabel={`Review card: ${card.title}`} class="my-2 gap-1.5">
-        <View class="flex-row items-center gap-1.5">
-          <StatusDot color={isFailed ? token("dev-negative") : token("dev-violet")} />
-          <Text class="text-[11.5px] text-dev-metadata">
-            {timestamp ? `${timestamp} · ` : ""}
-            {card.type === "review_started" ? "Independent review started" : isCompleted ? "Independent review completed" : "Independent review failed"}
-          </Text>
+    if (card.type === "child_completed") {
+      const hasStats = card.totalAdded > 0 || card.totalDeleted > 0;
+      const liveChild = computed(() => props.childConversations.find((c) => c.conversationId === card.childConversationId));
+      const provider = computed(() => providerBadgeLabel(liveChild()?.providerInstanceId, props.instances));
+      const metaLine = () => {
+        const parts: string[] = [];
+        if (provider()) parts.push(provider()!.name);
+        if (card.checkpointRepos.length > 0) parts.push(card.checkpointRepos.join(", "));
+        return parts.join(" · ");
+      };
+      return (
+        <View accessibilityLabel={`Child completion card: ${card.childTitle}`} class="my-2 gap-1.5">
+          <View class="flex-row items-center gap-1.5">
+            <StatusDot color={token("dev-positive")} />
+            <Text class="text-[11.5px] text-dev-metadata">
+              {timestamp ? `${timestamp} · ` : ""}Child completed
+            </Text>
+          </View>
+          <View class={threadCardClass}>
+            <View class="flex-row items-center gap-2">
+              <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-panel">
+                <Icon name="check" size={13} color={token("dev-positive")} />
+              </View>
+              <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
+                {card.childTitle}
+              </Text>
+              {card.childAttemptId && props.onOpenCheckpointDiff ? (
+                <Button embedded
+                  accessibilityLabel={`View checkpoint diff: ${card.childTitle}`}
+                  onPress={() => props.onOpenCheckpointDiff?.(card.childAttemptId, card.checkpointRepos[0])}
+                  class="h-5 shrink-0 flex-row items-center gap-1 rounded px-1.5 hover:bg-dev-hover"
+                >
+                  {hasStats ? (
+                    <>
+                      <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
+                      <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
+                    </>
+                  ) : (
+                    <Text class="font-mono text-[10.5px] text-dev-positive">diff</Text>
+                  )}
+                </Button>
+              ) : hasStats ? (
+                <View class="shrink-0 flex-row items-center gap-1">
+                  <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
+                  <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
+                </View>
+              ) : null}
+              <View class="flex-1" />
+              {card.childConversationId && props.onOpenThread && (
+                <Button embedded
+                  accessibilityLabel={`Open thread: ${card.childTitle}`}
+                  onPress={() => props.onOpenThread?.(card.childConversationId)}
+                  class={threadCardActionClass}
+                >
+                  <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
+                </Button>
+              )}
+            </View>
+            {metaLine() ? (
+              <Text class="pl-7 font-mono text-[11px] text-dev-muted">{metaLine()}</Text>
+            ) : null}
+            {card.summary ? (
+              <Text class="pl-7 text-[12px] leading-[19px] text-dev-secondary">{card.summary}</Text>
+            ) : null}
+          </View>
         </View>
+      );
+    }
+
+    if (card.type === "child_blocker" || card.type === "child_approval_needed") {
+      const isBlocker = card.type === "child_blocker";
+      return (
         <View
-          class={
-            isFailed
-              ? "gap-1.5 rounded-[10px] border border-dev-negative/35 bg-dev-card px-3 py-2.5"
-              : threadCardClass
-          }
+          accessibilityLabel={`${isBlocker ? "Child blocker" : "Child approval"} card: ${card.childTitle}`}
+          class="my-1.5 gap-2 rounded-xl border border-dev-caution/35 bg-dev-caution/10 p-3"
         >
           <View class="flex-row items-center gap-2">
-            <Icon name="shield" size={12} color={isFailed ? token("dev-negative") : token("dev-violet")} />
-            <Text class={`min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold ${isFailed ? "text-dev-negative" : "text-dev-foreground"}`}>
-              {card.title}
+            <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-caution/10">
+              <Icon name="alert" size={12} color={token("dev-caution")} />
+            </View>
+            <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-caution">
+              {isBlocker ? `Blocker · ${card.childTitle}` : `Approval Needed · ${card.childTitle}`}
             </Text>
+            {card.childConversationId && props.onOpenThread && (
+              <Button embedded
+                accessibilityLabel={`Jump to child thread: ${card.childTitle}`}
+                onPress={() => props.onOpenThread?.(card.childConversationId)}
+                class="h-6 shrink-0 items-center justify-center rounded-md bg-warning px-2.5 hover:bg-warning/90"
+              >
+                <Text class="text-[10.5px] font-semibold text-warning-foreground">Jump to child thread</Text>
+              </Button>
+            )}
           </View>
-          {pills().length > 0 && (
-            <Text class="pl-5 font-mono text-[10.5px] text-dev-link">
-              {pills().map(reviewPillText).join(" · ")}
-            </Text>
+          <Text class="pl-7 text-[12px] leading-[18px] text-dev-caution">
+            {isBlocker ? card.reason : `${card.title}${card.detail ? ` — ${card.detail}` : ""}`}
+          </Text>
+          {isBlocker && card.suggestedOptions.length > 0 && (
+            <View class="flex-row flex-wrap gap-1.5 pl-7">
+              {card.suggestedOptions.map((opt) => (
+                <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-2 py-0.5 text-[10.5px] text-dev-caution">
+                  {opt}
+                </Text>
+              ))}
+            </View>
           )}
-          {(isFailed ? card.errorMessage : card.summary) ? (
-            <Text class={`pl-5 text-[12px] leading-[19px] ${isFailed ? "text-dev-negative" : "text-dev-secondary"}`}>
-              {isFailed ? card.errorMessage : card.summary}
+        </View>
+      );
+    }
+
+    if (card.type === "child_failed" || card.type === "child_uncertain" || card.type === "child_cancelled") {
+      const isRed = card.type === "child_failed" || card.type === "child_uncertain";
+      return (
+        <View
+          accessibilityLabel={`Child status card: ${card.childTitle}`}
+          class={`my-1.5 gap-1.5 rounded-xl border p-3 ${
+            isRed ? "border-dev-negative/35 bg-dev-negative/10" : "border-dev-outline bg-dev-panel"
+          }`}
+        >
+          <View class="flex-row items-center gap-2">
+            <Icon name={isRed ? "alert" : "stop"} size={12} color={isRed ? token("dev-negative") : token("dev-muted")} />
+            <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] font-semibold ${isRed ? "text-dev-negative" : "text-dev-body"}`}>
+              {card.childTitle} · {card.type === "child_uncertain" ? "Uncertain" : card.type === "child_failed" ? "Failed" : "Cancelled"}
+            </Text>
+            {card.childConversationId && props.onOpenThread && (
+              <Button embedded
+                accessibilityLabel={`Open thread: ${card.childTitle}`}
+                onPress={() => props.onOpenThread?.(card.childConversationId)}
+                class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
+              >
+                <Text class="text-[10.5px] font-medium text-dev-body">Open thread</Text>
+              </Button>
+            )}
+          </View>
+          {card.message ? (
+            <Text class={`pl-5 text-[11.5px] leading-[17px] ${isRed ? "text-dev-negative" : "text-dev-muted"}`}>
+              {card.message}
             </Text>
           ) : null}
-          <View class="flex-row flex-wrap items-center gap-2 pl-5">
-            {isCompleted && props.onAddressReviewInMain && (
-              <Button
-                accessibilityLabel={`Address findings in Main: ${card.title}`}
-                onPress={() =>
-                  props.onAddressReviewInMain?.({
-                    reviewConversationId: card.reviewConversationId,
-                    reviewAttemptId: card.reviewAttemptId || undefined,
-                    reviewTitle: card.title,
-                    pills: pills(),
-                    fallbackSummary: card.summary,
-                  })
-                }
-                class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16"
-              >
-                <Text class="text-[10.5px] font-medium text-dev-violet">Address in Main</Text>
-              </Button>
+        </View>
+      );
+    }
+
+    if (card.type === "review_started" || card.type === "review_completed" || card.type === "review_failed") {
+      const pills = computed(() => buildReviewRepoPills(
+        card.pinnedRefsRaw ?? props.reviewConversations.find((r) => r.conversationId === card.reviewConversationId)?.pinnedRefsJson,
+        props.sessionRepos,
+        true,
+      ));
+      const isFailed = card.type === "review_failed";
+      const isCompleted = card.type === "review_completed";
+      return (
+        <View accessibilityLabel={`Review card: ${card.title}`} class="my-2 gap-1.5">
+          <View class="flex-row items-center gap-1.5">
+            <StatusDot color={isFailed ? token("dev-negative") : token("dev-violet")} />
+            <Text class="text-[11.5px] text-dev-metadata">
+              {timestamp ? `${timestamp} · ` : ""}
+              {card.type === "review_started" ? "Independent review started" : isCompleted ? "Independent review completed" : "Independent review failed"}
+            </Text>
+          </View>
+          <View
+            class={
+              isFailed
+                ? "gap-1.5 rounded-[10px] border border-dev-negative/35 bg-dev-card px-3 py-2.5"
+                : threadCardClass
+            }
+          >
+            <View class="flex-row items-center gap-2">
+              <Icon name="shield" size={12} color={isFailed ? token("dev-negative") : token("dev-violet")} />
+              <Text class={`min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold ${isFailed ? "text-dev-negative" : "text-dev-foreground"}`}>
+                {card.title}
+              </Text>
+            </View>
+            {pills().length > 0 && (
+              <Text class="pl-5 font-mono text-[10.5px] text-dev-link">
+                {pills().map(reviewPillText).join(" · ")}
+              </Text>
             )}
-            {card.reviewConversationId && props.onOpenThread && (
-              <Button
-                accessibilityLabel={`Open review: ${card.title}`}
-                onPress={() => props.onOpenThread?.(card.reviewConversationId)}
-                class={threadCardActionClass}
-              >
-                <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
-              </Button>
-            )}
+            {(isFailed ? card.errorMessage : card.summary) ? (
+              <Text class={`pl-5 text-[12px] leading-[19px] ${isFailed ? "text-dev-negative" : "text-dev-secondary"}`}>
+                {isFailed ? card.errorMessage : card.summary}
+              </Text>
+            ) : null}
+            <View class="flex-row flex-wrap items-center gap-2 pl-5">
+              {isCompleted && props.onAddressReviewInMain && (
+                <Button embedded
+                  accessibilityLabel={`Address findings in Main: ${card.title}`}
+                  onPress={() =>
+                    props.onAddressReviewInMain?.({
+                      reviewConversationId: card.reviewConversationId,
+                      reviewAttemptId: card.reviewAttemptId || undefined,
+                      reviewTitle: card.title,
+                      pills: pills(),
+                      fallbackSummary: card.summary,
+                    })
+                  }
+                  class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16"
+                >
+                  <Text class="text-[10.5px] font-medium text-dev-violet">Address in Main</Text>
+                </Button>
+              )}
+              {card.reviewConversationId && props.onOpenThread && (
+                <Button embedded
+                  accessibilityLabel={`Open review: ${card.title}`}
+                  onPress={() => props.onOpenThread?.(card.reviewConversationId)}
+                  class={threadCardActionClass}
+                >
+                  <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
+                </Button>
+              )}
+            </View>
           </View>
         </View>
-      </View>
-    );
-  }
+      );
+    }
 
-  if (card.type === "wake_limit_reached") {
-    return (
-      <View
-        accessibilityLabel="Auto-wake limit reached"
-        class="my-1.5 gap-1.5 rounded-xl border border-dev-caution/35 bg-dev-caution/10 p-3"
-      >
-        <View class="flex-row items-center gap-2">
-          <Icon name="alert" size={12} color={token("dev-caution")} />
-          <Text class="flex-1 text-[12px] font-semibold text-dev-caution">
-            Auto-wake depth limit reached ({card.wakeDepth}/{card.maxWakeDepth})
+    if (card.type === "wake_limit_reached") {
+      return (
+        <View
+          accessibilityLabel="Auto-wake limit reached"
+          class="my-1.5 gap-1.5 rounded-xl border border-dev-caution/35 bg-dev-caution/10 p-3"
+        >
+          <View class="flex-row items-center gap-2">
+            <Icon name="alert" size={12} color={token("dev-caution")} />
+            <Text class="flex-1 text-[12px] font-semibold text-dev-caution">
+              Auto-wake depth limit reached ({card.wakeDepth}/{card.maxWakeDepth})
+            </Text>
+          </View>
+          <Text class="pl-5 text-[11.5px] leading-[17px] text-dev-caution">{card.body || card.message}</Text>
+        </View>
+      );
+    }
+
+    if (card.type === "child_completion_wake") {
+      return (
+        <View class="my-1 flex-row items-center gap-2 rounded-lg border border-dev-link/35 bg-dev-panel px-3 py-1.5">
+          <Icon name="spark" size={11} color={token("dev-link")} />
+          <Text class="min-w-0 flex-1 text-[11px] text-dev-link">
+            Main thread auto-woke after child completion (depth {card.wakeDepth})
           </Text>
         </View>
-        <Text class="pl-5 text-[11.5px] leading-[17px] text-dev-caution">{card.body || card.message}</Text>
-      </View>
-    );
-  }
+      );
+    }
 
-  if (card.type === "child_completion_wake") {
-    return (
-      <View class="my-1 flex-row items-center gap-2 rounded-lg border border-dev-link/35 bg-dev-panel px-3 py-1.5">
-        <Icon name="spark" size={11} color={token("dev-link")} />
-        <Text class="min-w-0 flex-1 text-[11px] text-dev-link">
-          Main thread auto-woke after child completion (depth {card.wakeDepth})
-        </Text>
-      </View>
-    );
-  }
-
-  return null;
+    return null;
+  };
 }
 
 export const RETRYABLE_REQUEST_STATUSES = new Set(["failed", "interrupted", "cancelled"]);
@@ -517,12 +545,12 @@ export function TimelineEntry(props: {
       </View>
     );
   }
-  const card = untracked(() => parseCoordinationCard(props.item));
-  if (card) {
+  const card = computed(() => parseCoordinationCard(props.item));
+  if (untracked(card)) {
     return (
       <CoordinationCard
         item={props.item}
-        card={card}
+        card={card()!}
         instances={props.instances}
         childConversations={props.childConversations}
         reviewConversations={props.reviewConversations}
@@ -546,11 +574,19 @@ export function TimelineEntry(props: {
   const isFocused = () => !!props.inboxFocus;
   const copied = signal(false);
 
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  cleanup(() => {
+    disposed = true;
+    clearTimeout(copyTimer);
+  });
   const copyContent = () => {
     if (!props.item.content) return;
     void Clipboard.writeText(props.item.content).then(() => {
+      if (disposed) return;
+      clearTimeout(copyTimer);
       copied.set(true);
-      setTimeout(() => copied.set(false), 1500);
+      copyTimer = setTimeout(() => copied.set(false), 1500);
     }).catch(() => {});
   };
 
@@ -700,7 +736,7 @@ export function TimelineEntry(props: {
         />
       ) : progress() ? (
         <View class="gap-1.5">
-          <Button
+          <Button embedded
             accessibilityLabel={progressOpen() ? "Hide progress updates" : "Show progress updates"}
             onPress={() => progressOpen.set(!progressOpen())}
             class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-dev-hover focus-visible:bg-dev-hover"
@@ -734,7 +770,7 @@ export function TimelineEntry(props: {
         <View class="flex-row items-center justify-between gap-2 rounded-lg border border-dev-negative/35 bg-dev-negative/10 px-3 py-2">
           <Text class="min-w-0 flex-1 text-[12px] text-dev-error-label">{props.attempt.errorMessage}</Text>
           {canRetry() && (
-            <Button
+            <Button embedded
               accessibilityLabel="Retry request"
               onPress={() => props.onRetry?.(props.request!.requestId)}
               class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-negative/35 bg-dev-negative/10 px-2 hover:bg-dev-negative/16"
@@ -746,7 +782,7 @@ export function TimelineEntry(props: {
       ) : canRetry() && props.attempt?.status !== "completed" ? (
         <View class="flex-row items-center gap-2">
           <Text class="font-mono text-[11px] text-dev-muted">Status: {props.request!.status}</Text>
-          <Button
+          <Button embedded
             accessibilityLabel="Retry request"
             onPress={() => props.onRetry?.(props.request!.requestId)}
             class="h-6 items-center justify-center rounded-md border border-dev-link/35 bg-dev-link/10 px-2 hover:bg-dev-link/16"
@@ -783,7 +819,7 @@ export function TimelineEntry(props: {
             );
             if (!props.onOpenCheckpointDiff) return content;
             return (
-              <Button
+              <Button embedded
                 accessibilityLabel="Inspect turn diff"
                 tooltip={cp.repos.length > 0 ? `View diff (${cp.repos.join(", ")})` : "View turn diff"}
                 onPress={() => props.onOpenCheckpointDiff?.(props.attempt!.attemptId, cp.repos[0])}
@@ -809,7 +845,7 @@ export function TimelineEntry(props: {
                 popupClass="overflow-hidden rounded-xl border border-dev-outline bg-dev-panel shadow-2xl"
                 popupStyle={{ width: Math.min(264, windowSize().width - 24) }}
                 trigger={
-                  <Button
+                  <Button embedded
                     accessibilityLabel="Turn token usage"
                     accessibilityHint={usageDetails().join(", ")}
                     selected={usageOpen()}
@@ -912,7 +948,7 @@ export function TimelineEntry(props: {
           }}
         </View>
         {hasContent() && (
-          <Button
+          <Button iconOnly embedded
             accessibilityLabel="Copy message"
             onPress={copyContent}
             class="h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-dev-hover"

@@ -1,15 +1,9 @@
 import { token, Scroll, View, computed, signal } from "nsh";
-import { Button } from "nsh/base";
+import { Button } from "../ui";
 import { Text } from "./fontScale";
 import { formatDurationCompact } from "./providerUsage";
 import { RichMessage } from "./RichMessage";
-import type {
-  CommentaryStep,
-  ThoughtStep,
-  ToolCallKind,
-  ToolCallStep,
-  TurnStep,
-} from "./conversationStream";
+import type { CommentaryStep, ThoughtStep, ToolCallKind, ToolCallStep, TurnStep } from "./conversationStream";
 import { Icon, StatusDot, runningColor, type IconName } from "./workspaceUI";
 
 type DisplayItem =
@@ -151,7 +145,7 @@ function ToolCallRow(props: {
 
   return (
     <View class="gap-1">
-      <Button
+      <Button embedded
         accessibilityLabel={`${props.tool.title}: ${props.tool.target || props.tool.status}`}
         onPress={() => { if (hasDetails()) expanded.set(!expanded()); }}
         class={`flex-row items-center gap-2 rounded-md pr-1.5 py-1 ${
@@ -220,7 +214,7 @@ function ExploreGroupRow(props: { tools: ToolCallStep[]; nowMs: number }) {
   const expanded = signal(false);
   return (
     <View class="gap-1">
-      <Button
+      <Button embedded
         accessibilityLabel={summarizeExploreGroup(props.tools)}
         onPress={() => expanded.set(!expanded())}
         class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-dev-hover"
@@ -248,7 +242,7 @@ function ThoughtRow(props: { step: ThoughtStep; nowMs: number }) {
 
   return (
     <View class="gap-1">
-      <Button
+      <Button embedded
         accessibilityLabel={isLive() ? "Thinking" : "Thought summary"}
         onPress={() => expanded.set(!expanded())}
         class="flex-row items-center gap-2 rounded-md pr-1.5 py-1 hover:bg-dev-hover"
@@ -340,7 +334,7 @@ export function TurnActivityRail(props: {
     const summary = () => summarizeTurnSteps(props.steps, props.durationText);
     return (
       <View class="gap-1.5">
-        <Button
+        <Button embedded
           accessibilityLabel={expanded() ? "Hide turn activity" : "Show turn activity"}
           onPress={() => expanded.set(!expanded())}
           class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-dev-hover focus-visible:bg-dev-hover"
@@ -371,7 +365,7 @@ export function TurnActivityRail(props: {
       {liveSplit().rail.length > 0 && (
         <View class="gap-1">
           {hiddenCount() > 0 && (
-            <Button
+            <Button embedded
               accessibilityLabel={`Show ${hiddenCount()} earlier steps`}
               onPress={() => showAllLive.set(true)}
               class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-dev-hover"
@@ -383,7 +377,7 @@ export function TurnActivityRail(props: {
             </Button>
           )}
           {showAllLive() && liveSplit().rail.length > LIVE_VISIBLE_ITEMS && (
-            <Button
+            <Button embedded
               accessibilityLabel="Collapse earlier steps"
               onPress={() => showAllLive.set(false)}
               class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-dev-hover"

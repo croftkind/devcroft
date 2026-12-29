@@ -1,7 +1,20 @@
-import { List, View, batch, cleanup, computed, effect, keymap, resource, signal, token, windowSize, type InputRef, type ListRef } from "nsh";
+import {
+  List,
+  View,
+  batch,
+  cleanup,
+  computed,
+  effect,
+  keymap,
+  resource,
+  signal,
+  token,
+  windowSize,
+  type InputRef,
+  type ListRef,
+} from "nsh";
 import { Text, Input } from "../fontScale";
-import { Button } from "nsh/base";
-import { Dialog } from "../../ui";
+import { Button, Dialog } from "../../ui";
 import { ContentHost, TaskHost, ThreadHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft/native";
 import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import { Icon, type IconName } from "../workspaceUI";
@@ -90,10 +103,17 @@ export function CommandPalette(props: {
     return key && current.key === key ? current.entries : [];
   });
 
-  // Load workspace pull requests once when palette opens for a workspace
+  // Keep each source stable as the user types within the same search mode.
+  const searchingAll = computed(() => parsed().mode === "all" && !!parsed().term);
+  const prSource = computed(() => props.onOpenPullRequest && (searchingAll() || parsed().mode === "prs")
+    ? props.workspaceId || false : false);
+  const taskSource = computed(() => searchingAll() && props.onOpenTask ? props.workspaceId || false : false);
+  const chatSource = computed(() => (searchingAll() || parsed().mode === "threads")
+    && props.onOpenGeneralChat && props.profiles?.length ? props.profiles : false);
+
   const prResource = resource(
-    () => (props.workspaceId && props.onOpenPullRequest ? { wsId: props.workspaceId, openPr: props.onOpenPullRequest } : false as const),
-    async ({ wsId, openPr }) => {
+    prSource,
+    async (wsId) => {
       try {
         const prs = await ContentHost.listPullRequests({
           workspaceId: wsId,
@@ -115,7 +135,7 @@ export function CommandPalette(props: {
             icon: "branch",
             status: prStatusBadge(pr),
             keywords: [String(pr.prNumber), `#${pr.prNumber}`, pr.headRef, pr.baseRef, pr.author, repo],
-            open: () => openPr(wsId, pr.pullRequestId),
+            open: () => props.onOpenPullRequest?.(wsId, pr.pullRequestId),
           };
         });
       } catch {
@@ -124,12 +144,11 @@ export function CommandPalette(props: {
     },
     { initialValue: [] as PaletteEntry[] },
   );
-  const prEntries = () => prResource();
+  const prEntries = () => prSource() ? prResource() : [];
 
-  // Load workspace tasks once when palette opens for a workspace
   const taskResource = resource(
-    () => (props.workspaceId && props.onOpenTask ? { wsId: props.workspaceId, openTask: props.onOpenTask } : false as const),
-    async ({ wsId, openTask }) => {
+    taskSource,
+    async (wsId) => {
       try {
         const tasks = await TaskHost.list({ workspaceId: wsId, includeArchived: false });
         return tasks
@@ -143,7 +162,7 @@ export function CommandPalette(props: {
             icon: "checkCircle",
             status: taskStatusBadge(task),
             keywords: [String(task.taskNumber), `#${task.taskNumber}`, task.status, taskStateToLabel(task.status)],
-            open: () => openTask(task.taskId),
+            open: () => props.onOpenTask?.(task.taskId),
           }));
       } catch {
         return [] as PaletteEntry[];
@@ -151,12 +170,11 @@ export function CommandPalette(props: {
     },
     { initialValue: [] as PaletteEntry[] },
   );
-  const taskEntries = () => taskResource();
+  const taskEntries = () => taskSource() ? taskResource() : [];
 
-  // Load general chats across configured profiles once when palette opens
   const generalChatsResource = resource(
-    () => (props.profiles?.length && props.onOpenGeneralChat ? { profiles: props.profiles, openChat: props.onOpenGeneralChat } : false as const),
-    async ({ profiles, openChat }): Promise<PaletteEntry[]> => {
+    chatSource,
+    async (profiles): Promise<PaletteEntry[]> => {
       const perProfile = await Promise.all(
         profiles.map(async (profile) => {
           try {
@@ -174,7 +192,7 @@ export function CommandPalette(props: {
                 detail: profiles.length > 1 ? `General Chat · ${profile.name}` : "General Chat",
                 icon: "chat" as const,
                 keywords: ["general", "chat", profile.name],
-                open: () => openChat(profile.profileId, chat.conversationId),
+                open: () => props.onOpenGeneralChat?.(profile.profileId, chat.conversationId),
               },
             }));
           } catch {
@@ -190,7 +208,7 @@ export function CommandPalette(props: {
     },
     { initialValue: [] as PaletteEntry[] },
   );
-  const generalChatEntries = () => generalChatsResource();
+  const generalChatEntries = () => chatSource() ? generalChatsResource() : [];
 
   // Live Wiki FTS5 search (and full list when explicitly in `/` mode with empty query)
   effect(() => {
@@ -452,7 +470,7 @@ export function CommandPalette(props: {
             onChange={({ value }) => search(value)}
             onSubmit={() => openEntry(active())}
           />
-          <Button
+          <Button embedded
             accessibilityLabel="Close Command Palette"
             class="justify-center rounded border border-border px-1.5 py-0.5 hover:bg-dev-row-hover"
             onPress={props.onClose}
@@ -465,7 +483,7 @@ export function CommandPalette(props: {
           {FILTER_CHIPS.map((chip) => {
             const isSelected = () => parsed().mode === chip.mode;
             return (
-              <Button
+              <Button embedded
                 accessibilityLabel={`Filter ${chip.label}`}
                 selected={isSelected()}
                 onPress={() => setPrefixMode(chip.prefix)}
@@ -503,7 +521,7 @@ export function CommandPalette(props: {
                 const entry = current.entry;
                 const isActive = () => active()?.id === entry.id;
                 return (
-                  <Button
+                  <Button embedded
                     accessibilityLabel={entry.title}
                     accessibilityHint={entry.detail}
                     selected={isActive()}

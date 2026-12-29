@@ -18,7 +18,7 @@ export function SidebarSearch(props: {
         class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle"
         accessibilityLabel={props.label} placeholder={props.placeholder} autoCorrect={false}
         value={props.value} onChange={({ value }) => props.onChange(value)} />
-      {props.value ? <IconButton label="Clear search" icon="close" size={11} class="h-5 w-5" onPress={() => props.onChange("")} />
+      {props.value ? <IconButton label="Clear search" icon="close" iconSize={11} class="h-5 w-5" onPress={() => props.onChange("")} />
         : <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>}
     </View>
   );
