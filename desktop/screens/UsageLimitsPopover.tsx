@@ -1,5 +1,5 @@
 import { Scroll, View, computed, effect, keymap, signal, untracked, windowSize, type ViewRef } from "nsh";
-import { Button, Popover, Tooltip } from "../ui";
+import { Button, Popover, Spinner, Tooltip } from "../ui";
 import { type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
 import { Text, scaleFont } from "./fontScale";
 import { formatRelativeTime } from "./hostUtils";
@@ -172,7 +172,7 @@ export function UsageLimitsPopover(props: {
             accessibilityLabel="Refresh usage and limits"
             tooltip={<Tooltip><Text class="text-xs text-foreground">Refresh usage</Text></Tooltip>}
             disabled={loading()} onPress={refreshUsage}>
-            <Icon name="refresh" size={13} />
+            {loading() ? <Spinner size={13} label="Refreshing usage and limits" /> : <Icon name="refresh" size={13} />}
           </Button>
         </View>
 
