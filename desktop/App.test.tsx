@@ -1810,6 +1810,10 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("2 urgent · 1 running");
   await app.waitFor("label:Open next");
   const updatesHeading = app.layout("Today")!;
+  const inboxLeft = app.layout("id:inbox-popover >> text:Inbox")!.x;
+  for (const heading of ["Needs attention", "Running now", "Today", "Yesterday"]) {
+    expect(app.layout(heading)!.x).toBe(inboxLeft);
+  }
   expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Needs attention")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Run workspace checks")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Approve workspace test run")!.y);
@@ -1848,6 +1852,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.press("label:Load older Inbox items");
   await app.waitFor("label:Collapse Older");
   await app.waitFor("Previous checks passed");
+  expect(app.layout("Older")!.x).toBe(inboxLeft);
   expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
