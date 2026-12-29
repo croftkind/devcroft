@@ -147,6 +147,12 @@ pub struct WorkspaceAddRepoInput {
 }
 
 #[derive(JsObject)]
+pub struct WorkspaceRepoUsageDto {
+    pub agent_repo_ids: Vec<String>,
+    pub terminal_repo_ids: Vec<String>,
+}
+
+#[derive(JsObject)]
 pub struct WorkspaceRemoveRepoInput {
     pub workspace_id: String,
     pub workspace_repo_id: String,
@@ -286,6 +292,21 @@ impl WorkspaceHost {
         })
         .await?;
         WorkspaceDto::try_from(ws)
+    }
+
+    /// Lists attached repositories in use by agents or terminals.
+    pub async fn repo_usage(workspace_id: String) -> Result<WorkspaceRepoUsageDto, String> {
+        let usage = call_host_retryable(move |client| async move {
+            client
+                .workspace_service()
+                .get_workspace_repo_usage(GetWorkspaceRequest { workspace_id })
+                .await
+        })
+        .await?;
+        Ok(WorkspaceRepoUsageDto {
+            agent_repo_ids: usage.agent_repo_ids,
+            terminal_repo_ids: usage.terminal_repo_ids,
+        })
     }
 
     /// Detaches a repository from a workspace.

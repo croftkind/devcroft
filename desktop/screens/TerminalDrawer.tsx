@@ -1,11 +1,8 @@
 import { checkoutOptions } from "./checkoutOptions";
 import { homedir } from "os";
-import { View, batch, cleanup, computed, effect, keymap, platform, signal, token } from "nsh";
+import { View, batch, cleanup, computed, effect, keymap, signal, token } from "nsh";
 import { Text, scaleFont, scaleLineHeight } from "./fontScale";
-import { Button, Tooltip } from "../ui";
-import { Dialog, Menu, MenuItem } from "nsh/base";
-import { titleBar } from "nsh/desktop";
-import { dialogAnimation } from "../ui/motion";
+import { Button, Dialog, Menu, MenuItem, Tooltip } from "../ui";
 import {
   GhosttyTerminal,
   TerminalHost,
@@ -14,14 +11,13 @@ import {
   type WorkspaceDto,
   type WorkspaceRepoDto,
 } from "devcroft/native";
-import { Icon, StatusDot, floatingWorkspaceMarginClass, glassStyle, popupMacosProps } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, floatingWorkspaceMarginClass, glassStyle } from "./workspaceUI";
 import {
   activePane,
   escapeTerminalToNormal,
   formatShortcutHint,
   isNeovimPreset,
   navigationMode,
-  navigationPreset,
   registerFocusedTerminal,
   registerShortcutScope,
   terminalShortcut,
@@ -100,10 +96,10 @@ export function TerminalDrawer(props: {
   const { checkouts, fetching, failed } = checkoutOptions(() => props.workspace, () => props.open);
   const branches = computed(() => checkouts().filter((r) => (r.sourceRepoId || r.workspaceRepoId) === repo()?.workspaceRepoId));
   const canonical = () => repo()?.defaultBranch || "Canonical";
-  const menuClass = "rounded-[10px] border border-border bg-popover p-1.5 shadow-xl";
   const heading = "px-1.5 py-1 text-[10px] font-medium tracking-[0.7px] text-muted-foreground";
-  const maximized = signal(false);
-  const triggerClass = "h-7 min-w-0 max-w-[30%] flex-row items-center gap-1.5 rounded-md px-2 hover:bg-dev-hover active:bg-dev-selected focus-visible:outline-2 focus-visible:outline-ring";
+  const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-full px-2 hover:bg-dev-row-hover active:bg-dev-row-selected focus-visible:outline-2 focus-visible:outline-ring";
+  const selectorClass = `${triggerClass} max-w-[30%]`;
+  const actionClass = "rounded-full bg-dev-divider hover:bg-dev-foreground/10 active:bg-dev-foreground/15";
   const option = (active: boolean) => `min-h-7 flex-row items-center gap-1.5 rounded-lg px-1.5 py-1 hover:bg-dev-hover focus:bg-dev-hover ${active ? "bg-dev-selected" : ""}`;
   const label = "min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-foreground";
   const hint = "font-mono text-[10px] text-muted-foreground";
@@ -145,6 +141,12 @@ export function TerminalDrawer(props: {
       ? [parts[0], parts[1], "…", ...parts.slice(-2)].join("/")
       : path;
   });
+
+  const clearScreen = () => {
+    if (!activeTerminal()) return;
+    termRef?.reset();
+    termRef?.focus();
+  };
 
   const openTerminal = (target: ReturnType<typeof terminalTarget>, index: number) =>
     TerminalHost.open({
@@ -308,12 +310,7 @@ export function TerminalDrawer(props: {
           const current = activeTerminal();
           if (current) void closeTab(current.terminalId);
         },
-        "mod+shift+k": () => {
-          if (activeTerminal()) {
-            termRef?.reset();
-            termRef?.focus();
-          }
-        },
+        "mod+shift+k": clearScreen,
       },
       { when: "always", overFocused: true },
     );
@@ -327,27 +324,26 @@ export function TerminalDrawer(props: {
     <Dialog
       accessibilityLabel="Workspace Terminal dialog"
       open={props.open}
-      animation={dialogAnimation("fade")}
       backdropClass="bg-black/40"
       closeOnEscape={false}
-      class="absolute inset-x-0 top-0"
-      style={{ bottom: maximized() && navigationPreset() === "neovim" ? 24 : 0 }}
+      class="absolute inset-0"
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
       <View
         accessibilityLabel="Workspace Terminal"
-        class={`min-h-0 flex-1 overflow-hidden border border-terminal-border bg-terminal-background ${maximized() ? "" : `${floatingWorkspaceMarginClass} rounded-lg corner-squircle shadow-xl`}`}
-        style={{
-          ...(isNeovimPreset() && navigationMode() !== "terminal" ? paneBorderStyle("terminal") : undefined),
-          marginTop: maximized() && platform.os === "macos" ? titleBar().height : undefined,
-        }}
+        class={`min-h-0 flex-1 overflow-hidden rounded-lg corner-squircle border border-terminal-border bg-terminal-background shadow-xl ${floatingWorkspaceMarginClass}`}
+        style={isNeovimPreset() && navigationMode() !== "terminal" ? paneBorderStyle("terminal") : undefined}
       >
-        <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-terminal-border bg-terminal-toolbar px-2">
-          <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle(), width: 264 }} popupMacos={popupMacosProps}
+        <View class="h-11 shrink-0 flex-row items-center gap-1 border-b border-terminal-border bg-terminal-toolbar px-3">
+          <IconButton label="Hide terminal" icon="close" size={16} color={token("dev-secondary")}
+            class={`h-7 w-7 focus-visible:outline-2 focus-visible:outline-ring ${actionClass}`}
+            tooltip={<Tooltip><Text class="text-xs text-foreground">Hide terminal {keymap.label(terminalShortcut)}</Text></Tooltip>}
+            onPress={props.onClose} />
+          <Menu align="start" offset={6} popupStyle={{ ...glassStyle(), width: 264 }}
             onOpenChange={({ open }) => menu.set(open ? "repo" : null)}
-            trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class={triggerClass}>
-              <Icon name={globalShell() ? "terminal" : "folder"} size={12} color={token("terminal-blue")} />
-              <Text class="min-w-0 shrink line-clamp-1 font-mono text-[12px] text-dev-foreground">{repoName() || (globalShell() ? "Global Shell" : "Workspace Root")}</Text>
+            trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class={selectorClass}>
+              <Icon name={globalShell() ? "terminal" : "folder"} size={14} color={token("dev-secondary")} />
+              <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">{repoName() || (globalShell() ? "Global Shell" : "Workspace Root")}</Text>
               <View class={menu() === "repo" ? "rotate-180" : ""}><Icon name="chevron" size={10} /></View>
             </View>}>
             {props.repos.length > 0 && <Text class={heading}>REPOSITORIES</Text>}
@@ -379,11 +375,11 @@ export function TerminalDrawer(props: {
             </MenuItem>
           </Menu>
           {repo() && (
-            <Menu align="start" offset={6} popupClass={menuClass} popupStyle={{ ...glassStyle(), width: 310 }} popupMacos={popupMacosProps}
+            <Menu align="start" offset={6} popupStyle={{ ...glassStyle(), width: 310 }}
               onOpenChange={({ open }) => menu.set(open ? "branch" : null)}
-              trigger={<View role="button" accessibilityLabel="Workspace terminal checkout" class={triggerClass}>
-                <Icon name="branch" size={12} color={token("terminal-green")} />
-                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[12px] text-dev-foreground">
+              trigger={<View role="button" accessibilityLabel="Workspace terminal checkout" class={selectorClass}>
+                <Icon name="branch" size={14} color={token("dev-secondary")} />
+                <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">
                   {terminalTarget().sessionId ? selected()?.branch : canonical()}
                 </Text>
                 <View class={menu() === "branch" ? "rotate-180" : ""}><Icon name="chevron" size={10} /></View>
@@ -420,12 +416,12 @@ export function TerminalDrawer(props: {
           )}
           <View class="h-3 w-px bg-terminal-border" />
           <View class="min-w-0 flex-1">
-            <Menu align="start" popupClass="rounded-lg border border-border bg-popover p-1 shadow-xl" popupStyle={{ width: 220 }}
+            <Menu align="start" popupStyle={{ ...glassStyle(), width: 220 }}
               onOpenChange={({ open }) => menu.set(open ? "tab" : null)}
               trigger={
                 <View role="button" tooltip={<Tooltip><Text class="text-xs text-foreground">{activeTerminal()?.cwd}</Text></Tooltip>}
                   accessibilityLabel={`Workspace terminal tab ${activeTerminal()?.label || activeId()}`}
-                  class="h-7 flex-row items-center gap-1 rounded-md px-2 hover:bg-dev-hover active:bg-dev-selected focus-visible:outline-2 focus-visible:outline-ring">
+                  class={triggerClass}>
                   <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-terminal-muted">{displayPath()}</Text>
                   <Icon name="chevron" size={10} color={token("terminal-muted")} />
                 </View>
@@ -444,20 +440,10 @@ export function TerminalDrawer(props: {
               </MenuItem>
             </Menu>
           </View>
-          <Button variant="ghost" size="sm" class="w-7 px-0" accessibilityLabel="Clear terminal screen"
+          <Button variant="ghost" size="sm" class={`px-3 ${actionClass}`} accessibilityLabel="Clear terminal screen"
             tooltip={<Tooltip><Text class="text-xs text-foreground">Clear screen {keymap.label("mod+shift+k")}</Text></Tooltip>}
-            disabled={!activeTerminal()} onPress={() => { termRef?.reset(); termRef?.focus(); }}>
-            <Icon name="eraser" size={14} />
-          </Button>
-          <Button variant="ghost" size="sm" class="w-7 px-0" accessibilityLabel={maximized() ? "Restore terminal" : "Maximize terminal"}
-            tooltip={<Tooltip><Text class="text-xs text-foreground">{maximized() ? "Restore terminal" : "Maximize terminal"}</Text></Tooltip>}
-            onPress={() => { maximized.set(!maximized()); termRef?.focus(); }}>
-            <Icon name={maximized() ? "compact" : "expand"} size={14} />
-          </Button>
-          <Button variant="ghost" size="sm" class="w-7 px-0" accessibilityLabel="Close terminal"
-            tooltip={<Tooltip><Text class="text-xs text-foreground">Close terminal {keymap.label(terminalShortcut)}</Text></Tooltip>}
-            onPress={props.onClose}>
-            <Icon name="close" size={13} />
+            disabled={!activeTerminal()} onPress={clearScreen}>
+            <Text class="text-xs font-medium text-dev-secondary">Clear</Text>
           </Button>
         </View>
 
