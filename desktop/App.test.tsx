@@ -10753,16 +10753,19 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Turn approval policy");
-  const askBackground = app.viewStyle("label:Turn approval policy")?.backgroundColor;
+  expect(app.spanStyle("text:Ask").color).toBe("#14161aff");
+  const approvalBackground = () => app.viewStyle("label:Turn approval policy")?.backgroundColor ?? null;
+  expect(approvalBackground()).toBe(null);
   await app.press("label:Turn approval policy");
   await app.waitFor("label:Auto-approve");
+  expect(approvalBackground()).toBe("#dde4f2ff");
   expect(app.shows("Auto-deny")).toBe(false);
   await app.press("label:Auto-approve");
   await app.clock!.runFor(500);
-  expect(app.viewStyle("label:Turn approval policy")?.backgroundColor).toBe(askBackground);
-  expect(app.spanStyle("text:Auto-approve").color).toBe("#885000ff");
+  expect(approvalBackground()).toBe(null);
+  expect(app.spanStyle("text:Auto-approve").color).toBe("#14161aff");
   await app.setColorScheme("dark");
-  expect(app.spanStyle("text:Auto-approve").color).toBe("#eab854ff");
+  expect(app.spanStyle("text:Auto-approve").color).toBe("#f4f5f8ff");
 
   await app.type("label:Message", "Run checks without prompting");
   await app.press("label:Send message");
@@ -12661,7 +12664,9 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Artifact viewer");
 
-  // 1. HTML artifact switches review mode without reloading the document.
+  // 1. HTML opens in Interact and switches modes without reloading the document.
+  await app.waitFor("Use the prototype");
+  await app.press("Annotate");
   await app.waitFor("Select content to attach to chat");
   await app.press("Interact");
   await app.waitFor("Use the prototype");
@@ -12675,6 +12680,10 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.waitFor("label:Chart");
   await app.waitFor("Remote");
   expect(requests).toEqual(["HTML Prototype:v1/chart.png", "Markdown Notes:v1/chart.png"]);
+
+  // Reopening the prototype requires a new opt-in to annotation.
+  await app.press("HTML Prototype");
+  await app.waitFor("Use the prototype");
 
   // 3. Revisioned artifact compares manifests in Diff and restores an older revision after confirmation.
   requests.length = 0;
