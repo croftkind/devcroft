@@ -1,4 +1,5 @@
 import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
+import { activityBuckets } from "./SidebarConversationRow";
 import { Text } from "./fontScale";
 import { Button, Popover } from "../ui";
 import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft/native";
@@ -79,6 +80,7 @@ function attentionStatusLabel(item: InboxItemDto): { label: string; critical: bo
 }
 
 export function WorkspaceInbox(props: {
+  today: Date;
   store: InboxStore;
   agentStore: InboxStore;
   currentWorkspaceId: () => string;
@@ -216,12 +218,11 @@ export function WorkspaceInbox(props: {
   const collapsed = signal(new Set<string>());
   const visible = (label: string) => !collapsed().has(label);
   const groups = computed(() => {
-    const earlier: InboxItemDto[] = [];
-    const completed: InboxItemDto[] = [];
+    const items: InboxItemDto[] = [];
     const loaded = new Set<string>();
     for (const item of merged()) {
       if (item.sourceKind === "attempt_completion") loaded.add(item.inboxItemId);
-      else if (!requiresAction(item) && otherWorkspace(item.workspaceId)) earlier.push(item);
+      else if (!requiresAction(item) && otherWorkspace(item.workspaceId)) items.push(item);
     }
     // Each conversation contributes only its latest turn. Prefer unseen siblings in the same session.
     const unreadBySession = new Map<string, InboxItemDto[]>();
@@ -239,19 +240,24 @@ export function WorkspaceInbox(props: {
       if (siblings) siblings.push(item);
       else {
         unreadBySession.set(key, [item]);
-        completed.push(item);
+        items.push(item);
       }
     }
     for (const [key, item] of readBySession) {
-      if (!unreadBySession.has(key)) earlier.push(item);
+      if (!unreadBySession.has(key)) items.push(item);
     }
-    return { completed, earlier: earlier.sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs) || newestFirst(a, b)), unreadBySession };
+    items.sort((a, b) => Number(!!a.readAtMs) - Number(!!b.readAtMs) || newestFirst(a, b));
+    return { items, unreadBySession };
   });
-  const updates = computed(() => [
-    ...(visible("Completed · Unread") ? groups().completed : []),
-    ...(visible("Earlier") ? groups().earlier : []),
-  ]);
-  const unread = computed(() => [...groups().completed, ...groups().earlier.filter(item => !item.readAtMs)]);
+  const sections = computed(() => {
+    const buckets = activityBuckets<InboxItemDto>(props.today, false);
+    for (const item of groups().items) {
+      buckets.find(bucket => item.createdAtMs >= bucket.since)!.items.push(item);
+    }
+    return buckets.filter(bucket => bucket.items.length);
+  });
+  const updates = computed(() => sections().flatMap(section => visible(section.label) ? section.items : []));
+  const unread = computed(() => groups().items.filter(item => !item.readAtMs));
   const olderStore = computed(() => props.store.nextPage() ? props.store : props.agentStore);
   const badge = computed(() => allAttention().filter(row => otherWorkspace(row.workspaceId)).length + unread().length);
   const summary = computed(() => [
@@ -478,8 +484,8 @@ export function WorkspaceInbox(props: {
           disabled={busy()} onPress={() => void (completed() ? openAgentTarget(item()) : selectUpdate(item()))}
           class={`${rowContentClass} ${unread() ? "py-3" : ""}`}>
           <View accessibilityElementsHidden class={iconClass}>
-            {unread() ? <View class="size-2 rounded-full bg-dev-link" /> : <Icon name={completed() ? "check" : item().sourceKind.startsWith("pull_request") ? "branch" : "inbox"}
-              size={13} color={token("muted-foreground")} />}
+            {item().severity === "error" ? <Icon name="alert" size={12} color={token("dev-negative")} />
+              : unread() && <View testID="inbox-unread-dot" class="size-2 rounded-full bg-dev-link" />}
           </View>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="min-w-0 flex-row items-center gap-1">
@@ -625,25 +631,18 @@ export function WorkspaceInbox(props: {
             </View>
           )}
 
-          {groups().completed.length > 0 && (
-            <View class="border-t border-dev-divider">
-              <SectionHeader label="Completed · Unread" count={groups().completed.length} countColor={token("dev-link")} />
-              <Each of={visible("Completed · Unread") ? groups().completed : []} key={itemKey}>
-                {(item) => <UpdateRow item={item()} />}
-              </Each>
-            </View>
-          )}
+          <Each of={sections()} key={section => section.label}>
+            {(section) => (
+              <View class="border-t border-dev-divider">
+                <SectionHeader label={section().label} count={section().items.length} />
+                <Each of={visible(section().label) ? section().items : []} key={itemKey}>
+                  {(item) => <UpdateRow item={item()} />}
+                </Each>
+              </View>
+            )}
+          </Each>
 
-          {groups().earlier.length > 0 && (
-            <View class="border-t border-dev-divider">
-              <SectionHeader label="Earlier" count={groups().earlier.length} />
-              <Each of={visible("Earlier") ? groups().earlier : []} key={itemKey}>
-                {(item) => <UpdateRow item={item()} />}
-              </Each>
-            </View>
-          )}
-
-          {!allAttention().length && !running().length && !groups().completed.length && !groups().earlier.length && !combinedError() && (
+          {!allAttention().length && !running().length && !sections().length && !combinedError() && (
             <Text class="px-4 py-6 text-center text-[12px] text-muted-foreground">
               {loading() ? "Loading Inbox…" : "No notifications"}
             </Text>

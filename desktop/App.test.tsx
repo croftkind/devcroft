@@ -1718,13 +1718,14 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   };
   const older = { createdAtMs: 20, inboxItemId: "inb-approval" };
   let committed = approval;
+  const noon = new Date(2026, 0, 1, 12).getTime();
   let completion: InboxItemDto = {
     ...approval, inboxItemId: "inb-completion", sourceKind: "attempt_completion", sourceId: "att-1",
-    title: task.summary.title, body: "The **result** is [ready](https://example.org).", createdAtMs: 19, updatedAtMs: 19, readAtMs: 0,
+    title: task.summary.title, body: "The **result** is [ready](https://example.org).", createdAtMs: noon, updatedAtMs: 19, readAtMs: 0,
   };
   let notification = {
     ...approval, inboxItemId: "inb-pr", sourceKind: "pull_request_check", conversationId: "",
-    title: "PR checks passed",
+    title: "PR checks passed", createdAtMs: new Date(2025, 11, 31, 23, 59).getTime(),
   };
   const running = {
     workspaceId: "ws-inbox", sessionId: "session-1", conversationId: "conv-session-1", title: "Run workspace checks",
@@ -1736,7 +1737,10 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     ...buildNativeMocks(state),
     "InboxHost.list": async ({ globalNotifications: global, before }: import("devcroft/native").InboxListInput) => global
       ? { items: [notification], unreadCount: notification.readAtMs ? 0 : 1, highWaterSeq: 5 }
-      : { items: before ? [history] : [committed, completion,
+      : { items: before ? [history, {
+          ...notification, inboxItemId: "old-check", sourceId: "old-check", title: "Previous checks passed",
+          createdAtMs: new Date(2025, 11, 30, 23, 59).getTime(), readAtMs: 15,
+        }] : [committed, completion,
           { ...completion, inboxItemId: "prior", sourceId: "prior", createdAtMs: 15, body: "Superseded result" }], unreadCount: (committed.readAtMs ? 0 : 1) + (completion.readAtMs ? 0 : 1),
         highWaterSeq: 5, nextPage: before ? undefined : older },
     "InboxHost.listAgentSessions": async () => ({ sessions: [running], attention: [committed, currentWsApproval] }),
@@ -1777,7 +1781,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     "ContentHost.materializePrCheckout": async () => ({ checkoutPath: "", headOid: "", alreadyMaterialized: false }),
   };
   const app = await open("./App.tsx", {
-    width: 1440, height: 900, platform: "macos", clock: {}, modules: { "devcroft/native": mocks },
+    width: 1440, height: 900, platform: "macos", clock: { time: noon }, modules: { "devcroft/native": mocks },
   });
   await app.waitFor("Architecture exploration");
   await app.waitFor("label:Inbox");
@@ -1794,7 +1798,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     .map((call) => call.args[1])).toEqual([5, 5]);
 
   await app.keyboard.press("mod+shift+i");
-  // Unseen results have their own group and show only the latest turn.
+  // Only the latest turn appears in its local calendar group.
   await app.waitFor("PR checks passed");
   await app.waitFor("Approve workspace test run");
   await app.waitFor("The result is ready.");
@@ -1805,15 +1809,16 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:Inbox destination`).fontSize).toBe(11);
   await app.waitFor("2 urgent · 1 running");
   await app.waitFor("label:Open next");
-  const updatesHeading = app.layout("Completed · Unread")!;
+  const updatesHeading = app.layout("Today")!;
   expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Needs attention")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Run workspace checks")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Approve workspace test run")!.y);
   expect(app.layout("The result is ready.")!.y).toBeGreaterThan(updatesHeading.y);
-  expect(app.layout("Earlier")!.y).toBeGreaterThan(app.layout("The result is ready.")!.y);
-  await app.press("label:Collapse Completed · Unread");
+  expect(app.layout("Yesterday")!.y).toBeGreaterThan(app.layout("The result is ready.")!.y);
+  expect(app.shows("id:inbox-unread-dot")).toBe(true);
+  await app.press("label:Collapse Today");
   await app.waitUntil(() => !app.shows("The result is ready."));
-  await app.press("label:Expand Completed · Unread");
+  await app.press("label:Expand Today");
   await app.waitFor("The result is ready.");
   expect(app.shows("Current workspace approval")).toBe(true);
   const inboxScrollHeight = app.layout("label:Inbox notifications")!.height;
@@ -1841,6 +1846,8 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitUntil(() => state.calls.some((call) => call.name === "ThreadHost.cancelAttempt" &&
     call.args[1] === "ws-inbox" && call.args[3] === "att-other"));
   await app.press("label:Load older Inbox items");
+  await app.waitFor("label:Collapse Older");
+  await app.waitFor("Previous checks passed");
   expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
@@ -1861,7 +1868,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor(`label:Jump to thread: ${task.summary.title}`);
   await app.hover(`label:Jump to thread: ${task.summary.title}`);
   await app.press(`label:Mark ${task.summary.title} as read`);
-  await app.waitUntil(() => completion.readAtMs === 31 && !app.shows("Completed · Unread"));
+  await app.waitUntil(() => completion.readAtMs === 31 && !app.shows("id:inbox-unread-dot"));
   await app.waitFor(`label:Mark ${task.summary.title} as unread`);
   expect(app.shows("The result is ready.")).toBe(false);
 });
@@ -1952,7 +1959,7 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   await app.press("label:Inbox");
   await app.waitFor("2 urgent · 4 running");
   expect(app.layout(lock.title)!.y).toBeLessThan(app.layout(review.title)!.y);
-  expect(app.shows("Earlier")).toBe(false);
+  expect(app.shows("label:Collapse Older")).toBe(false);
   expect(app.shows("Running job 4")).toBe(false);
   await app.press("Show 1 more running");
   await app.waitFor("Running job 4");
@@ -5097,9 +5104,9 @@ test("session sidebar keeps viewed results Active until uncommitted changes clea
   await app.setLifecycle("active");
   await app.waitUntil(() => result.readAtMs > 0);
   await app.press("label:Inbox");
-  await app.waitFor("Earlier");
+  await app.waitFor("label:Collapse Today");
   await app.waitFor(`label:Mark ${title} as unread`);
-  expect(app.shows("Completed · Unread")).toBe(false);
+  expect(app.shows("id:inbox-unread-dot")).toBe(false);
   await app.keyboard.press("escape");
   expect(app.shows("ACTIVE")).toBe(true);
   dirtySessionIds = [];
