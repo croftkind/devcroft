@@ -282,6 +282,7 @@ export function TurnActivityRail(props: {
   live: boolean;
   nowMs?: number;
   durationText?: string | null;
+  onOpenFile?: (path: string) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenArtifact?: (artifactId: string, rev: number) => void;
 }) {
@@ -325,6 +326,7 @@ export function TurnActivityRail(props: {
               markdown={item.step.text}
               workspaceId={props.workspaceId}
               class="text-[12.5px] leading-[19px] text-dev-muted"
+              onOpenFile={props.onOpenFile}
               onOpenWiki={props.onOpenWiki}
               onOpenArtifact={props.onOpenArtifact}
             />
@@ -397,6 +399,7 @@ export function TurnActivityRail(props: {
         <RichMessage
           markdown={liveSplit().trailingCommentary!.text}
           workspaceId={props.workspaceId}
+          onOpenFile={props.onOpenFile}
           onOpenWiki={props.onOpenWiki}
           onOpenArtifact={props.onOpenArtifact}
           streaming

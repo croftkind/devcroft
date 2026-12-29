@@ -273,6 +273,10 @@ impl LaunchContextMaterializer {
                             .join(", ")
                     ));
                 }
+                lines.push(
+                    "- In chat, link repository files as `[label](repo/path/to/file)` using the repository name and URL-encoded spaces. For screenshots, use `create_artifact` with a PNG, JPEG, GIF or WebP asset (up to 2 MiB) and paste the asset’s returned `chat_markdown` into your reply."
+                        .to_owned(),
+                );
                 if !input.locked_repos.is_empty() {
                     lines.push(format!(
                         "- Write-locked repositories for this turn: {}",

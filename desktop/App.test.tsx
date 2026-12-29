@@ -1,3 +1,4 @@
+import { fileLinkPath, resolveFileLink } from "./screens/fileLinks";
 import { isColdWake } from "./screens/coldWake";
 import { providerTabLayout } from "./screens/providerTabLayout";
 import { expect, open, test } from "nsh/test";
@@ -2365,6 +2366,39 @@ test("streams live text_delta events, retries a failed request, and hides retry 
   expect(app.shows("provider exited unexpectedly")).toBe(true);
 });
 
+test("chat file links stay within the conversation's repositories", () => {
+  const state = createFixtureState();
+  const ws = state.workspaces[0];
+  const session = state.sessions["session-1"];
+  const resolve = (url: string) => {
+    const path = fileLinkPath(url);
+    return path ? resolveFileLink(path, state.dataDir.activeDir, ws, session) : undefined;
+  };
+  const root = "file:///Users/dev/devcroft/workspaces/ws-1";
+  expect(resolve("./api/src/my%20file.rs#L23")?.relPath).toBe("src/my file.rs");
+  expect(resolve(root + "/sessions/session-1/repos/web/src/app.ts:42")?.repoId).toBe("repo-web");
+  expect(resolve(root + "/repos/api/README.md")?.session).toBe(null);
+  for (const url of ["file:///private/tmp/test.txt", root + "/sessions/session-2/repos/api/file",
+    "api/../file", "api/%2E%2E/file", "api/%5cfile", "api/%00", "//server/file", "javascript:alert(1)", "src/app.ts"]) {
+    expect(resolve(url)).toBe(undefined);
+  }
+});
+
+test("opens an agent file link in the session editor", async () => {
+  const state = createFixtureState();
+  const snap = state.conversations["conv-session-1"];
+  snap.items = [{ ...snap.items[0], role: "assistant", content: "[Limiter source](api/src/limiter.rs)" }];
+  const app = await open("./App.tsx", {
+    width: 1440, height: 1000, platform: "macos", clock: { time: Date.now() },
+    host: {}, modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Limiter source");
+  await app.press("Limiter source");
+  await app.waitFor("label:Tab limiter.rs");
+  await app.waitFor("pub fn check_limit() -> bool {");
+  expect(app.openedUrls()).toEqual([]);
+});
+
 test("renders the same safe rich content in task and workspace transcripts", async () => {
   const state = createFixtureState();
   // 1200 × 600 PNG, larger than the inline image bounds.
@@ -2386,6 +2420,8 @@ test("renders the same safe rich content in task and workspace transcripts", asy
     "![Unavailable screenshot](devcroft:artifact/art-rich/2/missing.png)",
     "",
     "![Remote image blocked](https://example.test/tracker.png)",
+    "",
+    "[View chart](devcroft:artifact/art-rich/2/img/chart.png)",
     "",
     "[External docs](https://example.test/docs)",
     "",
@@ -2448,6 +2484,9 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.waitFor("label:Image preview Release chart");
   await app.press("label:Close image preview");
   await app.waitFor("<b>Literal provider HTML</b>");
+  await app.press("View chart");
+  await app.waitFor("label:Image preview chart.png");
+  await app.press("label:Close image preview");
   await app.press("External docs");
   await app.press("Blocked file");
   expect(app.openedUrls()).toEqual(["https://example.test/docs"]);

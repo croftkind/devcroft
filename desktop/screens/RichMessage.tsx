@@ -1,3 +1,4 @@
+import { fileLinkPath } from "./fileLinks";
 import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
 import { Text, TextView } from "./fontScale";
 import { Clipboard, Image, Scroll, View, computed, effect, openUrl, signal, type ViewRef } from "nsh";
@@ -99,10 +100,9 @@ function externalTarget(raw: string) {
   }
 }
 
-function isActionableLink(url: string): boolean {
+function isActionableLink(url: string, files: boolean): boolean {
   if (wikiLinkTarget(url)) return true;
-  const artifact = artifactTarget(url);
-  if (artifact && !artifact.path) return true;
+  if (artifactTarget(url) || (files && fileLinkPath(url))) return true;
   return Boolean(externalTarget(url));
 }
 
@@ -129,13 +129,13 @@ function hasInlineImage(inlines: TextViewInline[]): boolean {
   return false;
 }
 
-function instrumentRichDocument(doc: TextViewDocument, richId: string): TextViewDocument {
+function instrumentRichDocument(doc: TextViewDocument, richId: string, files: boolean): TextViewDocument {
   let linkIdx = 0;
   let codeIdx = 0;
 
   const mapInlines = (inlines: TextViewInline[]): TextViewInline[] =>
     inlines.map((node) => {
-      if (node.type === "link" && isActionableLink(node.url) && !hasInlineImage(node.content)) {
+      if (node.type === "link" && isActionableLink(node.url, files) && !hasInlineImage(node.content)) {
         const label = inlinePlainText(node.content) || node.url;
         return {
           type: "custom",
@@ -243,34 +243,31 @@ function cacheMermaidRender(source: string, image: string | null) {
   mermaidRenderCache.set(source, image);
 }
 
+async function loadArtifactImage(workspaceId: string, request: string) {
+  const target = artifactTarget(request);
+  if (!workspaceId || !target?.path) return;
+  const cacheKey = `${workspaceId}:${request}`;
+  const cached = attachmentImageCache.get(cacheKey);
+  if (cached) return cached;
+  const [entry] = await ContentHost.getArtifactAssets({
+    workspaceId, artifactId: target.artifactId, rev: target.rev,
+    paths: [target.path], rasterizeSvg: true,
+  });
+  if (entry?.path !== target.path) return;
+  const uri = `data:${entry.mimeType};base64,${entry.contentBase64}`;
+  if (!allowedImage(uri)) return;
+  cacheAttachmentImage(cacheKey, uri);
+  return uri;
+}
+
 export function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onPreview: OpenPreview }) {
   const asset = signal<{ request: string; src: string }>();
   const src = computed(() => props.image.src);
   effect(() => {
     const request = src();
-    const target = artifactTarget(request);
-    const { workspaceId } = props;
-    if (!workspaceId || !target?.path) return;
-    const cacheKey = `${workspaceId}:${request}`;
-    const cached = attachmentImageCache.get(cacheKey);
-    if (cached) {
-      asset.set({ request, src: cached });
-      return;
-    }
     let current = true;
-    void ContentHost.getArtifactAssets({
-      workspaceId,
-      artifactId: target.artifactId,
-      rev: target.rev,
-      paths: [target.path],
-      rasterizeSvg: true,
-    }).then(([entry]) => {
-      if (!current || entry?.path !== target.path) return;
-      const uri = `data:${entry.mimeType};base64,${entry.contentBase64}`;
-      if (allowedImage(uri)) {
-        cacheAttachmentImage(cacheKey, uri);
-        asset.set({ request, src: uri });
-      }
+    void loadArtifactImage(props.workspaceId, request).then((src) => {
+      if (current && src) asset.set({ request, src });
     }).catch(() => {});
     return () => { current = false; };
   });
@@ -318,6 +315,7 @@ export function RichMessage(props: {
   class?: string;
   variant?: "assistant" | "user";
   streaming?: boolean;
+  onOpenFile?: (path: string) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenArtifact?: (artifactId: string, rev: number) => void;
 }) {
@@ -330,8 +328,21 @@ export function RichMessage(props: {
       return;
     }
     const artifact = artifactTarget(url);
-    if (artifact && !artifact.path) {
+    if (artifact?.path) {
+      const alt = artifact.path.split("/").pop()!;
+      void loadArtifactImage(props.workspaceId, url).catch(() => undefined).then((src) => {
+        if (src) openPreview({ src, alt });
+        else showToast("Image unavailable for this artifact revision.", "error");
+      });
+      return;
+    }
+    if (artifact) {
       props.onOpenArtifact?.(artifact.artifactId, artifact.rev);
+      return;
+    }
+    const path = fileLinkPath(url);
+    if (path) {
+      props.onOpenFile?.(path);
       return;
     }
     const external = externalTarget(url);
@@ -370,7 +381,7 @@ export function RichMessage(props: {
       { html: false, math: false, streaming: props.streaming },
       mermaidExtension,
     );
-    return instrumentRichDocument(raw, richId);
+    return instrumentRichDocument(raw, richId, !!props.onOpenFile);
   });
 
   const preview = signal<PreviewImage>();

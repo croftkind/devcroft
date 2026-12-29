@@ -105,6 +105,7 @@ export function WorkspaceConversation(props: {
   onRemoveArtifactAnchor: (anchor: MessageAnchor) => void;
   onOpenArtifact: (artifact: ArtifactPublicationDto) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
+  onOpenFile?: (path: string) => void;
   onOpenWiki?: (slug: string) => void;
   onLoadEarlier: () => Promise<void>;
   liveSteps: readonly TurnStep[];
@@ -1312,6 +1313,7 @@ export function WorkspaceConversation(props: {
                         : undefined
                     }
                     onOpenArtifactAnchor={props.onOpenArtifactAnchor}
+                    onOpenFile={props.onOpenFile}
                     onOpenWiki={props.onOpenWiki}
                     onOpenArtifactRevision={props.onOpenArtifactRevision}
                     onOpenThread={props.onOpenThread}
@@ -1377,6 +1379,7 @@ export function WorkspaceConversation(props: {
                   workspaceId={props.workspaceId}
                   live={true}
                   nowMs={now()}
+                  onOpenFile={props.onOpenFile}
                   onOpenWiki={props.onOpenWiki}
                   onOpenArtifact={props.onOpenArtifactRevision}
                 />

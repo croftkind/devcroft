@@ -502,6 +502,7 @@ export function TimelineEntry(props: {
   onRetry?: (requestId: string) => void;
   onOpenArtifactAnchor: (anchor: MessageAnchor) => void;
   onOpenArtifactRevision: (artifactId: string, rev: number) => void;
+  onOpenFile?: (path: string) => void;
   onOpenWiki?: (slug: string) => void;
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
@@ -573,6 +574,7 @@ export function TimelineEntry(props: {
               markdown={props.item.content}
               workspaceId={props.workspaceId}
               variant="user"
+              onOpenFile={props.onOpenFile}
               onOpenWiki={props.onOpenWiki}
               onOpenArtifact={props.onOpenArtifactRevision}
             />
@@ -602,6 +604,7 @@ export function TimelineEntry(props: {
           <RichMessage
             markdown={props.item.content}
             workspaceId={props.workspaceId}
+            onOpenFile={props.onOpenFile}
             onOpenWiki={props.onOpenWiki}
             onOpenArtifact={props.onOpenArtifactRevision}
             class="text-dev-muted"
@@ -691,6 +694,7 @@ export function TimelineEntry(props: {
           workspaceId={props.workspaceId}
           live={false}
           durationText={turnDurationText()}
+          onOpenFile={props.onOpenFile}
           onOpenWiki={props.onOpenWiki}
           onOpenArtifact={props.onOpenArtifactRevision}
         />
@@ -709,6 +713,7 @@ export function TimelineEntry(props: {
               <RichMessage
                 markdown={progress()}
                 workspaceId={props.workspaceId}
+                onOpenFile={props.onOpenFile}
                 onOpenWiki={props.onOpenWiki}
                 onOpenArtifact={props.onOpenArtifactRevision}
               />
@@ -720,6 +725,7 @@ export function TimelineEntry(props: {
         <RichMessage
           markdown={props.item.content}
           workspaceId={props.workspaceId}
+          onOpenFile={props.onOpenFile}
           onOpenWiki={props.onOpenWiki}
           onOpenArtifact={props.onOpenArtifactRevision}
         />

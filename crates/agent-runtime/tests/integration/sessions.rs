@@ -55,6 +55,8 @@ fn resident_launch_omits_mutable_scope() {
     let (launch, scope) = LaunchContextMaterializer::materialize_session(&input).unwrap();
     assert!(!launch.developer_instructions.contains("current-lock"));
     assert!(scope.contains("current-lock"));
+    assert!(scope.contains("[label](repo/path/to/file)"));
+    assert!(scope.contains("chat_markdown"));
     assert!(scope.contains("linked-task"));
     assert!(!launch.developer_instructions.contains("linked-task"));
     assert!(

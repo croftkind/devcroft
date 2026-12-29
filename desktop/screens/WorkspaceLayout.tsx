@@ -1,3 +1,4 @@
+import { resolveFileLink } from "./fileLinks";
 import { SidebarSearch } from "./SidebarSearch";
 import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveCheckout, sidebarRowBase, sidebarRowTone, actionMenuClass, actionMenuItemClass, windowActionButtonClass, conversationTitle, SidebarConversationRow } from "./SidebarConversationRow";
 import { createWorkspaceNavigation } from "./workspaceNavigation";
@@ -2405,6 +2406,30 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     setActivePane("sidebar");
   });
 
+  const openEditorFile = (session: SessionDto | null, repoId: string, relPath: string) => {
+    const ws = activeWorkspace();
+    if (!ws) return;
+    batch(() => {
+      if (session) openCheckout(session, repoId);
+      else {
+        selectWorkspaceRepo(repoId);
+        page.set("editor");
+      }
+      editorStore.openFile(session ? "session_repo" : "workspace_root", ws.summary.workspaceId,
+        session?.summary.sessionId ?? "", repoId, relPath);
+    });
+  };
+
+  const openChatFile = (session: SessionDto | null, path: string) => {
+    const ws = activeWorkspace();
+    const target = ws && resolveFileLink(path, dataDir()?.activeDir ?? connection()?.dataDir ?? "", ws, session);
+    if (!target) {
+      showToast("File link must point inside a workspace repository. Include the repository name.", "error");
+      return;
+    }
+    openEditorFile(target.session, target.repoId, target.relPath);
+  };
+
   const backToSession = (conversationId?: string) => batch(() => {
     const id = editorSessionId();
     if (!id) return;
@@ -4110,6 +4135,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
         workspaceId={props.workspaceId}
         onLoadEarlier={() => props.snapshot ? loadEarlierTimeline(props.workspaceId, convId()) : Promise.resolve()}
+        onOpenFile={(path) => openChatFile(props.session, path)}
         onOpenWiki={openWikiEntry}
         onOpenArtifactRevision={(id, rev) => openArtifact(props.workspaceId, id, rev, undefined, convId())}
         sidePane={props.sidePane}
@@ -6356,31 +6382,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               sessionId={session?.summary.sessionId ?? ""}
               repos={repos}
               onClose={() => codeSearchMode.set(null)}
-              onOpenFile={(repoId, relPath) => {
-                batch(() => {
-                  if (session) {
-                    openCheckout(session, repoId);
-                    editorStore.openFile(
-                      "session_repo",
-                      ws.summary.workspaceId,
-                      session.summary.sessionId,
-                      repoId,
-                      relPath,
-                    );
-
-                  } else {
-                    selectWorkspaceRepo(repoId);
-                    page.set("editor");
-                    editorStore.openFile(
-                      "workspace_root",
-                      ws.summary.workspaceId,
-                      "",
-                      repoId,
-                      relPath,
-                    );
-                  }
-                });
-              }}
+              onOpenFile={(repoId, relPath) => openEditorFile(session ?? null, repoId, relPath)}
             />
           );
         });
