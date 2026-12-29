@@ -3263,23 +3263,23 @@ test("toggles the session terminal, remembers selected repository default branch
   await app.hover("label:Repository card: api");
   await app.press("label:Terminal: api");
   await app.waitFor("/tmp/ws/sessions/session-1/repos/api");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.hover("label:Repository card: web");
   await app.press("label:Terminal: web");
   await app.waitFor("/tmp/ws/sessions/session-1/repos/web");
   expect(state.terminals.length).toBe(3);
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.keyboard.press("mod+/");
   await app.waitFor("/tmp/ws/repos/web");
   await app.waitFor("label:Workspace terminal checkout >> text:stable");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.hover("label:Repository card: api");
   await app.press("label:Terminal: api");
   await app.waitFor("/tmp/ws/sessions/session-1/repos/api");
   await app.press("label:Workspace terminal checkout");
   await app.press("default");
   await app.waitFor("label:Workspace terminal tab api-1");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
 
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace Terminal");
@@ -3320,7 +3320,7 @@ test("toggles the session terminal, remembers selected repository default branch
   await app.waitFor("label:Workspace terminal tab global-1");
   await app.waitFor("label:Workspace terminal tab global-1 >> text:~");
   expect(state.terminals[5].workspaceId).toBe("");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.press("label:Open terminal");
   await app.waitFor("/tmp/ws/repos/api");
   expect(state.terminals.length).toBe(6);
@@ -3518,11 +3518,11 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   expect(app.shows("label:Workspace Terminal")).toBe(true);
   expect(app.shows("label:Resize terminal")).toBe(false);
 
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.waitUntil(() => !app.shows(panel));
   await app.press(toggle);
   await app.waitFor(apiPath);
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.waitUntil(() => !app.shows(panel));
 
   await app.press("label:Select repository");
@@ -3530,14 +3530,14 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   await app.press(toggle);
   await app.waitFor(webPath);
   expect(app.shows(apiPath)).toBe(false);
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.waitUntil(() => !app.shows(panel));
 
   await app.press("label:Select repository");
   await app.press("label:api");
   await app.press(toggle);
   await app.waitFor(apiPath);
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.waitUntil(() => !app.shows(panel));
 
   await app.press("label:Open terminal");
@@ -5791,7 +5791,7 @@ test("Slice 2: preserves per-task Editor state isolation across task switches", 
   expect(app.shows("label:Tab limiter.rs")).toBe(false);
   await app.press("label:Open terminal");
   await app.waitFor("/tmp/ws/repos/api");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.press("label:Back to session");
   await app.waitFor("label:Editor: api");
   await app.keyboard.press("mod+shift+e");
@@ -7003,7 +7003,7 @@ test("General owns the switcher, global terminal and last section independently 
   await app.press("label:Open terminal");
   await app.waitFor("label:Workspace terminal tab global-1");
   expect(state.terminals[0].workspaceId).toBe("");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.press("label:New Wiki Entry");
   await app.waitFor("label:Wiki inspector");
   await app.type("label:Wiki title", "Draft page");
@@ -11903,7 +11903,7 @@ test("repository write lock and action tooltips appear on hover and open the req
   await app.waitFor("label:Workspace terminal tab web-1");
   expect(state.terminals[0].cwd).toBe("/tmp/ws/sessions/session-1/repos/web");
   await app.waitFor("label:Workspace terminal checkout");
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.hover("label:Repository card: web");
   await app.press("label:Editor: web");
   await app.waitFor("label:Repository editor");
@@ -11911,7 +11911,7 @@ test("repository write lock and action tooltips appear on hover and open the req
   await app.press("label:Open repository terminal");
   await app.waitFor("/tmp/ws/repos/web");
   expect(state.terminals.length).toBe(2);
-  await app.press("label:Close terminal");
+  await app.press("label:Hide terminal");
   await app.press("label:Back to session");
   await app.waitFor("label:Conversation messages");
   expect(app.shows("label:Workspace Terminal")).toBe(false);
@@ -12302,18 +12302,22 @@ test("terminal dialog restores tabs across full-row session navigation and dialo
   await app.waitFor("label:Workspace terminal tab api-1");
   const popup = app.layout("label:Workspace Terminal")!;
   expect([popup.x, popup.y, 1440 - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([24, 44, 24, 24]);
-  await app.press("label:Maximize terminal");
-  await app.waitFor("label:Restore terminal");
-  expect(app.layout("label:Workspace Terminal")!.width).toBe(1440);
-  await app.press("label:Restore terminal");
-  await app.waitFor("label:Maximize terminal");
-  expect(app.layout("label:Workspace Terminal")).toEqual(popup);
+  expect(app.shows("label:Maximize terminal")).toBe(false);
+  expect(app.shows("label:Restore terminal")).toBe(false);
+  const hide = app.layout("label:Hide terminal")!;
+  const repository = app.layout("label:Workspace terminal repository")!;
+  const tab = app.layout("label:Workspace terminal tab api-1")!;
+  const clear = app.layout("label:Clear terminal screen")!;
+  expect(hide.x + hide.width).toBeLessThanOrEqual(repository.x);
+  expect(tab.x + tab.width).toBeLessThanOrEqual(clear.x);
+  expect(clear.x + clear.width).toBeLessThanOrEqual(popup.x + popup.width);
   await app.press("label:Clear terminal screen");
   await app.waitFor("label:Workspace terminal tab api-1");
   expect(state.terminals.length).toBe(1);
   await app.keyboard.press("mod+t");
   await app.waitFor("label:Workspace terminal tab api-2");
-  await app.keyboard.press("mod+/");
+  await app.press("label:Hide terminal");
+  expect(state.calls.some((call) => call.name === "TerminalHost.close")).toBe(false);
   await app.waitUntil(() => !app.shows("label:Workspace Terminal"));
   await app.press("label:Architecture exploration");
   await app.waitFor("Where should rate limiting live?");

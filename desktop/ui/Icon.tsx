@@ -40,8 +40,6 @@ import shieldSvg from "../assets/icons/ui/shield.svg";
 import chipSvg from "../assets/icons/ui/chip.svg";
 import replySvg from "../assets/icons/ui/reply.svg";
 import clipSvg from "../assets/icons/ui/clip.svg";
-import expandSvg from "../assets/icons/ui/expand.svg";
-import eraserSvg from "../assets/icons/ui/eraser.svg";
 import compactSvg from "../assets/icons/ui/compact.svg";
 import sendSvg from "../assets/icons/ui/send.svg";
 import arrowLeftSvg from "../assets/icons/ui/arrow-left.svg";
@@ -106,8 +104,6 @@ const ICON_ASSETS = {
   chip: chipSvg,
   reply: replySvg,
   clip: clipSvg,
-  expand: expandSvg,
-  eraser: eraserSvg,
   compact: compactSvg,
   send: sendSvg,
   arrowLeft: arrowLeftSvg,
