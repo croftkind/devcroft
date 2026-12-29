@@ -36,10 +36,10 @@ impl ProviderUsage {
         if let Some(mut windows) = update.windows {
             if !windows.is_empty() {
                 for previous in self.windows.take().into_iter().flatten() {
-                    if !windows
-                        .iter()
-                        .any(|window| window.duration_minutes == previous.duration_minutes)
-                    {
+                    if !windows.iter().any(|window| {
+                        window.group == previous.group
+                            && window.duration_minutes == previous.duration_minutes
+                    }) {
                         windows.push(previous);
                     }
                 }
@@ -446,6 +446,36 @@ mod tests {
             let mut frame: Value = serde_json::from_str(line).unwrap();
             (frame["direction"] == "provider_to_client").then(|| frame["message"].take())
         })
+    }
+
+    #[test]
+    fn partial_quota_updates_only_replace_the_matching_group_and_duration() {
+        let window = |group: &str, duration_minutes, percent| RateLimitWindow {
+            group: Some(group.into()),
+            duration_minutes,
+            used_percent: Some(percent),
+            resets_at_ms: None,
+        };
+        let mut usage = ProviderUsage {
+            windows: Some(vec![
+                window("A", 300, 10.),
+                window("B", 300, 20.),
+                window("A", 10080, 30.),
+            ]),
+            ..Default::default()
+        };
+        usage.merge(ProviderUsage {
+            windows: Some(vec![window("A", 300, 40.)]),
+            ..Default::default()
+        });
+        assert_eq!(
+            usage.windows.unwrap(),
+            [
+                window("A", 300, 40.),
+                window("B", 300, 20.),
+                window("A", 10080, 30.),
+            ]
+        );
     }
 
     #[test]

@@ -248,7 +248,7 @@ fn account_home<'a>(
         );
     }
     let managed_state = account.managed_home.as_ref().is_some_and(|managed| {
-        managed == &home
+        managed.canonicalize().is_ok_and(|path| path == home)
             && home
                 .strip_prefix(data_root.join("profiles"))
                 .is_ok_and(|path| path.components().count() == 3)
@@ -664,7 +664,7 @@ async fn setup(acp: &mut Acp, req: &DispatchTurnRequest, reuse_key: &str) -> Res
             caps["loadSession"] == true
                 && record.conversation_id == req.conversation_id
                 && record.provider_instance_id == req.provider_instance_id
-                && record.cwd == req.cwd
+                && crate::canonical_or_normalized(&record.cwd) == req.cwd
         })
         .and_then(|record| parse_resumable_session_id(&record.native_ref, reuse_key));
     let loaded = if let Some(id) = session_id.as_deref() {
