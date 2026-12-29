@@ -40,7 +40,7 @@ export function createArtifactView(props: {
   const { body, mode, history } = props.tab;
   const actionsOpen = signal(false);
   const detailsOpen = signal(false);
-  const reviewMode = signal<ReviewMode>("annotate");
+  const reviewMode = signal<ReviewMode>("interact");
   const confirmation = signal<{ artifactId: string; rev: number; expectedRev: number; commandId: string }>();
   const restoring = signal(false);
   const setReviewMode = (next: ReviewMode) => batch(() => {
@@ -111,6 +111,7 @@ export function createArtifactView(props: {
       if (location && location !== props.tab.location) {
         props.tab.location = location;
         mode.set(selection?.kind === "markdown" ? "source" : "preview");
+        reviewMode.set("interact");
       }
       actionsOpen.set(false);
       confirmation.set(undefined);

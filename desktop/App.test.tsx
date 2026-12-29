@@ -12633,7 +12633,9 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Artifact viewer");
 
-  // 1. HTML artifact switches review mode without reloading the document.
+  // 1. HTML opens in Interact and switches modes without reloading the document.
+  await app.waitFor("Use the prototype");
+  await app.press("Annotate");
   await app.waitFor("Select content to attach to chat");
   await app.press("Interact");
   await app.waitFor("Use the prototype");
@@ -12647,6 +12649,10 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.waitFor("label:Chart");
   await app.waitFor("Remote");
   expect(requests).toEqual(["HTML Prototype:v1/chart.png", "Markdown Notes:v1/chart.png"]);
+
+  // Reopening the prototype requires a new opt-in to annotation.
+  await app.press("HTML Prototype");
+  await app.waitFor("Use the prototype");
 
   // 3. Revisioned artifact compares manifests in Diff and restores an older revision after confirmation.
   requests.length = 0;
