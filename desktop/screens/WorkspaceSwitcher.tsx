@@ -1,14 +1,13 @@
 import { token, View, effect, keymap, signal } from "nsh";
 import { Text } from "./fontScale";
-import { Menu, MenuItem, MenuSeparator } from "nsh/base";
+import { Menu, MenuItem, MenuSeparator } from "../ui/Overlay";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass, glassStyle, popupMacosProps } from "./workspaceUI";
-import { popupMotionProps } from "../ui/motion";
+import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
-const actionRow = "min-w-0 flex-row items-center gap-1.5 rounded-md px-1.5 focus:bg-dev-selected hover:bg-dev-selected";
+const actionRow = "min-w-0 gap-1.5 rounded-md px-1.5 hover:bg-dev-row-hover focus:bg-dev-row-hover active:bg-dev-row-selected";
 const sectionTitle = "text-[10px] font-semibold uppercase tracking-[0.8px] text-dev-subtle";
 
 export function WorkspaceSwitcher(props: {
@@ -68,9 +67,6 @@ export function WorkspaceSwitcher(props: {
         align="start"
         offset={2}
         popupClass={`${glassPopupClass} w-[276px] p-[5px]`}
-        popupStyle={glassStyle()}
-        popupMacos={popupMacosProps}
-        {...popupMotionProps("bottom")}
         trigger={(
           <View
             role="button"
@@ -99,7 +95,7 @@ export function WorkspaceSwitcher(props: {
       >
         <MenuItem accessibilityLabel="General" accessibilityDescription="Chat and Wiki"
           role="menuitemradio" checked={props.general}
-          class={`${actionRow} min-h-[42px] py-1 checked:bg-dev-positive/16`}
+          class={`${actionRow} min-h-[42px]`}
           onSelect={() => { open.set(false); props.onGeneral(); }}>
           <Icon name="globe" size={16} />
           <View class="min-w-0 flex-1 gap-0.5">
@@ -108,7 +104,7 @@ export function WorkspaceSwitcher(props: {
           </View>
           {props.general && <Icon name="check" size={15} color={token("dev-positive")} />}
         </MenuItem>
-        <MenuSeparator class="my-1 h-px bg-dev-divider" />
+        <MenuSeparator class="bg-dev-divider" />
         <View class="flex-row items-center justify-between px-1.5 pb-1 pt-1">
           <Text class={sectionTitle}>Workspaces</Text>
           <Text class="font-mono text-[10px] text-dev-placeholder">{props.workspaces.length}</Text>
@@ -128,7 +124,7 @@ export function WorkspaceSwitcher(props: {
                 open.set(false);
                 props.onSelect(ws.workspaceId);
               }}
-              class={`${actionRow} min-h-[42px] py-1 checked:bg-dev-positive/16`}
+              class={`${actionRow} min-h-[42px]`}
             >
               <WorkspaceMark size="small" initials={workspaceInitials(ws.name)} color={ws.accentColor || workspaceAccentColor(ws.workspaceId)} />
               <View class="min-w-0 flex-1 gap-0.5">
@@ -143,11 +139,11 @@ export function WorkspaceSwitcher(props: {
             </MenuItem>
           );
         })}
-        <MenuSeparator class="my-1 h-px bg-dev-divider" />
+        <MenuSeparator class="bg-dev-divider" />
         <MenuItem
           accessibilityLabel="New Workspace"
           accessibilityDescription={`Keyboard shortcut ${keymap.label(newWorkspaceShortcut)}`}
-          class={`${actionRow} min-h-7`}
+          class={actionRow}
           onSelect={createWorkspace}
         >
           <View class="w-4 shrink-0 items-start"><Icon name="plus" size={12} color={token("dev-muted")} /></View>
