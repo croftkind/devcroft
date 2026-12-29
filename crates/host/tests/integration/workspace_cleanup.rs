@@ -194,6 +194,28 @@ impl CleanupHarness {
             .unwrap();
     }
 
+    fn seed_active_attempt(&self, session_id: &str, timestamp: i64) {
+        let ws_db = self.registry.open(&self.workspace_id).unwrap();
+        ws_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO main.work_requests (
+                     request_id, command_id, conversation_id, source_kind, provider_instance_id,
+                     model, prompt, status, created_at_ms, updated_at_ms
+                 ) VALUES ('req-active', 'cmd-active', ?2, 'user', 'pi-1', 'scripted', 'work', 'running', ?1, ?1)",
+                rusqlite::params![timestamp, format!("conv-{session_id}")],
+            )?;
+            tx.execute(
+                "INSERT INTO main.attempts (
+                     attempt_id, request_id, attempt_no, status, cwd, created_at_ms
+                 ) VALUES ('att-active', 'req-active', 1, 'running', '/tmp', ?1)",
+                rusqlite::params![timestamp],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
     fn set_session_updated_at(&self, session_id: &str, ts_ms: i64) {
         let ws_db = self.registry.open(&self.workspace_id).unwrap();
         ws_db
@@ -320,6 +342,53 @@ fn orphaned_session_dirs_swept_on_startup_while_active_sessions_preserved() {
     );
     assert!(!h.workspace_dir.join("sessions/ses-archived").exists());
     assert!(!h.workspace_dir.join("sessions/ses-deleted").exists());
+}
+
+#[test]
+fn repository_usage_and_removal_agree_on_active_checkouts() {
+    let h = CleanupHarness::new();
+    h.seed_checked_out_session("ses-busy", "Busy", &[&h.api_repo_id, &h.client_repo_id]);
+    let usage = || h.workspaces.repo_usage(&h.workspace_id).unwrap();
+    assert!(usage().terminal_repo_ids.is_empty());
+    let terminal = h
+        .terminals
+        .open(&OpenTerminalRequest {
+            scope: TerminalScope::SessionScoped as i32,
+            workspace_id: h.workspace_id.clone(),
+            session_id: "ses-busy".to_owned(),
+            repo_name: "api".to_owned(),
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        })
+        .unwrap();
+    h.seed_active_attempt("ses-busy", 1);
+    let db = h.registry.open(&h.workspace_id).unwrap();
+    db.with_tx(|tx| {
+        tx.execute(
+            "UPDATE main.session_repos SET write_lock_attempt_id = 'att-active' WHERE session_id = 'ses-busy' AND workspace_repo_id = ?1",
+            [&h.client_repo_id],
+        )?;
+        Ok(())
+    }).unwrap();
+    let busy = usage();
+    assert_eq!(busy.terminal_repo_ids, [h.api_repo_id.clone()]);
+    assert_eq!(busy.agent_repo_ids, [h.client_repo_id.clone()]);
+    for (repo, reason) in [
+        (&h.api_repo_id, "active terminal"),
+        (&h.client_repo_id, "active attempt"),
+    ] {
+        let err = h
+            .workspaces
+            .remove_repo(RemoveWorkspaceRepoRequest {
+                workspace_id: h.workspace_id.clone(),
+                workspace_repo_id: repo.clone(),
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains(reason));
+    }
+    assert!(h.terminals.close(&terminal.terminal_id));
+    assert!(usage().terminal_repo_ids.is_empty());
 }
 
 #[test]
@@ -513,25 +582,7 @@ fn retention_sweeper_and_bulk_archive_enforce_safety_invariants() {
     h.set_session_updated_at("ses-local-commit", now_ms_val - 30 * day_ms);
 
     // 5. Active running attempt (idle 30d) -> MUST NOT archive.
-    let ws_db = h.registry.open(&h.workspace_id).unwrap();
-    ws_db
-        .with_tx(|tx| {
-            tx.execute(
-                "INSERT INTO main.work_requests (
-                     request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                     model, prompt, status, created_at_ms, updated_at_ms
-                 ) VALUES ('req-active', 'cmd-active', 'conv-ses-active-attempt', 'user', 'pi-1', 'scripted', 'work', 'running', ?1, ?1)",
-                rusqlite::params![now_ms_val - 30 * day_ms],
-            )?;
-            tx.execute(
-                "INSERT INTO main.attempts (
-                     attempt_id, request_id, attempt_no, status, cwd, created_at_ms
-                 ) VALUES ('att-active', 'req-active', 1, 'running', '/tmp', ?1)",
-                rusqlite::params![now_ms_val - 30 * day_ms],
-            )?;
-            Ok(())
-        })
-        .unwrap();
+    h.seed_active_attempt("ses-active-attempt", now_ms_val - 30 * day_ms);
     h.set_session_updated_at("ses-active-attempt", now_ms_val - 30 * day_ms);
 
     // 6. Open terminal (idle 30d) -> MUST NOT archive.

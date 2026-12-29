@@ -846,8 +846,10 @@ function buildNativeMocks(state: MockState) {
       ];
       return { ...ws };
     },
+    "WorkspaceHost.repoUsage": async (_id: string) => ({ agentRepoIds: [] as string[], terminalRepoIds: [] as string[] }),
     "WorkspaceHost.removeRepo": async ({ workspaceId: wsId, workspaceRepoId: repoId }: import("devcroft/native").WorkspaceRemoveRepoInput) => {
       const ws = state.workspaces.find((w) => w.summary.workspaceId === wsId)!;
+      record("WorkspaceHost.removeRepo", [wsId, repoId]);
       ws.repos = ws.repos.filter((r) => r.workspaceRepoId !== repoId);
       return { ...ws };
     },
@@ -2211,17 +2213,28 @@ test("Settings edits another workspace without switching the main session", asyn
   await app.keyboard.press("escape");
   await app.press("label:Settings");
   await app.waitFor("App Settings");
-  await app.press("label:Settings workspace");
-  await app.chooseMenuItem("Billing");
+  expect(app.shows("label:Settings workspace")).toBe(false);
+  await app.waitFor("label:Settings for cluster-platform >> text:Active");
+  await app.press("label:Settings for Billing");
   await app.waitFor("label:Workspace name");
   expect(app.value("label:Workspace name")).toBe("Billing");
-  const workLabels = app.count("text:Work");
   await app.press("label:Workspace bound profile");
   await app.press("Personal");
-  await app.waitUntil(() => app.count("text:Work") === workLabels - 1);
-  expect(app.shows("text:Personal")).toBe(true);
+  await app.waitFor("label:Workspace bound profile >> text:Personal");
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Payments");
+  await app.press("label:Settings for cluster-platform");
+  await app.waitUntil(() => app.value("label:Workspace name") === first.summary.name);
+  await app.clear("label:Workspace name");
+  await app.type("label:Workspace name", "Discard this");
+  await app.press("label:Settings for Billing");
+  await app.waitUntil(() => app.value("label:Workspace name") === "Payments");
+  await app.press("label:Settings for cluster-platform");
+  await app.waitUntil(() => app.value("label:Workspace name") === "Discard this");
+  await app.press("label:Discard workspace changes");
+  expect(app.value("label:Workspace name")).toBe(first.summary.name);
+  await app.press("label:Settings for Billing");
+  await app.waitUntil(() => app.value("label:Workspace name") === "Payments");
   await app.press("label:Save workspace settings");
   await app.waitFor("Workspace settings saved.");
   expect(state.workspaces[1].summary.name).toBe("Payments");
@@ -2231,9 +2244,107 @@ test("Settings edits another workspace without switching the main session", asyn
   await app.waitUntil(() => !app.shows("label:Settings window"));
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Workspace name");
   expect(app.value("label:Workspace name")).toBe(first.summary.name);
+});
+
+test("Workspace repositories keep the selected tab, isolate URL drafts, and confirm removal for the edited workspace", async () => {
+  const state = createFixtureState();
+  const first = state.workspaces[0];
+  state.workspaces.push({ ...clone(first), summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
+  const app = await open("./App.tsx", {
+    width: 1100, height: 780, platform: "macos",
+    modules: { "nsh/desktop": buildDesktopMocks(state), "devcroft/native": buildNativeMocks(state) },
+  });
+  const removals = () => state.calls.filter((call) => call.name === "WorkspaceHost.removeRepo");
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
+  await app.press("label:Repositories");
+  await app.waitFor("label:Remove repository api");
+  expect(app.shows("label:Delete Workspace")).toBe(false);
+  expect(app.shows("# cluster-platform")).toBe(false);
+  await app.press("label:Add repository");
+  await app.type("label:Add repository URL", "/repos/example");
+  await app.press("label:Settings for Billing");
+  await app.waitFor("Editing settings only · cluster-platform stays active");
+  expect(app.shows("label:Add repository URL")).toBe(false);
+  await app.press("label:Remove repository web");
+  await app.waitFor("Remove web from Billing?");
+  await app.press("label:Cancel repository removal");
+  expect(removals()).toHaveLength(0);
+  await app.press("label:Remove repository web");
+  await app.waitFor("label:Confirm repository removal");
+  await app.press("label:Confirm repository removal");
+  await app.waitUntil(() => !app.shows("label:Remove repository web"));
+  expect(removals().map((call) => call.args)).toEqual([["ws-2", "repo-web"]]);
+  expect(first.repos.length).toBe(2);
+  await app.press("label:Settings for cluster-platform");
+  await app.waitFor("label:Remove repository web");
+  expect(app.value("label:Add repository URL")).toBe("/repos/example");
+  await app.press("label:Attach Repository");
+  await app.waitFor("label:Remove repository example");
+  await app.press("label:PR Watch Rules");
+  await app.press("label:Include Draft PRs");
+  await app.waitFor("label:Discard watch rule");
+  await app.press("label:Settings for Billing");
+  await app.waitFor("Editing settings only · cluster-platform stays active");
+  expect(app.shows("label:Discard watch rule")).toBe(false);
+  await app.press("label:Settings for cluster-platform");
+  await app.press("label:Discard watch rule");
+  expect(app.shows("label:Discard watch rule")).toBe(false);
+});
+
+test("Workspace repositories check for active agents and terminals before removal and handle new locks", async () => {
+  const state = createFixtureState();
+  let busy = true;
+  let usageFailed = false;
+  let attempts = 0;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 780, platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
+      "nsh/desktop": buildDesktopMocks(state),
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "WorkspaceHost.repoUsage": async () => {
+          if (usageFailed) throw new Error("Host unavailable");
+          return { agentRepoIds: busy ? ["repo-api"] : [], terminalRepoIds: busy ? ["repo-web"] : [] };
+        },
+        "WorkspaceHost.removeRepo": async () => {
+          attempts++;
+          busy = true;
+          throw new Error("An active terminal now references this repository.");
+        },
+      },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
+  await app.press("label:Repositories");
+  await app.waitFor("In use");
+  for (const [repo, reason] of [["api", "Wait for the agent"], ["web", "Close the terminal"]]) {
+    await app.press(`label:Remove repository ${repo}`);
+    await app.waitUntil(() => app.texts().some((text) => text.includes(reason)));
+    expect(app.shows("label:Confirm repository removal")).toBe(false);
+    await app.press("label:Cancel repository removal");
+  }
+  expect(attempts).toBe(0);
+  busy = false;
+  usageFailed = true;
+  await app.press("label:Remove repository web");
+  await app.waitFor("label:Retry usage check");
+  expect(app.shows("label:Confirm repository removal")).toBe(false);
+  usageFailed = false;
+  await app.press("label:Retry usage check");
+  await app.waitFor("label:Confirm repository removal");
+  await app.press("label:Confirm repository removal");
+  await app.waitFor("An active terminal now references this repository.");
+  await app.press("label:Cancel repository removal");
+  expect(attempts).toBe(1);
+  expect(app.shows("label:Remove repository web")).toBe(true);
 });
 
 test("opens Data Directory and Profile Settings and saves a custom data directory", async () => {
@@ -2252,7 +2363,7 @@ test("opens Data Directory and Profile Settings and saves a custom data director
   await app.press("label:Settings");
   await app.waitFor("label:Profiles & Providers");
   await app.waitFor("label:Profile Name");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Workspace name");
   await app.press("label:Data Directory");
   await app.waitFor("label:Data directory path");
@@ -6632,7 +6743,7 @@ test("cold wake handoff rolls over without sending the draft", async () => {
 test("cold wake Resume Full Context overrides workspace automation for the current wake", async () => {
   const { app, actions } = await openColdSession();
   await app.press("label:Settings");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Automatic context rollover");
   await app.press("label:Automatic context rollover");
   await app.keyboard.press("escape");
@@ -6647,7 +6758,7 @@ for (const fail of [false, true]) {
   test(`cold wake workspace opt-in ${fail ? "keeps the draft on failure" : "rolls over before sending"}`, async () => {
     const { app, actions } = await openColdSession(7_200_000, fail);
     await app.press("label:Settings");
-    await app.press("label:Workspace & Repos");
+    await app.press("label:Settings for cluster-platform");
     await app.waitFor("label:Automatic context rollover");
     await app.press("label:Automatic context rollover");
     await app.keyboard.press("escape");
@@ -7950,7 +8061,7 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   // 2. Edit workspace name in Workspace Settings.
   await app.keyboard.press("escape");
   await app.press("label:Settings");
-  await app.press("label:Workspace & Repos");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Workspace name");
   await app.clear("label:Workspace name");
   await app.type("label:Workspace name", "Renamed Core Workspace");
@@ -12603,6 +12714,7 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
 
   await app.waitFor("Add rate limiting");
   await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
   await app.waitFor("label:Storage & Cleanup");
   await app.press("label:Storage & Cleanup");
 
@@ -12634,6 +12746,9 @@ test("Storage & Cleanup settings displays disk usage, runs bulk cleanup safely, 
   // Toggle retention policy switches and save.
   await app.press("label:Auto-archive clean sessions after PR merges or closes");
   await app.press("label:Auto-archive clean idle sessions");
+  await app.press("label:General");
+  await app.press("label:Storage & Cleanup");
+  await app.waitFor("label:Discard cleanup policy");
   await app.press("label:Save cleanup policy");
   await app.waitFor("Retention policy saved.");
 
