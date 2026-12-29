@@ -70,6 +70,7 @@ import { formatRelativeTime, nextCommandId, shortSha, taskStateToLabel } from ".
 import { buildFileTree, createFolderExpansion, FileTree } from "./FileTree";
 
 import { createPrDiffLineMap, type PrFileLineRange } from "./prDiffLines";
+import { recordModelUse } from "./recentModels";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import { type ThreadModelSelection } from "./workspaceModels";
 import {
@@ -1546,6 +1547,7 @@ export function createPullRequestView(props: {
       if (!snap || !selectionIsCurrent(scope)) return;
       const sel = convSelection();
       const piId = sel.providerInstanceId || snap.summary.providerInstanceId || props.instances[0]?.providerInstanceId || "";
+      const inst = props.instances.find((item) => item.providerInstanceId === piId);
       const anchors = sendAnchors ? convDraftAnchors() : [];
       const anchorsJson = anchors.length > 0 ? JSON.stringify(anchors) : "[]";
       await ThreadHost.enqueueWork({
@@ -1563,6 +1565,7 @@ export function createPullRequestView(props: {
         expectedRevision: 0,
       }
       );
+      recordModelUse(inst, sel);
       if (!selectionIsCurrent(scope)) return;
       if (sendAnchors) {
         batch(() => {

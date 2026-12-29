@@ -32,6 +32,7 @@ import {
 } from "./conversationStream";
 import { applyContextUpdate } from "./providerUsage";
 import { maxArtifactAnchors, type MessageAnchor } from "./artifactAnchors";
+import { recordModelUse } from "./recentModels";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import {
   defaultExecutionOptionsForInstance,
@@ -580,6 +581,7 @@ export function createGeneralChatsView(props: {
         expectedRevision: snap.summary.revision,
       }
       );
+      recordModelUse(inst, sel);
       if (!disposed && activeConversationId() === snap.summary.conversationId) {
         await loadSnapshot(profile.profileId, snap.summary.conversationId);
       }

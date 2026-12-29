@@ -56,6 +56,8 @@ Global (Not workspace-scoped)
 
 Start a Session from the sidebar or from a Task. Starting a task or subtask opens a linked draft with implementation instructions prefilled. Edit the instructions and choose a model and reasoning effort before sending. The first prompt creates the session and gives it an editable title; an attached implementation target moves from Todo to In Progress only once the session is created. Agents can explore workspace repositories immediately and check out repositories as work requires. Tasks keep the issue description, subtasks, comments, progress, and links available across sessions. A session started from a task receives that context.
 
+The model picker shows up to five recently used models across the profile’s provider accounts. Select a model name to reuse its highlighted effort, or select an effort in that row to apply both choices. The composer’s ⇄ button switches back to the previous combination. Use ↑/↓ to move between models, ←/→ to preview effort, Return to apply, and Escape to cancel. Recent updates when the host accepts a submission.
+
 Archive a session to keep its conversations available after its checkouts are removed. The app warns about uncommitted work and local-only commits before cleanup. Linked tasks, their artifacts, and pull requests survive the session.
 
 See the [Session and Task redesign](session-and-task-redesign.md) for the workspace interaction details.
