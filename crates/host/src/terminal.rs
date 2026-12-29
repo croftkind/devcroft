@@ -43,11 +43,14 @@ pub enum TerminalBroadcast {
     Exit { exit_code: Option<i32> },
 }
 
+type VtSnapshot = (u16, u16, Vec<u8>, u64, Option<TerminalExit>);
+type PtyWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+
 enum VtCommand {
     Feed { end_offset: u64, bytes: Vec<u8> },
     Resize(u16, u16),
-    Exited(TerminalExit),
-    Snapshot(oneshot::Sender<Result<(u16, u16, Vec<u8>, u64, Option<TerminalExit>)>>),
+    Exited(TerminalExit, Arc<std::sync::OnceLock<VtSnapshot>>),
+    Snapshot(oneshot::Sender<Result<VtSnapshot>>),
     Shutdown,
 }
 
@@ -69,7 +72,8 @@ struct ManagedTerminal {
     info: Mutex<TerminalInfo>,
     alive: Arc<AtomicBool>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: PtyWriter,
+    final_snapshot: Arc<std::sync::OnceLock<VtSnapshot>>,
     vt_tx: std_mpsc::Sender<VtCommand>,
     broadcast_tx: broadcast::Sender<TerminalBroadcast>,
     child_pid: Option<u32>,
@@ -84,26 +88,27 @@ impl ManagedTerminal {
     /// Coordinates with `spawn_pty_reader` via `lifecycle` + `lifecycle_cv`:
     /// - `spawn_pty_reader` never holds `lifecycle` across a blocking `wait()`, so `terminate()`
     ///   can always interrupt a live process immediately even after PTY EOF.
-    /// - Signals (`SIGKILL`) are issued ONLY while holding `lifecycle` with `reaped == false`,
-    ///   so a recycled OS PID can never be signalled after the child is reaped.
+    /// - Descendants can outlive the leader. Only signal the individual PID before reaping.
     fn terminate(&self) {
         let mut guard = self.lifecycle.lock().expect("child lifecycle lock");
         guard.terminate_requested = true;
         self.lifecycle_cv.notify_all();
 
-        if !guard.reaped {
-            #[cfg(unix)]
-            let child_pid = self
-                .child_pid
-                .and_then(|pid| i32::try_from(pid).ok())
-                .filter(|&pid| pid > 1);
-            #[cfg(unix)]
-            if let Some(pid) = child_pid {
-                unsafe {
-                    let _ = libc::kill(-pid, libc::SIGKILL);
+        #[cfg(unix)]
+        let child_pid = self
+            .child_pid
+            .and_then(|pid| i32::try_from(pid).ok())
+            .filter(|&pid| pid > 1);
+        #[cfg(unix)]
+        if let Some(pid) = child_pid {
+            unsafe {
+                let _ = libc::kill(-pid, libc::SIGKILL);
+                if !guard.reaped {
                     let _ = libc::kill(pid, libc::SIGKILL);
                 }
             }
+        }
+        if !guard.reaped {
             if let Some(mut child) = guard.child.take() {
                 let _ = child.kill();
                 let code = child.wait().ok().map(|status| status.exit_code() as i32);
@@ -111,17 +116,15 @@ impl ManagedTerminal {
             }
             guard.reaped = true;
             self.lifecycle_cv.notify_all();
-            drop(guard);
+        }
+        drop(guard);
 
-            #[cfg(unix)]
-            if let Some(pid) = child_pid {
-                let deadline = Instant::now() + Duration::from_millis(500);
-                while unsafe { libc::kill(-pid, 0) } == 0 && Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(5));
-                }
+        #[cfg(unix)]
+        if let Some(pid) = child_pid {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while unsafe { libc::kill(-pid, 0) } == 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
             }
-        } else {
-            drop(guard);
         }
 
         let _ = self.master.lock().expect("master lock").take();
@@ -405,7 +408,7 @@ impl TerminalManager {
             alive: true,
         };
 
-        let writer = Arc::new(Mutex::new(writer));
+        let writer = Arc::new(Mutex::new(Some(writer)));
         let grid_size = Arc::new(Mutex::new((cols, rows)));
         let (vt_tx, vt_rx) = std_mpsc::channel::<VtCommand>();
         let vt_writer = Arc::clone(&writer);
@@ -426,6 +429,7 @@ impl TerminalManager {
             alive: Arc::clone(&alive),
             master: Mutex::new(Some(pair.master)),
             writer,
+            final_snapshot: Default::default(),
             vt_tx: vt_tx.clone(),
             broadcast_tx: broadcast_tx.clone(),
             child_pid,
@@ -835,15 +839,15 @@ impl TerminalManager {
         // is guaranteed to arrive on `stream_rx` with `offset > applied_offset`.
         let stream_rx = session.broadcast_tx.subscribe();
         let (tx, rx) = oneshot::channel();
-        session.vt_tx.send(VtCommand::Snapshot(tx)).map_err(|_| {
-            HostError::FailedPrecondition(format!("terminal '{terminal_id}' emulator stopped"))
-        })?;
-        let (snap_cols, snap_rows, vt_bytes, applied_offset, exit) = rx
-            .await
-            .map_err(|_| {
+        // If exit won the race, the VT thread stores its final frame before
+        // dropping the receiver (including any pending snapshot senders).
+        let _ = session.vt_tx.send(VtCommand::Snapshot(tx));
+        let (snap_cols, snap_rows, vt_bytes, applied_offset, exit) = match rx.await {
+            Ok(result) => result.context("render terminal snapshot")?,
+            Err(_) => session.final_snapshot.get().cloned().ok_or_else(|| {
                 HostError::FailedPrecondition(format!("terminal '{terminal_id}' emulator stopped"))
-            })?
-            .context("render terminal snapshot")?;
+            })?,
+        };
 
         Ok(AttachState {
             snapshot: TerminalSnapshot {
@@ -866,6 +870,7 @@ impl TerminalManager {
             .cloned()
             .with_context(|| format!("terminal {terminal_id} not found"))?;
         let mut writer = session.writer.lock().expect("writer lock");
+        let writer = writer.as_mut().context("terminal has exited")?;
         writer.write_all(data)?;
         writer.flush()?;
         Ok(())
@@ -905,7 +910,7 @@ fn run_vt_thread(
     cols: u16,
     rows: u16,
     rx: std_mpsc::Receiver<VtCommand>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: PtyWriter,
     grid_size: Arc<Mutex<(u16, u16)>>,
 ) {
     let Ok(mut terminal) = Terminal::new(cols, rows) else {
@@ -916,9 +921,11 @@ fn run_vt_thread(
     let _ = terminal.on_pty_write({
         let writer = Arc::clone(&writer);
         move |_, data| {
-            if let Ok(mut guard) = writer.lock() {
-                let _ = guard.write_all(data);
-                let _ = guard.flush();
+            if let Ok(mut guard) = writer.lock()
+                && let Some(writer) = guard.as_mut()
+            {
+                let _ = writer.write_all(data);
+                let _ = writer.flush();
             }
         }
     });
@@ -936,7 +943,6 @@ fn run_vt_thread(
     });
 
     let mut applied_offset: u64 = 0;
-    let mut exited: Option<TerminalExit> = None;
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -948,12 +954,15 @@ fn run_vt_thread(
                 *grid_size.lock().expect("grid size lock") = (c, r);
                 let _ = terminal.resize(c, r, 8, 16);
             }
-            VtCommand::Exited(exit) => {
-                exited = Some(exit);
+            VtCommand::Exited(exit, snapshot) => {
+                if let Ok((cols, rows, bytes)) = snapshot_vt(&terminal) {
+                    let _ = snapshot.set((cols, rows, bytes, applied_offset, Some(exit)));
+                }
+                break;
             }
             VtCommand::Snapshot(reply) => {
-                let res = snapshot_vt(&terminal)
-                    .map(|(c, r, bytes)| (c, r, bytes, applied_offset, exited.clone()));
+                let res =
+                    snapshot_vt(&terminal).map(|(c, r, bytes)| (c, r, bytes, applied_offset, None));
                 let _ = reply.send(res);
             }
             VtCommand::Shutdown => break,
@@ -1037,7 +1046,9 @@ fn spawn_pty_reader(
                 has_exit_code: code.is_some(),
             };
             alive.store(false, Ordering::SeqCst);
-            let _ = vt_tx.send(VtCommand::Exited(exit));
+            session.master.lock().expect("master lock").take();
+            session.writer.lock().expect("writer lock").take();
+            let _ = vt_tx.send(VtCommand::Exited(exit, session.final_snapshot.clone()));
             let _ = broadcast_tx.send(TerminalBroadcast::Exit { exit_code: code });
         })
         .expect("spawn PTY reader thread");

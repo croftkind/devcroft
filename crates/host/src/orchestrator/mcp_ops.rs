@@ -12,6 +12,19 @@ impl Orchestrator {
         input: DelegateChildInput,
         command_id: &str,
     ) -> Result<Value, HostError> {
+        self.with_command_lock(
+            &format!("delegate:{}:{command_id}", ctx.workspace_id),
+            || self.persist_mcp_delegation(ctx, input, command_id),
+        )
+    }
+
+    fn persist_mcp_delegation(
+        &self,
+        ctx: &McpAttemptContext,
+        input: DelegateChildInput,
+        command_id: &str,
+    ) -> Result<Value, HostError> {
+        let fingerprint = hash_payload(&json!(input));
         if ctx.conversation_kind != "session_main" {
             return Err(HostError::FailedPrecondition(
                 "delegate_child is only available inside session_main conversations".to_owned(),
@@ -73,6 +86,38 @@ impl Orchestrator {
 
         let ws_db = self.workspaces.open(&ctx.workspace_id)?;
 
+        if let Some(response) = ws_db.with_conn(|conn| {
+            validate_delegating_attempt(conn, ctx)?;
+            let Some((conv, request, id)) = delegation::existing_delegation(
+                conn,
+                command_id,
+                &session_id,
+                Some(&ctx.attempt_id),
+                &prompt,
+                &fingerprint,
+            )?
+            else {
+                return Ok(None);
+            };
+            let d = load_delegation_record(conn, &id)?;
+            let w = load_work_request_record(conn, &request)?;
+            let title: String = conn.query_row(
+                "SELECT title FROM conversations WHERE conversation_id=?1",
+                [&conv],
+                |r| r.get(0),
+            )?;
+            Ok(Some(json!({
+                "delegation_id": id, "batch_id": d.batch_id, "session_id": session_id,
+                "parent_conversation_id": ctx.conversation_id, "parent_attempt_id": ctx.attempt_id,
+                "child_conversation_id": conv, "child_request_id": request, "title": title,
+                "target_repos": w.target_repos, "provider_instance_id": w.provider_instance_id,
+                "model": w.model, "effort": w.effort, "wake_parent": d.wake_parent,
+                "status": "queued", "deduplicated": true,
+            })))
+        })? {
+            return Ok(response);
+        }
+
         // Load profile before opening the workspace write tx (lock order: host.db
         // before the write transaction).
         let (profile_id, parent_defaults, parent_options_json) = ws_db.with_conn(|conn| {
@@ -126,7 +171,6 @@ impl Orchestrator {
         };
 
         if !input.target_repos.is_empty() {
-            ws_db.with_conn(|conn| validate_delegating_attempt(conn, ctx))?;
             self.workspace_manager.materialize_delegation_targets(
                 &ctx.workspace_id,
                 &session_id,
@@ -210,8 +254,8 @@ impl Orchestrator {
                          request_id, command_id, conversation_id, source_kind,
                          provider_instance_id, model, effort, options_json,
                          target_repos_json, anchors_json, prompt, wake_depth,
-                         status, created_at_ms, updated_at_ms
-                     ) VALUES (?1, ?2, ?3, 'parent_delegation', ?4, ?5, ?6, ?7, ?8, '[]', ?9, 0, 'queued', ?10, ?10)",
+                         status, created_at_ms, updated_at_ms, command_fingerprint
+                     ) VALUES (?1, ?2, ?3, 'parent_delegation', ?4, ?5, ?6, ?7, ?8, '[]', ?9, 0, 'queued', ?10, ?10, ?11)",
                     params![
                         child_request_id,
                         child_req_command_id,
@@ -222,7 +266,7 @@ impl Orchestrator {
                         effective_options_json,
                         target_repos_json,
                         prompt,
-                        now
+                        now, fingerprint
                     ],
                 )?;
 
@@ -415,6 +459,18 @@ impl Orchestrator {
         let ws_db = self.workspaces.open(&ctx.workspace_id)?;
 
         let children = ws_db.with_conn(|conn| {
+            let mut locks = std::collections::HashMap::<String, Vec<String>>::new();
+            let mut lock_stmt = conn.prepare(
+                "SELECT req.conversation_id, wr.repo_name
+                 FROM session_repos tr JOIN checkout_repos wr USING(workspace_repo_id)
+                 JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
+                 JOIN work_requests req ON req.request_id = a.request_id
+                 WHERE tr.session_id = ?1 ORDER BY wr.repo_name",
+            )?;
+            let mut lock_rows = lock_stmt.query([session_id])?;
+            while let Some(row) = lock_rows.next()? {
+                locks.entry(row.get(0)?).or_default().push(row.get(1)?);
+            }
             let mut stmt = conn.prepare(
                 "SELECT c.conversation_id, c.title, c.provider_instance_id,
                         c.created_at_ms, c.updated_at_ms,
@@ -491,19 +547,7 @@ impl Orchestrator {
                     continue;
                 }
 
-                let mut lock_stmt = conn.prepare(
-                    "SELECT wr.repo_name
-                     FROM session_repos tr
-                     JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                     JOIN attempts a ON a.attempt_id = tr.write_lock_attempt_id
-                     JOIN work_requests req ON req.request_id = a.request_id
-                     WHERE tr.session_id = ?1 AND req.conversation_id = ?2
-                     ORDER BY wr.repo_name ASC",
-                )?;
-                let locked_repos: Vec<String> = lock_stmt
-                    .query_map(params![session_id, conv_id], |r| r.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(lock_stmt);
+                let locked_repos = locks.remove(&conv_id).unwrap_or_default();
 
                 let target_repos: Vec<String> = target_repos_json
                     .as_deref()

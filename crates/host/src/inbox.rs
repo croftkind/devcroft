@@ -490,7 +490,7 @@ impl InboxManager {
             .before
             .as_ref()
             .map(|cursor| cursor.inbox_item_id.as_str());
-        self.host_db.with_tx(|conn| {
+        self.host_db.with_conn(|conn| {
             let high_water_seq = query_high_water_seq(conn)?;
             let unread_count = unread_count(
                 conn,

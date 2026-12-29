@@ -2368,7 +2368,24 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
     };
     let resp1 = harness.threads.enqueue_work(req1.clone()).await.unwrap();
     assert!(!resp1.deduplicated);
-    let _wr1 = resp1.work_request.unwrap();
+    let replay = harness.threads.enqueue_work(req1.clone()).await.unwrap();
+    assert!(replay.deduplicated);
+    assert_eq!(
+        replay.work_request.unwrap().request_id,
+        resp1.work_request.unwrap().request_id
+    );
+    assert_eq!(
+        replay.user_item.unwrap().item_id,
+        resp1.user_item.unwrap().item_id
+    );
+    let conflict = EnqueueWorkRequest {
+        prompt: "Changed".into(),
+        ..req1.clone()
+    };
+    assert!(matches!(
+        harness.threads.enqueue_work(conflict).await,
+        Err(HostError::CommandConflict(_))
+    ));
     let att1 = resp1.attempt.expect("turn 1 admitted immediately");
     assert_eq!(att1.attempt_no, 1);
     assert_eq!(att1.locked_repos, vec!["api", "client", "shared"]);
@@ -4357,6 +4374,33 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     .await
     .unwrap();
 
+    // An answer delivered before the runtime handle exists must remain retryable.
+    let db = harness.registry.open(&ws_id).unwrap();
+    db.with_tx(|tx| {
+        tx.execute(
+            "INSERT INTO main.runtime_requests(runtime_request_id, attempt_id, conversation_id,
+            native_request_id, kind, status, title, detail, created_at_ms)
+            VALUES ('early-answer', ?1, ?2, 'early', 'question', 'pending', 'Question', '', 1)",
+            rusqlite::params![att1_id, main_conv],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let answer = harness
+        .threads
+        .answer_request(AnswerRequestRequest {
+            workspace_id: ws_id.clone(),
+            runtime_request_id: "early-answer".into(),
+            decision: "approve".into(),
+            ..Default::default()
+        })
+        .await;
+    let still_pending = db.with_conn(|conn| Ok(conn.query_row(
+        "SELECT status='pending' AND resolved_at_ms IS NULL FROM runtime_requests WHERE runtime_request_id='early-answer'",
+        [], |r| r.get::<_,bool>(0))?)).unwrap();
+    assert!(matches!(answer, Err(HostError::FailedPrecondition(_))));
+    assert!(still_pending);
+
     harness
         .threads
         .cancel_attempt(CancelAttemptRequest {
@@ -5931,6 +5975,26 @@ fn m2_6_read_save_file_locks_optimistic_hash_and_symlink_guards() {
         workspace_repo_id: api_id.clone(),
         rel_path: "README.md".to_owned(),
     };
+
+    let large = harness
+        .registry
+        .open(&ws_id)
+        .unwrap()
+        .workspace_dir()
+        .join(&task.repos[0].canonical_rel_path)
+        .join("large.bin");
+    fs::File::create(&large)
+        .unwrap()
+        .set_len(5 * 1024 * 1024)
+        .unwrap();
+    let result = harness.content.read_file(&ReadFileRequest {
+        file_ref: Some(WorkspaceFileRef {
+            rel_path: "large.bin".into(),
+            ..task_api_ref.clone()
+        }),
+    });
+    assert!(matches!(result, Err(HostError::FailedPrecondition(_))));
+    fs::remove_file(large).unwrap();
 
     // 1. Read unlocked task file -> writable (`read_only = false`) + accurate sha256.
     let read1 = harness
@@ -13579,6 +13643,92 @@ async fn background_compatible_user_turn_and_autonomous_result_share_one_owner()
             .map(|i| i.content.as_str())
             .collect::<Vec<_>>(),
         vec!["launched", "reply", "autonomous"]
+    );
+}
+
+#[tokio::test]
+async fn uncertain_followup_resolves_the_active_request() {
+    let h = HostHarness::new();
+    let mut req = background_fixture(&h, json!({"task_id":"long","delay_ms":30000}));
+    let mut options: serde_json::Value = serde_json::from_str(&req.options_json).unwrap();
+    options["script_spec"]["emit_stop_unconfirmed"] = json!(true);
+    req.options_json = options.to_string();
+    let ws = &req.workspace_id;
+    let c = &req.conversation_id;
+    let owner = h
+        .threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .attempt
+        .unwrap()
+        .attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
+        .await;
+
+    let follow = h
+        .threads
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "bg-follow-stop".into(),
+            prompt: "long turn".into(),
+            options_json:
+                json!({"approval_policy":"never","chunks":[{"text":"long","delay_ms":30000}]})
+                    .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap()
+        .work_request
+        .unwrap()
+        .request_id;
+    wait_for_request_status_in_harness(&h, ws, c, &follow, &[WorkRequestStatus::Running]).await;
+    h.threads
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: ws.clone(),
+            attempt_id: owner.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let snap =
+        wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::Uncertain]).await;
+    assert_eq!(
+        snap.work_requests[0].status,
+        WorkRequestStatus::Completed as i32
+    );
+    assert_eq!(
+        snap.work_requests[1].status,
+        WorkRequestStatus::Uncertain as i32
+    );
+    h.threads
+        .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
+            workspace_id: ws.clone(),
+            attempt_id: owner,
+            resolution: "cancelled".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let snap =
+        wait_for_request_status_in_harness(&h, ws, c, &follow, &[WorkRequestStatus::Cancelled])
+            .await;
+    assert_eq!(
+        snap.work_requests[0].status,
+        WorkRequestStatus::Completed as i32
+    );
+    let (_, events) = h
+        .registry
+        .open(ws)
+        .unwrap()
+        .replay_events(&format!("conversation:{c}"), 0)
+        .unwrap();
+    let resolved = events
+        .iter()
+        .find(|e| e.kind == "attempt_uncertain_resolved")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&resolved.payload_json).unwrap()["request_id"],
+        follow
     );
 }
 

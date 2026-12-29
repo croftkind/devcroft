@@ -129,18 +129,39 @@ impl WorkspaceManager {
             if id.starts_with('.') || active_ids.contains(id) {
                 continue;
             }
-            let path = entry.path();
-            validate_directory_prefix(ws_db.workspace_dir(), &path)?;
-            let meta = fs::symlink_metadata(&path)?;
-            if meta.file_type().is_symlink() || meta.is_file() {
-                fs::remove_file(&path)
-                    .with_context(|| format!("remove orphaned session entry {}", path.display()))?;
-            } else {
-                fs::remove_dir_all(&path).with_context(|| {
-                    format!("remove orphaned session directory {}", path.display())
-                })?;
-            }
-            removed += 1;
+            // Initial checkouts are installed before the transaction publishes
+            // the session. Recheck after taking the same layout lock as creation.
+            self.checkout_io_locks.with_session_layout_lock(
+                ws_db.workspace_id(),
+                id,
+                || -> Result<(), HostError> {
+                    let active = ws_db.with_conn(|conn| {
+                        Ok(conn.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sessions
+                             WHERE session_id = ?1 AND cleanup_phase = 'active')",
+                            [id],
+                            |row| row.get::<_, bool>(0),
+                        )?)
+                    })?;
+                    if active {
+                        return Ok(());
+                    }
+                    let path = entry.path();
+                    validate_directory_prefix(ws_db.workspace_dir(), &path)?;
+                    let meta = fs::symlink_metadata(&path)?;
+                    if meta.file_type().is_symlink() || meta.is_file() {
+                        fs::remove_file(&path).with_context(|| {
+                            format!("remove orphaned session entry {}", path.display())
+                        })?;
+                    } else {
+                        fs::remove_dir_all(&path).with_context(|| {
+                            format!("remove orphaned session directory {}", path.display())
+                        })?;
+                    }
+                    removed += 1;
+                    Ok(())
+                },
+            )?;
         }
         Ok(removed)
     }

@@ -186,24 +186,28 @@ impl Orchestrator {
                 )
                 .await?;
 
-            let ws_db = orchestrator.workspaces.open(&ws_id)?;
-            let (conversation, work_request) = ws_db.with_conn(|conn| {
-                let conv = load_workspace_conversation_snapshot(
-                    conn,
-                    &ws_id,
-                    &created.review_conversation_id,
-                    100,
-                    0,
-                )?;
-                let wr = load_work_request_record(conn, &created.review_request_id)?;
-                Ok((conv, wr))
-            })?;
+            orchestrator
+                .worker(move |host| {
+                    let ws_db = host.workspaces.open(&ws_id)?;
+                    let (conversation, work_request) = ws_db.with_conn(|conn| {
+                        let conv = load_workspace_conversation_snapshot(
+                            conn,
+                            &ws_id,
+                            &created.review_conversation_id,
+                            100,
+                            0,
+                        )?;
+                        let wr = load_work_request_record(conn, &created.review_request_id)?;
+                        Ok((conv, wr))
+                    })?;
 
-            Ok::<_, HostError>(StartReviewResponse {
-                conversation: Some(conversation),
-                work_request: Some(work_request),
-                deduplicated: created.deduplicated,
-            })
+                    Ok::<_, HostError>(StartReviewResponse {
+                        conversation: Some(conversation),
+                        work_request: Some(work_request),
+                        deduplicated: created.deduplicated,
+                    })
+                })
+                .await
         });
 
         handle.await.map_err(|err| {
@@ -287,47 +291,57 @@ impl Orchestrator {
         review_conversation_id: &str,
         review_request_id: &str,
     ) -> Result<(String, Option<String>), HostError> {
-        let ws_db = self.workspaces.open(workspace_id)?;
-        let is_queued = ws_db.with_conn(|conn| {
-            let status: Option<String> = conn
-                .query_row(
-                    "SELECT status FROM work_requests WHERE request_id = ?1",
-                    params![review_request_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(status.as_deref() == Some("queued"))
-        })?;
+        let ws = workspace_id.to_owned();
+        let review_request_id = review_request_id.to_owned();
+        let (ws_db, review_request_id, is_queued) = self
+            .worker(move |host| {
+                let ws_db = host.workspaces.open(&ws)?;
+                let is_queued = ws_db.with_conn(|conn| {
+                    let status: Option<String> = conn
+                        .query_row(
+                            "SELECT status FROM work_requests WHERE request_id = ?1",
+                            params![review_request_id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    Ok(status.as_deref() == Some("queued"))
+                })?;
 
+                Ok((ws_db, review_request_id, is_queued))
+            })
+            .await?;
         if is_queued {
             let _ = self
                 .try_admit_conversation(workspace_id, review_conversation_id)
                 .await?;
         }
 
-        ws_db.with_conn(|conn| {
-            let req_status: String = conn
-                .query_row(
-                    "SELECT status FROM work_requests WHERE request_id = ?1",
-                    params![review_request_id],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or_else(|| "queued".to_owned());
-            let latest_att: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT attempt_id, status FROM attempts
+        self.worker(move |_| {
+            ws_db.with_conn(|conn| {
+                let req_status: String = conn
+                    .query_row(
+                        "SELECT status FROM work_requests WHERE request_id = ?1",
+                        params![review_request_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_else(|| "queued".to_owned());
+                let latest_att: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT attempt_id, status FROM attempts
                      WHERE request_id = ?1
                      ORDER BY attempt_no DESC LIMIT 1",
-                    params![review_request_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            match latest_att {
-                Some((att_id, att_status)) => Ok((att_status, Some(att_id))),
-                None => Ok((req_status, None)),
-            }
+                        params![review_request_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                match latest_att {
+                    Some((att_id, att_status)) => Ok((att_status, Some(att_id))),
+                    None => Ok((req_status, None)),
+                }
+            })
         })
+        .await
     }
 
     /// Reads pinned `base_oid..pinned_oid` diffs for a `session_review` conversation from its

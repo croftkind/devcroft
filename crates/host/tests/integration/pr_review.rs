@@ -979,12 +979,33 @@ async fn session_discovers_linked_worktrees_and_syncs_stacked_pull_requests() {
     let head_oid_2 = commit_change(&wt_path, "pub fn answer() -> i32 { 43 }\n", "slice 2");
 
     // 1. get_session should discover the linked worktree and return both checkout cards.
-    let refreshed = workspaces
-        .get_session(&GetSessionRequest {
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-        })
-        .unwrap();
+    let request = GetSessionRequest {
+        workspace_id: ws_id.clone(),
+        session_id: session_id.clone(),
+    };
+    let refreshed = std::thread::scope(|scope| {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let barrier = barrier.clone();
+                let workspaces = workspaces.clone();
+                let request = request.clone();
+                scope.spawn(move || {
+                    barrier.wait();
+                    workspaces.get_session(&request).unwrap()
+                })
+            })
+            .collect();
+        let sessions: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for session in &sessions {
+            assert_eq!(session.repos.len(), 2);
+            assert_eq!(
+                session.repos[1].workspace_repo_id,
+                sessions[0].repos[1].workspace_repo_id
+            );
+        }
+        sessions.into_iter().next().unwrap()
+    });
     assert_eq!(refreshed.repos.len(), 2);
     assert!(
         refreshed

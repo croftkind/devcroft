@@ -603,6 +603,27 @@ async fn create_default_profile(client: &HostClient, name: &str) -> String {
 }
 
 #[tokio::test]
+async fn unix_signals_stop_the_daemon_and_remove_its_socket() {
+    let fixture = GrpcFixture::new(None);
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let (child, _client) = fixture.start_and_connect().await;
+        let mut guard = ChildGuard(Some(child));
+        let child = guard.0.as_mut().unwrap();
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "signal {signal}: {status}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "daemon did not stop");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!fixture.paths().socket.exists());
+    }
+}
+
+#[tokio::test]
 async fn host_service_health_and_custom_data_directory_settings() {
     let fixture = GrpcFixture::new(None);
     let (child, client) = fixture.start_and_connect().await;
@@ -1258,13 +1279,44 @@ async fn workspace_event_ring_overflow_sets_resnapshot_required() {
             command_id: "cmd-ws-conv".to_owned(),
             profile_id,
             name: "Personal WS".to_owned(),
-            clone_urls: source_paths,
+            clone_urls: source_paths.clone(),
             accent_color: String::new(),
         })
         .await
         .unwrap()
         .into_inner();
-    let ws_id = ws.summary.unwrap().workspace_id;
+    let ws_id = ws.summary.as_ref().unwrap().workspace_id.clone();
+
+    let idle = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "idle-workspace".into(),
+            profile_id: ws.summary.as_ref().unwrap().profile_id.clone(),
+            name: "Idle".into(),
+            clone_urls: source_paths,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let idle_cursor = devcroft_host::db::open_sqlite(&fixture.root.join("host.db"))
+        .unwrap()
+        .query_row("SELECT MAX(seq) FROM stream_events", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    client
+        .task_service()
+        .create_task(CreateTaskRequest {
+            workspace_id: idle.clone(),
+            title: "Retain me".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
 
     // Emit more workspace events than the size-3 event ring holds to verify resnapshot_required.
     let mut tasks = client.task_service();
@@ -1290,6 +1342,25 @@ async fn workspace_event_ring_overflow_sets_resnapshot_required() {
         .unwrap()
         .into_inner();
     assert!(stream.next().await.unwrap().unwrap().resnapshot_required);
+
+    let mut idle_stream = client
+        .thread_service()
+        .subscribe_events(SubscribeEventsRequest {
+            workspace_id: idle,
+            scope: "*".into(),
+            after_seq: idle_cursor,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let retained = tokio::time::timeout(Duration::from_secs(2), idle_stream.message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!retained.resnapshot_required);
+    assert_eq!(retained.kind, "task_created");
 
     stop_async(&fixture.paths()).await.unwrap();
 }
@@ -5797,23 +5868,45 @@ for line in sys.stdin:
         }],
         "post_request_chunks": [{"text": "UI child finished api changes.", "delay_ms": 5}]
     });
+    let child_request = DelegateChildRequest {
+        command_id: "cmd-m210-ui-del1".to_owned(),
+        workspace_id: ws_id.clone(),
+        session_id: session_id.clone(),
+        title: "UI API Child".to_owned(),
+        prompt: "Add ui_child.txt in api".to_owned(),
+        provider_instance_id: scripted_pi.clone(),
+        model: "scripted-v1".to_owned(),
+        effort: String::new(),
+        options_json: child1_spec.to_string(),
+        target_repos: vec!["api".to_owned()],
+    };
+    let invalid = DelegateChildRequest {
+        options_json: "[]".into(),
+        ..child_request.clone()
+    };
+    let err = client
+        .thread_service()
+        .delegate_child(invalid)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
     let del1 = client
         .thread_service()
-        .delegate_child(DelegateChildRequest {
-            command_id: "cmd-m210-ui-del1".to_owned(),
-            workspace_id: ws_id.clone(),
-            session_id: session_id.clone(),
-            title: "UI API Child".to_owned(),
-            prompt: "Add ui_child.txt in api".to_owned(),
-            provider_instance_id: scripted_pi.clone(),
-            model: "scripted-v1".to_owned(),
-            effort: String::new(),
-            options_json: child1_spec.to_string(),
-            target_repos: vec!["api".to_owned()],
-        })
+        .delegate_child(child_request.clone())
         .await
         .unwrap()
         .into_inner();
+    let replay = client
+        .thread_service()
+        .delegate_child(child_request)
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(replay.deduplicated);
+    assert_eq!(
+        replay.delegation.as_ref().unwrap().delegation_id,
+        del1.delegation.as_ref().unwrap().delegation_id
+    );
     assert!(!del1.deduplicated);
     let del1_rec = del1.delegation.unwrap();
     assert!(!del1_rec.wake_parent);

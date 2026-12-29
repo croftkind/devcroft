@@ -701,7 +701,8 @@ pub fn load_workspace_conversation_summaries(
                 (SELECT COUNT(*) FROM runtime_requests rr
                  WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending') AS pending_req_count,
                 EXISTS(SELECT 1 FROM delegations d
-                 WHERE d.child_conversation_id = c.conversation_id AND d.status = 'blocked') AS is_blocked
+                 WHERE d.child_conversation_id = c.conversation_id AND d.status = 'blocked') AS is_blocked,
+                (SELECT COUNT(*) FROM background_tasks b WHERE b.conversation_id=c.conversation_id)
          FROM conversations c
          WHERE (?1 IS NULL OR c.session_id = ?1)
            AND (?2 IS NULL OR c.kind = ?2)
@@ -713,11 +714,7 @@ pub fn load_workspace_conversation_summaries(
         let kind_str: String = row.get(1)?;
         let attempt_status_str: Option<String> = row.get(11)?;
         out.push(ConversationSummary {
-            active_background_task_count: conn.query_row(
-                "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
-                [row.get::<_, String>(0)?],
-                |r| r.get(0),
-            )?,
+            active_background_task_count: row.get(15)?,
             conversation_id: row.get(0)?,
             workspace_id: workspace_id.to_owned(),
             profile_id: String::new(),
@@ -772,7 +769,8 @@ fn list_general_conversations(
                 (SELECT COUNT(*) FROM work_requests wr
                  WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
                 (SELECT COUNT(*) FROM runtime_requests rr
-                 WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending')
+                 WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending'),
+                (SELECT COUNT(*) FROM background_tasks b WHERE b.conversation_id=c.conversation_id)
          FROM conversations c
          WHERE c.profile_id = ?1
          ORDER BY c.updated_at_ms DESC",
@@ -782,11 +780,7 @@ fn list_general_conversations(
     while let Some(row) = rows.next()? {
         let attempt_status_str: Option<String> = row.get(7)?;
         out.push(ConversationSummary {
-            active_background_task_count: conn.query_row(
-                "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
-                [row.get::<_, String>(0)?],
-                |r| r.get(0),
-            )?,
+            active_background_task_count: row.get(10)?,
             conversation_id: row.get(0)?,
             workspace_id: String::new(),
             profile_id: row.get(1)?,

@@ -44,6 +44,7 @@ impl ProviderTurnHandle for OwnerHandle {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct LiveProviderSession {
     handle: Arc<ProviderSessionHandle>,
     policy: ApprovalPolicy,
@@ -308,7 +309,29 @@ impl ActiveAttemptRuntime {
 impl LiveProviderSession {
     // Claim a visible request under the same SQLite transaction as the cleanup
     // and owner checks. A queued request that cannot reuse this scope stays put.
-    fn admit(
+    async fn admit(
+        &mut self,
+        host: &Arc<Orchestrator>,
+        rt: &Arc<ActiveAttemptRuntime>,
+        current: &mut String,
+        trigger: Option<&str>,
+    ) -> Result<(), HostError> {
+        let mut live = self.clone();
+        let rt = rt.clone();
+        let trigger = trigger.map(str::to_owned);
+        let mut request = current.clone();
+        let (updated, next, result) = host
+            .worker(move |host| {
+                let result = live.admit_blocking(host, &rt, &mut request, trigger.as_deref());
+                Ok((live, request, result))
+            })
+            .await?;
+        *self = updated;
+        *current = next;
+        result
+    }
+
+    fn admit_blocking(
         &mut self,
         host: &Orchestrator,
         rt: &ActiveAttemptRuntime,
@@ -326,8 +349,10 @@ impl LiveProviderSession {
                 "proactive admission denied".into(),
             ));
         }
-        let _admission = host.workspaces.admission.read().unwrap();
-        let claim = rt.tx(host, |tx| self.claim(tx, rt, trigger))?;
+        let claim = {
+            let _admission = host.workspaces.admission.read().unwrap();
+            rt.tx(host, |tx| self.claim(tx, rt, trigger))?
+        };
         if let Some((turn, event, next_hashes)) = claim {
             *current = turn.request_id.clone();
             rt.publish(host, event);
@@ -408,7 +433,7 @@ impl LiveProviderSession {
                 checked_out_repos: locked.iter().chain(&sibling).cloned().collect(),
                 locked_repos: locked.clone(),
                 read_only_sibling_repos: sibling,
-                linked_tasks_md: crate::tasks::launch_context(tx, &rt.workspace_id, session)?,
+                linked_tasks_md: crate::tasks::launch_context(tx, session)?,
                 ..Default::default()
             };
             let (_, exec_scope, linked_tasks) =
@@ -507,9 +532,19 @@ impl LiveProviderSession {
     }
 }
 
+async fn persist_task(
+    host: &Arc<Orchestrator>,
+    rt: &Arc<ActiveAttemptRuntime>,
+    event: &ProviderEvent,
+) -> Result<(), HostError> {
+    let rt = rt.clone();
+    let event = event.clone();
+    host.worker(move |host| rt.task_event(host, &event)).await
+}
+
 pub(crate) async fn next(
-    host: &Orchestrator,
-    rt: &ActiveAttemptRuntime,
+    host: &Arc<Orchestrator>,
+    rt: &Arc<ActiveAttemptRuntime>,
     session: &mut Option<LiveProviderSession>,
     rx: &mut mpsc::UnboundedReceiver<ProviderEvent>,
     current: &mut String,
@@ -524,7 +559,7 @@ pub(crate) async fn next(
             biased;
             event=rx.recv()=>event.unwrap_or_else(||SessionStopUnconfirmed{process_pid:live.handle.process_pid().unwrap_or_default(),message:"session channel closed before stop confirmation".into()}),
             _=rt.queued.notified(),if live.idle && live.terminal.is_none() && !live.tasks.is_empty()=>{
-                if let Err(err)=live.admit(host,rt,current,None){
+                if let Err(err)=live.admit(host,rt,current,None).await{
                     live.terminal=Some(Failed{message:err.to_string()});let _=live.handle.shutdown(true);
                 }
                 continue
@@ -537,7 +572,7 @@ pub(crate) async fn next(
         };
         match event {
             SessionClosed | SessionStopUnconfirmed { .. } => {
-                let _ = rt.task_event(host, &event);
+                let _ = persist_task(host, rt, &event).await;
                 if matches!(event, SessionStopUnconfirmed { .. }) {
                     return Some(event);
                 }
@@ -555,12 +590,12 @@ pub(crate) async fn next(
         let result: Result<(), HostError> = match &event {
             BackgroundTaskStarted { task_id, .. } => {
                 live.tasks.insert(task_id.clone());
-                rt.task_event(host, &event)
+                persist_task(host, rt, &event).await
             }
-            BackgroundTaskUpdated { .. } => rt.task_event(host, &event),
+            BackgroundTaskUpdated { .. } => persist_task(host, rt, &event).await,
             BackgroundTaskCompleted { task_id, .. } => {
                 live.tasks.remove(task_id);
-                rt.task_event(host, &event)
+                persist_task(host, rt, &event).await
             }
             Acknowledged { .. } if live.waiting_for_replay => {
                 live.waiting_for_replay = false;
@@ -589,6 +624,7 @@ pub(crate) async fn next(
                     current,
                     Some(trigger_task_id.as_deref().unwrap_or_default()),
                 )
+                .await
             }
             TurnCompleted { final_text } => {
                 if !host
@@ -613,7 +649,14 @@ pub(crate) async fn next(
                         final_text
                     };
                     let steps = rt.finalize_trace(text, now_ms());
-                    let result = rt.background(host, current, text, outcome.progress(), &steps);
+                    let rt_bg = rt.clone();
+                    let request = current.clone();
+                    let text = text.to_owned();
+                    let result = host
+                        .worker(move |host| {
+                            rt_bg.background(host, &request, &text, outcome.progress(), &steps)
+                        })
+                        .await;
                     stream.clear();
                     live.idle = true;
                     rt.queued.notify_one();
@@ -635,19 +678,25 @@ pub(crate) async fn next(
                 && matches!(event, ProactiveTurnPending { .. })
                 && !rt.cancel_requested.load(Ordering::Acquire)
             {
-                if rt
-                    .tx(host, |tx| {
-                        Ok(tx.execute(
-                            &format!(
+                let rt = rt.clone();
+                let request = current.clone();
+                let original = rt.request_id.clone();
+                if host
+                    .worker(move |host| {
+                        rt.tx(host, |tx| {
+                            Ok(tx.execute(
+                                &format!(
                                 "UPDATE main.work_requests SET status='queued',owner_attempt_id=NULL
                      WHERE request_id=?1 AND status='running' AND owner_attempt_id=?2"
                             ),
-                            params![*current, rt.attempt_id],
-                        )?)
+                                params![request, rt.attempt_id],
+                            )?)
+                        })
                     })
+                    .await
                     .is_ok_and(|n| n == 1)
                 {
-                    current.clone_from(&rt.request_id);
+                    *current = original;
                 }
             }
             if matches!(event, ProactiveTurnPending { .. }) {

@@ -291,25 +291,41 @@ pub fn repo_current_branch(repo_path: &Path) -> Option<String> {
 
 /// Lists all local branch names (`refs/heads/*` stripped) in the repository checkout.
 pub fn list_local_branches(repo_path: &Path) -> Vec<String> {
-    git_checked(
+    inspect_local_branches(repo_path).1
+}
+
+pub fn inspect_local_branches(repo_path: &Path) -> (Option<RepoBranchState>, Vec<String>, String) {
+    let mut branches = Vec::new();
+    let mut current = None;
+    let mut upstream = String::new();
+    if let Ok(out) = git_checked(
         repo_path,
         [
             "--no-optional-locks",
             "for-each-ref",
-            "--format=%(refname)",
+            "--format=%(HEAD)%09%(refname)%09%(upstream:short)",
             "refs/heads",
         ],
+    ) {
+        for line in out.lines() {
+            let mut fields = line.split('\t');
+            let head = fields.next();
+            let Some(name) = fields.next().and_then(|r| r.strip_prefix("refs/heads/")) else {
+                continue;
+            };
+            if head == Some("*") {
+                current = Some(RepoBranchState::Branch(name.to_owned()));
+                upstream = fields.next().unwrap_or_default().to_owned();
+            }
+            branches.push(name.to_owned());
+        }
+    }
+    // An unborn branch has no ref yet and looks like detached HEAD in the listing.
+    (
+        current.or_else(|| inspect_repo_current_branch(repo_path).ok()),
+        branches,
+        upstream,
     )
-    .ok()
-    .map(|out| {
-        out.lines()
-            .map(str::trim)
-            .filter_map(|line| line.strip_prefix("refs/heads/"))
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
-    .unwrap_or_default()
 }
 
 /// Lists linked git worktrees attached to `repo_path` as `(path, branch_name)` pairs.

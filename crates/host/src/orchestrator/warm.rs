@@ -132,9 +132,7 @@ impl Orchestrator {
             }
             tokio::time::sleep(Duration::from_millis(IDLE_MS as u64)).await;
             if let Some(orch) = weak.upgrade() {
-                let _ = orch
-                    .enqueue_workspace_work(req, None, None, Some(&attempt))
-                    .await;
+                let _ = orch.enqueue_workspace_work(req, None, Some(attempt)).await;
             }
         });
     }

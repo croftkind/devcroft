@@ -1,5 +1,47 @@
 use super::*;
 
+pub(super) fn settlement_repo_ids(
+    ws_db: &WorkspaceDb,
+    attempt_id: &str,
+) -> Result<Vec<String>, HostError> {
+    ws_db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT workspace_repo_id FROM session_repos WHERE write_lock_attempt_id = ?1
+             UNION
+             SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![attempt_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+}
+
+pub(super) fn checkpoint_stats(
+    path: &Path,
+    cp: &AttemptCheckpointRow,
+    finalized: &FinalizedCheckpoint,
+) -> Option<CheckpointStatSummary> {
+    let FinalizedCheckpoint::Changed {
+        after_oid,
+        head_oid,
+        ..
+    } = finalized
+    else {
+        return None;
+    };
+    let (lines_added, lines_deleted) =
+        compute_repo_numstat_commits(path, &cp.before_oid, after_oid).unwrap_or((0, 0));
+    Some(CheckpointStatSummary {
+        workspace_repo_id: cp.workspace_repo_id.clone(),
+        before_oid: cp.before_oid.clone(),
+        after_oid: after_oid.clone(),
+        head_oid: head_oid.clone(),
+        lines_added,
+        lines_deleted,
+    })
+}
+
 /// Finalizes or prunes checkpoints under `checkout_io_locks` and commits checkpoint updates,
 /// assistant timeline item, attempt/work_request outcomes, and lock release in ONE SQLite tx.
 #[allow(clippy::too_many_arguments)]
@@ -17,17 +59,7 @@ pub(super) fn finalize_and_commit_attempt_settlement(
     checkout_locks: &CheckoutIoLocks,
     events: &EventBus,
 ) -> Result<SettledResult, HostError> {
-    let locked_repo_ids: Vec<String> = ws_db.with_conn(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT workspace_repo_id FROM session_repos WHERE write_lock_attempt_id = ?1
-             UNION
-             SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
-        )?;
-        let rows = stmt
-            .query_map(params![attempt_id], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    })?;
+    let locked_repo_ids = settlement_repo_ids(ws_db, attempt_id)?;
 
     let lock_session_id = session_id.unwrap_or("");
     checkout_locks.with_repo_io_locks(ws_id, lock_session_id, &locked_repo_ids, || {
@@ -44,23 +76,8 @@ pub(super) fn finalize_and_commit_attempt_settlement(
                 &cp.before_head_oid,
             )
             .map_err(HostError::Internal)?;
-            if let FinalizedCheckpoint::Changed {
-                after_oid,
-                head_oid,
-                ..
-            } = &res
-            {
-                let (lines_added, lines_deleted) =
-                    compute_repo_numstat_commits(&repo_path, &cp.before_oid, after_oid)
-                        .unwrap_or((0, 0));
-                changed_stats.push(CheckpointStatSummary {
-                    workspace_repo_id: cp.workspace_repo_id.clone(),
-                    before_oid: cp.before_oid.clone(),
-                    after_oid: after_oid.clone(),
-                    head_oid: head_oid.clone(),
-                    lines_added,
-                    lines_deleted,
-                });
+            if let Some(stats) = checkpoint_stats(&repo_path, &cp, &res) {
+                changed_stats.push(stats);
             }
             finalized.push((cp, res));
         }
@@ -517,15 +534,6 @@ impl Orchestrator {
         dispatch: &PreparedDispatch,
         outcome: SettlementOutcome,
     ) {
-        let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) else {
-            self.mcp.fence_attempt_immediate(
-                &dispatch.conversation_id,
-                &dispatch.attempt_id,
-                outcome.is_clean_completion(),
-            );
-            return;
-        };
-
         // Fence this attempt's MCP token immediately and drain all in-flight MCP handlers BEFORE
         // committing settlement, releasing repo locks, or admitting a subsequent attempt.
         let drained = self
@@ -537,6 +545,42 @@ impl Orchestrator {
                 mcp_drain_timeout(),
             )
             .await;
+        let owner = self.clone();
+        let turn = dispatch.clone();
+        let result =
+            tokio::task::spawn_blocking(move || owner.finish_settlement(&turn, outcome, drained))
+                .await;
+        if let Err(err) = result {
+            let turn = dispatch.clone();
+            let _ = self
+                .worker(move |host| {
+                    let db = host.workspaces.conversation_db(&turn.workspace_id)?;
+                    host.mark_attempt_uncertain_db(
+                        &db,
+                        &turn.workspace_id,
+                        turn.session_id.as_deref(),
+                        &turn.conversation_id,
+                        &turn.request_id,
+                        &turn.attempt_id,
+                        &turn.provider_instance_id,
+                        &turn.cwd.to_string_lossy(),
+                        None,
+                        &format!("settlement worker failed: {err}"),
+                    )
+                })
+                .await;
+        }
+    }
+
+    fn finish_settlement(
+        self: &Arc<Self>,
+        dispatch: &PreparedDispatch,
+        outcome: SettlementOutcome,
+        drained: bool,
+    ) {
+        let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) else {
+            return;
+        };
         if !drained {
             let _ = self.mark_attempt_uncertain_db(
                 &ws_db,
@@ -553,39 +597,22 @@ impl Orchestrator {
             return;
         }
 
-        let ws_dir = ws_db.workspace_dir().to_path_buf();
-        let ws_id = dispatch.workspace_id.clone();
-        let session_id = dispatch.session_id.clone();
-        let conv_id = dispatch.conversation_id.clone();
-        let req_id = dispatch.request_id.clone();
-        let att_id = dispatch.attempt_id.clone();
-        let pi_id = dispatch.provider_instance_id.clone();
-        let cwd_str = dispatch.cwd.to_string_lossy().into_owned();
-        let checkout_locks = Arc::clone(&self.checkout_io_locks);
-        let events = Arc::clone(&self.events);
-        let ws_db_bg = Arc::clone(&ws_db);
-
         let completed = outcome.is_clean_completion();
-        let settle_res = tokio::task::spawn_blocking(move || {
-            finalize_and_commit_attempt_settlement(
-                &ws_db_bg,
-                &ws_dir,
-                &ws_id,
-                session_id.as_deref(),
-                &conv_id,
-                &req_id,
-                &att_id,
-                &pi_id,
-                &cwd_str,
-                &outcome,
-                &checkout_locks,
-                &events,
-            )
-        })
-        .await;
-
-        match settle_res {
-            Ok(Ok(settled)) => {
+        match finalize_and_commit_attempt_settlement(
+            &ws_db,
+            ws_db.workspace_dir(),
+            &dispatch.workspace_id,
+            dispatch.session_id.as_deref(),
+            &dispatch.conversation_id,
+            &dispatch.request_id,
+            &dispatch.attempt_id,
+            &dispatch.provider_instance_id,
+            &dispatch.cwd.to_string_lossy(),
+            &outcome,
+            &self.checkout_io_locks,
+            &self.events,
+        ) {
+            Ok(settled) => {
                 if completed {
                     self.schedule_idle_compaction(dispatch, Arc::clone(&ws_db));
                 }
@@ -598,16 +625,7 @@ impl Orchestrator {
                     );
                 }
                 for notice in settled.inbox_upserts {
-                    let _ = self.inbox.upsert_live_item(
-                        &notice.workspace_id,
-                        &notice.session_id,
-                        &notice.conversation_id,
-                        &notice.source_kind,
-                        &notice.source_id,
-                        &notice.severity,
-                        &notice.title,
-                        &notice.body,
-                    );
+                    notice.deliver(&self.inbox);
                 }
                 if let Some(tid) = dispatch.session_id.clone() {
                     let orch = Arc::clone(self);
@@ -626,7 +644,7 @@ impl Orchestrator {
                     });
                 }
             }
-            Ok(Err(err)) => {
+            Err(err) => {
                 // Checkpoint finalization or settlement failed -> retain write locks as `uncertain`!
                 let _ = self.mark_attempt_uncertain_db(
                     &ws_db,
@@ -639,20 +657,6 @@ impl Orchestrator {
                     &dispatch.cwd.to_string_lossy(),
                     None,
                     &format!("checkpoint finalization failed: {err}"),
-                );
-            }
-            Err(join_err) => {
-                let _ = self.mark_attempt_uncertain_db(
-                    &ws_db,
-                    &dispatch.workspace_id,
-                    dispatch.session_id.as_deref(),
-                    &dispatch.conversation_id,
-                    &dispatch.request_id,
-                    &dispatch.attempt_id,
-                    &dispatch.provider_instance_id,
-                    &dispatch.cwd.to_string_lossy(),
-                    None,
-                    &format!("settlement worker failed: {join_err}"),
                 );
             }
         }

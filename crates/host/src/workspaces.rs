@@ -30,9 +30,9 @@ use crate::{
         compute_repo_diff_worktree_against_oid, compute_repo_stat_against_base,
         discard_file_changes, discard_hunk_changes, fetch_branch_ref_from_local_repo,
         fetch_discovery_repo, inspect_repo_cleanup_warnings, inspect_repo_current_branch,
-        inspect_repo_head, inspect_repo_index_entry, list_linked_worktrees, list_local_branches,
-        repo_has_commit_object, repo_has_uncommitted_changes, repo_head_oid,
-        resolve_base_branch_ref, resolve_effective_base_oid, resolve_explicit_base_ref,
+        inspect_repo_head, inspect_repo_index_entry, list_linked_worktrees, repo_has_commit_object,
+        repo_has_uncommitted_changes, repo_head_oid, resolve_base_branch_ref,
+        resolve_effective_base_oid, resolve_explicit_base_ref,
     },
     content::{cleanup_artifacts, delete_artifacts_in_tx, remove_deleted_artifact_storage},
     db::{
@@ -943,7 +943,6 @@ mod recovery;
 mod repositories;
 use repositories::{clone_repository, repository_name, validate_directory_prefix};
 mod continuation;
-pub(crate) use continuation::StagedContinuation;
 mod sessions;
 use sessions::load_session_summary;
 mod cleanup;

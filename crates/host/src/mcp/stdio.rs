@@ -69,7 +69,6 @@ pub fn run_stdio_bridge() -> Result<()> {
         .build()?;
     let mut input = std::io::stdin().lock();
     let mut out = std::io::stdout().lock();
-    let mut sender = None;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -88,7 +87,7 @@ pub fn run_stdio_bridge() -> Result<()> {
         let response = rt.block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(60),
-                forward(&mut sender, address, &uri, Bytes::copy_from_slice(&line)),
+                forward(address, &uri, Bytes::copy_from_slice(&line)),
             )
             .await
         });
@@ -112,19 +111,12 @@ pub fn run_stdio_bridge() -> Result<()> {
     }
 }
 
-async fn forward(
-    connection: &mut Option<http1::SendRequest<Full<Bytes>>>,
-    address: SocketAddrV4,
-    uri: &Uri,
-    body: Bytes,
-) -> Result<Value> {
-    if connection.as_ref().is_none_or(|sender| sender.is_closed()) {
-        let socket = TcpStream::connect(address).await?;
-        let (sender, conn) = http1::handshake(TokioIo::new(socket)).await?;
-        tokio::spawn(conn);
-        *connection = Some(sender);
-    }
-    let sender = connection.as_mut().expect("connected");
+async fn forward(address: SocketAddrV4, uri: &Uri, body: Bytes) -> Result<Value> {
+    // The bridge blocks on stdin between frames, so the HTTP driver cannot
+    // observe idle disconnects. Never replay a possibly delivered mutation.
+    let socket = TcpStream::connect(address).await?;
+    let (mut sender, conn) = http1::handshake(TokioIo::new(socket)).await?;
+    tokio::spawn(conn);
     let request = Request::post(uri.path())
         .header(HOST, address.to_string())
         .header(CONTENT_TYPE, "application/json")

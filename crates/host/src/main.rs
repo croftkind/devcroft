@@ -2,6 +2,7 @@ use std::{
     collections::HashSet,
     ffi::OsString,
     io::Read,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -136,40 +137,51 @@ fn probe_login_shell_path() -> Option<OsString> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "/bin/zsh".to_owned());
+    probe_shell(Path::new(&shell))
+}
+
+fn probe_shell(shell: &Path) -> Option<OsString> {
+    // Drain output while the shell runs. A socket read deadline also covers
+    // startup scripts that leave a descendant holding stdout open.
+    let (mut output, writer) = UnixStream::pair().ok()?;
     let mut child = Command::new(shell)
         .args(["-lc", r#"printf "%s" "$PATH""#])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(OwnedFd::from(writer))
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
     let deadline = Instant::now() + LOGIN_PATH_PROBE_TIMEOUT;
+    let mut stdout = Vec::new();
+    let mut buf = [0; 8192];
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || output.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        match output.read(&mut buf) {
+            Ok(0) => {
+                while Instant::now() < deadline {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            let path = std::str::from_utf8(&stdout).ok()?.trim();
+                            return (status.success() && !path.is_empty())
+                                .then(|| OsString::from(path));
+                        }
+                        Ok(None) => thread::sleep(Duration::from_millis(10)),
+                        Err(_) => break,
+                    }
                 }
-                let mut stdout = String::new();
-                child.stdout.take()?.read_to_string(&mut stdout).ok()?;
-                let trimmed = stdout.trim();
-                return (!trimmed.is_empty()).then(|| OsString::from(trimmed));
+                break;
             }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                thread::sleep(Duration::from_millis(25));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            Ok(n) if stdout.len() + n <= 1024 * 1024 => stdout.extend_from_slice(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            _ => break,
         }
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 fn merge_hydrated_path(
@@ -222,6 +234,16 @@ fn merge_hydrated_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_probe_drains_more_than_a_pipe_buffer() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let shell = dir.path().join("shell");
+        std::fs::write(&shell, "#!/bin/sh\nprintf '%262144s' ''\nprintf /opt/bin").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(probe_shell(&shell), Some(OsString::from("/opt/bin")));
+    }
 
     #[test]
     fn stripped_system_path_detection_matches_macos_gui_defaults_only() {
