@@ -1,5 +1,7 @@
-import { Switch } from "../ui";
-import { autoRollover, toggleAutoRollover } from "./coldWake";
+import { Tab, Tabs } from "../ui";
+import type { WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
+import { WorkspaceGeneralSettings } from "./WorkspaceGeneralSettings";
+import { WorkspaceRepositories } from "./WorkspaceRepositories";
 import { type EditableMcpServer, makeEditableMcpServer, parseMcpServersJson, serializeMcpServersJson, type EditableInstance, type GitHubConfigMode, githubConfigOptions, githubConfigMode, makeInstance } from "./profileSetup";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { DataDirectorySettings } from "./DataDirectorySettings";
@@ -28,9 +30,9 @@ import {
 } from "./editorPreference";
 import { Button, Select } from "nsh/base";
 import { Application } from "nsh/desktop";
-import { HostBridge, WorkspaceHost, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft/native";
+import { HostBridge, type DataDirectoryInfoDto, type ProfileDto, type ProviderInstanceInputDto, type WorkspaceDto } from "devcroft/native";
 import { pickFolder } from "./fileDialogs";
-import { nextCommandId, shortSha } from "./hostUtils";
+import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { ProviderLoginDialog, type ProviderLoginTarget } from "./ProviderLoginDialog";
 import {
   approvalPolicyOptionsForProvider,
@@ -54,7 +56,7 @@ import {
   type ApprovalPolicyId,
   type ProviderKindId,
 } from "./workspaceModels";
-import { Icon, IconButton, Spinner, StatusDot, WorkspaceBadge, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, WorkspaceMark, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
 import { EditorIcon, ProviderIcon } from "./BrandIcons";
 
 import { PrWatchRulesSettings } from "./PrWatchRulesSettings";
@@ -70,7 +72,8 @@ export const globalSettingsSectionMeta = [
 ] as const;
 
 export const workspaceSettingsSectionMeta = [
-  { id: "Workspace & Repos", subtitle: "Attached repos, index & workspace deletion", icon: "grid" },
+  { id: "General", subtitle: "Workspace details and session context", icon: "grid" },
+  { id: "Repositories", subtitle: "Attached repositories and index", icon: "folder" },
   { id: "Storage & Cleanup", subtitle: "Checkout disk usage, bulk cleanup & auto-archive", icon: "archive" },
   { id: "PR Watch Rules", subtitle: "Auto-add & watch rules across repos", icon: "eye" },
 ] as const;
@@ -93,6 +96,9 @@ const dangerBtnClass = "min-h-8 shrink-0 flex-row items-center justify-center ga
 
 export function SettingsView(props: {
   section: SettingsSectionId;
+  draftFor: (id: string) => WorkspaceSettingsDraft;
+  activeWorkspace?: WorkspaceDto["summary"];
+  onSectionChange: (id: SettingsSectionId) => void;
   usage: import("./usageStore").UsageStore;
   dataDir: DataDirectoryInfoDto | null;
   profiles: ProfileDto[];
@@ -317,199 +323,16 @@ export function SettingsView(props: {
     }
   };
 
-  // --- Workspace & repos state ---
-  type PendingRepoClone = {
-    id: string;
-    workspaceId: string;
-    repoName: string;
-    cloneUrl: string;
-    status: "cloning" | "failed";
-    error?: string;
-  };
-  const newRepoUrl = signal("");
-  const pendingClones = signal<PendingRepoClone[]>([]);
-  const wsPending = signal(false);
-  const wsError = signal("");
-  const wsMessage = signal("");
-  const confirmDeleteWs = signal(false);
-  const wsEditId = signal("");
-  const wsEditName = signal("");
-  const idleCompaction = signal(false);
-  const warmTokens = signal("80000");
-  const wsEditProfileId = signal("");
-
-  effect(() => {
-    const ws = props.workspace;
-    if (!ws) return;
-    if (wsEditId() !== ws.summary.workspaceId) {
-      batch(() => {
-        wsEditId.set(ws.summary.workspaceId);
-        newRepoUrl.set("");
-        confirmDeleteWs.set(false);
-        wsError.set("");
-        wsMessage.set("");
-        wsEditName.set(ws.summary.name);
-        idleCompaction.set(ws.summary.idleCompaction ?? false);
-        warmTokens.set(String(ws.summary.warmCompactionTokens || 80_000));
-        wsEditProfileId.set(ws.summary.profileId);
-      });
-    }
-  });
-
-  const saveWorkspaceSettings = async () => {
-    const ws = props.workspace;
-    if (!ws || wsPending()) return;
-    const nextName = wsEditName().trim();
-    if (!nextName) {
-      wsError.set("Workspace name is required.");
-      return;
-    }
-    const warmCompactionTokens = Number(warmTokens());
-    if (!Number.isInteger(warmCompactionTokens) || warmCompactionTokens < 60_000 || warmCompactionTokens > 2_147_483_647) {
-      wsError.set("Enter a whole number of tokens between 60,000 and 2,147,483,647.");
-      return;
-    }
-    const nextProfileId = wsEditProfileId() || ws.summary.profileId;
-    wsPending.set(true);
-    wsError.set("");
-    wsMessage.set("");
-    try {
-      const updated = await WorkspaceHost.update({
-        workspaceId: ws.summary.workspaceId,
-        name: nextName,
-        profileId: nextProfileId,
-        accentColor: ws.summary.accentColor,
-        idleCompaction: idleCompaction(),
-        warmCompactionTokens,
-      }
-      );
-      props.onWorkspaceChanged(updated);
-      await props.onProfilesChanged();
-      if (wsEditId() === ws.summary.workspaceId) wsMessage.set("Workspace settings saved.");
-    } catch (err) {
-      if (wsEditId() === ws.summary.workspaceId) wsError.set(err instanceof Error ? err.message : String(err));
-    } finally {
-      wsPending.set(false);
-    }
-  };
-
-  const inferRepoName = (rawUrl: string) => {
-    const trimmed = rawUrl.trim().replace(/[\\/]+$/, "");
-    const lastSegment = trimmed.split(/[/:\\]/).pop() ?? trimmed;
-    return lastSegment.replace(/\.git$/i, "") || trimmed;
-  };
-
-  const startRepoClone = (wsId: string, url: string, existingId?: string) => {
-    const repoName = inferRepoName(url);
-    const cloneId = existingId ?? nextCommandId("clone");
-    wsError.set("");
-    wsMessage.set("");
-    if (existingId) {
-      pendingClones.update((list) =>
-        list.map((item) => (item.id === existingId ? { ...item, status: "cloning", error: undefined } : item)),
-      );
-    } else {
-      pendingClones.update((list) => [
-        ...list,
-        { id: cloneId, workspaceId: wsId, repoName, cloneUrl: url, status: "cloning" },
-      ]);
-    }
-
-    void WorkspaceHost.addRepo({ workspaceId: wsId, cloneUrl: url }).then(
-      (updated) => {
-        pendingClones.update((list) => list.filter((item) => item.id !== cloneId));
-        if (props.workspace?.summary.workspaceId === wsId) {
-          props.onWorkspaceChanged(updated);
-          wsMessage.set(`Repository "${repoName}" cloned and attached.`);
-        }
-      },
-      (err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        pendingClones.update((list) =>
-          list.map((item) => (item.id === cloneId ? { ...item, status: "failed", error: message } : item)),
-        );
-      },
-    );
-  };
-
-  const addRepo = () => {
-    const ws = props.workspace;
-    const url = newRepoUrl().trim();
-    if (!ws || !url) return;
-    const wsId = ws.summary.workspaceId;
-    const repoName = inferRepoName(url);
-    const alreadyCloning = pendingClones().some(
-      (item) =>
-        item.workspaceId === wsId
-        && item.status === "cloning"
-        && (item.cloneUrl === url || item.repoName.toLowerCase() === repoName.toLowerCase()),
-    );
-    if (alreadyCloning) {
-      wsError.set(`"${repoName}" is already being cloned.`);
-      return;
-    }
-    newRepoUrl.set("");
-    startRepoClone(wsId, url);
-  };
-
-  const dismissPendingClone = (id: string) => {
-    pendingClones.update((list) => list.filter((item) => item.id !== id));
-  };
-
-  const removeRepo = async (repoId: string, repoName: string) => {
-    const ws = props.workspace;
-    if (!ws || wsPending()) return;
-    wsPending.set(true);
-    wsError.set("");
-    wsMessage.set("");
-    try {
-      const updated = await WorkspaceHost.removeRepo({ workspaceId: ws.summary.workspaceId, workspaceRepoId: repoId });
-      props.onWorkspaceChanged(updated);
-      if (wsEditId() === ws.summary.workspaceId) wsMessage.set(`Removed repository "${repoName}".`);
-    } catch (err) {
-      if (wsEditId() === ws.summary.workspaceId) wsError.set(String(err));
-    } finally {
-      wsPending.set(false);
-    }
-  };
-
-  const refreshRepoIndex = async () => {
-    const ws = props.workspace;
-    if (!ws || wsPending()) return;
-    wsPending.set(true);
-    wsError.set("");
-    wsMessage.set("");
-    try {
-      const updated = await WorkspaceHost.refreshRepoIndex({
-        workspaceId: ws.summary.workspaceId,
-      });
-      props.onWorkspaceChanged(updated);
-      if (wsEditId() === ws.summary.workspaceId) wsMessage.set("Repository index refreshed.");
-    } catch (err) {
-      if (wsEditId() === ws.summary.workspaceId) wsError.set(String(err));
-    } finally {
-      wsPending.set(false);
-    }
-  };
-
-  const deleteWorkspace = async () => {
-    const ws = props.workspace;
-    if (!ws || wsPending()) return;
-    wsPending.set(true);
-    wsError.set("");
-    try {
-      await WorkspaceHost.delete({ workspaceId: ws.summary.workspaceId });
-      confirmDeleteWs.set(false);
-      await props.onWorkspaceDeleted(ws.summary.workspaceId);
-    } catch (err) {
-      if (wsEditId() === ws.summary.workspaceId) wsError.set(String(err));
-    } finally {
-      wsPending.set(false);
-    }
-  };
-
   const currentMeta = () => settingsSectionMeta.find(({ id }) => id === props.section) ?? settingsSectionMeta[0];
-  const hasWorkspace = computed(() => !!props.workspace);
+  const workspaceId = computed(() => props.workspace?.summary.workspaceId);
+  const workspaceSection = () => workspaceSettingsSectionMeta.some(({ id }) => id === props.section);
+  const sectionDirty = (section: SettingsSectionId) => {
+    const draft = props.draftFor(workspaceId()!);
+    if (section === "General") return !!draft.general();
+    if (section === "Repositories") return !!draft.url();
+    if (section === "Storage & Cleanup") return !!draft.policy();
+    return draft.ruleDirty();
+  };
 
   let settingsScroll: ScrollRef | undefined;
   let settingsContainerRef: ViewRef | undefined;
@@ -539,6 +362,7 @@ export function SettingsView(props: {
 
   effect(() => {
     void props.section;
+    void workspaceId();
     settingsScrollY = 0;
     settingsScroll?.scrollTo({ y: 0, animated: false });
   });
@@ -554,7 +378,7 @@ export function SettingsView(props: {
         ref={(node) => { settingsContainerRef = node; }}
         focusable
         onFocusIn={() => setActivePane("settings-body")}
-        class="min-h-0 flex-1 border border-transparent bg-[#0a0a0c]"
+        class="min-h-0 flex-1 border border-transparent bg-background"
         style={{ ...paneBorderStyle("settings-body"), borderTopRightRadius: 11, borderBottomRightRadius: 11 }}
       >
       <Scroll
@@ -565,13 +389,35 @@ export function SettingsView(props: {
         class="min-h-0 flex-1"
         contentClass="items-center p-5"
       >
-      <View class="w-full max-w-[600px] gap-3.5">
-        {props.section !== "PR Watch Rules" && (
+      <View class="w-full max-w-[840px] gap-4">
+        {workspaceSection() && props.workspace ? (
+          <View class="gap-4">
+            <View class="flex-row items-center gap-3 pr-8">
+              <WorkspaceMark size="large" initials={workspaceInitials(props.workspace.summary.name)}
+                color={props.workspace.summary.accentColor || workspaceAccentColor(props.workspace.summary.workspaceId)} />
+              <View class="min-w-0 flex-1 gap-1">
+                <Text class="line-clamp-1 text-xl font-semibold text-foreground">{props.workspace.summary.name}</Text>
+                <Text class="line-clamp-1 text-xs text-muted-foreground">
+                  {workspaceId() === props.activeWorkspace?.workspaceId ? "Active workspace"
+                    : props.activeWorkspace ? `Editing settings only · ${props.activeWorkspace.name} stays active` : "Workspace settings"}
+                </Text>
+              </View>
+            </View>
+            <Tabs accessibilityLabel="Workspace settings tabs" class="flex-wrap gap-2 rounded-none border-b border-border bg-transparent p-0">
+              {workspaceSettingsSectionMeta.map(({ id }) => (
+                <Tab accessibilityLabel={id} selected={props.section === id} onPress={() => props.onSectionChange(id)}
+                  class="min-h-8 flex-row gap-1 rounded-none border-b-2 border-transparent px-2 selected:border-dev-link selected:bg-transparent">
+                  <Text class={`text-xs font-medium ${props.section === id ? "text-dev-link" : "text-muted-foreground"}`}>{id}</Text>
+                  {id === "Repositories" && <Text class="text-[11px] text-muted-foreground">{props.workspace?.repos.filter((r) => !r.removedAtMs).length}</Text>}
+                  {sectionDirty(id) && <View accessibilityLabel={`Unsaved ${id} changes`} class="size-1.5 rounded-full bg-warning" />}
+                </Tab>
+              ))}
+            </Tabs>
+          </View>
+        ) : (
           <View class="gap-1 pr-8">
-            <Text class="text-[16px] font-semibold text-[#f1f1f5]">{currentMeta().id}</Text>
-            <Text class="text-[12px] text-dev-subtle">{workspaceSettingsSectionMeta.some(({ id }) => id === props.section) && props.workspace
-              ? `${props.workspace.summary.name} · ${currentMeta().subtitle}`
-              : currentMeta().subtitle}</Text>
+            <Text class="text-base font-semibold text-foreground">{currentMeta().id}</Text>
+            <Text class="text-xs text-dev-subtle">{currentMeta().subtitle}</Text>
           </View>
         )}
 
@@ -1300,307 +1146,27 @@ export function SettingsView(props: {
             </View>
             )}
           </View>
-        ) : props.section === "Storage & Cleanup" ? (
-          hasWorkspace() ? (
-            <WorkspaceStorageSettings
-              workspace={props.workspace!}
-              onWorkspaceChanged={props.onWorkspaceChanged}
-            />
-          ) : (
-            <View class={cardClass}>
-              <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to inspect checkout storage and cleanup policies.</Text>
-            </View>
-          )
-        ) : props.section === "PR Watch Rules" ? (
-          hasWorkspace() ? (
-            <PrWatchRulesSettings
-              workspace={props.workspace!}
-              onAddPullRequest={props.onAddPullRequest}
-            />
-          ) : (
-            <View class={cardClass}>
-              <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to configure PR watch rules.</Text>
-            </View>
-          )
-        ) : (
-          <View class="gap-4">
-            {hasWorkspace() ? (() => {
-              const ws = props.workspace!;
-              const boundProfile = props.profiles.find((p) => p.profileId === ws.summary.profileId);
-              const activeRepos = ws.repos.filter((r) => !r.removedAtMs);
-              const wsClones = pendingClones().filter((item) => item.workspaceId === ws.summary.workspaceId);
-              const cloningCount = wsClones.filter((item) => item.status === "cloning").length;
-              return (
-                <>
-                  <View class={cardClass}>
-                    <View class="flex-row items-center justify-between gap-2">
-                      <View class="gap-0.5">
-                        <Text class="text-[14px] font-semibold text-[#f1f1f5]">{ws.summary.name}</Text>
-                        <Text class="font-mono text-[11px] text-dev-subtle">ID: {ws.summary.workspaceId}</Text>
-                      </View>
-                      {boundProfile && <WorkspaceBadge label={boundProfile.name} />}
-                    </View>
-
-                    <View class="flex-row items-center gap-3 border-t border-border pt-3">
-                      <View class="min-w-0 flex-1 gap-1">
-                        <Text class="text-xs font-semibold text-foreground">Automatic context rollover</Text>
-                        <Text class="text-xs text-muted-foreground">Start fresh with a handoff on send after an hour idle with 50,000 or more tokens in a session thread.</Text>
-                      </View>
-                      <Switch accessibilityLabel="Automatic context rollover"
-                        checked={autoRollover(ws.summary.workspaceId)}
-                        onChange={() => toggleAutoRollover(ws.summary.workspaceId)} />
-                    </View>
-
-                    <View class="gap-3 border-t border-[#22222a] pt-3">
-                      <Text class="text-[12px] font-semibold text-[#e6e6ee]">Workspace Details</Text>
-                      <View class="flex-row flex-wrap gap-3">
-                        <View class="min-w-[200px] flex-1 gap-1">
-                          <Text class="text-[11px] font-medium text-[#b8b8c6]">Workspace Name</Text>
-                          <Input
-                            accessibilityLabel="Workspace name"
-                            value={wsEditName()}
-                            onChange={({ value }) => wsEditName.set(value)}
-                            class={inputClass}
-                          />
-                        </View>
-                        <View class="min-w-[200px] flex-1 gap-1">
-                          <Text class="text-[11px] font-medium text-[#b8b8c6]">Bound Profile</Text>
-                          <Select
-                            accessibilityLabel="Workspace bound profile"
-                            items={props.profiles.map((p) => ({ value: p.profileId, title: p.name }))}
-                            value={wsEditProfileId()}
-                            onChange={({ value }) => { if (value) wsEditProfileId.set(value); }}
-                            cover={false}
-                            placement="bottom"
-                            align="end"
-                            offset={4}
-                            popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
-                            itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-[#e8e8ed] hover:bg-[#27272e]"
-                            trigger={(
-                              <View class={`${inputClass} flex-row items-center gap-2`}>
-                                <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] text-foreground">
-                                  {props.profiles.find((profile) => profile.profileId === wsEditProfileId())?.name ?? "Select a profile"}
-                                </Text>
-                                <Icon name="chevron" size={10} />
-                              </View>
-                            )}
-                          />
-                        </View>
-                      </View>
-                      <View class="flex-row items-center gap-3">
-                        <View class="min-w-0 flex-1 gap-1">
-                          <Text class="text-xs font-semibold text-foreground">Warm compaction threshold</Text>
-                          <Text class="text-xs text-muted-foreground">Suggest compaction at milestones in the main session thread. Minimum 60,000 tokens.</Text>
-                        </View>
-                        <Input accessibilityLabel="Warm compaction token threshold" value={warmTokens()}
-                          onChange={({ value }) => warmTokens.set(value)} class={`${inputClass} w-24`} />
-                      </View>
-                      <View class="flex-row items-center gap-3">
-                        <View class="min-w-0 flex-1 gap-1">
-                          <Text class="text-xs font-semibold text-foreground">Compact idle sessions automatically</Text>
-                          <Text class="text-xs text-muted-foreground">After 3½ minutes idle, compact above the threshold with a minimum of 80,000 tokens. Uses provider quota.</Text>
-                        </View>
-                        <Switch accessibilityLabel="Compact idle sessions automatically" checked={idleCompaction()}
-                          onChange={() => idleCompaction.update((value) => !value)} />
-                      </View>
-                      <View class="flex-row justify-end">
-                        <Button
-                          accessibilityLabel="Save workspace settings"
-                          disabled={wsPending() || !wsEditName().trim()}
-                          onPress={() => void saveWorkspaceSettings()}
-                          class={primaryBtnClass}
-                        >
-                          <Text class="text-[12px] font-semibold text-dev-on-primary">
-                            {wsPending() ? "Saving…" : "Save Workspace"}
-                          </Text>
-                        </Button>
-                      </View>
-                    </View>
-
-                    <View class="gap-2 border-t border-[#22222a] pt-3">
-                      <View class="flex-row items-center justify-between">
-                        <View class="flex-row items-center gap-2">
-                          <Text class="text-[12px] font-semibold text-[#e6e6ee]">
-                            Attached Repositories ({activeRepos.length})
-                          </Text>
-                          {cloningCount > 0 && (
-                            <View class="flex-row items-center gap-1.5 rounded-md border border-[#273f66] bg-[#131f36] px-2 py-0.5">
-                              <Spinner size={10} color="#7eaaf7" label="Cloning repositories" />
-                              <Text class="text-[10.5px] font-medium text-[#7eaaf7]">
-                                Cloning {cloningCount}…
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                        <Button
-                          accessibilityLabel="Refresh repository index"
-                          disabled={wsPending()}
-                          onPress={() => void refreshRepoIndex()}
-                          class={secondaryBtnClass}
-                        >
-                          <Icon name="refresh" size={12} color="#7aa2f7" />
-                          <Text class="text-[11.5px] font-medium text-[#cfe0ff]">Refresh Index</Text>
-                        </Button>
-                      </View>
-
-                      <View class="flex-row items-center gap-2">
-                        <Input
-                          accessibilityLabel="Add repository URL"
-                          value={newRepoUrl()}
-                          onChange={({ value }) => newRepoUrl.set(value)}
-                          placeholder="git@github.com:org/repo.git or /absolute/local/repo"
-                          autoCorrect={false}
-                          autoCapitalize="none"
-                          submitBehavior="submit"
-                          onSubmit={() => addRepo()}
-                          class={`${monoInputClass} min-w-0 flex-1`}
-                        />
-                        <Button
-                          accessibilityLabel="Attach Repository"
-                          disabled={!newRepoUrl().trim()}
-                          onPress={() => addRepo()}
-                          class={primaryBtnClass}
-                        >
-                          <Text class="text-[12px] font-semibold text-dev-on-primary">Add Repo</Text>
-                        </Button>
-                      </View>
-
-                      <View class="gap-1.5">
-                        {wsClones.map((item) => (
-                          <View
-                            class={`flex-row items-center gap-2 rounded-lg border px-3 py-2 ${
-                              item.status === "failed"
-                                ? "border-[#54282e] bg-[#1b1113]"
-                                : "border-[#273958] bg-[#10141f]"
-                            }`}
-                          >
-                            {item.status === "cloning" ? (
-                              <Spinner size={12} color="#7aa2f7" label={`Cloning ${item.repoName}`} />
-                            ) : (
-                              <Icon name="alert" size={12} color="#f09a9e" />
-                            )}
-                            <View class="min-w-0 flex-1 gap-0.5">
-                              <View class="flex-row items-center gap-2">
-                                <Text class="font-mono text-[12px] font-medium text-[#ececf2]">{item.repoName}</Text>
-                                <Text
-                                  class={`font-mono text-[10px] ${
-                                    item.status === "failed" ? "text-dev-error" : "text-[#7eaaf7]"
-                                  }`}
-                                >
-                                  {item.status === "failed" ? "Clone failed" : "Cloning…"}
-                                </Text>
-                              </View>
-                              <Text class="line-clamp-1 font-mono text-[10.5px] text-[#6d6d7b]">{item.cloneUrl}</Text>
-                              {item.error ? (
-                                <Text role="alert" class="text-[11px] text-dev-error">{item.error}</Text>
-                              ) : null}
-                            </View>
-                            {item.status === "failed" && (
-                              <View class="flex-row items-center gap-1">
-                                <Button
-                                  accessibilityLabel={`Retry cloning ${item.repoName}`}
-                                  onPress={() => startRepoClone(item.workspaceId, item.cloneUrl, item.id)}
-                                  class="h-7 items-center justify-center rounded-md border border-[#343440] bg-dev-card px-2 hover:bg-[#24242f]"
-                                >
-                                  <Text class="text-[11px] font-medium text-dev-body">Retry</Text>
-                                </Button>
-                                <IconButton
-                                  label={`Dismiss failed clone ${item.repoName}`}
-                                  icon="close"
-                                  size={11}
-                                  class="h-7 w-7"
-                                  onPress={() => dismissPendingClone(item.id)}
-                                />
-                              </View>
-                            )}
-                          </View>
-                        ))}
-                        {activeRepos.map((repo) => (
-                          <View class="flex-row items-center gap-2 rounded-lg border border-[#24242d] bg-[#0d0d11] px-3 py-2">
-                            <Icon name="folder" size={12} color="#7aa2f7" />
-                            <View class="min-w-0 flex-1 gap-0.5">
-                              <View class="flex-row items-center gap-2">
-                                <Text class="font-mono text-[12px] font-medium text-[#ececf2]">{repo.repoName}</Text>
-                                <Text class="font-mono text-[10px] text-dev-subtle">{repo.defaultBranch || "main"}</Text>
-                                {repo.indexedCommitSha ? (
-                                  <Text class="font-mono text-[10px] text-[#64be94]">idx {shortSha(repo.indexedCommitSha)}</Text>
-                                ) : null}
-                              </View>
-                              <Text class="line-clamp-1 font-mono text-[10.5px] text-[#6d6d7b]">{repo.cloneUrl}</Text>
-                            </View>
-                            <IconButton
-                              label={`Remove repository ${repo.repoName}`}
-                              icon="trash"
-                              size={12}
-                              class="h-7 w-7"
-                              disabled={wsPending()}
-                              onPress={() => void removeRepo(repo.workspaceRepoId, repo.repoName)}
-                            />
-                          </View>
-                        ))}
-                      </View>
-                    </View>
-
-                    {ws.repoIndexMd ? (
-                      <View class="gap-1.5 border-t border-[#22222a] pt-3">
-                        <Text class="text-[11.5px] font-medium text-[#b5b5c2]">Repository Index Snapshot</Text>
-                        <Text class="rounded-lg border border-[#23232c] bg-dev-field p-3 font-mono text-[11px] leading-[17px] text-[#b4b4c2]">
-                          {ws.repoIndexMd}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    {wsError() ? <Text role="alert" class="text-[12px] text-dev-error">{wsError()}</Text> : null}
-                    {wsMessage() ? <Text class="text-[12px] text-[#6cd09d]">{wsMessage()}</Text> : null}
-                  </View>
-
-                  <View class="gap-3 rounded-xl border border-[#4a262b] bg-[#191012] p-4">
-                    <Text class="text-[13px] font-semibold text-[#f3b0b4]">Danger Zone</Text>
-                    <Text class="text-[12px] text-[#c49a9e]">
-                      Deleting this workspace removes its cloned repositories, session checkouts, and local workspace database.
-                    </Text>
-                    <View class="flex-row items-center gap-2">
-                      {confirmDeleteWs() ? (
-                        <>
-                          <Button
-                            accessibilityLabel="Confirm delete workspace"
-                            disabled={wsPending()}
-                            onPress={() => void deleteWorkspace()}
-                            class={dangerBtnClass}
-                          >
-                            <Text class="text-[12px] font-semibold text-[#ffc2c5]">Confirm Delete "{ws.summary.name}"</Text>
-                          </Button>
-                          <Button
-                            accessibilityLabel="Cancel delete workspace"
-                            disabled={wsPending()}
-                            onPress={() => confirmDeleteWs.set(false)}
-                            class={secondaryBtnClass}
-                          >
-                            <Text class="text-[12px] text-[#d0d0da]">Cancel</Text>
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          accessibilityLabel="Delete Workspace"
-                          disabled={wsPending()}
-                          onPress={() => confirmDeleteWs.set(true)}
-                          class={dangerBtnClass}
-                        >
-                          <Icon name="trash" size={12} color="#f09a9e" />
-                          <Text class="text-[12px] font-medium text-dev-error-label">Delete Workspace</Text>
-                        </Button>
-                      )}
-                    </View>
-                  </View>
-                </>
-              );
-            })() : (
-              <View class={cardClass}>
-                <Text class="text-[12.5px] text-dev-muted">Select or create a workspace to manage its repositories.</Text>
-              </View>
-            )}
-          </View>
-        )}
+        ) : (() => {
+          // Key the mounted page by workspace ID. A tab switch or workspace
+          // change disposes its requests, while edits stay with their owner.
+          const id = workspaceId();
+          if (!id) return <Text class="text-xs text-muted-foreground">Select or create a workspace to manage its settings.</Text>;
+          const draft = props.draftFor(id);
+          if (props.section === "Storage & Cleanup") return (
+            <WorkspaceStorageSettings workspace={props.workspace!} draft={draft} onWorkspaceChanged={props.onWorkspaceChanged} />
+          );
+          if (props.section === "PR Watch Rules") return (
+            <PrWatchRulesSettings workspace={props.workspace!} draft={draft} onAddPullRequest={props.onAddPullRequest} />
+          );
+          if (props.section === "Repositories") return (
+            <WorkspaceRepositories workspace={props.workspace!} draft={draft} onWorkspaceChanged={props.onWorkspaceChanged} />
+          );
+          return (
+            <WorkspaceGeneralSettings workspace={props.workspace!} draft={draft} profiles={props.profiles}
+              onWorkspaceChanged={props.onWorkspaceChanged} onProfilesChanged={props.onProfilesChanged}
+              onWorkspaceDeleted={props.onWorkspaceDeleted} />
+          );
+        })()}
       </View>
       </Scroll>
       </View>

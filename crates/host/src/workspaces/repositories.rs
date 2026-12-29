@@ -228,6 +228,40 @@ impl WorkspaceManager {
         self.get(workspace_id)
     }
 
+    /// Include every branch checkout of each attached source, just as remove_repo does.
+    pub fn repo_usage(
+        &self,
+        workspace_id: &str,
+    ) -> Result<devcroft_protocol::v1::WorkspaceRepoUsage, HostError> {
+        let db = self.registry.open(workspace_id)?;
+        let checkouts = db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT c.source_repo_id, c.checkout_id, c.checkout_name
+                 FROM checkout_sources c JOIN workspace_repos r ON r.workspace_repo_id = c.source_repo_id
+                 WHERE r.removed_at_ms IS NULL",
+            )?;
+            Ok(stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?)
+        })?;
+        let mut agents = HashSet::new();
+        let mut terminals = HashSet::new();
+        for (source, id, name) in checkouts {
+            if db.has_active_attempts_for_repo(&id, &name)? {
+                agents.insert(source.clone());
+            }
+            if self.terminals.has_active_for_repo(workspace_id, &name) {
+                terminals.insert(source);
+            }
+        }
+        Ok(devcroft_protocol::v1::WorkspaceRepoUsage {
+            agent_repo_ids: agents.into_iter().collect(),
+            terminal_repo_ids: terminals.into_iter().collect(),
+        })
+    }
+
     pub fn remove_repo(&self, req: RemoveWorkspaceRepoRequest) -> Result<Workspace, HostError> {
         let workspace_id = require_text(&req.workspace_id, "workspace_id is required")?;
         let workspace_repo_id =

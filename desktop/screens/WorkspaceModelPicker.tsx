@@ -1,11 +1,14 @@
-import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
-import { Text, Input } from "./fontScale";
+import { batch, token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
+import { Text, Input, appFontScale } from "./fontScale";
 import { ModelProviderTabs } from "./ModelProviderTabs";
+import { modelHistory, modelKey, recentModelLimit } from "./recentModels";
+import { ModelPickerRow, effortWidth, type PickerModel } from "./ModelPickerRow";
+import { Tooltip } from "../ui/Overlay";
 import { ProviderIcon } from "./BrandIcons";
 import { Button, Popover } from "nsh/base";
 import type { ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
+import { Icon, IconButton, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
 import { popupMotionProps } from "../ui/motion";
 import {
   ensureModelsLoadedForInstance,
@@ -17,10 +20,6 @@ import {
   reconcileSelectionForInstances,
   type ThreadModelSelection,
 } from "./workspaceModels";
-
-function modelKey(instanceId: string, slug: string) {
-  return JSON.stringify([instanceId, slug]);
-}
 
 export function WorkspaceModelPicker(props: {
   openState?: ReturnType<typeof signal<boolean>>;
@@ -66,8 +65,6 @@ export function WorkspaceModelPicker(props: {
     return findModelOption(effectiveValue().model, inst?.provider, inst && options(inst));
   });
   const activeEffortLabel = () => effectiveValue().effort;
-  const activeEffortOption = () =>
-    activeModel().efforts.find((e) => e.label === activeEffortLabel()) ?? activeModel().efforts[0];
   const isComposer = () => props.variant === "composer";
 
   const canRefreshModels = (inst = activeInstance()) => {
@@ -80,57 +77,124 @@ export function WorkspaceModelPicker(props: {
     return supported && getCachedModelsForInstance(inst)?.status !== "loading";
   };
 
+  const popupWidth = () => Math.min(576 * Math.max(1, appFontScale()), windowSize().width - 24);
+  const stacked = () => popupWidth() < effortWidth() + 208 * appFontScale();
   const search = signal("");
   const highlight = signal("");
+  const preview = signal<{ key: string; effort: string } | undefined>(undefined);
   const rows = new Map<string, ViewRef>();
-  const groups = computed(() => {
-    const terms = search().trim().toLowerCase().split(/\s+/);
-    return instances().filter((inst) => !filter() || filter() === inst.provider).map((inst) => {
-      const meta = providerMeta(inst.provider);
-      const name = inst.displayName || meta.label;
-      const models = options(inst).filter((model) => {
-        const text = [meta.label, name, model.slug, model.label].join(" ").toLowerCase();
-        return terms.every((term) => text.includes(term));
-      }).map((model) => ({ key: modelKey(inst.providerInstanceId, model.slug), inst, model }));
+  const selectedKey = computed(() => modelKey(effectiveValue().providerInstanceId, activeModel().slug));
+  const history = computed(() => modelHistory(activeInstance()?.profileId ?? ""));
+  // Immediate switches, including effort-only changes, work before the next send.
+  const previous = signal<ThreadModelSelection | null>(null);
+  const picks = signal<Record<string, string>>({});
+  const catalog = computed(() => {
+    const saved = new Map(history().map((s) => [modelKey(s.providerInstanceId, s.model), s.effort]));
+    return instances().map((inst) => {
+      const name = inst.displayName || providerMeta(inst.provider).label;
+      const models = options(inst).map((model) => {
+        const key = modelKey(inst.providerInstanceId, model.slug);
+        const remembered = picks()[key] ?? saved.get(key);
+        const effort = key === selectedKey() ? activeEffortLabel()
+          : model.efforts.find((e) => e.label === remembered)?.label
+            ?? normalizeEffort(inst.defaultEffort || model.defaultEffort || "", model.efforts);
+        return { key, inst, name, model, effort };
+      });
       return { inst, name, models };
-    }).filter((group) => group.models.length);
+    });
+  });
+  const byKey = computed(() => new Map(catalog().flatMap((g) => g.models.map((row) => [row.key, row] as const))));
+  const switchTarget = computed(() => {
+    if (!isComposer()) return;
+    for (const selection of [previous(), ...history()]) {
+      if (!selection) continue;
+      const row = byKey().get(modelKey(selection.providerInstanceId, selection.model));
+      if (!row || !row.model.efforts.some((e) => e.label === selection.effort)) continue;
+      if (row.key !== selectedKey() || selection.effort !== activeEffortLabel()) {
+        return { row, effort: selection.effort };
+      }
+    }
+  });
+  const groups = computed(() => {
+    const terms = search().trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const result: { name: string; inst?: ProviderInstanceDto; models: PickerModel[] }[] = [];
+    const promoted = new Set<string>();
+    if (!filter() && !terms.length && !isLockedProvider()) {
+      const recent: PickerModel[] = [];
+      for (const selection of history()) {
+        const row = byKey().get(modelKey(selection.providerInstanceId, selection.model));
+        if (!row || promoted.has(row.key)) continue;
+        recent.push(row);
+        promoted.add(row.key);
+        if (recent.length === recentModelLimit) break;
+      }
+      const current = byKey().get(selectedKey());
+      if (current && !promoted.has(current.key)) {
+        result.push({ name: "Current", models: [current] });
+        promoted.add(current.key);
+      }
+      if (recent.length) result.push({ name: "Recent", models: recent });
+    }
+    for (const { inst, name, models } of catalog()) {
+      if (filter() && filter() !== inst.provider) continue;
+      const matches = models.filter(({ key, model }) => {
+        if (promoted.has(key)) return false;
+        if (!terms.length) return true;
+        const text = [providerMeta(inst.provider).label, name, model.slug, model.label].join(" ").toLowerCase();
+        return terms.every((term) => text.includes(term));
+      });
+      if (matches.length) result.push({ inst, name, models: matches });
+    }
+    return result;
   });
   const visibleModels = computed(() => groups().flatMap((group) => group.models));
-  const selectedKey = computed(() => modelKey(effectiveValue().providerInstanceId, activeModel().slug));
   const highlighted = computed(() => {
     const models = visibleModels();
     const key = highlight() || selectedKey();
     return models.find((row) => row.key === key) ?? models[0];
   });
+  const previewEffort = (row: PickerModel) => {
+    const draft = preview();
+    return draft?.key === row.key && row.model.efforts.some((e) => e.label === draft.effort)
+      ? draft.effort : undefined;
+  };
+  const moveTo = (key: string) => {
+    highlight.set(key);
+    preview.set(undefined);
+  };
   const setFilter = (provider: string) => {
     filter.set(provider);
-    highlight.set(visibleModels()[0]?.key ?? "");
+    moveTo(visibleModels()[0]?.key ?? "");
   };
-  const selectModel = (candidate = highlighted()) => {
-    if (!candidate) return;
-    const { inst, model } = candidate;
-    const effort = inst.providerInstanceId === activeInstance()?.providerInstanceId
-      ? effectiveValue().effort
-      : inst.defaultEffort || model.defaultEffort || "";
-    highlight.set(candidate.key);
-    props.onChange({
-      providerInstanceId: inst.providerInstanceId,
-      model: model.slug,
-      effort: normalizeEffort(effort, model.efforts),
-    });
-  };
-  const setOpen = (next: boolean) => {
+  const setOpen = (next: boolean) => batch(() => {
     open.set(next);
     if (!next) {
       search.set("");
       filter.set("");
-      highlight.set("");
+      moveTo("");
     }
+  });
+  const selectModel = (row: PickerModel, effort: string) => {
+    const current = effectiveValue();
+    batch(() => {
+      setOpen(false);
+      if (row.key === selectedKey() && effort === current.effort) return;
+      previous.set(current);
+      picks.update((all) => ({ ...all, [selectedKey()]: current.effort, [row.key]: effort }));
+      props.onChange({ providerInstanceId: row.inst.providerInstanceId, model: row.model.slug, effort });
+    });
   };
   const submit = () => {
-    if (!highlighted()) return;
-    selectModel();
-    setOpen(false);
+    const row = highlighted();
+    if (row) selectModel(row, previewEffort(row) ?? row.effort);
+  };
+
+  const stepEffort = (delta: 1 | -1) => {
+    const row = highlighted();
+    if (!row || row.model.efforts.length <= 1) return;
+    const efforts = row.model.efforts;
+    const idx = efforts.findIndex((e) => e.label === (previewEffort(row) ?? row.effort));
+    preview.set({ key: row.key, effort: efforts[(idx + delta + efforts.length) % efforts.length].label });
   };
 
   effect(() => {
@@ -140,21 +204,8 @@ export function WorkspaceModelPicker(props: {
       if (!models.length) return;
       const idx = models.findIndex((m) => m.key === highlighted()?.key);
       const next = models[(idx + delta + models.length) % models.length];
-      highlight.set(next.key);
+      moveTo(next.key);
       rows.get(next.key)?.reveal({ vertical: "nearest", animated: false });
-    };
-    const stepEffort = (delta: 1 | -1) => {
-      const inst = activeInstance();
-      const efforts = activeModel().efforts;
-      if (!inst || efforts.length <= 1) return;
-      const idx = Math.max(0, efforts.findIndex((e) => e.label === activeEffortLabel()));
-      const next = efforts[(idx + delta + efforts.length) % efforts.length];
-      if (!next) return;
-      props.onChange({
-        providerInstanceId: inst.providerInstanceId,
-        model: activeModel().slug,
-        effort: next.label,
-      });
     };
     const cycleProvider = () => {
       if (providers().length <= 1) return;
@@ -162,7 +213,12 @@ export function WorkspaceModelPicker(props: {
       setFilter(choices[(choices.indexOf(filter()) + 1) % choices.length]);
     };
     const unbindArrows = keymap.bind(
-      { down: () => stepModel(1), up: () => stepModel(-1) },
+      {
+        down: () => stepModel(1),
+        up: () => stepModel(-1),
+        left: () => stepEffort(-1),
+        right: () => stepEffort(1),
+      },
       { when: "always", overFocused: true, repeat: true },
     );
     const unbindKeys = keymap.bind(
@@ -170,9 +226,7 @@ export function WorkspaceModelPicker(props: {
         j: () => stepModel(1),
         k: () => stepModel(-1),
         l: () => stepEffort(1),
-        right: () => stepEffort(1),
         h: () => stepEffort(-1),
-        left: () => stepEffort(-1),
         p: cycleProvider,
         r: () => {
           const inst = activeInstance();
@@ -188,7 +242,7 @@ export function WorkspaceModelPicker(props: {
         const left: StatusBarShortcut[] = [];
         if (visibleModels().length > 1) left.push({ key: "↑/↓", label: "Move" });
         if (visibleModels().length) left.push({ key: "↵", label: "Select" });
-        if (activeModel().efforts.length > 1) left.push({ key: "h/l", label: "Effort" });
+        if ((highlighted()?.model.efforts.length ?? 0) > 1) left.push({ key: "←/→", label: "Effort" });
         if (providers().length > 1) left.push({ key: "p", label: "Provider" });
         if (canRefreshModels()) left.push({ key: "r", label: "Refresh" });
         return { left, right: [{ key: "esc", label: "Close" }] };
@@ -216,6 +270,22 @@ export function WorkspaceModelPicker(props: {
       : "h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-dev-field-outline bg-dev-panel px-2.5 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus disabled:opacity-45";
 
   return (
+    <>
+    {() => {
+      const target = switchTarget();
+      if (!target) return null;
+      const { row, effort } = target;
+      const label = `Switch to ${row.model.label} · ${effort} (${row.name})`;
+      return (
+        <IconButton
+          label={label}
+          tooltip={<Tooltip><Text class="text-xs text-foreground">{label}</Text></Tooltip>}
+          icon="swap" size={14} color={token("dev-muted")} class="h-6 w-6"
+          disabled={props.disabled}
+          onPress={() => selectModel(row, effort)}
+        />
+      );
+    }}
     <Popover
       open={open()}
       onOpenChange={({ open: next }) => setOpen(next)}
@@ -223,7 +293,7 @@ export function WorkspaceModelPicker(props: {
       align={props.align ?? (isComposer() ? "end" : "start")}
       offset={8}
       popupClass={glassPopupClass}
-      popupStyle={{ ...glassStyle(), width: Math.min(348, windowSize().width - 24) }}
+      popupStyle={{ ...glassStyle(), width: popupWidth() }}
       popupMacos={popoverMacosProps}
       {...popupMotionProps("top")}
       trigger={
@@ -263,7 +333,7 @@ export function WorkspaceModelPicker(props: {
             value={search()}
             onChange={({ value }) => {
               search.set(value);
-              highlight.set(visibleModels()[0]?.key ?? "");
+              moveTo(visibleModels()[0]?.key ?? "");
             }}
             submitBehavior="submit"
             onSubmit={submit}
@@ -290,17 +360,20 @@ export function WorkspaceModelPicker(props: {
           accessibilityLabel="Available models"
           class="min-h-0 shrink bg-dev-panel"
           contentClass="px-1.5 pb-1.5"
-          style={{ maxHeight: 264 }}
+          style={{ maxHeight: Math.min(stacked() ? 432 : 352, windowSize().height - 144) }}
         >
           {() => groups().map(({ inst, name, models }, index) => {
-            const cache = getCachedModelsForInstance(inst);
+            const cache = inst && getCachedModelsForInstance(inst);
             return (
               <View class={index ? "mt-1.5 border-t border-dev-divider" : ""}>
                 <View class="h-[27px] flex-row items-center gap-1.5 px-2">
-                  <ProviderIcon provider={inst.provider} size={12} />
+                  {inst ? <ProviderIcon provider={inst.provider} size={12} /> : <Icon name={name === "Current" ? "check" : "clock"} size={11} color={token("dev-caption")} />}
                   <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-medium text-dev-subtle">{name}</Text>
+                  {!inst && !index && !stacked() && (
+                    <Text class="text-[10.5px] text-dev-subtle" style={{ width: effortWidth() }}>Effort</Text>
+                  )}
                   {cache?.status === "loading" && <Text class="text-[10px] text-dev-subtle">Loading…</Text>}
-                  {canRefreshModels(inst) && (
+                  {inst && canRefreshModels(inst) && (
                     <Button
                       accessibilityLabel={`Refresh ${name} models`}
                       onPress={() => void ensureModelsLoadedForInstance(inst, true)}
@@ -311,66 +384,31 @@ export function WorkspaceModelPicker(props: {
                   )}
                 </View>
                 {!!cache?.note && <Text class="px-2 pb-1 text-[10.5px] text-dev-caution">{cache.note}</Text>}
-                {models.map((row) => {
-                  const context = row.model.description?.match(/\b(\d+(?:\.\d+)?[km])(?:[- ]tokens?)? context\b/i)?.[1];
-                  return (
-                    <Button
-                      accessibilityLabel={row.model.label}
-                      accessibilityHint={name}
-                      selected={row.key === highlighted()?.key}
-                      ref={(node) => { if (node) rows.set(row.key, node); else rows.delete(row.key); }}
-                      onPress={() => selectModel(row)}
-                      class="h-8 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
-                    >
-                      <Text class={`min-w-0 flex-1 line-clamp-1 text-[12.5px] ${row.key === highlighted()?.key ? "font-medium text-dev-foreground" : "text-dev-secondary"}`}>
-                        {row.model.label}
-                      </Text>
-                      {!!context && <Text class="font-mono text-[10px] text-dev-subtle">{context}</Text>}
-                      <View class="w-3">{row.key === selectedKey() && <Icon name="check" size={11} color={token("dev-positive")} />}</View>
-                    </Button>
-                  );
-                })}
+                {models.map((row) => (
+                  <ModelPickerRow
+                    row={row}
+                    recent={!inst && name === "Recent"}
+                    current={row.key === selectedKey()}
+                    highlighted={row.key === highlighted()?.key}
+                    preview={previewEffort(row)}
+                    stacked={stacked()}
+                    rowRef={(node) => { if (node) rows.set(row.key, node); else rows.delete(row.key); }}
+                    onSelect={(effort) => selectModel(row, effort)}
+                  />
+                ))}
               </View>
             );
           })}
           {!visibleModels().length && <Text class="p-3 text-[12px] text-dev-subtle">No matching models</Text>}
         </Scroll>
-
-        <View class="gap-1.5 border-t border-dev-outline bg-dev-card px-2.5 py-2">
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[10px] font-semibold uppercase tracking-wider text-dev-subtle">Effort</Text>
-            <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-caption">
-              {activeEffortOption()?.description ?? ""}
-            </Text>
-          </View>
-          <View testID="effort-options" class="flex-row flex-wrap items-center gap-0.5 rounded-lg border border-dev-divider bg-dev-field p-0.5">
-            {() => activeModel().efforts.map((effort) => {
-              const active = effort.label === activeEffortLabel();
-              const onlyOption = activeModel().efforts.length <= 1;
-              const shortLabel = activeModel().efforts.length >= 4 && effort.label === "Medium"
-                ? "Med"
-                : effort.label;
-              return (
-                <Button
-                  accessibilityLabel={`Reasoning effort: ${effort.label}`}
-                  selected={active}
-                  disabled={onlyOption}
-                  onPress={() => props.onChange({
-                    providerInstanceId: activeInstance()!.providerInstanceId,
-                    model: activeModel().slug,
-                    effort: effort.label,
-                  })}
-                  class="h-6 grow shrink-0 items-center justify-center rounded-md border border-transparent px-1 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus disabled:opacity-75"
-                >
-                  <Text class={`text-[11px] ${active ? "font-semibold text-dev-foreground" : "text-dev-muted"}`}>
-                    {shortLabel}
-                  </Text>
-                </Button>
-              );
-            })}
-          </View>
+        <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t border-dev-divider bg-dev-card px-3 py-2">
+          <Text class="text-[11px] text-dev-muted">↑ ↓  Model</Text>
+          <Text class="text-[11px] text-dev-muted">← →  Effort</Text>
+          <Text class="text-[11px] text-dev-muted">↵  Apply</Text>
+          <Text class="text-[11px] text-dev-muted">esc  Cancel</Text>
         </View>
       </View>
     </Popover>
+    </>
   );
 }

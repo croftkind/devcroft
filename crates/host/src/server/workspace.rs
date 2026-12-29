@@ -69,6 +69,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
         self.execute(move |manager| manager.add_repo(req)).await
     }
 
+    async fn get_workspace_repo_usage(
+        &self,
+        request: Request<GetWorkspaceRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::WorkspaceRepoUsage>, Status> {
+        let workspace_id = request.into_inner().workspace_id;
+        self.execute(move |manager| manager.repo_usage(&workspace_id))
+            .await
+    }
+
     async fn remove_workspace_repo(
         &self,
         request: Request<RemoveWorkspaceRepoRequest>,

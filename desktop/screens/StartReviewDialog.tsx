@@ -8,6 +8,7 @@ import {
   type SessionDto,
 } from "devcroft/native";
 import { nextCommandId, shortSha } from "./hostUtils";
+import { recordModelUse } from "./recentModels";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {
   defaultSelectionForInstances,
@@ -94,6 +95,7 @@ export function StartReviewDialog(props: {
       }
       );
       pendingCmd = undefined;
+      recordModelUse(instances().find((inst) => inst.providerInstanceId === sel.providerInstanceId), sel);
       props.onStarted(result);
     } catch (err) {
       error.set(err instanceof Error ? err.message : String(err));

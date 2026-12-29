@@ -39,11 +39,13 @@ Global (Not workspace-scoped)
 ## 3. Profiles & Workspaces
 
 ### Profiles
-- Settings groups Global and Workspace sections in one sidebar. **Profiles & Providers** includes account and model defaults, instructions, MCP servers, and usage limits. Refreshing limits also updates the Usage popover. Attach, remove, or refresh repositories under **Workspace & Repos**.
+- Settings lists shared preferences under **App Settings**. **Profiles & Providers** includes account and model defaults, instructions, MCP servers, and usage limits. Refreshing limits also updates the Usage popover.
 - Developers keep distinct profiles (for example, **Work** and **Personal**) so the same provider can use different subscriptions and credentials without mixing them.
 - Each profile owns its provider accounts, GitHub identity, profile-level agent instructions and skills, and visibility into subscription usage where available.
 
 ### Workspaces
+- In Settings, choose a workspace in the sidebar to edit its **General**, **Repositories**, **Storage & Cleanup**, or **PR Watch Rules** tab. The highlight follows the workspace being edited. **Active** marks the workspace open in the main window. Switching between workspaces keeps the current tab and preserves separate drafts while Settings stays open.
+- Under **Repositories**, add a Git URL or local path, refresh the index, or expand its snapshot. **Remove…** asks for confirmation and explains any active agent or terminal blocking removal. Removal deletes the workspace mirror, PR checkouts, and clean or archived session checkouts. It preserves unarchived session checkouts with local commits or uncommitted changes. The source repository and other workspaces are unaffected.
 - A workspace groups related repositories that are often changed together (typically 3–10 repositories) and belongs to exactly one profile.
 - Every workspace inherits its profile's instructions and skills and adds workspace-specific instructions, skills, and provider/model routing preferences.
 - A workspace maintains a staleness-aware overview/index of its repositories and how they relate so agents do not have to rediscover the codebase from scratch on every conversation.
@@ -55,6 +57,8 @@ Global (Not workspace-scoped)
 ## 4. Sessions and Tasks
 
 Start a Session from the sidebar or from a Task. Starting a task or subtask opens a linked draft with implementation instructions prefilled. Edit the instructions and choose a model and reasoning effort before sending. The first prompt creates the session and gives it an editable title; an attached implementation target moves from Todo to In Progress only once the session is created. Agents can explore workspace repositories immediately and check out repositories as work requires. Tasks keep the issue description, subtasks, comments, progress, and links available across sessions. A session started from a task receives that context.
+
+The model picker shows up to five recently used models across the profile’s provider accounts. Select a model name to reuse its highlighted effort, or select an effort in that row to apply both choices. The composer’s ⇄ button switches back to the previous combination. Use ↑/↓ to move between models, ←/→ to preview effort, Return to apply, and Escape to cancel. Recent updates when the host accepts a submission.
 
 Archive a session to keep its conversations available after its checkouts are removed. The app warns about uncommitted work and local-only commits before cleanup. Linked tasks, their artifacts, and pull requests survive the session.
 
