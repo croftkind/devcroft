@@ -38,8 +38,7 @@ type RunningRow = {
 
 const actionClass = "rounded-lg focus-visible:bg-accent";
 const rowClass = "rounded-lg hover:bg-dev-hover";
-const rowContentClass = "min-w-0 w-full gap-2 rounded-lg px-2 py-1.5 focus-visible:bg-accent";
-const iconClass = "size-4 shrink-0 items-center justify-center";
+const rowContentClass = "min-w-0 w-full gap-2 rounded-lg border-0 px-2 py-1.5 focus-visible:bg-accent";
 const titleClass = "min-w-0 flex-1 line-clamp-2 text-[12px] font-medium";
 const detailClass = "text-[11px] text-muted-foreground";
 const ageClass = "shrink-0 tabular-nums text-[11px] text-muted-foreground";
@@ -439,9 +438,11 @@ export function WorkspaceInbox(props: {
           if (!next.delete(section.label)) next.add(section.label);
           return next;
         })}>
+        <View testID={`inbox-chevron-${section.label}`}>
+          <Icon name={visible(section.label) ? "chevron" : "right"} size={10} color={token("muted-foreground")} />
+        </View>
         <Text class="text-xs font-semibold text-foreground">{section.label}</Text>
         <Text class="tabular-nums text-[11px]" style={{ color: section.countColor ?? token("muted-foreground") }}>{section.count}</Text>
-        <Icon name={visible(section.label) ? "chevron" : "right"} size={10} color={token("muted-foreground")} />
       </Button>
       {section.urgent && (
         <>
@@ -483,13 +484,11 @@ export function WorkspaceInbox(props: {
           accessibilityHint={[workspaceLabel(item().workspaceId), detail()].filter(Boolean).join(" · ")}
           disabled={busy()} onPress={() => void (completed() ? openAgentTarget(item()) : selectUpdate(item()))}
           class={`${rowContentClass} ${unread() ? "py-3" : ""}`}>
-          <View accessibilityElementsHidden class={iconClass}>
-            {item().severity === "error" ? <Icon name="alert" size={12} color={token("dev-negative")} />
-              : unread() && <View testID="inbox-unread-dot" class="size-2 rounded-full bg-dev-link" />}
-          </View>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="min-w-0 flex-row items-center gap-1">
               <Text class={`${titleClass} text-foreground`}>{title()}</Text>
+              {item().severity === "error" ? <Icon name="alert" size={12} color={token("dev-negative")} />
+                : unread() && <View testID="inbox-unread-dot" accessibilityElementsHidden class="size-2 rounded-full bg-dev-link" />}
               <Text class={`${ageClass} group-hover:opacity-0`}>{formatRelativeTime(item().createdAtMs)}</Text>
             </View>
             <WorkspaceLabel id={item().workspaceId} />
@@ -552,9 +551,6 @@ export function WorkspaceInbox(props: {
                     <Button variant="ghost" size="xs" ref={messageRef(attentionKey(row()))}
                       accessibilityLabel={`Review: ${row().title}`} accessibilityHint={row().detail || row().statusLabel} disabled={busy()}
                       onPress={() => void openAgentTarget(row().target)} class={`${rowClass} ${rowContentClass}`}>
-                      <View accessibilityElementsHidden class={iconClass}>
-                        {row().critical ? <Icon name="alert" size={11} color={token("dev-negative")} /> : <Icon name={row().statusLabel === "Approval needed" ? "shield" : "branch"} size={12} color={token("dev-caution")} />}
-                      </View>
                       <View class="min-w-0 flex-1 gap-0.5">
                         <View class="min-w-0 flex-row items-center gap-1">
                           <Text class={`${titleClass} text-foreground`}>{row().title}</Text>
@@ -565,7 +561,8 @@ export function WorkspaceInbox(props: {
                           <Text class={ageClass}>· {formatRelativeTime(row().createdAtMs)}</Text>
                         </View>
                       </View>
-                      <View class="shrink-0">
+                      <View class="shrink-0 flex-row items-center gap-1">
+                        {row().critical ? <Icon name="alert" size={11} color={token("dev-negative")} /> : <Icon name={row().statusLabel === "Approval needed" ? "shield" : "branch"} size={12} color={token("dev-caution")} />}
                         <Text class="text-[11px] font-medium" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>
                           {row().critical ? "Inspect" : "Open"}
                         </Text>
@@ -596,12 +593,10 @@ export function WorkspaceInbox(props: {
                       <Button variant="ghost" size="xs" ref={messageRef(runningKey(row()))}
                         accessibilityLabel={`Jump to thread: ${row().title}`} disabled={busy()}
                         onPress={() => void openAgentTarget(row().session)} class={rowContentClass}>
-                        <View accessibilityElementsHidden class={iconClass}>
-                          <Spinner size={12} color={runningColor()} />
-                        </View>
                         <View class="min-w-0 flex-1 gap-0.5">
                           <View class="min-w-0 flex-row items-center gap-1">
                             <Text class={`${titleClass} text-foreground`}>{row().title}</Text>
+                            <Spinner size={12} color={runningColor()} />
                             <Text class={`${ageClass} ${canStop() ? "group-hover:opacity-0" : ""}`}>{elapsed(row().createdAtMs)}</Text>
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">

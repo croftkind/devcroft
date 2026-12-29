@@ -1812,7 +1812,11 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   const updatesHeading = app.layout("Today")!;
   const inboxLeft = app.layout("id:inbox-popover >> text:Inbox")!.x;
   for (const heading of ["Needs attention", "Running now", "Today", "Yesterday"]) {
-    expect(app.layout(heading)!.x).toBe(inboxLeft);
+    expect(app.layout(`id:inbox-chevron-${heading}`)!.x).toBe(inboxLeft);
+    expect(app.layout(heading)!.x).toBeGreaterThan(inboxLeft);
+  }
+  for (const title of ["Approve workspace test run", "Run workspace checks", task.summary.title, "PR checks passed"]) {
+    expect(app.layout(`id:inbox-popover >> text:${title}`)!.x).toBe(inboxLeft);
   }
   expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Needs attention")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Run workspace checks")!.y);
@@ -1852,7 +1856,8 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.press("label:Load older Inbox items");
   await app.waitFor("label:Collapse Older");
   await app.waitFor("Previous checks passed");
-  expect(app.layout("Older")!.x).toBe(inboxLeft);
+  expect(app.layout("id:inbox-chevron-Older")!.x).toBe(inboxLeft);
+  expect(app.layout("text:Previous checks passed")!.x).toBe(inboxLeft);
   expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
