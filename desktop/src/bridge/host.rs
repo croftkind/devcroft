@@ -299,94 +299,16 @@ impl HostBridge {
         Ok(provider_models_to_dto(resp))
     }
 
-    /// Opens a workspace or session directory in an allowlisted external editor.
+    /// Opens a workspace target with a preset app or a user-configured editor.
     pub async fn open_external_editor(input: AppOpenExternalEditorInput) -> Result<bool, String> {
-        let AppOpenExternalEditorInput {
-            editor,
-            workspace_id,
-            rel_path,
-        } = input;
         background(async move {
-            let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
-            let ws_root = paths.root.join("workspaces").join(&workspace_id);
-            let target = if rel_path.trim().is_empty() {
-                ws_root
-            } else {
-                let candidate = ws_root.join(&rel_path);
-                if !candidate.starts_with(&ws_root) {
-                    return Err("target path escapes workspace".to_owned());
-                }
-                candidate
-            };
-            tokio::task::spawn_blocking(move || {
-                if !Path::new(&target).exists() {
-                    return Err(format!("path '{}' does not exist", target.display()));
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    let trimmed = editor.trim();
-                    let preset_app = match trimmed {
-                        "Cursor" => Some("Cursor"),
-                        "Zed" => Some("Zed"),
-                        "" | "VS Code" => Some("Visual Studio Code"),
-                        _ => None,
-                    };
-                    if let Some(app_name) = preset_app {
-                        let status = Command::new("open")
-                            .arg("-a")
-                            .arg(app_name)
-                            .arg(&target)
-                            .status()
-                            .map_err(|e| format!("launch {app_name}: {e}"))?;
-                        Ok::<_, String>(status.success())
-                    } else if trimmed.starts_with('/') || trimmed.starts_with('~') {
-                        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-                            env::home_dir()
-                                .map(|h| h.join(rest))
-                                .unwrap_or_else(|| PathBuf::from(trimmed))
-                        } else {
-                            PathBuf::from(trimmed)
-                        };
-                        let status = Command::new(&expanded)
-                            .arg(&target)
-                            .status()
-                            .map_err(|e| format!("launch {}: {e}", expanded.display()))?;
-                        Ok::<_, String>(status.success())
-                    } else {
-                        // Try spawning as a CLI executable in PATH first, then fall back to `open -a`.
-                        match Command::new(trimmed).arg(&target).status() {
-                            Ok(status) => Ok::<_, String>(status.success()),
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                                let status = Command::new("open")
-                                    .arg("-a")
-                                    .arg(trimmed)
-                                    .arg(&target)
-                                    .status()
-                                    .map_err(|e| format!("launch {trimmed}: {e}"))?;
-                                Ok::<_, String>(status.success())
-                            }
-                            Err(err) => Err(format!("launch {trimmed}: {err}")),
-                        }
-                    }
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let trimmed = editor.trim();
-                    let bin = match trimmed {
-                        "Cursor" => "cursor",
-                        "Zed" => "zed",
-                        "" | "VS Code" => "code",
-                        custom => custom,
-                    };
-                    let status = Command::new(bin)
-                        .arg(&target)
-                        .status()
-                        .map_err(|e| format!("launch {bin}: {e}"))?;
-                    Ok::<_, String>(status.success())
-                }
+            let target = tokio::task::spawn_blocking(move || {
+                let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
+                editor_target(&paths.root, &input.workspace_id, &input.rel_path)
             })
             .await
-            .map_err(|e| format!("editor launcher task: {e}"))?
+            .map_err(|e| format!("editor launcher task: {e}"))??;
+            launch_editor(input.editor.trim(), &target).await
         })
         .await
         .map_err(|error| format!("editor launcher: {error}"))?
@@ -554,5 +476,159 @@ impl HostBridge {
         })
         .await
         .map_err(|error| format!("environment detection worker: {error}"))?
+    }
+}
+
+fn editor_target(root: &Path, workspace_id: &str, rel_path: &str) -> Result<PathBuf, String> {
+    if !devcroft_protocol::valid_workspace_id(workspace_id) || Path::new(rel_path).is_absolute() {
+        return Err("invalid workspace or relative editor path".into());
+    }
+    let workspaces = root
+        .join("workspaces")
+        .canonicalize()
+        .map_err(|e| format!("resolve workspaces: {e}"))?;
+    let workspace = workspaces.join(workspace_id);
+    let ws_root = workspace
+        .canonicalize()
+        .map_err(|e| format!("resolve workspace: {e}"))?;
+    if ws_root != workspace {
+        return Err("invalid workspace directory".into());
+    }
+    let candidate = if rel_path.trim().is_empty() {
+        ws_root.clone()
+    } else {
+        ws_root.join(rel_path)
+    };
+    let target = candidate
+        .canonicalize()
+        .map_err(|e| format!("resolve editor target: {e}"))?;
+    if !target.starts_with(&ws_root) {
+        return Err("target path escapes workspace".into());
+    }
+    Ok(target)
+}
+
+#[cfg(target_os = "macos")]
+fn editor_app(editor: &Path) -> Option<&Path> {
+    match editor.to_str() {
+        Some("" | "VS Code") => Some(Path::new("Visual Studio Code")),
+        Some("Cursor" | "Zed") => Some(editor),
+        _ if editor
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app")) =>
+        {
+            Some(editor)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn open_editor_app(app: &Path, target: &Path) -> Result<bool, String> {
+    tokio::process::Command::new("/usr/bin/open")
+        .arg("-a")
+        .arg(app)
+        .arg(target)
+        .status()
+        .await
+        .map(|status| status.success())
+        .map_err(|e| format!("launch {}: {e}", app.display()))
+}
+
+async fn launch_editor(editor: &str, target: &Path) -> Result<bool, String> {
+    #[cfg(not(target_os = "macos"))]
+    let editor = match editor {
+        "Cursor" => "cursor",
+        "Zed" => "zed",
+        "" | "VS Code" => "code",
+        custom => custom,
+    };
+    let executable = match editor.strip_prefix("~/") {
+        Some(rest) => env::home_dir()
+            .ok_or("home directory unavailable")?
+            .join(rest),
+        None => PathBuf::from(editor),
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(app) = editor_app(&executable) {
+        return open_editor_app(app, target).await;
+    }
+    match tokio::process::Command::new(&executable)
+        .arg(target)
+        .spawn()
+    {
+        Ok(mut child) => {
+            // Foreground editors may run for hours. Reap them independently.
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+            Ok(true)
+        }
+        #[cfg(target_os = "macos")]
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !editor.contains('/') => {
+            open_editor_app(&executable, target).await
+        }
+        Err(e) => Err(format!("launch {editor}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use super::*;
+
+    #[test]
+    fn editor_paths_stay_inside_the_selected_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ws = root.join("workspaces/demo");
+        std::fs::create_dir_all(ws.join("repos")).unwrap();
+        std::fs::create_dir(root.join("workspaces/other")).unwrap();
+        assert_eq!(
+            editor_target(root, "demo", "").unwrap(),
+            ws.canonicalize().unwrap()
+        );
+        assert_eq!(
+            editor_target(root, "demo", "repos").unwrap(),
+            ws.join("repos").canonicalize().unwrap()
+        );
+        for id in [
+            "",
+            "..",
+            ".",
+            "demo/../other",
+            r"demo\other",
+            "/tmp",
+            "bad\n",
+        ] {
+            assert!(editor_target(root, id, "").is_err());
+        }
+        for rel in ["../other", "repos/../../other", "/tmp", "missing"] {
+            assert!(editor_target(root, "demo", rel).is_err());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("../other", ws.join("escape")).unwrap();
+            symlink("other", root.join("workspaces/alias")).unwrap();
+            symlink("repos", ws.join("inside")).unwrap();
+            assert!(editor_target(root, "demo", "escape").is_err());
+            assert!(editor_target(root, "alias", "").is_err());
+            assert_eq!(
+                editor_target(root, "demo", "inside").unwrap(),
+                ws.join("repos").canonicalize().unwrap()
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn application_bundles_use_launch_services() {
+        let bundle = Path::new("/Applications/My Editor.app");
+        assert_eq!(editor_app(bundle), Some(bundle));
+        assert_eq!(
+            editor_app(Path::new("VS Code")),
+            Some(Path::new("Visual Studio Code"))
+        );
+        assert!(editor_app(Path::new("/usr/local/bin/code")).is_none());
     }
 }

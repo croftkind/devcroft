@@ -1,6 +1,11 @@
 pub const CHANNEL: &str = "stable";
 pub const PROTOCOL_MAJOR: u32 = 7;
 
+/// Workspace IDs double as a single directory name in the host and desktop.
+pub fn valid_workspace_id(id: &str) -> bool {
+    !matches!(id, "" | "." | "..") && !id.contains(['/', '\\']) && !id.chars().any(char::is_control)
+}
+
 /// Publication limits shared by the daemon, desktop bridge and offline preview.
 pub mod artifact_limits {
     pub const MAX_ASSETS: usize = 64;
