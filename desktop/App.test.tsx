@@ -6368,6 +6368,37 @@ test("keeps Agents and Global Inbox usable when OS notifications are denied", as
   expect(showCalls).toBe(0);
 });
 
+test("usage refresh shows a spinner until the request succeeds or fails", async () => {
+  let pending: Promise<void> | undefined;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(createFixtureState()),
+      "HostBridge.getUsageSummary": async () => {
+        await pending;
+        return [];
+      },
+    } },
+  });
+
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Usage & Limits");
+  await app.waitFor("Updated just now");
+  const spinner = "label:Refresh usage and limits >> label:Refreshing usage and limits";
+  expect(app.shows(spinner)).toBe(false);
+  for (const fail of [false, true]) {
+    let finish!: () => void;
+    pending = new Promise<void>((resolve, reject) => {
+      finish = fail ? () => reject(new Error("offline")) : resolve;
+    });
+    await app.press("label:Refresh usage and limits");
+    await app.waitFor(spinner);
+    finish();
+    await app.waitUntil(() => !app.shows(spinner));
+    await app.waitFor(fail ? "Could not load usage: Error: offline" : "Updated just now");
+  }
+});
+
 test("usage badge refreshes every minute, popover discloses active profile via keyboard, and hides expired windows", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
