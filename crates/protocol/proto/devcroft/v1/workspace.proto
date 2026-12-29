@@ -181,6 +181,12 @@ message AddWorkspaceRepoRequest {
   string clone_url = 3;
 }
 
+// Advisory snapshot for Settings. Removal rechecks under the repository locks.
+message WorkspaceRepoUsage {
+  repeated string agent_repo_ids = 1;
+  repeated string terminal_repo_ids = 2;
+}
+
 message RemoveWorkspaceRepoRequest {
   string workspace_id = 2;
   string workspace_repo_id = 3;
@@ -368,6 +374,7 @@ service WorkspaceService {
   rpc UpdateWorkspace(UpdateWorkspaceRequest) returns (Workspace);
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);
   rpc AddWorkspaceRepo(AddWorkspaceRepoRequest) returns (Workspace);
+  rpc GetWorkspaceRepoUsage(GetWorkspaceRequest) returns (WorkspaceRepoUsage);
   rpc RemoveWorkspaceRepo(RemoveWorkspaceRepoRequest) returns (Workspace);
   rpc RefreshRepoIndex(RefreshRepoIndexRequest) returns (Workspace);
   rpc CreateSession(CreateSessionRequest) returns (Session);
