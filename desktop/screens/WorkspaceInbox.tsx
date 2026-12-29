@@ -593,10 +593,12 @@ export function WorkspaceInbox(props: {
                       <Button variant="ghost" size="xs" ref={messageRef(runningKey(row()))}
                         accessibilityLabel={`Jump to thread: ${row().title}`} disabled={busy()}
                         onPress={() => void openAgentTarget(row().session)} class={rowContentClass}>
+                        <View testID="inbox-running-spinner" accessibilityElementsHidden class="size-4 shrink-0 items-center justify-center">
+                          <Spinner size={12} color={runningColor()} />
+                        </View>
                         <View class="min-w-0 flex-1 gap-0.5">
                           <View class="min-w-0 flex-row items-center gap-1">
                             <Text class={`${titleClass} text-foreground`}>{row().title}</Text>
-                            <Spinner size={12} color={runningColor()} />
                             <Text class={`${ageClass} ${canStop() ? "group-hover:opacity-0" : ""}`}>{elapsed(row().createdAtMs)}</Text>
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">

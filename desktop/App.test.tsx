@@ -1815,7 +1815,9 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
     expect(app.layout(`id:inbox-chevron-${heading}`)!.x).toBe(inboxLeft);
     expect(app.layout(heading)!.x).toBeGreaterThan(inboxLeft);
   }
-  for (const title of ["Approve workspace test run", "Run workspace checks", task.summary.title, "PR checks passed"]) {
+  expect(app.layout("id:inbox-running-spinner")!.x).toBe(inboxLeft);
+  expect(app.layout("text:Run workspace checks")!.x).toBeGreaterThan(inboxLeft);
+  for (const title of ["Approve workspace test run", task.summary.title, "PR checks passed"]) {
     expect(app.layout(`id:inbox-popover >> text:${title}`)!.x).toBe(inboxLeft);
   }
   expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Needs attention")!.y);
