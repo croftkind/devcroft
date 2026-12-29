@@ -6408,6 +6408,52 @@ test("usage refresh shows a spinner until the request succeeds or fails", async 
   }
 });
 
+test("Codex Pro usage badge and details use only the weekly allowance", async () => {
+  const now = Date.now();
+  let plan = "prolite";
+  let weeklyUsed = 3;
+  const app = await open("./App.tsx", {
+    width: 1100, height: 760, platform: "macos", clock: { time: now },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(createFixtureState()),
+      "HostBridge.getUsageSummary": async () => [{
+        providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
+        summaryJson: JSON.stringify({ plan, windows: [
+          { durationMinutes: 300, usedPercent: 0, resetsAtMs: now + 3600_000 },
+          { durationMinutes: 10080, usedPercent: weeklyUsed, resetsAtMs: now + 150_000 },
+        ] }),
+      }],
+    } },
+  });
+
+  await app.waitFor("label:Usage & Limits >> text:97%");
+  await app.press("label:Usage & Limits");
+  await app.waitFor("id:usage-limits-popover >> text:Weekly");
+  await app.waitFor("id:usage-limits-popover >> text:97%");
+  expect(app.shows("id:usage-limits-popover >> text:5 hours")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("label:Settings");
+  await app.press("label:Select profile Work");
+  await app.press("label:Profile Usage");
+  await app.waitFor("7-day limit");
+  await app.waitFor("3% used");
+  expect(app.shows("5-hour limit")).toBe(false);
+  await app.keyboard.press("escape");
+
+  plan = "pro";
+  weeklyUsed = 100;
+  await app.wait(60_000);
+  await app.waitFor("label:Usage & Limits >> text:0%");
+  plan = "promax";
+  weeklyUsed = 85;
+  await app.wait(60_000);
+  await app.waitFor("label:Usage & Limits >> text:15%");
+  // Once the weekly reading expires, the five-hour placeholder must stay hidden.
+  await app.wait(60_000);
+  expect(app.shows("label:Usage & Limits >> text:15%")).toBe(false);
+  expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
+});
+
 test("usage badge refreshes every minute, popover discloses active profile via keyboard, and hides expired windows", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
