@@ -30,6 +30,7 @@ use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
 /// responsive locally.
 pub struct GhosttyEmulator {
     term: GhosttyVt<'static, 'static>,
+    cell_pixels: Box<dyn Fn() -> (u32, u32)>,
     cols: u16,
     rows: u16,
     events: Rc<RefCell<Vec<TerminalEmulatorEvent>>>,
@@ -38,10 +39,16 @@ pub struct GhosttyEmulator {
 }
 
 impl GhosttyEmulator {
-    pub fn new(size: TerminalSize, scrollback: usize) -> Self {
+    pub fn new(
+        size: TerminalSize,
+        scrollback: usize,
+        cell_pixels: impl Fn() -> (u32, u32) + 'static,
+    ) -> Result<Self, libghostty_vt::Error> {
         let cols = size.cols.max(1);
         let rows = size.rows.max(1);
-        let mut term = GhosttyVt::new(cols, rows).expect("create libghostty-vt terminal");
+        let mut term = GhosttyVt::new(cols, rows)?;
+        let (width, height) = cell_pixels();
+        term.resize(cols, rows, width, height)?;
         let _ = term.set_scrollback_max_lines(Some(scrollback));
         let _ = term.set_default_cursor_blink(Some(true));
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -68,14 +75,15 @@ impl GhosttyEmulator {
             }
         });
 
-        Self {
+        Ok(Self {
+            cell_pixels: Box::new(cell_pixels),
             term,
             cols,
             rows,
             events,
             cursor_blink: None,
             cursor_shown: None,
-        }
+        })
     }
 
     fn cursor_blinks(&self) -> bool {
@@ -95,7 +103,11 @@ impl TerminalEmulator for GhosttyEmulator {
     fn resize(&mut self, size: TerminalSize) {
         let cols = size.cols.max(1);
         let rows = size.rows.max(1);
-        let _ = self.term.resize(cols, rows, 8, 16);
+        let (width, height) = (self.cell_pixels)();
+        if let Err(error) = self.term.resize(cols, rows, width, height) {
+            eprintln!("Could not resize Ghostty: {error}");
+            return;
+        }
         self.cols = cols;
         self.rows = rows;
     }
@@ -123,9 +135,8 @@ impl TerminalEmulator for GhosttyEmulator {
             let Ok(cell) = grid_ref.cell() else {
                 continue;
             };
-            match cell.wide() {
-                Ok(CellWide::SpacerTail | CellWide::SpacerHead) => continue,
-                _ => {}
+            if let Ok(CellWide::SpacerTail | CellWide::SpacerHead) = cell.wide() {
+                continue;
             }
 
             let vt_style = grid_ref.style().unwrap_or_default();
@@ -458,6 +469,11 @@ impl GhosttyTerminalApi {
     }
 }
 
+fn pixel_dimensions(width: f32, height: f32, ratio: f32) -> (u32, u32) {
+    let pixels = |points: f32| (points * ratio).round().max(1.) as u32;
+    (pixels(width), pixels(height))
+}
+
 /// Native `libghostty-vt` terminal surface backed by a bidirectional gRPC `AttachTerminal` stream.
 #[component(methods = GhosttyTerminalApi)]
 pub fn GhosttyTerminal(
@@ -466,8 +482,40 @@ pub fn GhosttyTerminal(
 ) -> impl IntoElement {
     let cursor_blink = signal(true);
     let cursor_shown = signal(true);
+    // Match nsh_base::Terminal's ten-glyph measurement and scaled row height.
+    let cell_pixels = computed(move || {
+        let family = props
+            .font_family
+            .get()
+            .or_else(|| nsh_base::theme().font_mono.clone())
+            .unwrap_or_else(|| "monospace".into());
+        let family = nsh_core::css_font_families(&family);
+        let scale = nsh_core::element::font_scale();
+        let font = format!(
+            "{}px {}",
+            props.font_size.get().0 * scale,
+            if family.is_empty() {
+                "monospace"
+            } else {
+                &family
+            }
+        );
+        let width = nsh_core::element::measure_text(&font, "0000000000").0 / 10.;
+        pixel_dimensions(
+            width,
+            props.line_height.get().0 * scale,
+            nsh_core::element::pixel_ratio(),
+        )
+    });
     provide_context(TerminalEmulatorFactory::new(move |size, scrollback| {
-        let mut emulator = GhosttyEmulator::new(size, scrollback);
+        let mut emulator =
+            match GhosttyEmulator::new(size, scrollback, move || cell_pixels.get_untracked()) {
+                Ok(emulator) => emulator,
+                Err(error) => {
+                    eprintln!("Could not initialize Ghostty, using NSH terminal: {error}");
+                    return Box::new(nsh_base::VtEmulator::new(size, scrollback));
+                }
+            };
         emulator.cursor_blink = Some(cursor_blink);
         emulator.cursor_shown = Some(cursor_shown);
         Box::new(emulator)
@@ -579,6 +627,7 @@ pub fn GhosttyTerminal(
         let input_tx = Rc::clone(&input_tx);
         let stream_task = Rc::clone(&stream_task);
         let last_size = Rc::clone(&last_size);
+        let escape_state = Rc::clone(&escape_state);
         effect(move || {
             let tid = props.terminal_id.get();
             if let Some(prev) = stream_task.borrow_mut().take() {
@@ -586,6 +635,21 @@ pub fn GhosttyTerminal(
             }
             *input_tx.borrow_mut() = None;
 
+            let escape_state = Rc::clone(&escape_state);
+            let reset = move || {
+                if escape_state.borrow_mut().clear() {
+                    cx.emit(GhosttyTerminalEvent::EscapePendingChange(false));
+                }
+                untracked(|| {
+                    if let Some(api) = inner_ref.api::<TerminalApi>() {
+                        batch(|| {
+                            api.clear_input();
+                            api.reset();
+                        });
+                    }
+                });
+            };
+            reset();
             let Some(terminal_id) = tid.map(|s| s.to_string()).filter(|s| !s.is_empty()) else {
                 cx.emit(GhosttyTerminalEvent::StatusChange("detached".into()));
                 return;
@@ -605,8 +669,18 @@ pub fn GhosttyTerminal(
 
             let input_tx_task = Rc::clone(&input_tx);
             let spawned = spawn(async move {
+                // Wait for the child ref before opening the stream. The snapshot
+                // and every subsequent delta then have the same mounted sink.
+                let api = loop {
+                    if let Some(api) = inner_ref.api::<TerminalApi>() {
+                        break api;
+                    }
+                    next_frame().await;
+                };
                 let open_res = background(async move {
-                    let Some(client) = crate::bridge::connect_existing_async().await? else {
+                    let Some((client, generation)) =
+                        crate::bridge::connect_existing_async().await?
+                    else {
                         return Ok(None);
                     };
                     let mut svc = client.terminal_service();
@@ -615,16 +689,19 @@ pub fn GhosttyTerminal(
                         Ok(response) => response,
                         Err(status) => {
                             if status.code() == tonic::Code::Unavailable {
-                                crate::bridge::invalidate_cached_client().await;
+                                crate::bridge::invalidate_cached_client_if_generation(generation);
                             }
-                            return Err(format!("attach terminal: {}", status.message()));
+                            return Err(format!(
+                                "attach terminal: {}",
+                                crate::bridge::rpc_error(status)
+                            ));
                         }
                     };
-                    Ok::<_, String>(Some(response.into_inner()))
+                    Ok::<_, String>(Some((response.into_inner(), generation)))
                 })
                 .await;
 
-                let mut stream = match open_res {
+                let (mut stream, generation) = match open_res {
                     Ok(Ok(Some(stream))) => stream,
                     Ok(Ok(None)) => {
                         *input_tx_task.borrow_mut() = None;
@@ -657,9 +734,7 @@ pub fn GhosttyTerminal(
                     if props.report_output.get() {
                         cx.emit(GhosttyTerminalEvent::Output(text.clone().into()));
                     }
-                    if let Some(api) = inner_ref.api::<TerminalApi>() {
-                        batch(|| api.write(text));
-                    }
+                    batch(|| api.write(text));
                 };
                 loop {
                     let frame = if pending_text.is_empty() {
@@ -676,6 +751,9 @@ pub fn GhosttyTerminal(
                     };
                     let Some(frame) = frame else {
                         flush_pending(&mut pending_text);
+                        crate::bridge::invalidate_cached_client_if_generation(generation);
+                        reset();
+                        cx.emit(GhosttyTerminalEvent::StatusChange("detached".into()));
                         break;
                     };
                     match frame {
@@ -683,15 +761,10 @@ pub fn GhosttyTerminal(
                             Some(OutputPayload::Snapshot(snap)) => {
                                 pending_text.clear();
                                 utf8.clear();
-                                if let Some(api) = inner_ref.api::<TerminalApi>() {
-                                    let text = String::from_utf8_lossy(&snap.vt_bytes).into_owned();
-                                    batch(|| {
-                                        api.reset();
-                                        if !text.is_empty() {
-                                            api.write(text);
-                                        }
-                                    });
-                                }
+                                batch(|| {
+                                    api.reset();
+                                    api.write_bytes(&snap.vt_bytes);
+                                });
                                 cx.emit(GhosttyTerminalEvent::StatusChange("attached".into()));
                             }
                             Some(OutputPayload::Data(bytes)) => {
@@ -712,9 +785,12 @@ pub fn GhosttyTerminal(
                             None => {}
                         },
                         Err(status) => {
+                            crate::bridge::invalidate_cached_client_if_generation(generation);
                             flush_pending(&mut pending_text);
+                            reset();
                             cx.emit(GhosttyTerminalEvent::StatusChange(
-                                format!("stream error: {}", status.message()).into(),
+                                format!("stream error: {}", crate::bridge::rpc_error(status))
+                                    .into(),
                             ));
                             break;
                         }
@@ -788,8 +864,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reset_clears_scrollback_modes_and_escape_prefix() {
+        let mut emu = GhosttyEmulator::new(TerminalSize::new(12, 2), 50, || (9, 18)).unwrap();
+        emu.feed(b"old\r\noutput\r\nmore\x1b[?2004h");
+        let mut state = TerminalEscapeState::default();
+        state.process(true, b"\x1c");
+        assert!(state.clear());
+        emu.feed(b"\x1bc");
+        assert!((0..emu.line_count()).all(|i| emu.line(i).text().is_empty()));
+        assert!(!emu.modes().bracketed_paste);
+        assert_eq!(
+            state.process(true, b"n"),
+            TerminalEscapeAction::Send(b"n".to_vec())
+        );
+    }
+
+    #[test]
+    fn cell_pixels_follow_font_metrics_and_display_scale() {
+        assert_eq!(pixel_dimensions(7.75, 18., 2.), (16, 36));
+        assert_eq!(pixel_dimensions(0., 0., 1.), (1, 1));
+    }
+
+    #[test]
     fn ghostty_emulator_preserves_text_sgr_styles_and_scrollback() {
-        let mut emu = GhosttyEmulator::new(TerminalSize::new(20, 3), 50);
+        let mut emu = GhosttyEmulator::new(TerminalSize::new(20, 3), 50, || (9, 18)).unwrap();
         emu.feed(b"\x1b[1;31merr\x1b[0m\r\nline2\r\nline3\r\nline4");
 
         let count = emu.line_count();
@@ -808,7 +906,7 @@ mod tests {
 
     #[test]
     fn ghostty_emulator_tracks_cursor_visibility_modes_and_events() {
-        let mut emu = GhosttyEmulator::new(TerminalSize::new(30, 5), 20);
+        let mut emu = GhosttyEmulator::new(TerminalSize::new(30, 5), 20, || (9, 18)).unwrap();
         emu.feed(b"\x1b]2;Next Term\x07\x07\x1b[?1h\x1b[?2004hhi");
         let events = emu.take_events();
         assert!(events.contains(&TerminalEmulatorEvent::Bell));

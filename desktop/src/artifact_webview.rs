@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 
 const DOCUMENT_URL: &str = "devcroft-artifact://document/index.html";
 const ASSET_ROOT: &str = "devcroft-artifact://assets/";
+// Bump the identifier whenever the policy changes. WebKit persists lists by ID.
+const RULE_ID: &str = "devcroft-artifact-network-v1";
 const RULES: &str = r#"[
   {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
   {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}},
@@ -187,8 +189,8 @@ define_class!(
                     // Props can change while the rule list or document loads.
                     active.evaluate(format!(
                         "window.__devcroftMode({}); window.__devcroftReveal({});",
-                        json!(preview.mode.get()),
-                        json!(&*preview.pending_reveal.borrow())
+                        json!(preview.props.borrow().mode(active.initial_mode)),
+                        json!(preview.props.borrow().reveal(&active.initial_reveal))
                     ));
                 }
             }
@@ -199,7 +201,27 @@ define_class!(
     }
 );
 
+// Props can arrive before the document, during rule lookup, or after Ready.
+// An explicit null reveal overrides the document's initial locator.
+#[derive(Default)]
+struct PreviewProps {
+    pending_mode: Option<ReviewMode>,
+    pending_reveal: Option<Option<Locator>>,
+}
+
+impl PreviewProps {
+    fn mode(&self, initial: ReviewMode) -> ReviewMode {
+        self.pending_mode.unwrap_or(initial)
+    }
+
+    fn reveal<'a>(&'a self, initial: &'a Option<Locator>) -> &'a Option<Locator> {
+        self.pending_reveal.as_ref().unwrap_or(initial)
+    }
+}
+
 struct ActivePreview {
+    initial_mode: ReviewMode,
+    initial_reveal: Option<Locator>,
     web: Retained<WKWebView>,
     handler: Retained<ArtifactWebHandler>,
     world: Retained<WKContentWorld>,
@@ -210,9 +232,8 @@ struct ActivePreview {
 struct Preview {
     container: Retained<NSView>,
     current: RefCell<Option<ActivePreview>>,
-    pending_reveal: RefCell<Option<Locator>>,
-    mode: Cell<ReviewMode>,
-    generation: Cell<u64>,
+    props: RefCell<PreviewProps>,
+    pending: RefCell<Option<(Document, WebUrlScheme)>>,
     context: ComponentContext,
     mtm: MainThreadMarker,
 }
@@ -297,7 +318,7 @@ impl Preview {
                 "((token, initialMode) => {{ {} }})({}, {});",
                 include_str!("artifact_webview.js"),
                 json!(bridge_token),
-                json!(self.mode.get()),
+                json!(self.props.borrow().mode(document.initial_mode)),
             );
             controller.addUserScript(
                 &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
@@ -340,6 +361,8 @@ impl Preview {
             self.container.addSubview(&web);
             web.loadHTMLString_baseURL(&NSString::from_str(SHELL), None);
             self.current.replace(Some(ActivePreview {
+                initial_mode: document.initial_mode,
+                initial_reveal: document.reveal,
                 web,
                 handler,
                 world,
@@ -378,7 +401,7 @@ impl NativeComponent for ArtifactWebView {
     fn set_prop(&mut self, name: &str, value: Option<&Value>) {
         if name == "mode" {
             if let Some(mode) = value.and_then(review_mode) {
-                self.0.mode.set(mode);
+                self.0.props.borrow_mut().pending_mode = Some(mode);
                 self.0
                     .evaluate(format!("window.__devcroftMode?.({});", json!(mode)));
             }
@@ -389,7 +412,7 @@ impl NativeComponent for ArtifactWebView {
                 .filter(|v| !v.is_null())
                 .and_then(|v| Locator::deserialize(v).ok())
                 .filter(Locator::valid);
-            *self.0.pending_reveal.borrow_mut() = locator.clone();
+            self.0.props.borrow_mut().pending_reveal = Some(locator.clone());
             self.0
                 .evaluate(format!("window.__devcroftReveal?.({});", json!(locator)));
             return;
@@ -397,8 +420,7 @@ impl NativeComponent for ArtifactWebView {
         if name != "document" {
             return;
         }
-        let generation = self.0.generation.get() + 1;
-        self.0.generation.set(generation);
+        drop(self.0.pending.take());
         drop(self.0.current.take());
         let Some(value) = value else { return };
         let token = value
@@ -413,41 +435,82 @@ impl NativeComponent for ArtifactWebView {
             self.0.error(token);
             return;
         };
-        self.0.mode.set(document.initial_mode);
-        if document.reveal.is_some() {
-            self.0.pending_reveal.replace(document.reveal.take());
-        }
-        let mtm = self.0.mtm;
-        let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else {
-            self.0.error(token);
-            return;
-        };
-        let weak = Rc::downgrade(&self.0);
-        let document = RefCell::new(Some(document));
-        let callback = RcBlock::new(move |rules: *mut WKContentRuleList, _: *mut NSError| {
-            let Some(preview) = weak
-                .upgrade()
-                .filter(|preview| preview.generation.get() == generation)
-            else {
-                return;
-            };
-            let Some(document) = document.take() else {
-                return;
-            };
-            // WebKit delivers a live rule list on the main thread for the duration of this block.
-            if let Some(rules) = unsafe { rules.as_ref() } {
-                preview.install(document, scheme.clone(), rules);
+        self.0.pending.replace(Some((document, scheme)));
+        load_rules(&self.0);
+    }
+}
+
+// WebKit and the preview views are main-thread only. Share the initial lookup
+// across previews, keeping neither an unmounted view nor an old document alive.
+#[derive(Default)]
+struct RuleCache {
+    rules: Option<Retained<WKContentRuleList>>,
+    waiters: Vec<std::rc::Weak<Preview>>,
+}
+
+thread_local! {
+    static RULE_CACHE: RefCell<RuleCache> = RefCell::default();
+}
+
+fn finish_rules(rules: Option<Retained<WKContentRuleList>>) {
+    let waiters = RULE_CACHE.with_borrow_mut(|cache| {
+        cache.rules = rules.clone();
+        std::mem::take(&mut cache.waiters)
+    });
+    for preview in waiters.into_iter().filter_map(|weak| weak.upgrade()) {
+        if let Some((document, scheme)) = preview.pending.take() {
+            if let Some(rules) = &rules {
+                preview.install(document, scheme, rules);
             } else {
                 preview.error(&document.token);
             }
-        });
-        unsafe {
-            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                Some(&NSString::from_str("devcroft-artifact-network-v1")),
-                Some(&NSString::from_str(RULES)),
-                Some(&callback),
-            );
         }
+    }
+}
+
+fn load_rules(preview: &Rc<Preview>) {
+    if let Some(rules) = RULE_CACHE.with_borrow(|cache| cache.rules.clone()) {
+        if let Some((document, scheme)) = preview.pending.take() {
+            preview.install(document, scheme, &rules);
+        }
+        return;
+    }
+    let first = RULE_CACHE.with_borrow_mut(|cache| {
+        cache.waiters.push(Rc::downgrade(preview));
+        cache.waiters.len() == 1
+    });
+    if !first {
+        return;
+    }
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(preview.mtm) }) else {
+        finish_rules(None);
+        return;
+    };
+    // Both callbacks run on the main thread. Retain the borrowed list before
+    // returning to WebKit, and never install a document without the policy.
+    let compiled = RcBlock::new(|rules: *mut WKContentRuleList, _: *mut NSError| {
+        finish_rules(unsafe { Retained::retain(rules) });
+    });
+    let compiler = store.clone();
+    let lookup = RcBlock::new(move |rules: *mut WKContentRuleList, _: *mut NSError| {
+        if let Some(rules) = unsafe { Retained::retain(rules) } {
+            finish_rules(Some(rules));
+        } else {
+            unsafe {
+                compiler
+                    .compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                        Some(&NSString::from_str(RULE_ID)),
+                        Some(&NSString::from_str(RULES)),
+                        Some(&compiled),
+                    );
+            }
+        }
+    });
+    unsafe {
+        store.lookUpContentRuleListForIdentifier_completionHandler(
+            Some(&NSString::from_str(RULE_ID)),
+            Some(&lookup),
+        );
     }
 }
 
@@ -512,9 +575,8 @@ pub fn register(components: &Components) {
             Box::new(ArtifactWebView(Rc::new(Preview {
                 container: NSView::new(mtm),
                 current: RefCell::new(None),
-                pending_reveal: RefCell::new(None),
-                mode: Cell::new(ReviewMode::Interact),
-                generation: Cell::new(0),
+                props: RefCell::default(),
+                pending: RefCell::default(),
                 context,
                 mtm,
             })))
@@ -525,6 +587,26 @@ pub fn register(components: &Components) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_props_survive_document_defaults_and_preload_clears() {
+        let initial = Some(Locator {
+            path: vec![1],
+            quote: "old".into(),
+        });
+        let mut props = PreviewProps::default();
+        assert_eq!(props.mode(ReviewMode::Interact), ReviewMode::Interact);
+        assert_eq!(props.reveal(&initial).as_ref().unwrap().quote, "old");
+        props.pending_mode = Some(ReviewMode::Annotate);
+        props.pending_reveal = Some(Some(Locator {
+            path: vec![2],
+            quote: "new".into(),
+        }));
+        assert_eq!(props.mode(ReviewMode::Interact), ReviewMode::Annotate);
+        assert_eq!(props.reveal(&initial).as_ref().unwrap().quote, "new");
+        props.pending_reveal = Some(None);
+        assert!(props.reveal(&initial).is_none());
+    }
+
     #[test]
     fn bridge_only_accepts_the_artifact_subframe() {
         assert!(is_document_frame(false, Some(DOCUMENT_URL)));

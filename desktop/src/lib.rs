@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod artifact_webview;
 mod bridge;
+mod media;
 mod mermaid;
 mod terminal;
 mod wiki;

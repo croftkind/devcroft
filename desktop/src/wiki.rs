@@ -1,4 +1,3 @@
-use base64::{Engine, engine::general_purpose::STANDARD};
 use devcroft_protocol::v1::{
     DeleteWikiEntryRequest, DiffWikiEntryVersionRequest, GetWikiEntryRequest, GetWikiImageRequest,
     InspectWikiDraftRequest, ListWikiEntriesRequest, ListWikiEntryHistoryRequest,
@@ -8,10 +7,9 @@ use devcroft_protocol::v1::{
 };
 use nsh_core::prelude::*;
 use prost::Message;
-use tokio_stream::StreamExt;
 use tonic::{Code, Response, Status};
 
-use crate::bridge::{EventEnvelopeDto, EventSubscription, call_host};
+use crate::bridge::{EventEnvelopeDto, EventSubscription, call_host, call_host_retryable};
 
 #[derive(JsObject)]
 pub struct WikiSummaryDto {
@@ -58,7 +56,7 @@ pub struct WikiMutationDto {
     pub conflict: bool,
 }
 
-#[derive(JsObject)]
+#[derive(Clone, JsObject)]
 pub struct WikiDraftDto {
     pub title: String,
     pub tags: Vec<String>,
@@ -111,34 +109,30 @@ impl From<WikiEntryDiff> for WikiDiffDto {
     }
 }
 
-fn message(error: Status) -> String {
-    error.message().into()
-}
-
 fn mutation(
     value: Result<Response<WikiMutationResponse>, Status>,
-) -> Result<WikiMutationDto, String> {
+) -> Result<Response<WikiMutationDto>, Status> {
     match value {
         Ok(value) => {
             let result = value.into_inner();
-            Ok(WikiMutationDto {
+            Ok(Response::new(WikiMutationDto {
                 commit_oid: result.commit_oid,
                 entry: result.entry.map(Into::into),
                 conflict: false,
-            })
+            }))
         }
         Err(error) => {
             if error.code() == Code::FailedPrecondition
                 && let Ok(details) = WikiEntryConflict::decode(error.details())
                 && details.stale
             {
-                return Ok(WikiMutationDto {
+                return Ok(Response::new(WikiMutationDto {
                     commit_oid: String::new(),
                     entry: details.current.map(Into::into),
                     conflict: true,
-                });
+                }));
             }
-            Err(message(error))
+            Err(error)
         }
     }
 }
@@ -151,16 +145,14 @@ pub struct WikiHost;
 impl WikiHost {
     /// Lists entries, with an optional tag filter.
     pub async fn list(tag: String) -> Result<Vec<WikiSummaryDto>, String> {
-        call_host(move |client| async move {
-            let result = client
+        let reply = call_host_retryable(move |client| async move {
+            client
                 .wiki_service()
                 .list_entries(ListWikiEntriesRequest { tag })
                 .await
-                .map_err(message)?
-                .into_inner();
-            Ok(result.entries.into_iter().map(Into::into).collect())
         })
-        .await
+        .await?;
+        Ok(reply.entries.into_iter().map(Into::into).collect())
     }
 
     /// Searches entry titles, Markdown, and tags.
@@ -169,32 +161,31 @@ impl WikiHost {
         tag: String,
         limit: u32,
     ) -> Result<Vec<WikiSummaryDto>, String> {
-        call_host(move |client| async move {
-            let result = client
+        let reply = call_host_retryable(move |client| async move {
+            client
                 .wiki_service()
                 .search_wiki(SearchWikiRequest { query, tag, limit })
                 .await
-                .map_err(message)?
-                .into_inner();
-            Ok(result.entries.into_iter().map(Into::into).collect())
         })
-        .await
+        .await?;
+        Ok(reply.entries.into_iter().map(Into::into).collect())
     }
 
     /// Reads an entry and its backlinks.
     pub async fn get(slug: String) -> Result<Option<WikiEntryDto>, String> {
-        call_host(move |client| async move {
+        call_host_retryable(move |client| async move {
             match client
                 .wiki_service()
                 .get_entry(GetWikiEntryRequest { slug })
                 .await
             {
-                Ok(reply) => Ok(Some(reply.into_inner().into())),
-                Err(error) if error.code() == Code::NotFound => Ok(None),
-                Err(error) => Err(message(error)),
+                Ok(reply) => Ok(reply.map(Some)),
+                Err(error) if error.code() == Code::NotFound => Ok(Response::new(None)),
+                Err(error) => Err(error),
             }
         })
         .await
+        .map(|entry| entry.map(Into::into))
     }
 
     /// Parses raw Markdown or updates the structured frontmatter and body.
@@ -203,7 +194,7 @@ impl WikiHost {
         source: String,
         draft: Option<WikiDraftDto>,
     ) -> Result<WikiEntryDto, String> {
-        call_host(move |client| async move {
+        call_host_retryable(move |client| async move {
             client
                 .wiki_service()
                 .inspect_draft(InspectWikiDraftRequest {
@@ -216,10 +207,9 @@ impl WikiHost {
                     }),
                 })
                 .await
-                .map(|reply| reply.into_inner().into())
-                .map_err(message)
         })
         .await
+        .map(Into::into)
     }
 
     /// Commits a page if its disk hash still matches.
@@ -268,29 +258,26 @@ impl WikiHost {
 
     /// Lists version history and attribution for a page.
     pub async fn history(slug: String) -> Result<Vec<WikiVersionDto>, String> {
-        call_host(move |client| async move {
-            let reply = client
+        let reply = call_host_retryable(move |client| async move {
+            client
                 .wiki_service()
                 .list_entry_history(ListWikiEntryHistoryRequest { slug })
                 .await
-                .map_err(message)?
-                .into_inner();
-            Ok(reply.versions.into_iter().map(Into::into).collect())
         })
-        .await
+        .await?;
+        Ok(reply.versions.into_iter().map(Into::into).collect())
     }
 
     /// Loads the before and after Markdown for a commit.
     pub async fn diff(slug: String, commit_oid: String) -> Result<WikiDiffDto, String> {
-        call_host(move |client| async move {
+        call_host_retryable(move |client| async move {
             client
                 .wiki_service()
                 .diff_entry_version(DiffWikiEntryVersionRequest { slug, commit_oid })
                 .await
-                .map(|reply| reply.into_inner().into())
-                .map_err(message)
         })
         .await
+        .map(Into::into)
     }
 
     /// Applies a historical version as a new commit.
@@ -320,34 +307,27 @@ impl WikiHost {
 
     /// Stores a content-addressed Wiki image.
     pub async fn put_image(base64: String) -> Result<String, String> {
+        let content = crate::media::decode_image(base64).await?;
         call_host(move |client| async move {
-            let content = STANDARD.decode(base64).map_err(|error| error.to_string())?;
             client
                 .wiki_service()
                 .put_image(PutWikiImageRequest { content })
                 .await
-                .map(|reply| reply.into_inner().name)
-                .map_err(message)
         })
         .await
+        .map(|reply| reply.name)
     }
 
     /// Loads an image as a data URL for the native editor.
     pub async fn image(name: String) -> Result<String, String> {
-        call_host(move |client| async move {
-            let image = client
+        let image = call_host_retryable(move |client| async move {
+            client
                 .wiki_service()
                 .get_image(GetWikiImageRequest { name })
                 .await
-                .map_err(message)?
-                .into_inner();
-            Ok(format!(
-                "data:{};base64,{}",
-                image.mime_type,
-                STANDARD.encode(image.content)
-            ))
         })
-        .await
+        .await?;
+        crate::media::image_url(image.mime_type, image.content).await
     }
 
     /// Subscribes to Wiki changes until the stream is closed.
@@ -355,19 +335,16 @@ impl WikiHost {
         on_event: Callback<EventEnvelopeDto>,
         on_error: Callback<String>,
     ) -> Result<EventSubscription, String> {
-        let stream = call_host(|client| async move {
-            client
-                .wiki_service()
-                .subscribe_wiki_events(SubscribeWikiEventsRequest {})
-                .await
-                .map(Response::into_inner)
-                .map_err(message)
-        })
-        .await?;
-        Ok(EventSubscription::from_stream(
-            stream.map(|event| event.map_err(message)),
+        EventSubscription::subscribe(
+            move |client| async move {
+                client
+                    .wiki_service()
+                    .subscribe_wiki_events(SubscribeWikiEventsRequest {})
+                    .await
+            },
             on_event,
             on_error,
-        ))
+        )
+        .await
     }
 }
