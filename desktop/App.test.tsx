@@ -2981,7 +2981,7 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   expect(JSON.parse(created.args[7] as string).approval_policy).toBe("never");
 });
 
-test("starts an implementation session directly from a task or subtask heading", async () => {
+test("drafts implementation sessions from task and subtask headings before sending", async () => {
   const state = createFixtureState();
   const parent: TaskSummaryDto = {
     ...state.tickets[0], taskId: "ticket-7", taskNumber: 7, title: "Add rate limiting",
@@ -3030,10 +3030,16 @@ test("starts an implementation session directly from a task or subtask heading",
     };
   };
 
+  const mocks = buildNativeMocks(state);
+  let rejectCreation = false;
   const app = await open("./App.tsx", {
     width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
     modules: { "devcroft/native": {
-      ...buildNativeMocks(state),
+      ...mocks,
+      "WorkspaceHost.createSession": async (request: import("devcroft/native").WorkspaceCreateSessionInput) => {
+        if (rejectCreation) throw new Error("Creation failed");
+        return mocks["WorkspaceHost.createSession"](request);
+      },
       "TaskHost.get": async ({ taskId }: import("devcroft/native").TaskGetInput) => clone(detail(taskId)),
       "TaskHost.update": async ({ taskId, changes }: import("devcroft/native").TaskUpdateInput) => {
         updatedStatuses.push({ taskId, status: changes.status });
@@ -3044,7 +3050,7 @@ test("starts an implementation session directly from a task or subtask heading",
     } },
   });
 
-  await app.press("label:Workspace Tasks");
+  await app.keyboard.press("mod+2");
   await app.waitFor("label:Start task #7");
   await app.waitFor("label:Start subtask #8");
   expect(app.shows("label:Start subtask #9")).toBe(false);
@@ -3053,20 +3059,55 @@ test("starts an implementation session directly from a task or subtask heading",
   expect(app.shows("label:Open session for task #7")).toBe(false);
   expect(app.shows("label:Open session for subtask #8")).toBe(false);
 
-  // Start the subtask from its heading.
+  // Start opens a prefilled draft without creating a session or changing status.
   await app.press("label:Start subtask #8");
-  await app.waitUntil(() => state.calls.filter(({ name }) => name === "WorkspaceHost.createSession").length === 1);
+  await app.waitFor("label:Remove task #8");
+  await app.waitFor("label:Message");
+  const subtaskPrompt = "Implement subtask #8 of task #7. Verify the changes. Create a PR once finished.";
+  expect(app.value("label:Message")).toBe(subtaskPrompt);
+  expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")).toEqual([]);
+  expect(updatedStatuses).toEqual([]);
+
+  // Leaving the draft without sending is not a task start.
+  await app.keyboard.press("mod+2");
+  await app.waitFor("label:Start subtask #8");
+  expect(openSubtask.status).toBe("todo");
+  expect(updatedStatuses).toEqual([]);
+  await app.press("label:Start subtask #8");
+  await app.waitFor("label:Message");
+  await app.press("label:Model");
+  await app.waitFor("label:GPT-6.2-Astra");
+  await app.press("label:GPT-6.2-Astra");
+  await app.waitFor("label:Reasoning effort: Ultra");
+  await app.press("label:Reasoning effort: Ultra");
+  await app.keyboard.press("escape");
+  await app.type("label:Message", " Add regression tests.");
+  rejectCreation = true;
+  await app.press("label:Send message");
+  await app.waitFor("Error: Creation failed");
+  expect(app.value("label:Message")).toBe(subtaskPrompt + " Add regression tests.");
+  expect(updatedStatuses).toEqual([]);
+  rejectCreation = false;
+  await app.press("label:Send message");
+  await app.waitUntil(() => updatedStatuses.length === 1);
   const subtaskCall = state.calls.find(({ name }) => name === "WorkspaceHost.createSession")!;
   expect(subtaskCall.args[2]).toEqual(["ticket-8"]);
-  expect(subtaskCall.args[4]).toBe("Implement subtask #8 of task #7. Verify the changes. Create a PR once finished.");
+  expect(subtaskCall.args[4]).toBe(subtaskPrompt + " Add regression tests.");
+  expect(subtaskCall.args.slice(5, 7)).toEqual(["gpt-6.2-astra", "ultra"]);
   expect(updatedStatuses).toEqual([{ taskId: "ticket-8", status: "in_progress" }]);
 
-  // Return to Tasks and start the parent task directly.
-  await app.press("label:Workspace Tasks");
+  // The parent task follows the same draft path.
+  await app.keyboard.press("mod+2");
   await app.waitFor("label:Start task #7");
   await app.waitFor("label:Open session for subtask #8");
   await app.press("label:Start task #7");
-  await app.waitUntil(() => state.calls.filter(({ name }) => name === "WorkspaceHost.createSession").length === 2);
+  await app.waitFor("label:Remove task #7");
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("Implement task #7. Verify the changes. Create a PR once finished.");
+  expect(state.calls.filter(({ name }) => name === "WorkspaceHost.createSession").length).toBe(1);
+  expect(updatedStatuses.length).toBe(1);
+  await app.press("label:Send message");
+  await app.waitUntil(() => updatedStatuses.length === 2);
   const taskCall = state.calls.filter(({ name }) => name === "WorkspaceHost.createSession")[1];
   expect(taskCall.args[2]).toEqual(["ticket-7"]);
   expect(taskCall.args[4]).toBe("Implement task #7. Verify the changes. Create a PR once finished.");
@@ -3076,7 +3117,7 @@ test("starts an implementation session directly from a task or subtask heading",
   ]);
 
   // Done tasks hide the Start button.
-  await app.press("label:Workspace Tasks");
+  await app.keyboard.press("mod+2");
   await app.waitFor("label:Open task #10 Shipped task");
   await app.press("label:Open task #10 Shipped task");
   await app.waitFor("Shipped task");

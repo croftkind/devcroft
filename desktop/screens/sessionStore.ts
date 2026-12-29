@@ -6,8 +6,10 @@ import { type MessageAnchor } from "./artifactAnchors";
 import { type DiffModeOption } from "./SessionDiff";
 import { type ThreadModelSelection, type TurnExecutionOptions } from "./workspaceModels";
 
+export type SessionDraftTask = Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">;
+
 export function createSessionStore() {
-  const sessionDraft = signal<{ focus: number; tasks: TaskSummaryDto[] } | null>(null);
+  const sessionDraft = signal<{ focus: number; tasks: SessionDraftTask[]; startTaskId?: string } | null>(null);
   const selectedTaskId = signal("");
   const taskRevision = signal(0);
 

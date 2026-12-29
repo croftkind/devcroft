@@ -2,7 +2,7 @@ import { resolveFileLink } from "./fileLinks";
 import { SidebarSearch } from "./SidebarSearch";
 import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveCheckout, sidebarRowBase, sidebarRowTone, actionMenuClass, actionMenuItemClass, windowActionButtonClass, conversationTitle, SidebarConversationRow } from "./SidebarConversationRow";
 import { createWorkspaceNavigation } from "./workspaceNavigation";
-import { createSessionStore } from "./sessionStore";
+import { createSessionStore, type SessionDraftTask } from "./sessionStore";
 import { createWorkspaceStore } from "./workspaceStore";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { token, Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
@@ -31,7 +31,6 @@ import {
   ThreadHost,
   WorkspaceHost,
   TaskHost,
-  type TaskSummaryDto,
   type SubtaskDto,
   type TaskDetailDto,
   type CheckoutRepoInputDto,
@@ -1936,7 +1935,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   type BranchChoice = { label: string; spec: CheckoutRepoInputDto };
   const branchChoices = signal<BranchChoice[]>([]);
   const continuation = signal<BranchChoice | undefined>(undefined);
-  const openSessionDraft = (task?: TaskSummaryDto, initialPrompt?: string, detail?: TaskDetailDto) => {
+  const openSessionDraft = (task?: SessionDraftTask, initialPrompt?: string, detail?: TaskDetailDto, startTaskId?: string) => {
     const workspace = activeWorkspace();
     if (!workspace || actionBusy()) return;
     const workspaceId = workspace.summary.workspaceId;
@@ -1946,7 +1945,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     convGen += 1;
     enqueueReceipts.delete(draftComposerId);
     batch(() => {
-      sessionDraft.set({ focus, tasks: task ? [task] : [] });
+      sessionDraft.set({ focus, tasks: task ? [task] : [], startTaskId });
       continuation.set(undefined);
       branchChoices.set((detail?.pullRequests ?? []).filter((pr) => !!pr.headRef).map((pr) => ({
         label: `${pr.repoName} · ${pr.headRef} (PR #${pr.prNumber})`,
@@ -2002,7 +2001,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const createSessionFromPrompt = async (
     commandId: string, text: string, selection: ThreadModelSelection, taskIds: string[],
     anchors: MessageAnchor[], options: TurnExecutionOptions, stillSelected: () => boolean,
-    onError?: (error: string) => void,
+    startTaskId?: string,
     branch?: CheckoutRepoInputDto,
   ) => {
     const workspaceId = activeWorkspaceIdRef;
@@ -2022,6 +2021,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         anchorsJson: JSON.stringify(anchors),
       }
       );
+      // Starting a task draft is not a status change. Only mark the attached
+      // implementation target in progress once its session actually exists.
+      if (startTaskId && session.linkedTasks.some((task) => task.taskId === startTaskId && task.status === "todo")) {
+        await TaskHost.update({ workspaceId, taskId: startTaskId, changes: { status: "in_progress" } }).catch(() => {});
+      }
       rememberModel(workspaceId, selection);
       if (disposed || activeWorkspaceIdRef !== workspaceId) return;
       if (stillSelected()) {
@@ -2052,7 +2056,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     } catch (error) {
       const message = String(error);
       if (!disposed && stillSelected()) actionError.set(message);
-      if (!disposed) onError?.(message);
     } finally {
       if (!disposed) actionBusy.set(false);
     }
@@ -2078,39 +2081,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       enqueueReceipts.set(draftComposerId, receipt);
     }
     return createSessionFromPrompt(receipt.commandId, text, selection, taskIds, anchors, options,
-      () => sessionDraft()?.focus === draft.focus && page() === "sessions", undefined, continuation()?.spec);
+      () => sessionDraft()?.focus === draft.focus && page() === "sessions", draft.startTaskId, continuation()?.spec);
   };
 
-  const startTaskSession = async (
-    task: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
-    prompt: string,
-    draftTask?: TaskSummaryDto,
-  ): Promise<string | undefined> => {
-    const workspace = activeWorkspace();
-    if (!workspace || actionBusy()) return undefined;
-    const workspaceId = workspace.summary.workspaceId;
-    const selection = defaultSessionSelection(workspace);
-    if (!selection.providerInstanceId) {
-      openSessionDraft(draftTask, prompt);
-      return undefined;
-    }
-    const options = newSessionOptions(selection);
-    const commandId = nextCommandId("start-task-session");
-    if (task.status === "todo") {
-      void TaskHost.update({ workspaceId, taskId: task.taskId, changes: { status: "in_progress" } }).catch(() => {});
-    }
-    let startError: string | undefined;
-    await createSessionFromPrompt(
-      commandId,
-      prompt,
-      selection,
-      [task.taskId],
-      [],
-      options,
-      () => activeWorkspaceIdRef === workspaceId && page() === "tasks",
-      (error) => { startError = error; },
-    );
-    return startError;
+  const startTaskSession = (task: SessionDraftTask, prompt: string) => {
+    openSessionDraft(task, prompt, undefined, task.taskId);
   };
 
   const sendArtifactSession = (draft: ArtifactChatDraft) => {
@@ -2136,6 +2111,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             }
             sessionDraft.update((draft) => draft && ({
               ...draft, tasks: draft.tasks.filter((entry) => entry.taskId !== task.taskId),
+              startTaskId: draft.startTaskId === task.taskId ? undefined : draft.startTaskId,
             }));
           })}
         >

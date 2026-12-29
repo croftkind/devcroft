@@ -145,8 +145,7 @@ export function createTasksView(props: {
   onStartTask: (
     task: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
     prompt: string,
-    draftTask?: TaskSummaryDto,
-  ) => Promise<string | undefined>;
+  ) => void;
   onOpenSession: (sessionId: string, conversationId?: string) => void;
   onOpenArtifact: (artifactId: string, rev: number) => void;
   onOpenPullRequest: (pullRequestId: string) => void;
@@ -164,7 +163,6 @@ export function createTasksView(props: {
   const linkOptionsError = signal("");
   const mutationError = signal("");
   const busy = signal(false);
-  const startingTaskId = signal<string | null>(null);
   const refresh = signal(0);
   const confirmDelete = signal(false);
   const workspaceId = () => props.workspace.summary.workspaceId;
@@ -834,24 +832,17 @@ export function createTasksView(props: {
     creating.set("subtask");
   };
 
-  const startTask = async (
+  const startTask = (
     target: Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">,
     options?: { isSubtask?: boolean; parentTaskNumber?: number },
   ) => {
-    if (busy() || startingTaskId()) return;
-    startingTaskId.set(target.taskId);
+    if (busy()) return;
     mutationError.set("");
-    try {
-      const prompt = taskImplementationPrompt(target.taskNumber, {
-        ...options,
-        inProgress: target.status === "in_progress",
-      });
-      const draftTask = tasks().find((entry) => entry.taskId === target.taskId);
-      const error = await props.onStartTask(target, prompt, draftTask);
-      if (!disposed && error) mutationError.set(error);
-    } finally {
-      if (!disposed) startingTaskId.set(null);
-    }
+    const prompt = taskImplementationPrompt(target.taskNumber, {
+      ...options,
+      inProgress: target.status === "in_progress",
+    });
+    props.onStartTask(target, prompt);
   };
 
   effect(() => registerPane({
@@ -1203,11 +1194,11 @@ export function createTasksView(props: {
                         accessibilityLabel={`Start task #${summary().taskNumber}`}
                         variant="primary"
                         size="xs"
-                        disabled={busy() || !!startingTaskId()}
+                        disabled={busy()}
                         onPress={() => {
                           const parentTaskId = summary().parentTaskId;
                           const parent = parentTaskId ? tasks().find((entry) => entry.taskId === parentTaskId) : undefined;
-                          void startTask(summary(), {
+                          startTask(summary(), {
                             isSubtask: !!parentTaskId,
                             parentTaskNumber: parent?.taskNumber,
                           });
@@ -1321,8 +1312,8 @@ export function createTasksView(props: {
                                 accessibilityLabel={`Start subtask #${subtask.taskNumber}`}
                                 variant="secondary"
                                 size="xs"
-                                disabled={busy() || !!startingTaskId()}
-                                onPress={() => void startTask(subtask, { isSubtask: true, parentTaskNumber: summary().taskNumber })}
+                                disabled={busy()}
+                                onPress={() => startTask(subtask, { isSubtask: true, parentTaskNumber: summary().taskNumber })}
                               >
                                 <Icon name="play" size={9} />
                                 <Text class="text-[11px] font-medium text-foreground">Start</Text>
