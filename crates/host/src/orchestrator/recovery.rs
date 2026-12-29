@@ -276,8 +276,9 @@ impl Orchestrator {
         }
 
         // Case 2: Known PID -> verify process & process group are confirmed dead.
-        if let Some(pid) = row.process_pid.filter(|&p| p > 0) {
-            let pid_u32 = pid as u32;
+        if let Some(pid) = row.process_pid
+            && let Some(pid_u32) = persisted_attempt_pid(pid)
+        {
             if is_attempt_process_still_alive(pid_u32, row.process_start_ms) {
                 self.mark_attempt_uncertain_db(
                     ws_db,

@@ -1000,36 +1000,38 @@ impl Orchestrator {
         // Re-check persisted PID if `info.process_pid` was empty (the live dispatcher may have
         // persisted it while stopping) and confirm any external OS process group is dead before
         // releasing repository write locks.
-        let (effective_pid, effective_start_ms) = if info.process_pid.filter(|&p| p > 0).is_some() {
-            (info.process_pid, info.process_start_ms)
-        } else {
-            let refreshed = ws_db.with_conn(|conn| {
-                conn.query_row(
-                    "SELECT process_pid, process_start_ms FROM attempts WHERE attempt_id = ?1",
-                    params![attempt_id],
-                    |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
-                )
-                .optional()
-                .map_err(Into::into)
-            })?;
-            match refreshed {
-                Some((Some(p), start_ms)) if p > 0 => (Some(p), start_ms),
-                _ => match live_pid_from_rt {
-                    Some((p, start_ms)) if p > 0 => (Some(p as i64), Some(start_ms)),
-                    _ => (None, None),
-                },
-            }
-        };
+        let (effective_pid, effective_start_ms) =
+            if let Some(pid) = info.process_pid.and_then(persisted_attempt_pid) {
+                (Some(pid), info.process_start_ms)
+            } else {
+                let refreshed = ws_db.with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT process_pid, process_start_ms FROM attempts WHERE attempt_id = ?1",
+                        params![attempt_id],
+                        |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+                    )
+                    .optional()
+                    .map_err(Into::into)
+                })?;
+                if let Some((Some(raw), start_ms)) = refreshed
+                    && let Some(pid) = persisted_attempt_pid(raw)
+                {
+                    (Some(pid), start_ms)
+                } else if let Some((pid, start_ms)) = live_pid_from_rt {
+                    (Some(pid), Some(start_ms))
+                } else {
+                    (None, None)
+                }
+            };
 
-        if let Some(pid) = effective_pid.filter(|&p| p > 0) {
-            let pid_u32 = pid as u32;
+        if let Some(pid) = effective_pid {
             let start_ms = effective_start_ms;
             let still_alive = tokio::task::spawn_blocking(move || {
-                if !is_attempt_process_still_alive(pid_u32, start_ms) {
+                if !is_attempt_process_still_alive(pid, start_ms) {
                     return false;
                 }
-                let _ = terminate_process_group(pid_u32, Duration::from_secs(2));
-                is_attempt_process_still_alive(pid_u32, start_ms)
+                let _ = terminate_process_group(pid, Duration::from_secs(2));
+                is_attempt_process_still_alive(pid, start_ms)
             })
             .await
             .map_err(|err| HostError::Internal(anyhow::anyhow!("process check worker: {err}")))?;

@@ -475,11 +475,7 @@ fn acp_mcp_servers(
                     .bearer_token_env_var
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                && let Some(token) = extra_env
-                    .get(env_var)
-                    .cloned()
-                    .or_else(|| std::env::var(env_var).ok())
-                    .filter(|v| !v.is_empty())
+                && let Some(token) = extra_env.get(env_var).filter(|v| !v.is_empty())
             {
                 headers.push(json!({"name": "Authorization", "value": format!("Bearer {token}")}));
             }
@@ -1377,6 +1373,16 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(output.stdout, b"opencode");
+    }
+
+    #[test]
+    fn mcp_bearer_token_cannot_read_ambient_environment() {
+        // Cargo supplies this variable to the test process.
+        assert!(!std::env::var("CARGO_MANIFEST_DIR").unwrap().is_empty());
+        let mut server = McpServerSpec::http("test", "http://localhost/mcp");
+        server.bearer_token_env_var = Some("CARGO_MANIFEST_DIR".into());
+        let (servers, _) = acp_mcp_servers(&[server], &BTreeMap::new(), "conv").unwrap();
+        assert_eq!(servers[0]["headers"], json!([]));
     }
 
     #[test]

@@ -15,7 +15,8 @@ use devcroft_agent_runtime::{
     DispatchTurnRequest, LaunchContextInput, LaunchContextMaterializer, NativeSessionRecord,
     OpenCodeAdapter, ProfileAccountConfig, ProviderAdapter, ProviderDriver, ProviderEvent,
     ProviderRoutingSummary, ProviderTurnHandle, RuntimeRequestKind as AgentRuntimeRequestKind,
-    is_process_group_alive, match_native_session, process_start_time_ms, terminate_process_group,
+    is_process_alive, is_process_group_alive, match_native_session, process_start_time_ms,
+    terminate_process_group,
 };
 use devcroft_protocol::v1::{
     AnswerRequestRequest, AnswerRequestResponse, AttemptRecord, CancelAttemptRequest,
@@ -1238,24 +1239,33 @@ pub(crate) fn parse_uncertain_resolution(raw: &str) -> Result<&'static str, Host
     }
 }
 
+// SQLite stores a signed 64-bit integer. A truncating cast could turn a
+// corrupt row into a different, valid process group before runtime checks.
+fn persisted_attempt_pid(raw: i64) -> Option<u32> {
+    u32::try_from(raw)
+        .ok()
+        .filter(|&pid| (2..=i32::MAX as u32).contains(&pid))
+}
+
+#[test]
+fn persisted_attempt_pids_cannot_wrap_to_an_unrelated_group() {
+    for raw in [-1, 0, 1, i64::from(i32::MAX) + 1, (1_i64 << 32) + 42] {
+        assert_eq!(persisted_attempt_pid(raw), None);
+    }
+    assert_eq!(persisted_attempt_pid(42), Some(42));
+}
+
 /// Checks whether a persisted attempt process (or any descendant in its process group) is still
 /// alive, distinguishing the original process from an OS-recycled PID using `expected_start_ms`.
 pub(crate) fn is_attempt_process_still_alive(pid: u32, expected_start_ms: Option<i64>) -> bool {
-    if pid == 0 {
-        return false;
+    if !is_process_alive(pid, None) {
+        return is_process_group_alive(pid);
     }
-    let leader_exists = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    if leader_exists {
-        if let (Some(expected), Some(actual)) = (expected_start_ms, process_start_time_ms(pid)) {
-            if (actual - expected).abs() > 2_000 {
-                // Leader PID was recycled by an unrelated process.
-                return false;
-            }
-        }
-        return true;
+    // A live but recycled leader does not belong to this attempt.
+    if let (Some(expected), Some(actual)) = (expected_start_ms, process_start_time_ms(pid)) {
+        return actual.abs_diff(expected) <= 2_000;
     }
-    is_process_group_alive(pid)
+    true
 }
 
 fn db_kind_to_context(kind: &str) -> Option<ConversationKindContext> {

@@ -73,8 +73,6 @@ impl ClaudeAdapter {
             "--permission-prompt-tool",
             "stdio",
             "--strict-mcp-config",
-            "--mcp-config",
-            r#"{"mcpServers":{}}"#,
         ])
         .current_dir(&cwd)
         .stdin(Stdio::piped())
@@ -83,6 +81,7 @@ impl ClaudeAdapter {
         .kill_on_drop(true)
         .process_group(0);
 
+        let _config = add_mcp_config(&mut cmd, &[], &BTreeMap::new())?;
         let env = ScrubbedEnv::build(account, &BTreeMap::new());
         env.apply_to_tokio_command(&mut cmd);
 
@@ -138,7 +137,7 @@ impl ProviderAdapter for ClaudeAdapter {
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> Result<Box<dyn ProviderTurnHandle>> {
         let binary = self.resolve_binary()?;
-        let (mut cmd, reuse_key, resumed_session_id, system_prompt_file) =
+        let (mut cmd, reuse_key, resumed_session_id, launch_files) =
             build_turn_command(&binary, &req)?;
         let mut child = cmd.spawn().context("launch Claude CLI")?;
         let pid = child.id().context("Claude process has no PID")?;
@@ -167,7 +166,7 @@ impl ProviderAdapter for ClaudeAdapter {
             req,
             reuse_key,
             resumed_session_id,
-            system_prompt_file,
+            launch_files,
             child,
             pid,
             ClaudeStream::new(stdin, stdout),
@@ -225,7 +224,7 @@ fn build_turn_command(
     Command,
     String,
     Option<String>,
-    Option<tempfile::NamedTempFile>,
+    Vec<tempfile::NamedTempFile>,
 )> {
     let cwd = canonical_or_normalized(&req.cwd);
     let settings = json!({
@@ -233,7 +232,6 @@ fn build_turn_command(
             "enabled": false,
         }
     });
-    let mcp_config = build_mcp_config(&req.mcp_servers, &req.launch_context.env_vars);
 
     let reuse_key = format!(
         "{:x}",
@@ -262,11 +260,13 @@ fn build_turn_command(
         "--permission-prompt-tool",
         "stdio",
         "--strict-mcp-config",
-        "--mcp-config",
-    ])
-    .arg(mcp_config.to_string())
-    .arg("--settings")
-    .arg(settings.to_string());
+    ]);
+    let mut launch_files = vec![add_mcp_config(
+        &mut cmd,
+        &req.mcp_servers,
+        &req.launch_context.env_vars,
+    )?];
+    cmd.arg("--settings").arg(settings.to_string());
 
     if let Some(model) = req
         .model
@@ -287,7 +287,6 @@ fn build_turn_command(
     if let Some(session_id) = resumed_session_id.as_deref() {
         cmd.arg("--resume").arg(session_id);
     }
-    let mut system_prompt_file = None;
     let dev_instructions = req.launch_context.developer_instructions.trim();
     if !dev_instructions.is_empty() {
         use std::io::Write as _;
@@ -300,7 +299,7 @@ fn build_turn_command(
             .context("write Claude system prompt file")?;
         tmp.flush().context("flush Claude system prompt file")?;
         cmd.arg("--append-system-prompt-file").arg(tmp.path());
-        system_prompt_file = Some(tmp);
+        launch_files.push(tmp);
     }
     if let Some(ws_repos) = req.launch_context.env_vars.get("DEVCROFT_WORKSPACE_REPOS") {
         let ws_repos_path = canonical_or_normalized(Path::new(ws_repos));
@@ -319,7 +318,25 @@ fn build_turn_command(
     let env = ScrubbedEnv::build(&req.account, &req.launch_context.env_vars);
     env.apply_to_tokio_command(&mut cmd);
 
-    Ok((cmd, reuse_key, resumed_session_id, system_prompt_file))
+    Ok((cmd, reuse_key, resumed_session_id, launch_files))
+}
+
+// The caller keeps the private file alive until the CLI has exited.
+fn add_mcp_config(
+    cmd: &mut Command,
+    servers: &[McpServerSpec],
+    launch_env: &BTreeMap<String, String>,
+) -> Result<tempfile::NamedTempFile> {
+    // NamedTempFile creates the file atomically with mode 0600 on Unix.
+    let mut file = tempfile::Builder::new()
+        .prefix("devcroft-claude-mcp-")
+        .suffix(".json")
+        .tempfile()
+        .context("create Claude MCP config")?;
+    serde_json::to_writer(&mut file, &build_mcp_config(servers, launch_env))
+        .context("write Claude MCP config")?;
+    cmd.arg("--mcp-config").arg(file.path());
+    Ok(file)
 }
 
 fn build_mcp_config(servers: &[McpServerSpec], launch_env: &BTreeMap<String, String>) -> Value {
@@ -839,7 +856,7 @@ async fn run_turn(
     req: DispatchTurnRequest,
     reuse_key: String,
     resumed_session_id: Option<String>,
-    _system_prompt_file: Option<tempfile::NamedTempFile>,
+    _launch_files: Vec<tempfile::NamedTempFile>,
     mut child: Child,
     pid: u32,
     mut stream: ClaudeStream,
@@ -1157,6 +1174,30 @@ fn extract_tool_result_text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_credentials_stay_in_private_file_until_cli_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut cmd = Command::new("claude");
+        let mut server = McpServerSpec::http("test", "http://localhost/mcp");
+        server.bearer_token_env_var = Some("TEST_TOKEN".into());
+        let env = BTreeMap::from([("TEST_TOKEN".into(), "private-token".into())]);
+        let file = add_mcp_config(&mut cmd, &[server], &env).unwrap();
+        let path = file.path().to_owned();
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("--mcp-config"), path.as_os_str()]
+        );
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            config["mcpServers"]["test"]["headers"]["Authorization"],
+            "Bearer private-token"
+        );
+        drop(file);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn parse_model_catalog_reads_wire_fixture_models() {

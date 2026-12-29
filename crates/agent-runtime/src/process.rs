@@ -21,41 +21,44 @@ pub fn process_start_time_ms(pid: u32) -> Option<i64> {
     }
 }
 
+// kill(0, ...) and kill(-1, ...) have special meanings. Never cast an
+// untrusted ID into a negative pid_t or negate a reserved group ID.
+fn provider_pid(pid: u32) -> Option<libc::pid_t> {
+    i32::try_from(pid).ok().filter(|&p| p > 1)
+}
+
 /// Checks whether `pid` is still alive and (when `expected_start_ms` is available on both sides)
 /// refers to the same process instance rather than an OS-recycled PID.
 pub fn is_process_alive(pid: u32, expected_start_ms: Option<i64>) -> bool {
-    if pid == 0 {
+    let Some(process) = provider_pid(pid) else {
         return false;
-    }
-    let alive = unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    };
+    let alive = unsafe { libc::kill(process, 0) == 0 }
         || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
     if !alive {
         return false;
     }
     if let (Some(expected), Some(actual)) = (expected_start_ms, process_start_time_ms(pid)) {
         // Allow up to 2 seconds of clock/jiffies rounding tolerance between capture and inspection.
-        return (actual - expected).abs() <= 2_000;
+        return actual.abs_diff(expected) <= 2_000;
     }
     true
 }
 
 /// Returns `true` if any process remains alive in process group `-pgid`.
 pub fn is_process_group_alive(pgid: u32) -> bool {
-    if pgid == 0 {
+    let Some(pg) = provider_pid(pgid) else {
         return false;
-    }
-    let pg = pgid as libc::pid_t;
+    };
     (unsafe { libc::kill(-pg, 0) == 0 })
         || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// Sends `signal` to every process in process group `-pgid`.
 pub fn signal_process_group(pgid: u32, signal: libc::c_int) {
-    if pgid == 0 {
-        return;
-    }
+    let Some(pg) = provider_pid(pgid) else { return };
     unsafe {
-        let _ = libc::kill(-(pgid as libc::pid_t), signal);
+        let _ = libc::kill(-pg, signal);
     }
 }
 
@@ -73,10 +76,9 @@ pub fn terminate_remaining_process_group(pgid: u32, wait_timeout: Duration) -> b
 }
 
 fn terminate_process_group_opts(pid: u32, include_leader: bool, wait_timeout: Duration) -> bool {
-    if pid == 0 {
+    let Some(pgid) = provider_pid(pid) else {
         return true;
-    }
-    let pgid = pid as libc::pid_t;
+    };
     if is_process_group_alive(pid) {
         unsafe {
             let _ = libc::kill(-pgid, libc::SIGKILL);
@@ -206,11 +208,11 @@ pub(crate) async fn shutdown_child(
 
         // Either the leader did not exit on stdin EOF, or descendant subprocesses survived leader
         // exit in process group `-pid`. Send SIGTERM to the group first.
-        if pid != 0 {
+        if let Some(leader) = provider_pid(pid) {
             signal_process_group(pid, libc::SIGTERM);
             if !reaped {
                 unsafe {
-                    let _ = libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    let _ = libc::kill(leader, libc::SIGTERM);
                 }
             }
         }
@@ -252,9 +254,7 @@ pub(crate) async fn shutdown_child(
         }
     }
 
-    let group_stopped = if pid == 0 {
-        true
-    } else if !is_process_group_alive(pid) {
+    let group_stopped = if !is_process_group_alive(pid) {
         true
     } else if reaped {
         tokio::task::spawn_blocking(move || {
@@ -280,4 +280,21 @@ pub(crate) async fn shutdown_child(
         group_alive.store(false, Ordering::Release);
     }
     confirmed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_reserved_and_overflowing_process_ids_before_signalling() {
+        for id in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            assert_eq!(provider_pid(id), None);
+            assert!(!is_process_alive(id, None));
+            assert!(!is_process_group_alive(id));
+            signal_process_group(id, 0);
+        }
+        assert_eq!(provider_pid(2), Some(2));
+        assert_eq!(provider_pid(i32::MAX as u32), Some(i32::MAX));
+    }
 }

@@ -93,10 +93,15 @@ impl ManagedTerminal {
 
         if !guard.reaped {
             #[cfg(unix)]
-            if let Some(pid) = self.child_pid.filter(|&p| p > 1) {
+            let child_pid = self
+                .child_pid
+                .and_then(|pid| i32::try_from(pid).ok())
+                .filter(|&pid| pid > 1);
+            #[cfg(unix)]
+            if let Some(pid) = child_pid {
                 unsafe {
-                    let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-                    let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                    let _ = libc::kill(-pid, libc::SIGKILL);
+                    let _ = libc::kill(pid, libc::SIGKILL);
                 }
             }
             if let Some(mut child) = guard.child.take() {
@@ -109,11 +114,9 @@ impl ManagedTerminal {
             drop(guard);
 
             #[cfg(unix)]
-            if let Some(pid) = self.child_pid.filter(|&p| p > 1) {
+            if let Some(pid) = child_pid {
                 let deadline = Instant::now() + Duration::from_millis(500);
-                while unsafe { libc::kill(-(pid as libc::pid_t), 0) } == 0
-                    && Instant::now() < deadline
-                {
+                while unsafe { libc::kill(-pid, 0) } == 0 && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(5));
                 }
             }
