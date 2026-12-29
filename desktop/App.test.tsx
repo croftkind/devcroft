@@ -1811,10 +1811,15 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("label:Open next");
   const updatesHeading = app.layout("Today")!;
   const inboxLeft = app.layout("id:inbox-popover >> text:Inbox")!.x;
-  for (const heading of ["Needs attention", "Running now", "Today", "Yesterday"]) {
-    expect(app.layout(`id:inbox-chevron-${heading}`)!.x).toBe(inboxLeft);
-    expect(app.layout(heading)!.x).toBeGreaterThan(inboxLeft);
-  }
+  const inbox = app.layout("id:inbox-popover")!;
+  const checkHeader = (heading: string) => {
+    const toggle = app.layout(`label:Collapse ${heading}`)!;
+    const chevron = app.layout(`id:inbox-chevron-${heading}`)!;
+    expect(app.layout(`text:${heading}`)!.x).toBe(inboxLeft);
+    expect(toggle.width).toBe(inbox.width);
+    expect(chevron.x + chevron.width).toBe(inbox.x + inbox.width - (inboxLeft - inbox.x));
+  };
+  for (const heading of ["Needs attention", "Running now", "Today", "Yesterday"]) checkHeader(heading);
   expect(app.layout("id:inbox-running-spinner")!.x).toBe(inboxLeft);
   expect(app.layout("text:Run workspace checks")!.x).toBeGreaterThan(inboxLeft);
   for (const title of ["Approve workspace test run", task.summary.title, "PR checks passed"]) {
@@ -1858,7 +1863,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.press("label:Load older Inbox items");
   await app.waitFor("label:Collapse Older");
   await app.waitFor("Previous checks passed");
-  expect(app.layout("id:inbox-chevron-Older")!.x).toBe(inboxLeft);
+  checkHeader("Older");
   expect(app.layout("text:Previous checks passed")!.x).toBe(inboxLeft);
   expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
