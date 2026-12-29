@@ -38,8 +38,111 @@ pub(super) fn admit_conversation_locked(
 
     let ws_dir = ws_db.workspace_dir().to_path_buf();
 
-    // Pull request review conversations use their separate checkout and hold no session repo locks.
-    let Some(session_id) = candidate.session_id.clone() else {
+    let admission = Admission {
+        workspace_id,
+        conversation_id,
+        ws_db,
+        candidate: &candidate,
+        checkout_locks,
+        events,
+    };
+    let linked_tasks_md = match candidate.session_id.as_deref() {
+        Some(id) => ws_db.with_conn(|conn| crate::tasks::launch_context(conn, id))?,
+        None => None,
+    };
+    let admitted = match candidate.session_id.as_deref() {
+        None => admission.admit_standalone(data_root, profile),
+        Some(id) if candidate.conversation_kind == "session_review" => admission.admit_review(id),
+        Some(id) => admission.admit_session(id),
+    }?;
+    let Some(Admitted {
+        attempt_record,
+        cwd,
+        session_repos_root,
+        locked_repos,
+        read_only_sibling_repos,
+        extra_instructions_md,
+        resume_session,
+        handoff,
+    }) = admitted
+    else {
+        return Ok(None);
+    };
+    let profile_providers = if candidate.conversation_kind == "session_main" {
+        profile_context_fields(profile)
+    } else {
+        Vec::new()
+    };
+
+    Ok(Some(PreparedDispatch {
+        workspace_id: workspace_id.to_owned(),
+        session_id: candidate.session_id,
+        pull_request_id: candidate.pull_request_id,
+        conversation_id: conversation_id.to_owned(),
+        conversation_kind: candidate.conversation_kind,
+        request_id: candidate.request_id,
+        attempt_id: attempt_record.attempt_id.clone(),
+        provider_instance_id: candidate.provider_instance_id,
+        driver,
+        account,
+        profile_instructions_md: profile.instructions_md.clone(),
+        profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
+        profile_providers,
+        profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(&profile.mcp_servers_json),
+        workspace_dir: ws_dir,
+        repo_index_md: repo_index_md.to_owned(),
+        model: candidate.model,
+        effort: candidate.effort,
+        options_json: candidate.options_json,
+        prompt: candidate.prompt,
+        attachments: candidate.attachments,
+        cwd,
+        approval_policy,
+        session_repos_root,
+        locked_repos,
+        read_only_sibling_repos,
+        extra_instructions_md,
+        linked_tasks_md,
+        resume_session,
+        conversation_handoff: handoff,
+        cancel_grace_ms,
+        attempt_record,
+    }))
+}
+
+struct Admission<'a> {
+    workspace_id: &'a str,
+    conversation_id: &'a str,
+    ws_db: &'a WorkspaceDb,
+    candidate: &'a AdmissionCandidate,
+    checkout_locks: &'a CheckoutIoLocks,
+    events: &'a EventBus,
+}
+
+struct Admitted {
+    attempt_record: AttemptRecord,
+    cwd: PathBuf,
+    session_repos_root: Option<PathBuf>,
+    locked_repos: Vec<String>,
+    read_only_sibling_repos: Vec<String>,
+    extra_instructions_md: Option<String>,
+    resume_session: Option<NativeSessionRecord>,
+    handoff: Option<String>,
+}
+
+impl Admission<'_> {
+    fn admit_standalone(
+        &self,
+        data_root: &Path,
+        profile: &Profile,
+    ) -> Result<Option<Admitted>, HostError> {
+        let Self {
+            workspace_id,
+            ws_db,
+            candidate,
+            ..
+        } = *self;
+        let ws_dir = ws_db.workspace_dir();
         let (cwd, pr_instructions) = if candidate.conversation_kind == "pr_review" {
             let pr_id = candidate
                 .pull_request_id
@@ -66,7 +169,7 @@ pub(super) fn admit_conversation_locked(
                 Ok((pr, repo_name))
             })?;
             let checkout_dir = crate::pull_requests::ensure_empty_pr_checkout_dir(
-                &ws_dir,
+                ws_dir,
                 &repo_name,
                 pr.pr_number,
             )?;
@@ -100,120 +203,19 @@ pub(super) fn admit_conversation_locked(
             (dir, None)
         };
         let canonical_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-        let attempt_id = format!("att-{}", Uuid::new_v4());
-        let (resume_session, handoff) = ws_db.with_conn(|conn| {
-            load_session_and_handoff(
-                conn,
-                conversation_id,
-                &candidate.provider_instance_id,
-                &canonical_cwd,
-                &candidate.request_id,
-            )
-        })?;
 
-        let (attempt_record, _) = ws_db.with_tx_post_commit(
-            |tx| {
-                if !is_conversation_free_and_request_queued(
-                    tx,
-                    conversation_id,
-                    &candidate.request_id,
-                )? {
-                    return Ok((None, None));
-                }
-                let attempt_no: i32 = tx.query_row(
-                    "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
-                    params![candidate.request_id],
-                    |r| r.get(0),
-                )?;
-                let now = now_ms();
-                tx.execute(
-                    "UPDATE main.work_requests SET status = 'running', updated_at_ms = ?1 WHERE request_id = ?2",
-                    params![now, candidate.request_id],
-                )?;
-                promote_admitted_user_item_in_tx(tx, conversation_id, &candidate.request_id, now)?;
-                tx.execute(
-                    "INSERT INTO main.attempts (
-                         attempt_id, request_id, attempt_no, status, cwd,
-                         locked_repos_json, created_at_ms
-                     ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '[]', ?5)",
-                    params![
-                        attempt_id,
-                        candidate.request_id,
-                        attempt_no,
-                        canonical_cwd.to_string_lossy(),
-                        now
-                    ],
-                )?;
-                let evt = append_stream_event(
-                    tx,
-                    &format!("conversation:{conversation_id}"),
-                    "attempt_started",
-                    &json!({
-                        "conversation_id": conversation_id,
-                        "request_id": candidate.request_id,
-                        "attempt_id": attempt_id,
-                        "attempt_no": attempt_no,
-                        "status": "dispatching",
-                        "locked_repos": [],
-                        "cwd": canonical_cwd.to_string_lossy(),
-                    }),
-                )?;
-                let rec = load_attempt_record(tx, &attempt_id)?;
-                Ok((Some(rec), Some(evt)))
-            },
-            |(_, evt)| {
-                if let Some(evt) = evt {
-                    events.publish_workspace(workspace_id, evt.clone());
-                }
-                Ok(())
-            },
-        )?;
+        self.commit(canonical_cwd, None, pr_instructions, Vec::new(), &[], None)
+    }
 
-        let Some(attempt_record) = attempt_record else {
-            return Ok(None);
-        };
-        return Ok(Some(PreparedDispatch {
-            workspace_id: workspace_id.to_owned(),
-            session_id: None,
-            pull_request_id: candidate.pull_request_id,
-            conversation_id: conversation_id.to_owned(),
-            conversation_kind: candidate.conversation_kind,
-            request_id: candidate.request_id,
-            attempt_id,
-            provider_instance_id: candidate.provider_instance_id,
-            driver,
-            account,
-            profile_instructions_md: profile.instructions_md.clone(),
-            profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
-            profile_providers: Vec::new(),
-            profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(
-                &profile.mcp_servers_json,
-            ),
-            workspace_dir: ws_dir,
-            repo_index_md: repo_index_md.to_owned(),
-            model: candidate.model,
-            effort: candidate.effort,
-            options_json: candidate.options_json,
-            prompt: candidate.prompt,
-            attachments: candidate.attachments,
-            cwd: canonical_cwd,
-            approval_policy,
-            session_repos_root: None,
-            locked_repos: Vec::new(),
-            read_only_sibling_repos: Vec::new(),
-            extra_instructions_md: pr_instructions,
-            linked_tasks_md: None,
-            resume_session,
-            conversation_handoff: handoff,
-            cancel_grace_ms,
-            attempt_record,
-        }));
-    };
-
-    // Session conversation (`session_main`, `session_child`, or `session_review`).
-    let linked_tasks_md =
-        ws_db.with_conn(|conn| crate::tasks::launch_context(conn, &session_id))?;
-    if candidate.conversation_kind == "session_review" {
+    fn admit_review(&self, session_id: &str) -> Result<Option<Admitted>, HostError> {
+        let Self {
+            workspace_id,
+            conversation_id,
+            ws_db,
+            checkout_locks,
+            ..
+        } = *self;
+        let ws_dir = ws_db.workspace_dir();
         let (session_title, pinned_refs_json, snapshot_rel_path) =
             match ws_db.with_conn(|conn| {
                 let phase_and_title: Option<(String, String)> = conn
@@ -232,8 +234,8 @@ pub(super) fn admit_conversation_locked(
                 let conv_row: Option<(String, Option<String>)> = conn
                     .query_row(
                         "SELECT pinned_refs_json, snapshot_rel_path
-                     FROM conversations
-                     WHERE conversation_id = ?1",
+                         FROM conversations
+                         WHERE conversation_id = ?1",
                         params![conversation_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
@@ -268,194 +270,53 @@ pub(super) fn admit_conversation_locked(
             })
             .collect();
 
-        return checkout_locks.with_repo_io_locks(
+        checkout_locks.with_repo_io_locks(workspace_id, session_id, &manifest_repo_ids, || {
+            if !ws_db.with_conn(|conn| self.eligible(conn, &[]))? {
+                return Ok(None);
+            }
+            let snapshot_dir = ws_dir.join(&snapshot_rel_path);
+            materialize_review_snapshot(&snapshot_dir, &specs).map_err(|err| {
+                HostError::FailedPrecondition(format!(
+                    "failed to materialize disposable review snapshot: {err:#}"
+                ))
+            })?;
+            let canonical_snapshot_dir =
+                std::fs::canonicalize(&snapshot_dir).unwrap_or(snapshot_dir.clone());
+
+            let result = self.commit(
+                canonical_snapshot_dir.clone(),
+                Some(canonical_snapshot_dir),
+                Some(build_review_extra_instructions(&session_title, &manifest)),
+                Vec::new(),
+                &[],
+                Some(&snapshot_rel_path),
+            );
+            if !matches!(result, Ok(Some(_))) {
+                let _ = remove_review_snapshot_dir(ws_dir, &snapshot_rel_path);
+            }
+            result
+        })
+    }
+
+    fn admit_session(&self, session_id: &str) -> Result<Option<Admitted>, HostError> {
+        let Self {
             workspace_id,
-            &session_id,
-            &manifest_repo_ids,
-            || {
-                let still_eligible = ws_db.with_conn(|conn| {
-                    if !is_conversation_free_and_request_queued(
-                        conn,
-                        conversation_id,
-                        &candidate.request_id,
-                    )? {
-                        return Ok(false);
-                    }
-                    let phase: Option<String> = conn
-                        .query_row(
-                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                            params![session_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    Ok(phase.as_deref() == Some("active"))
-                })?;
-                if !still_eligible {
-                    return Ok(None);
-                }
+            ws_db,
+            candidate,
+            checkout_locks,
+            ..
+        } = *self;
+        let ws_dir = ws_db.workspace_dir();
+        // Delegated child requests stay queued until their `parent_attempt_id` confirms stop and
+        // releases its locks — never handing off locks mid-turn or admitting partial batches while
+        // `session_main` is still emitting delegations.
+        if ws_db
+            .with_conn(|conn| is_delegated_parent_attempt_active(conn, &candidate.request_id))?
+        {
+            return Ok(None);
+        }
 
-                let attempt_id = format!("att-{}", Uuid::new_v4());
-                let snapshot_dir = ws_dir.join(&snapshot_rel_path);
-                materialize_review_snapshot(&snapshot_dir, &specs).map_err(|err| {
-                    HostError::FailedPrecondition(format!(
-                        "failed to materialize disposable review snapshot: {err:#}"
-                    ))
-                })?;
-                let canonical_snapshot_dir =
-                    std::fs::canonicalize(&snapshot_dir).unwrap_or(snapshot_dir.clone());
-
-                // Load session/handoff strictly from this `session_review` conversation's own
-                // timeline — NEVER any implementation (`session_main`/`session_child`) history.
-                let (resume_session, handoff) = ws_db.with_conn(|conn| {
-                    load_session_and_handoff(
-                        conn,
-                        conversation_id,
-                        &candidate.provider_instance_id,
-                        &canonical_snapshot_dir,
-                        &candidate.request_id,
-                    )
-                })?;
-
-                let tx_res = ws_db.with_tx_post_commit(
-                    |tx| {
-                        if !is_conversation_free_and_request_queued(
-                            tx,
-                            conversation_id,
-                            &candidate.request_id,
-                        )? {
-                            return Ok((None, Vec::new()));
-                        }
-                        let phase: Option<String> = tx
-                            .query_row(
-                                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                                params![session_id],
-                                |r| r.get(0),
-                            )
-                            .optional()?;
-                        if phase.as_deref() != Some("active") {
-                            return Ok((None, Vec::new()));
-                        }
-
-                        let attempt_no: i32 = tx.query_row(
-                            "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
-                            params![candidate.request_id],
-                            |r| r.get(0),
-                        )?;
-                        let now = now_ms();
-
-                        promote_admitted_user_item_in_tx(tx, conversation_id, &candidate.request_id, now)?;
-                        tx.execute(
-                            "UPDATE main.work_requests
-                             SET status = 'running', updated_at_ms = ?1
-                             WHERE request_id = ?2",
-                            params![now, candidate.request_id],
-                        )?;
-                        tx.execute(
-                            "INSERT INTO main.attempts (
-                                 attempt_id, request_id, attempt_no, status, cwd,
-                                 locked_repos_json, created_at_ms
-                             ) VALUES (?1, ?2, ?3, 'dispatching', ?4, '[]', ?5)",
-                            params![
-                                attempt_id,
-                                candidate.request_id,
-                                attempt_no,
-                                canonical_snapshot_dir.to_string_lossy(),
-                                now
-                            ],
-                        )?;
-
-                        let evt = append_stream_event(
-                            tx,
-                            &format!("conversation:{conversation_id}"),
-                            "attempt_started",
-                            &json!({
-                                "conversation_id": conversation_id,
-                                "request_id": candidate.request_id,
-                                "attempt_id": attempt_id,
-                                "attempt_no": attempt_no,
-                                "status": "dispatching",
-                                "locked_repos": [],
-                                "cwd": canonical_snapshot_dir.to_string_lossy(),
-                                "snapshot_rel_path": snapshot_rel_path,
-                            }),
-                        )?;
-                        let rec = load_attempt_record(tx, &attempt_id)?;
-                        Ok((Some(rec), vec![evt]))
-                    },
-                    |(rec, evts)| {
-                        if rec.is_some() {
-                            for evt in evts {
-                                events.publish_workspace(workspace_id, evt.clone());
-                            }
-                        }
-                        Ok(())
-                    },
-                );
-
-                let attempt_record = match tx_res {
-                    Ok((Some(rec), _)) => rec,
-                    Ok((None, _)) => {
-                        let _ = remove_review_snapshot_dir(&ws_dir, &snapshot_rel_path);
-                        return Ok(None);
-                    }
-                    Err(err) => {
-                        let _ = remove_review_snapshot_dir(&ws_dir, &snapshot_rel_path);
-                        return Err(err);
-                    }
-                };
-
-                let extra_instructions_md =
-                    Some(build_review_extra_instructions(&session_title, &manifest));
-
-                Ok(Some(PreparedDispatch {
-                    workspace_id: workspace_id.to_owned(),
-                    session_id: Some(session_id.clone()),
-                    pull_request_id: None,
-                    conversation_id: conversation_id.to_owned(),
-                    conversation_kind: candidate.conversation_kind,
-                    request_id: candidate.request_id,
-                    attempt_id,
-                    provider_instance_id: candidate.provider_instance_id,
-                    driver,
-                    account,
-                    profile_instructions_md: profile.instructions_md.clone(),
-                    profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
-                    profile_providers: Vec::new(),
-                    profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(
-                        &profile.mcp_servers_json,
-                    ),
-                    workspace_dir: ws_dir,
-                    repo_index_md: repo_index_md.to_owned(),
-                    model: candidate.model,
-                    effort: candidate.effort,
-                    options_json: candidate.options_json,
-                    prompt: candidate.prompt,
-                    attachments: candidate.attachments,
-                    cwd: canonical_snapshot_dir.clone(),
-                    approval_policy,
-                    session_repos_root: Some(canonical_snapshot_dir),
-                    locked_repos: Vec::new(),
-                    read_only_sibling_repos: Vec::new(),
-                    extra_instructions_md,
-                    linked_tasks_md,
-                    resume_session,
-                    conversation_handoff: handoff,
-                    cancel_grace_ms,
-                    attempt_record,
-                }))
-            },
-        );
-    }
-
-    // Delegated child requests stay queued until their `parent_attempt_id` confirms stop and
-    // releases its locks — never handing off locks mid-turn or admitting partial batches while
-    // `session_main` is still emitting delegations.
-    if ws_db.with_conn(|conn| is_delegated_parent_attempt_active(conn, &candidate.request_id))? {
-        return Ok(None);
-    }
-
-    let (session_rel_path, session_repos) = ws_db
-        .with_conn(|conn| {
+        let Some((session_rel_path, session_repos)) = ws_db.with_conn(|conn| {
             let session_row: Option<(String, String)> = conn
                 .query_row(
                     "SELECT cleanup_phase, session_rel_path FROM sessions WHERE session_id = ?1",
@@ -469,54 +330,56 @@ pub(super) fn admit_conversation_locked(
             if phase != "active" {
                 return Ok(None);
             }
-            let repos = load_session_repos_conn(conn, &session_id)?;
+            let repos = load_session_repos_conn(conn, session_id)?;
             Ok(Some((rel_path, repos)))
         })?
-        .map_or((String::new(), Vec::new()), |(r, v)| (r, v));
+        else {
+            return Ok(None);
+        };
 
-    if session_rel_path.is_empty() {
-        return Ok(None);
-    }
+        if session_rel_path.is_empty() {
+            return Ok(None);
+        }
 
-    // Explicit targets wait for their checkouts and locks. The main thread can
-    // explore and acquire more repos even when other checkouts are unavailable.
-    let mut extra_instructions_md = None;
-    let repos_to_lock: Vec<SessionRepoRow> = if !candidate.target_repos.is_empty() {
-        let mut selected = Vec::with_capacity(candidate.target_repos.len());
-        for target_name in &candidate.target_repos {
-            let Some(repo) = session_repos.iter().find(|r| &r.repo_name == target_name) else {
-                return Ok(None);
-            };
-            if repo.checkout_phase != "ready" || repo.write_lock_attempt_id.is_some() {
-                return Ok(None);
+        // Explicit targets wait for their checkouts and locks. The main thread can
+        // explore and acquire more repos even when other checkouts are unavailable.
+        let mut extra_instructions_md = None;
+        let repos_to_lock: Vec<SessionRepoRow> = if !candidate.target_repos.is_empty() {
+            let mut selected = Vec::with_capacity(candidate.target_repos.len());
+            for target_name in &candidate.target_repos {
+                let Some(repo) = session_repos.iter().find(|r| &r.repo_name == target_name) else {
+                    return Ok(None);
+                };
+                if repo.checkout_phase != "ready" || repo.write_lock_attempt_id.is_some() {
+                    return Ok(None);
+                }
+                selected.push(repo.clone());
             }
-            selected.push(repo.clone());
-        }
-        selected
-    } else if candidate.conversation_kind == "session_main" {
-        let locked_by_others: Vec<_> = session_repos
-            .iter()
-            .filter(|repo| repo.write_lock_attempt_id.is_some())
-            .map(|repo| format!("`{}`", repo.repo_name))
-            .collect();
-        if !locked_by_others.is_empty() {
-            extra_instructions_md = Some(format!(
-                "## Active Repository Locks\nChild threads hold write locks on {}. This turn starts without locks. Use acquire_repo_write_lock before editing any checked-out repository.",
-                locked_by_others.join(", ")
-            ));
-            Vec::new()
-        } else {
-            session_repos
+            selected
+        } else if candidate.conversation_kind == "session_main" {
+            let locked_by_others: Vec<_> = session_repos
                 .iter()
-                .filter(|repo| repo.checkout_phase == "ready")
-                .cloned()
-                .collect()
-        }
-    } else {
-        Vec::new()
-    };
+                .filter(|repo| repo.write_lock_attempt_id.is_some())
+                .map(|repo| format!("`{}`", repo.repo_name))
+                .collect();
+            if !locked_by_others.is_empty() {
+                extra_instructions_md = Some(format!(
+                    "## Active Repository Locks\nChild threads hold write locks on {}. This turn starts without locks. Use acquire_repo_write_lock before editing any checked-out repository.",
+                    locked_by_others.join(", ")
+                ));
+                Vec::new()
+            } else {
+                session_repos
+                    .iter()
+                    .filter(|repo| repo.checkout_phase == "ready")
+                    .cloned()
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
 
-    let coordination_guidance = match candidate.conversation_kind.as_str() {
+        let coordination_guidance = match candidate.conversation_kind.as_str() {
         "session_main" => Some(
             "## Devcroft Session Coordination Tools\nYou are the session's main thread (`session_main`). \
              You can edit repositories you hold a write lock for or coordinate parallel work via the `devcroft` MCP tools: \
@@ -536,91 +399,109 @@ pub(super) fn admit_conversation_locked(
         ),
         _ => None,
     };
-    extra_instructions_md = match (extra_instructions_md, coordination_guidance) {
-        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
+        extra_instructions_md = match (extra_instructions_md, coordination_guidance) {
+            (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
 
-    let lock_repo_ids: Vec<String> = repos_to_lock
-        .iter()
-        .map(|r| r.workspace_repo_id.clone())
-        .collect();
-    let all_repo_names: Vec<String> = session_repos
-        .iter()
-        .filter(|r| r.checkout_phase == "ready")
-        .map(|r| r.repo_name.clone())
-        .collect();
-    let locked_repo_names: Vec<String> =
-        repos_to_lock.iter().map(|r| r.repo_name.clone()).collect();
+        let lock_repo_ids: Vec<String> = repos_to_lock
+            .iter()
+            .map(|r| r.workspace_repo_id.clone())
+            .collect();
+        let all_repo_names: Vec<String> = session_repos
+            .iter()
+            .filter(|r| r.checkout_phase == "ready")
+            .map(|r| r.repo_name.clone())
+            .collect();
+        let locked_repo_names: Vec<String> =
+            repos_to_lock.iter().map(|r| r.repo_name.clone()).collect();
 
-    checkout_locks.with_repo_io_locks(workspace_id, &session_id, &lock_repo_ids, || {
-        // Re-check conversation and repo locks inside repo_io_locks before touching disk.
-        let still_eligible = ws_db.with_conn(|conn| {
-            if !is_conversation_free_and_request_queued(conn, conversation_id, &candidate.request_id)?
-            {
-                return Ok(false);
+        checkout_locks.with_repo_io_locks(workspace_id, session_id, &lock_repo_ids, || {
+            // Re-check conversation and repo locks inside repo_io_locks before touching disk.
+
+            if !ws_db.with_conn(|conn| self.eligible(conn, &repos_to_lock))? {
+                return Ok(None);
             }
-            if is_delegated_parent_attempt_active(conn, &candidate.request_id)? {
-                return Ok(false);
-            }
-            let phase: Option<String> = conn
-                .query_row(
-                    "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                    params![session_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if phase.as_deref() != Some("active") {
-                return Ok(false);
-            }
-            for repo_id in &lock_repo_ids {
-                let lock_holder: Option<Option<String>> = conn
+            let repos_root = ws_dir.join(&session_rel_path).join("repos");
+            let cwd = std::fs::canonicalize(&repos_root)?;
+            let read_only_sibling_repos = all_repo_names
+                .into_iter()
+                .filter(|name| !locked_repo_names.contains(name))
+                .collect();
+
+            self.commit(
+                cwd,
+                Some(repos_root),
+                extra_instructions_md,
+                read_only_sibling_repos,
+                &repos_to_lock,
+                None,
+            )
+        })
+    }
+
+    // Check both before touching disk and in the transaction that takes the locks.
+    fn eligible(&self, conn: &Connection, repos: &[SessionRepoRow]) -> Result<bool, HostError> {
+        let Self {
+            conversation_id,
+            candidate,
+            ..
+        } = *self;
+        if !is_conversation_free_and_request_queued(conn, conversation_id, &candidate.request_id)? {
+            return Ok(false);
+        }
+
+        let Some(session_id) = candidate.session_id.as_deref() else {
+            return Ok(true);
+        };
+        if candidate.conversation_kind != "session_review"
+            && is_delegated_parent_attempt_active(conn, &candidate.request_id)?
+        {
+            return Ok(false);
+        }
+        let phase: Option<String> = conn
+            .query_row(
+                "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if phase.as_deref() != Some("active") {
+            return Ok(false);
+        }
+        for repo in repos {
+            let lock_holder: Option<Option<String>> = conn
                     .query_row(
                         "SELECT write_lock_attempt_id FROM session_repos
                          WHERE session_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
-                        params![session_id, repo_id],
+                        params![session_id, repo.workspace_repo_id],
                         |r| r.get(0),
                     )
                     .optional()?;
-                if !matches!(lock_holder, Some(None)) {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        })?;
-        if !still_eligible {
-            return Ok(None);
-        }
-
-        let attempt_id = format!("att-{}", Uuid::new_v4());
-        let repos_root = ws_dir.join(&session_rel_path).join("repos");
-        let cwd = std::fs::canonicalize(&repos_root)?;
-        let read_only_sibling_repos = all_repo_names
-            .into_iter()
-            .filter(|name| !locked_repo_names.contains(name))
-            .collect();
-
-        // Capture pre-dispatch `before` checkpoints on disk while holding `checkout_io_locks`!
-        let mut captured_baselines: Vec<(SessionRepoRow, BaselineCheckpoint)> =
-            Vec::with_capacity(repos_to_lock.len());
-        for repo in &repos_to_lock {
-            let repo_path = ws_dir.join(&repo.canonical_rel_path);
-            match capture_baseline_checkpoint(&repo_path, &attempt_id) {
-                Ok(baseline) => captured_baselines.push((repo.clone(), baseline)),
-                Err(err) => {
-                    for (prev_repo, prev_cp) in &captured_baselines {
-                        let _ = delete_checkpoint_ref(
-                            &ws_dir.join(&prev_repo.canonical_rel_path),
-                            &prev_cp.before_ref,
-                        );
-                    }
-                    return Err(HostError::Internal(err));
-                }
+            if !matches!(lock_holder, Some(None)) {
+                return Ok(false);
             }
         }
+        Ok(true)
+    }
 
+    fn commit(
+        &self,
+        cwd: PathBuf,
+        session_repos_root: Option<PathBuf>,
+        extra_instructions_md: Option<String>,
+        read_only_sibling_repos: Vec<String>,
+        repos: &[SessionRepoRow],
+        snapshot_rel_path: Option<&str>,
+    ) -> Result<Option<Admitted>, HostError> {
+        let Self {
+            conversation_id,
+            ws_db,
+            candidate,
+            ..
+        } = *self;
         let (resume_session, handoff) = ws_db.with_conn(|conn| {
             load_session_and_handoff(
                 conn,
@@ -631,45 +512,69 @@ pub(super) fn admit_conversation_locked(
             )
         })?;
 
-        let locked_repos_json = serde_json::to_string(&locked_repo_names)?;
-        // Commit work_request='running', attempt='dispatching', repo write locks, AND baseline
-        // attempt_checkpoints ALL in ONE atomic SQLite transaction!
-        let tx_res = ws_db.with_tx_post_commit(
-            |tx| {
-                if !is_conversation_free_and_request_queued(
-                    tx,
-                    conversation_id,
-                    &candidate.request_id,
-                )? {
-                    return Ok((None, Vec::new()));
-                }
-                if is_delegated_parent_attempt_active(tx, &candidate.request_id)? {
-                    return Ok((None, Vec::new()));
-                }
-                let phase: Option<String> = tx
-                    .query_row(
-                        "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                        params![session_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if phase.as_deref() != Some("active") {
-                    return Ok((None, Vec::new()));
-                }
-                for repo in &repos_to_lock {
-                    let holder: Option<Option<String>> = tx
-                        .query_row(
-                            "SELECT write_lock_attempt_id FROM session_repos
-                             WHERE session_id = ?1 AND workspace_repo_id = ?2 AND checkout_phase = 'ready'",
-                            params![session_id, repo.workspace_repo_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if !matches!(holder, Some(None)) {
-                        return Ok((None, Vec::new()));
-                    }
-                }
+        let attempt_id = format!("att-{}", Uuid::new_v4());
+        let locked_repos: Vec<_> = repos.iter().map(|repo| repo.repo_name.clone()).collect();
+        let mut baselines = Vec::with_capacity(repos.len());
+        let result = (|| {
+            for repo in repos {
+                let path = ws_db.workspace_dir().join(&repo.canonical_rel_path);
+                let baseline =
+                    capture_baseline_checkpoint(&path, &attempt_id).map_err(HostError::Internal)?;
+                baselines.push(baseline);
+            }
+            self.commit_attempt(
+                &attempt_id,
+                &cwd,
+                repos,
+                &baselines,
+                &locked_repos,
+                snapshot_rel_path,
+            )
+        })();
+        if !matches!(result, Ok(Some(_))) {
+            for (repo, baseline) in repos.iter().zip(&baselines) {
+                let _ = delete_checkpoint_ref(
+                    &ws_db.workspace_dir().join(&repo.canonical_rel_path),
+                    &baseline.before_ref,
+                );
+            }
+        }
+        Ok(result?.map(|attempt_record| Admitted {
+            attempt_record,
+            cwd,
+            session_repos_root,
+            locked_repos,
+            read_only_sibling_repos,
+            extra_instructions_md,
+            resume_session,
+            handoff,
+        }))
+    }
 
+    fn commit_attempt(
+        &self,
+        attempt_id: &str,
+        cwd: &Path,
+        repos: &[SessionRepoRow],
+        baselines: &[BaselineCheckpoint],
+        locked_repo_names: &[String],
+        snapshot_rel_path: Option<&str>,
+    ) -> Result<Option<AttemptRecord>, HostError> {
+        let Self {
+            workspace_id,
+            conversation_id,
+            ws_db,
+            candidate,
+            events,
+            ..
+        } = *self;
+        let session_id = candidate.session_id.as_deref();
+        let locked_repos_json = serde_json::to_string(locked_repo_names)?;
+        let (record, _) = ws_db.with_tx_post_commit(
+            |tx| {
+                if !self.eligible(tx, repos)? {
+                    return Ok((None, Vec::new()));
+                }
                 let attempt_no: i32 = tx.query_row(
                     "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempts WHERE request_id = ?1",
                     params![candidate.request_id],
@@ -700,7 +605,7 @@ pub(super) fn admit_conversation_locked(
                     ],
                 )?;
 
-                for (repo, baseline) in &captured_baselines {
+                for (repo, baseline) in repos.iter().zip(baselines) {
                     tx.execute(
                         "UPDATE main.session_repos
                          SET write_lock_attempt_id = ?1, updated_at_ms = ?2
@@ -725,19 +630,24 @@ pub(super) fn admit_conversation_locked(
                 }
 
                 let mut evts = Vec::new();
+
+                let mut payload = json!({
+                    "conversation_id": conversation_id,
+                    "request_id": candidate.request_id,
+                    "attempt_id": attempt_id,
+                    "attempt_no": attempt_no,
+                    "status": "dispatching",
+                    "locked_repos": locked_repo_names,
+                    "cwd": cwd.to_string_lossy(),
+                });
+                if let Some(path) = snapshot_rel_path {
+                    payload["snapshot_rel_path"] = json!(path);
+                }
                 evts.push(append_stream_event(
                     tx,
                     &format!("conversation:{conversation_id}"),
                     "attempt_started",
-                    &json!({
-                        "conversation_id": conversation_id,
-                        "request_id": candidate.request_id,
-                        "attempt_id": attempt_id,
-                        "attempt_no": attempt_no,
-                        "status": "dispatching",
-                        "locked_repos": locked_repo_names,
-                        "cwd": cwd.to_string_lossy(),
-                    }),
+                    &payload,
                 )?);
                 if !locked_repo_names.is_empty() {
                     evts.push(append_stream_event(
@@ -752,85 +662,18 @@ pub(super) fn admit_conversation_locked(
                     )?);
                 }
 
-                let rec = load_attempt_record(tx, &attempt_id)?;
+                let rec = load_attempt_record(tx, attempt_id)?;
                 Ok((Some(rec), evts))
             },
-            |(rec, evts)| {
-                if rec.is_some() {
-                    for evt in evts {
-                        events.publish_workspace(workspace_id, evt.clone());
-                    }
+            |(_, evts)| {
+                for evt in evts {
+                    events.publish_workspace(workspace_id, evt.clone());
                 }
                 Ok(())
             },
-        );
-
-        let attempt_record = match tx_res {
-            Ok((Some(rec), _)) => rec,
-            Ok((None, _)) => {
-                for (repo, baseline) in &captured_baselines {
-                    let _ = delete_checkpoint_ref(
-                        &ws_dir.join(&repo.canonical_rel_path),
-                        &baseline.before_ref,
-                    );
-                }
-                return Ok(None);
-            }
-            Err(err) => {
-                for (repo, baseline) in &captured_baselines {
-                    let _ = delete_checkpoint_ref(
-                        &ws_dir.join(&repo.canonical_rel_path),
-                        &baseline.before_ref,
-                    );
-                }
-                return Err(err);
-            }
-        };
-
-        let profile_providers =
-            if candidate.conversation_kind == "session_main" {
-                profile_context_fields(profile)
-            } else {
-                Vec::new()
-            };
-
-        Ok(Some(PreparedDispatch {
-            workspace_id: workspace_id.to_owned(),
-            session_id: Some(session_id.clone()),
-            pull_request_id: None,
-            conversation_id: conversation_id.to_owned(),
-            conversation_kind: candidate.conversation_kind,
-            request_id: candidate.request_id,
-            attempt_id,
-            provider_instance_id: candidate.provider_instance_id,
-            driver,
-            account,
-            profile_instructions_md: profile.instructions_md.clone(),
-            profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),
-            profile_providers,
-            profile_mcp_servers: crate::profiles::parse_profile_mcp_servers(
-                &profile.mcp_servers_json,
-            ),
-            workspace_dir: ws_dir,
-            repo_index_md: repo_index_md.to_owned(),
-            model: candidate.model,
-            effort: candidate.effort,
-            options_json: candidate.options_json,
-            prompt: candidate.prompt,
-            attachments: candidate.attachments,
-            cwd: cwd,
-            approval_policy,
-            session_repos_root: Some(repos_root),
-            locked_repos: locked_repo_names,
-            read_only_sibling_repos,
-            extra_instructions_md,
-            linked_tasks_md,
-            resume_session,
-            conversation_handoff: handoff,
-            cancel_grace_ms,
-            attempt_record,
-        }))
-    })
+        )?;
+        Ok(record)
+    }
 }
 
 pub(super) fn load_admission_candidate(

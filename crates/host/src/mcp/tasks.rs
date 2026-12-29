@@ -112,7 +112,6 @@ pub(super) fn execute(
     ctx: &McpAttemptContext,
     name: &str,
     args: &Value,
-    _command_id: String,
 ) -> Result<Value, HostError> {
     let workspace_id = ctx.workspace_id.clone();
     let req = |name| require_string_arg(args, name).map(str::to_owned);

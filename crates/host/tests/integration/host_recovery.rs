@@ -516,7 +516,7 @@ impl HostHarness {
             .workspaces
             .recover_interrupted_operations()
             .unwrap();
-        reopened.threads.recover_attempts_on_startup().unwrap();
+        reopened.orchestrator.recover_attempts_on_startup().unwrap();
         reopened.inbox.reconcile_on_startup().unwrap();
         reopened
     }
@@ -2366,9 +2366,17 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         anchors_json: "[]".to_owned(),
         expected_revision: 0,
     };
-    let resp1 = harness.threads.enqueue_work(req1.clone()).await.unwrap();
+    let resp1 = harness
+        .orchestrator
+        .enqueue_work(req1.clone())
+        .await
+        .unwrap();
     assert!(!resp1.deduplicated);
-    let replay = harness.threads.enqueue_work(req1.clone()).await.unwrap();
+    let replay = harness
+        .orchestrator
+        .enqueue_work(req1.clone())
+        .await
+        .unwrap();
     assert!(replay.deduplicated);
     assert_eq!(
         replay.work_request.unwrap().request_id,
@@ -2383,7 +2391,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         ..req1.clone()
     };
     assert!(matches!(
-        harness.threads.enqueue_work(conflict).await,
+        harness.orchestrator.enqueue_work(conflict).await,
         Err(HostError::CommandConflict(_))
     ));
     let att1 = resp1.attempt.expect("turn 1 admitted immediately");
@@ -2460,7 +2468,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
 
     // Unknown provider_instance_id is rejected even on an existing conversation.
     let unknown_provider_err = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-unknown-provider".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2503,7 +2511,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         ..Default::default()
     };
     let resp2 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-enq-2".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2533,7 +2541,7 @@ async fn m2_4_task_main_unlocked_repo_lease_checkpoints_pruning_and_per_conversa
         answer_json: "{}".to_owned(),
     };
     let ans_resp = harness
-        .threads
+        .orchestrator
         .answer_request(ans_req.clone())
         .await
         .unwrap();
@@ -2696,7 +2704,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         ..Default::default()
     };
     let child_a_resp = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-enq-child-a".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2734,7 +2742,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         ..Default::default()
     };
     let child_b_resp = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-enq-child-b".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2765,7 +2773,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         ..Default::default()
     };
     let main_ro = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-main-ro".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2803,7 +2811,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
         ..Default::default()
     };
     let main_client = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-main-client".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2833,7 +2841,7 @@ async fn m2_4_per_repo_write_locks_child_contention_and_task_main_readonly_fallb
 
     // Release Child A -> Child B automatically acquires `api` and completes!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -2930,7 +2938,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
         }
     });
     let enq1 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-enq-cancel".to_owned(),
             workspace_id: ws_id.clone(),
@@ -2959,7 +2967,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     .await;
 
     let cancel_resp = harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -3010,7 +3018,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
         request_id: wr1.request_id.clone(),
     };
     let retry_resp = harness
-        .threads
+        .orchestrator
         .retry_attempt(retry_req.clone())
         .await
         .unwrap();
@@ -3028,7 +3036,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     )
     .await;
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -3058,7 +3066,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
         ..Default::default()
     };
     let enq_unc = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-enq-unconfirmed".to_owned(),
             workspace_id: ws_id.clone(),
@@ -3105,7 +3113,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
     // RetryAttempt rejected while uncertain!
     assert!(matches!(
         harness
-            .threads
+            .orchestrator
             .retry_attempt(RetryAttemptRequest {
                 workspace_id: ws_id.clone(),
                 profile_id: String::new(),
@@ -3117,7 +3125,7 @@ async fn m2_4_confirmed_stop_cancel_escalation_stop_unconfirmed_and_retry() {
 
     // ResolveUncertainAttempt releases locks, finalizes checkpoint for `client`, and resolves Inbox!
     let resolved = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -3577,7 +3585,7 @@ async fn m2_4_startup_recovery_matrix_unspawned_dead_dirty_start_alive_and_faile
 
     // Resolve Session 3's alive uncertain attempt -> kills sleeper process group and releases lock!
     let res_alive = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -3672,7 +3680,7 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
         ..Default::default()
     };
     let resp = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-rev-p1-enq".to_owned(),
             workspace_id: ws_id.clone(),
@@ -3744,7 +3752,7 @@ async fn m2_4_review_launch_start_boundary_crash_before_pid_retains_locks_as_unc
 
     // ResolveUncertainAttempt cleans up and releases all locks cleanly.
     let resolved = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -3822,11 +3830,11 @@ async fn m2_4_review_dropped_enqueue_future_during_blocking_admission_still_disp
         ..Default::default()
     };
 
-    let threads = Arc::clone(&harness.threads);
+    let orchestrator = Arc::clone(&harness.orchestrator);
     let ws_id_req = ws_id.clone();
     let conv_req = main_conv.clone();
     let enqueue_handle = tokio::spawn(async move {
-        threads
+        orchestrator
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-rev-drop-enq".to_owned(),
                 workspace_id: ws_id_req,
@@ -4039,12 +4047,12 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
         ..Default::default()
     };
 
-    let threads_enq = Arc::clone(&harness.threads);
+    let orchestrator_enq = Arc::clone(&harness.orchestrator);
     let ws_id_enq = ws_id.clone();
     let conv_enq = main_conv.clone();
     let pi_enq = scripted_pi.clone();
     let enq_task = tokio::spawn(async move {
-        threads_enq
+        orchestrator_enq
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-rev-cancel-enq-a".to_owned(),
                 workspace_id: ws_id_enq,
@@ -4080,7 +4088,7 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
 
     // Run CancelAttempt while runtime is not yet registered!
     let cancel_resp = harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4163,11 +4171,11 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
             ..Default::default()
         })));
 
-    let threads_b = Arc::clone(&harness.threads);
+    let orchestrator_b = Arc::clone(&harness.orchestrator);
     let ws_id_b = ws_id.clone();
     let conv_b = main_conv.clone();
     let enq_b = tokio::spawn(async move {
-        threads_b
+        orchestrator_b
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-rev-cancel-enq-b".to_owned(),
                 workspace_id: ws_id_b,
@@ -4201,7 +4209,7 @@ async fn m2_4_review_cancel_attempt_interleaved_with_runtime_registration_cancel
     .unwrap();
 
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4316,16 +4324,15 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
             ..Default::default()
         })));
 
-    // Use a 900ms chunk delay (> 30ms cancel_grace + 150ms force-kill wait + 100ms resolve wait)
-    // so the provider is genuinely alive during the entire watchdog + first-resolve window and
-    // would write `api/late.txt` if not force-killed before lock release.
+    // Keep the provider alive while the test deliberately withholds its handle.
+    // Force-kill wakes the delay immediately, even on a busy test runner.
     let opts1 = json!({
         "cancel_grace_ms": 30,
         "script_spec": ScriptSpec {
             ack_delay_ms: 5,
             chunks: vec![ScriptChunk {
                 text: "slow write".to_owned(),
-                delay_ms: 900,
+                delay_ms: 10_000,
             }],
             write_files: vec![ScriptFileWrite {
                 rel_path: "api/late.txt".to_owned(),
@@ -4335,12 +4342,12 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
         }
     });
 
-    let threads_enq1 = Arc::clone(&harness.threads);
+    let orchestrator_enq1 = Arc::clone(&harness.orchestrator);
     let ws_id_enq1 = ws_id.clone();
     let conv_enq1 = main_conv.clone();
     let pi_enq1 = scripted_pi.clone();
     let enq1_task = tokio::spawn(async move {
-        threads_enq1
+        orchestrator_enq1
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-rev2-p1-enq1".to_owned(),
                 workspace_id: ws_id_enq1,
@@ -4387,7 +4394,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     })
     .unwrap();
     let answer = harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             runtime_request_id: "early-answer".into(),
@@ -4402,7 +4409,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     assert!(still_pending);
 
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4423,7 +4430,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
 
     // Resolving while handle is still uninstalled and provider is still running MUST be rejected!
     let blocked = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4462,7 +4469,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     let _ = enq1_task.await.unwrap();
 
     let resolved1 = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4519,11 +4526,11 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
             ..Default::default()
         }
     });
-    let threads_enq2 = Arc::clone(&harness.threads);
+    let orchestrator_enq2 = Arc::clone(&harness.orchestrator);
     let ws_id_enq2 = ws_id.clone();
     let conv_enq2 = main_conv.clone();
     let enq2_task = tokio::spawn(async move {
-        threads_enq2
+        orchestrator_enq2
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-rev2-p1-enq2".to_owned(),
                 workspace_id: ws_id_enq2,
@@ -4557,7 +4564,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     .unwrap();
 
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4576,7 +4583,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     .await;
 
     let blocked2 = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4598,7 +4605,7 @@ async fn m2_4_review_cancel_watchdog_while_handle_pending_blocks_resolve_until_c
     let _ = enq2_task.await.unwrap();
 
     let resolved2 = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -4697,13 +4704,13 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
     let opts = serde_json::to_string(&fast_spec).unwrap();
 
     // Start Request A; its admission worker pauses before acquiring `task_layout_lock`.
-    let threads_a = Arc::clone(&harness.threads);
+    let orchestrator_a = Arc::clone(&harness.orchestrator);
     let ws_a = ws_id.clone();
     let conv_a = main_conv.clone();
     let pi_a = scripted_pi.clone();
     let opts_a = opts.clone();
     let enq_a_task = tokio::spawn(async move {
-        threads_a
+        orchestrator_a
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-rev2-p2-enq-a".to_owned(),
                 workspace_id: ws_a,
@@ -4738,7 +4745,7 @@ async fn m2_4_review_enqueue_work_returns_only_attempt_belonging_to_enqueued_req
     // Submit Request B while A's admission worker is paused -> B's `try_admit_conversation`
     // progresses A, so B's response MUST return B's queued `work_request` with `attempt: None`!
     let resp_b = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-rev2-p2-enq-b".to_owned(),
             workspace_id: ws_id.clone(),
@@ -5394,7 +5401,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     .unwrap();
 
     let enq_a = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-fence-enq-a".to_owned(),
             workspace_id: ws_id.clone(),
@@ -5423,7 +5430,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     let rr_a_id = snap_a.pending_requests[0].runtime_request_id.clone();
 
     let enq_b = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-fence-enq-b".to_owned(),
             workspace_id: ws_id.clone(),
@@ -5490,7 +5497,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
 
     // Complete Attempt A's provider turn while the MCP handler is still in flight!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -5657,7 +5664,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
         .active_endpoint_for_attempt(&att_b_id)
         .expect("Attempt B MCP token");
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -5691,7 +5698,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
     })
     .unwrap();
     let enq_c = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-fence-enq-c".to_owned(),
             workspace_id: ws_id.clone(),
@@ -5752,7 +5759,7 @@ async fn mcp_attempt_fencing_rejects_delayed_calls_and_drains_in_flight_before_n
 
     // Finish Attempt C.
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -5836,12 +5843,12 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
         })));
 
     let enq_task = tokio::spawn({
-        let threads = Arc::clone(&harness.threads);
+        let orchestrator = Arc::clone(&harness.orchestrator);
         let ws_id = ws_id.clone();
         let chat_id = chat_id.clone();
         let scripted_pi = scripted_pi.clone();
         async move {
-            threads
+            orchestrator
                 .enqueue_work(EnqueueWorkRequest {
                     command_id: "cmd-cancel-reg-enq".to_owned(),
                     workspace_id: ws_id,
@@ -5887,7 +5894,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
 
     // Cancel while paused before `mcp.register_attempt`.
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -6336,12 +6343,12 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
         ..Default::default()
     };
 
-    let threads_for_enq = Arc::clone(&harness.threads);
+    let orchestrator_for_enq = Arc::clone(&harness.orchestrator);
     let ws_id_enq = ws_id.clone();
     let conv_id_enq = main_conv_id.clone();
     let pi_id_enq = pi_id.clone();
     let enq_task = tokio::spawn(async move {
-        threads_for_enq
+        orchestrator_for_enq
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "cmd-m26-race-enq".to_owned(),
                 workspace_id: ws_id_enq,
@@ -6464,7 +6471,7 @@ async fn m2_6_save_file_vs_admission_checkout_io_lock_serialization() {
 
     // Approve permission -> agent writes `agent-after-editor\n` and settles!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -6793,7 +6800,7 @@ async fn m2_6_grouped_diffs_against_base_uncommitted_and_attempt_checkpoint() {
         ..Default::default()
     };
     let enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m26-diff-enq".to_owned(),
             workspace_id: ws_id.clone(),
@@ -7298,7 +7305,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
         ..Default::default()
     };
     let enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m26-rev-dirty-enq".to_owned(),
             workspace_id: ws_id.clone(),
@@ -7359,7 +7366,7 @@ async fn m2_6_review_case_insensitive_symlinks_repo_removal_dirty_checkpoint_and
     );
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -8222,7 +8229,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     .to_string();
 
     let enq_main = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-main-1".to_owned(),
             workspace_id: ws_id.clone(),
@@ -8539,7 +8546,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     // Finish `session_main` Turn 1 -> locks release and `schedule_task` admits Child A (`api`) and
     // Child B (`web`) IN PARALLEL while Child C (`api`) stays queued!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -8709,7 +8716,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
 
     // Approve Child A -> Child A completes -> Child C immediately gets `api` and completes!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -8746,7 +8753,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     // Approve Child B -> Child B completes -> all 3 delegations in `b-par` succeeded ->
     // `session_main` wakes automatically at `wake_depth = 1` and finishes!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -8830,7 +8837,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     })
     .unwrap();
     let followup_enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-child-a-followup".to_owned(),
             workspace_id: ws_id.clone(),
@@ -8924,7 +8931,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
     );
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9074,7 +9081,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     // Start `session_main` and delegate two read-only children in batch `b-blk` (so both can run in
     // parallel and exercise `report_progress`, `report_blocker`, and dynamic `acquire_repo_write_lock`).
     let enq_main = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-2-main".to_owned(),
             workspace_id: ws_id.clone(),
@@ -9167,7 +9174,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
 
     // Release `session_main` so both children admit in parallel.
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9448,7 +9455,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     // - Child 1's delegation MUST STAY `blocked` (never overwritten by `completed`)!
     // - `session_main` MUST NOT auto-wake because batch `b-blk` contains a blocked child!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9459,7 +9466,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         .await
         .unwrap();
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9545,7 +9552,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     //    Inbox without waking, and `RetryAttempt` must resolve the failure Inbox notice and
     //    complete cleanly without firing a stale batch auto-wake!
     let enq_main2 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-2-main-2".to_owned(),
             workspace_id: ws_id.clone(),
@@ -9628,7 +9635,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         .to_owned();
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9652,7 +9659,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let r_snap1 = wait_child(retry_conv.clone(), AttemptStatus::WaitingForInput).await;
     let r_rr1 = r_snap1.pending_requests[0].runtime_request_id.clone();
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9694,7 +9701,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     // Retry attempt 2 and approve -> completes cleanly, resolves `delegation_failed`, updates
     // delegation to `completed`, and does NOT fire a stale batch auto-wake!
     let retried = harness
-        .threads
+        .orchestrator
         .retry_attempt(RetryAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9713,7 +9720,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     .await;
     let r_rr2 = r_snap2.pending_requests[0].runtime_request_id.clone();
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9811,7 +9818,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
         .request_id
         .clone();
     let non_blocked_err = restarted
-        .threads
+        .orchestrator
         .retry_attempt(RetryAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9823,7 +9830,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
 
     // Retrying the exact settled `c1_req_id` linked to the `blocked` delegation MUST succeed!
     let c1_retried = restarted
-        .threads
+        .orchestrator
         .retry_attempt(RetryAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9866,7 +9873,7 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     .await;
     let c1_rr2 = c1_snap2.pending_requests[0].runtime_request_id.clone();
     restarted
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -9979,7 +9986,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
     .unwrap();
 
     harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-depth-0".to_owned(),
             workspace_id: ws_id.clone(),
@@ -10075,7 +10082,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
         // Finish main turn -> child runs & settles -> depths 0/1/2 enqueue wakes 1/2/3;
         // depth 3 child completion hits `next_wake_depth = 4 > 3` and skips waking!
         harness
-            .threads
+            .orchestrator
             .answer_request(AnswerRequestRequest {
                 workspace_id: ws_id.clone(),
                 profile_id: String::new(),
@@ -10181,7 +10188,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
     let t2_id = task2.summary.unwrap().session_id;
     let t2_main = task2.main_conversation_id;
     let t2_enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-t2-main".to_owned(),
             workspace_id: ws_id.clone(),
@@ -10255,7 +10262,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
         .to_owned();
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -10311,7 +10318,7 @@ async fn m2_8_wake_depth_boundary_1_2_3_allowed_4_skipped_with_inbox_notice_and_
         .unwrap();
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -10434,7 +10441,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
         .conversation_id;
 
     let enq1 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-nb-enq1".to_owned(),
             workspace_id: ws_id.clone(),
@@ -10463,7 +10470,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     let rr1_id = snap1.pending_requests[0].runtime_request_id.clone();
 
     let enq2 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-nb-enq2".to_owned(),
             workspace_id: ws_id.clone(),
@@ -10541,7 +10548,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     //    `acquire_repo_write_lock("shared")` from Child 2 MUST still return IMMEDIATELY before the
     //    mutex is released with `status = "busy"`!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -10605,7 +10612,7 @@ async fn m2_8_review_nonblocking_acquire_repo_lock_during_occupied_checkout_io()
     );
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -10667,7 +10674,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
     })
     .unwrap();
     let enq_main = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-rec-main-1".to_owned(),
             workspace_id: ws_id.clone(),
@@ -10740,7 +10747,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
 
     // Release `session_main` and wait for the delegated child to settle as Failed.
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -10882,7 +10889,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
         })
         .unwrap();
     let retried = restarted1
-        .threads
+        .orchestrator
         .retry_attempt(RetryAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -10921,7 +10928,7 @@ async fn m2_8_review_inbox_reconciles_delegation_failed_and_wake_limit_after_cra
     // Also send a new user prompt in `session_main`, then simulate crash leaving `wake_limit_reached`
     // unresolved in `host.db` so reconciliation proves it resolves obsolete wake-limit notices too!
     let next_user = restarted1
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m28-rec-main-user-after-limit".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11056,7 +11063,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
 
     // 1. Complete a canonical checkpoint in `api` via `session_main`.
     let cp1_enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-pin-cp1".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11129,7 +11136,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .unwrap()
         .conversation_id;
     let lock_enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-pin-lock-api".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11191,7 +11198,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
 
     // 5. Call StartReview RPC.
     let started = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-start-review-1".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11403,7 +11410,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     // Approve & finish the review turn -> snapshot working dir MUST be deleted while review refs
     // remain intact and `session_main` receives `review_started` + `review_completed` cards!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11453,7 +11460,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
 
     // Release the paused child holding `api`.
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11487,7 +11494,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         .unwrap()
         .clone();
     let t2_lock = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-t2-lock".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11529,7 +11536,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     let t2_rr = t2_snap.pending_requests[0].runtime_request_id.clone();
 
     let rev2 = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-rev2".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11571,7 +11578,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
 
     // Cleanly cancel rev2 and finish task2_main.
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11588,7 +11595,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
     )
     .await;
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11673,7 +11680,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
 
     // Turn 1: start review and let it complete.
     let started = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-fup-start".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11698,7 +11705,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     )
     .await;
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11734,7 +11741,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
 
     // EnqueueWork with non-empty `target_repos` on `session_review` must be rejected.
     let bad_target = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-fup-bad-target".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11756,7 +11763,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     // Turn 2: follow-up prompt on `session_review` MUST cleanly re-materialize the EXACT original
     // pinned manifest (including `web` v1, `api` dirty v1, and sibling `shared`)!
     let fup = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-fup-turn2".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11836,7 +11843,7 @@ async fn m2_9_followup_rematerialization_after_canonical_drift_and_gc_protection
     // Finish Turn 2 -> reviewer scratch file never touched canonical `api/`, and snapshot dir is
     // removed again!
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11894,7 +11901,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
     // Start a review and let it pause, then simulate host crash before PID persistence (forcing
     // recovery into `uncertain` so its snapshot dir MUST be retained across restart!).
     let started = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-rec-start".to_owned(),
             workspace_id: ws_id.clone(),
@@ -11979,7 +11986,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
     // ResolveUncertainAttempt removes `live_snap_dir`, retains `refs/devcroft/reviews/*`, and
     // lets a follow-up review turn re-materialize cleanly!
     restarted
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -11998,7 +12005,7 @@ async fn m2_9_startup_orphan_reconciliation_and_uncertain_review_retention() {
     assert!(!git_in(&task_root.join("repos/api"), &["rev-parse", &rev_ref]).is_empty());
 
     let fup = restarted
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-rec-fup".to_owned(),
             workspace_id: ws_id.clone(),
@@ -12063,7 +12070,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
 
     // Seed `session_main` with a secret implementation message that MUST NEVER leak into `session_review`.
     let main_enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-mcp-main1".to_owned(),
             workspace_id: ws_id.clone(),
@@ -12227,7 +12234,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
 
     // Release `session_main` cleanly.
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -12305,7 +12312,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
             ..OrchestratorTestHooks::default()
         })));
 
-    let threads_for_drop = Arc::clone(&harness.threads);
+    let orchestrator_for_drop = Arc::clone(&harness.orchestrator);
     let drop_req = StartReviewRequest {
         command_id: "cmd-m29-drop-rpc".to_owned(),
         workspace_id: ws_id.clone(),
@@ -12316,7 +12323,8 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
         effort: String::new(),
         target_repos: Vec::new(),
     };
-    let rpc_handle = tokio::spawn(async move { threads_for_drop.start_review(drop_req).await });
+    let rpc_handle =
+        tokio::spawn(async move { orchestrator_for_drop.start_review(drop_req).await });
 
     // Wait until the blocking worker is actively executing, then abort/drop the caller RPC task!
     tokio::time::timeout(Duration::from_secs(5), entered_rx)
@@ -12332,7 +12340,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
 
     // Retry with the exact same `command_id` -> deduplicated = true AND review is admitted (NOT stranded)!
     let retried_after_drop = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-drop-rpc".to_owned(),
             workspace_id: ws_id.clone(),
@@ -12362,7 +12370,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     )
     .await;
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -12391,7 +12399,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     fs::write(&snapshots_parent, "block-directory-creation\n").unwrap();
 
     let prep_err = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-prep-fail-rpc".to_owned(),
             workspace_id: ws_id.clone(),
@@ -12412,7 +12420,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     // Repair filesystem and retry with the EXACT SAME `command_id`!
     fs::remove_file(&snapshots_parent).unwrap();
     let recovered_rpc = harness
-        .threads
+        .orchestrator
         .start_review(StartReviewRequest {
             command_id: "cmd-m29-prep-fail-rpc".to_owned(),
             workspace_id: ws_id.clone(),
@@ -12443,7 +12451,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     )
     .await;
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -12466,7 +12474,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     // first call returns `isError: true` (never silently swallowing prep errors), and retrying
     // with the EXACT SAME `tool_call_id` after repair resumes admission and succeeds!
     let main_enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-m29-prep-mcp-main".to_owned(),
             workspace_id: ws_id.clone(),
@@ -12582,7 +12590,7 @@ async fn m2_9_review_start_review_drop_and_recoverable_prep_failure_resume_admis
     .await;
 
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
@@ -12761,7 +12769,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     })
     .to_string();
     let enq = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-gc-enq-1".to_owned(),
             workspace_id: String::new(),
@@ -12839,7 +12847,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     })
     .to_string();
     let enq2 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-gc-enq-2".to_owned(),
             workspace_id: String::new(),
@@ -12911,7 +12919,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
 
     // Answer request and wait for completion.
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
@@ -12956,7 +12964,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     })
     .to_string();
     let enq3 = harness
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-gc-enq-3".to_owned(),
             workspace_id: String::new(),
@@ -12977,7 +12985,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     let att3_id = enq3.attempt.as_ref().unwrap().attempt_id.clone();
 
     harness
-        .threads
+        .orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
@@ -13024,7 +13032,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
         })
         .unwrap();
     let retried = harness
-        .threads
+        .orchestrator
         .retry_attempt(RetryAttemptRequest {
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
@@ -13081,7 +13089,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
             Ok(())
         })
         .unwrap();
-    let rec = harness.threads.recover_attempts_on_startup().unwrap();
+    let rec = harness.orchestrator.recover_attempts_on_startup().unwrap();
     assert_eq!(rec.uncertain, 1);
 
     // DeleteGeneralChat still blocked while uncertain.
@@ -13096,7 +13104,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
     );
 
     let resolved = harness
-        .threads
+        .orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: String::new(),
             profile_id: profile_id.clone(),
@@ -13345,7 +13353,7 @@ async fn lazy_session_first_turn_checks_out_and_checkpoints_repos_and_keeps_link
     assert_eq!(delegated["result"]["isError"], false, "{delegated}");
     assert!(repos_dir.join("web/README.md").is_file());
     harness
-        .threads
+        .orchestrator
         .answer_request(AnswerRequestRequest {
             workspace_id: workspace_id.clone(),
             runtime_request_id: snapshot.pending_requests[0].runtime_request_id.clone(),
@@ -13455,7 +13463,7 @@ async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -13504,7 +13512,7 @@ async fn background_owner_holds_checkpoint_and_editor_lock_through_delayed_write
         .unwrap()
         .conversation_id;
     let child = h
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "bg-other-writer".into(),
             conversation_id: sibling.clone(),
@@ -13561,7 +13569,7 @@ async fn background_idle_denies_list_and_mutation_then_reopens_same_owner() {
         json!({"task_id":"ping","delay_ms":150,"mcp_call":{"name":"create_task","arguments":{"title":"denied"}},"proactive_text":"done"}),
     );
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -13604,7 +13612,7 @@ async fn background_compatible_user_turn_and_autonomous_result_share_one_owner()
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -13614,7 +13622,7 @@ async fn background_compatible_user_turn_and_autonomous_result_share_one_owner()
     wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
         .await;
     let response = h
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "follow".into(),
             prompt: "follow".into(),
@@ -13656,7 +13664,7 @@ async fn uncertain_followup_resolves_the_active_request() {
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -13667,7 +13675,7 @@ async fn uncertain_followup_resolves_the_active_request() {
         .await;
 
     let follow = h
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "bg-follow-stop".into(),
             prompt: "long turn".into(),
@@ -13682,7 +13690,7 @@ async fn uncertain_followup_resolves_the_active_request() {
         .unwrap()
         .request_id;
     wait_for_request_status_in_harness(&h, ws, c, &follow, &[WorkRequestStatus::Running]).await;
-    h.threads
+    h.orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws.clone(),
             attempt_id: owner.clone(),
@@ -13700,7 +13708,7 @@ async fn uncertain_followup_resolves_the_active_request() {
         snap.work_requests[1].status,
         WorkRequestStatus::Uncertain as i32
     );
-    h.threads
+    h.orchestrator
         .resolve_uncertain_attempt(ResolveUncertainAttemptRequest {
             workspace_id: ws.clone(),
             attempt_id: owner,
@@ -13742,7 +13750,7 @@ async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -13767,7 +13775,7 @@ async fn background_cleanup_rejected_and_unconfirmed_stop_retains_locks() {
             })
             .is_err()
     );
-    h.threads
+    h.orchestrator
         .cancel_attempt(CancelAttemptRequest {
             workspace_id: ws.clone(),
 
@@ -13817,7 +13825,7 @@ async fn background_general_chat_has_visible_update_and_delete_fence() {
         "background_tasks":[{"task_id":"general-task","delay_ms":120,"proactive_text":"complete"}]
     }).to_string(),..Default::default()};
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req)
         .await
         .unwrap()
@@ -13931,7 +13939,7 @@ async fn background_pending_wake_cannot_publish_or_use_mcp_before_admission() {
                 ..Default::default()
             })));
         let owner = h
-            .threads
+            .orchestrator
             .enqueue_work(req.clone())
             .await
             .unwrap()
@@ -13952,7 +13960,7 @@ async fn background_pending_wake_cannot_publish_or_use_mcp_before_admission() {
         .await;
         assert_eq!(status, 403);
         let queued = h
-            .threads
+            .orchestrator
             .enqueue_work(EnqueueWorkRequest {
                 command_id: "race".into(),
                 prompt: "second".into(),
@@ -13974,7 +13982,7 @@ async fn background_pending_wake_cannot_publish_or_use_mcp_before_admission() {
         .await;
         assert!(!idle.items.iter().any(|i| i.content == "autonomous"));
         if deny {
-            h.threads
+            h.orchestrator
                 .cancel_attempt(CancelAttemptRequest {
                     workspace_id: ws.clone(),
                     attempt_id: owner.clone(),
@@ -14019,7 +14027,7 @@ async fn background_chain_denies_sixth_wake() {
         json!({"approval_policy":"never","chunks":[{"text":"started"}],"background_tasks":tasks})
             .to_string();
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -14051,7 +14059,7 @@ async fn background_incompatible_policy_waits_for_a_new_execution_owner() {
         json!({"task_id":"check","delay_ms":150,"proactive_text":"finished"}),
     );
     let owner = h
-        .threads
+        .orchestrator
         .enqueue_work(req.clone())
         .await
         .unwrap()
@@ -14063,7 +14071,7 @@ async fn background_incompatible_policy_waits_for_a_new_execution_owner() {
     wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
         .await;
     let queued = h
-        .threads
+        .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "other-policy".into(),
             prompt: "after".into(),

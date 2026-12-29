@@ -1087,6 +1087,46 @@ impl Orchestrator {
             )));
         }
 
+        self.stop_uncertain_provider(&ws_db, &info).await?;
+        let orchestrator = Arc::clone(self);
+        let session_id_post = info.session_id.clone();
+        let conv_id_post = info.conversation_id.clone();
+
+        // Execute the commit + post-commit cleanup/rescheduling inside a host-owned session so
+        // dropping the caller's RPC future never strands scratch cleanup, Inbox resolution, or
+        // queued follow-ups after locks are released.
+        let handle = tokio::spawn(async move {
+            let (attempt_record, released_repos) = orchestrator
+                .worker(move |host| {
+                    host.resolve_stopped_attempt(&ws_db, &info, target_status, &note)
+                })
+                .await?;
+            if let Some(tid) = session_id_post.as_deref() {
+                orchestrator.schedule_session(&ws_id, tid).await;
+            } else {
+                let _ = orchestrator
+                    .try_admit_conversation(&ws_id, &conv_id_post)
+                    .await;
+            }
+
+            Ok::<_, HostError>(ResolveUncertainAttemptResponse {
+                attempt: Some(attempt_record),
+                released_repos,
+                deduplicated: false,
+            })
+        });
+
+        handle.await.map_err(|err| {
+            HostError::Internal(anyhow::anyhow!("resolve uncertain session: {err}"))
+        })?
+    }
+
+    async fn stop_uncertain_provider(
+        self: &Arc<Self>,
+        ws_db: &Arc<WorkspaceDb>,
+        info: &InFlightAttemptRow,
+    ) -> Result<(), HostError> {
+        let attempt_id = &info.attempt_id;
         // Gate live-host resolution on in-process dispatch/runtime ownership: if a runtime is
         // still registered in `active_attempts` (e.g., dispatch has started, handle installation
         // is still pending, or the provider has not yet emitted a terminal stop), signal
@@ -1095,7 +1135,7 @@ impl Orchestrator {
             .active_attempts
             .lock()
             .expect("active_attempts lock")
-            .get(&attempt_id)
+            .get(attempt_id)
             .cloned();
         let mut live_pid_from_rt: Option<(u32, i64)> = None;
         if let Some(rt) = live_rt {
@@ -1186,7 +1226,7 @@ impl Orchestrator {
         let drain_timeout = mcp_drain_timeout();
         if !self
             .mcp
-            .fence_and_drain_attempt(&info.conversation_id, &attempt_id, false, drain_timeout)
+            .fence_and_drain_attempt(&info.conversation_id, attempt_id, false, drain_timeout)
             .await
         {
             return Err(HostError::FailedPrecondition(format!(
@@ -1194,306 +1234,43 @@ impl Orchestrator {
             )));
         }
 
-        let ws_dir = ws_db.workspace_dir().to_path_buf();
-        let checkout_locks = Arc::clone(&self.checkout_io_locks);
-        let ws_db_bg = Arc::clone(&ws_db);
-        let events_bg = Arc::clone(&self.events);
-        let ws_id_bg = ws_id.clone();
-        let attempt_id_bg = attempt_id.clone();
-        let note_bg = note.clone();
-        let session_id_opt = info.session_id.clone();
-        let conversation_id = info.conversation_id.clone();
-        let request_id = info.request_id.clone();
-        let provider_instance_id = info.provider_instance_id.clone();
-        let cwd = info.cwd.clone();
+        Ok(())
+    }
 
-        let orchestrator = Arc::clone(self);
-        let ws_id_session = ws_id.clone();
-        let session_id_post = info.session_id.clone();
-        let conv_id_post = info.conversation_id.clone();
-
-        // Execute the commit + post-commit cleanup/rescheduling inside a host-owned session so
-        // dropping the caller's RPC future never strands scratch cleanup, Inbox resolution, or
-        // queued follow-ups after locks are released.
-        let handle = tokio::spawn(async move {
-            let inbox = orchestrator.inbox.clone();
-            let (attempt_record, released_repos) =
-                tokio::task::spawn_blocking(move || -> Result<_, HostError> {
-                    let locked_repo_ids = settlement::settlement_repo_ids(&ws_db_bg, &attempt_id_bg)?;
-                    let lock_session_id = session_id_opt.as_deref().unwrap_or("");
-                    let (attempt, released_repos, expired_rr_ids, notices) = checkout_locks.with_repo_io_locks(&ws_id_bg, lock_session_id, &locked_repo_ids, || {
-                        let baselines = ws_db_bg.list_attempt_checkpoints(&attempt_id_bg)?;
-                        let mut checkpoint_results = Vec::with_capacity(baselines.len());
-                        let mut resolved_checkpoints = Vec::new();
-                        let mut checkpoint_notes = Vec::new();
-                        for cp in &baselines {
-                            let repo_path = ws_dir.join(&cp.canonical_rel_path);
-                            match finalize_checkpoint_on_disk(
-                                &repo_path,
-                                &attempt_id_bg,
-                                &cp.before_oid,
-                                &cp.before_head_oid,
-                            ) {
-                                Ok(outcome) => {
-                                    if let Some(stats) = settlement::checkpoint_stats(&repo_path, cp, &outcome) {
-                                        resolved_checkpoints.push(stats);
-                                    }
-                                    checkpoint_results.push((cp.clone(), Some(outcome)));
-                                }
-                                Err(err) => {
-                                    checkpoint_notes.push(format!(
-                                        "checkpoint reconcile skipped for '{}': {err:#}",
-                                        cp.canonical_rel_path
-                                    ));
-                                    checkpoint_results.push((cp.clone(), None));
-                                }
-                            }
-                        }
-
-                        // For `session_review` uncertain attempts, delete the disposable snapshot
-                        // directory BEFORE committing SQLite resolution so a subsequent review
-                        // turn cannot race and have its freshly materialized snapshot deleted.
-                        let review_snapshot_rel: Option<String> = ws_db_bg
-                            .with_conn(|conn| {
-                                conn.query_row(
-                                    "SELECT snapshot_rel_path FROM conversations
-                                     WHERE conversation_id = ?1 AND kind = 'session_review'",
-                                    params![conversation_id],
-                                    |r| r.get(0),
-                                )
-                                .optional()
-                                .map(Option::flatten)
-                                .map_err(HostError::from)
-                            })?;
-                        if let Some(rel) = review_snapshot_rel
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            remove_review_snapshot_dir(&ws_dir, rel)
-                                .map_err(HostError::Internal)?;
-                        }
-
-                        let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
-                        let ((attempt, released_repos, expired_rr_ids, notices), _) =
-                            ws_db_bg.with_tx_post_commit(
-                                |tx| {
-
-                                    let cur_status: Option<String> = tx
-                                        .query_row(
-                                            "SELECT status FROM attempts WHERE attempt_id = ?1",
-                                            params![attempt_id_bg],
-                                            |r| r.get(0),
-                                        )
-                                        .optional()?;
-                                    if cur_status.as_deref() != Some("uncertain") {
-                                        return Err(HostError::FailedPrecondition(format!(
-                                            "attempt '{}' is in status '{}', not 'uncertain'",
-                                            attempt_id_bg,
-                                            cur_status.as_deref().unwrap_or("missing")
-                                        )));
-                                    }
-
-                                    for (cp, outcome) in &checkpoint_results {
-                                        match outcome {
-                                            Some(FinalizedCheckpoint::Changed {
-                                                after_ref,
-                                                after_oid,
-                                                head_oid,
-                                            }) => {
-                                                tx.execute(
-                                                    "UPDATE main.attempt_checkpoints
-                                                     SET after_ref = ?1, after_oid = ?2, head_oid = ?3
-                                                     WHERE attempt_id = ?4 AND workspace_repo_id = ?5",
-                                                    params![
-                                                        after_ref,
-                                                        after_oid,
-                                                        head_oid,
-                                                        attempt_id_bg,
-                                                        cp.workspace_repo_id
-                                                    ],
-                                                )?;
-                                            }
-                                            Some(FinalizedCheckpoint::Unchanged) => {
-                                                tx.execute(
-                                                    "DELETE FROM main.attempt_checkpoints
-                                                     WHERE attempt_id = ?1 AND workspace_repo_id = ?2",
-                                                    params![attempt_id_bg, cp.workspace_repo_id],
-                                                )?;
-                                                refs_to_delete.push((
-                                                    ws_dir.join(&cp.canonical_rel_path),
-                                                    cp.before_ref.clone(),
-                                                ));
-                                            }
-                                            None => {}
-                                        }
-                                    }
-
-                                    let now = now_ms();
-                                    let expired_rr_ids = expire_pending_runtime_requests_in_tx(
-                                        tx,
-                                        &attempt_id_bg,
-                                        "expired",
-                                        now,
-                                    )?;
-
-                                    let mut released_stmt = tx.prepare(
-                                        "SELECT wr.repo_name
-                                         FROM session_repos tr
-                                         JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                                         WHERE tr.write_lock_attempt_id = ?1
-                                         ORDER BY wr.repo_name ASC",
-                                    )?;
-                                    let released_repos: Vec<String> = released_stmt
-                                        .query_map(params![attempt_id_bg], |r| r.get(0))?
-                                        .collect::<Result<Vec<_>, _>>()?;
-                                    drop(released_stmt);
-
-                                    tx.execute(
-                                        "UPDATE main.session_repos
-                                         SET write_lock_attempt_id = NULL, updated_at_ms = ?1
-                                         WHERE write_lock_attempt_id = ?2",
-                                        params![now, attempt_id_bg],
-                                    )?;
-
-                                    let mut summary_parts = Vec::new();
-                                    if !note_bg.is_empty() {
-                                        summary_parts.push(note_bg.clone());
-                                    }
-                                    if !checkpoint_notes.is_empty() {
-                                        summary_parts.push(checkpoint_notes.join("; "));
-                                    }
-                                    let summary = if summary_parts.is_empty() {
-                                        format!("Resolved uncertain attempt as {target_status}")
-                                    } else {
-                                        summary_parts.join(" | ")
-                                    };
-
-                                    tx.execute(
-                                        "UPDATE main.attempts
-                                         SET status = ?1,
-                                             summary = CASE WHEN summary = '' THEN ?2 ELSE summary || ' | ' || ?2 END,
-                                             completed_at_ms = COALESCE(completed_at_ms, ?3)
-                                         WHERE attempt_id = ?4",
-                                        params![target_status, summary, now, attempt_id_bg],
-                                    )?;
-                                    tx.execute(
-                                        "UPDATE main.work_requests
-                                         SET status = ?1, updated_at_ms = ?2
-                                         WHERE request_id = ?3 AND status != 'completed'",
-                                        params![target_status, now, request_id],
-                                    )?;
-
-                                    clear_native_session_in_tx(
-                                        tx,
-                                        &conversation_id,
-                                        &provider_instance_id,
-                                        &cwd,
-                                    )?;
-
-                                    let mut evts = Vec::new();
-                                    let resolved_outcome = match target_status {
-                                        "completed" => SettlementOutcome::Completed {
-                                            final_text: summary.clone(),
-                                            progress: String::new(),
-                                            steps: Vec::new(),
-                                        },
-                                        "cancelled" => SettlementOutcome::Cancelled {
-                                            partial_text: String::new(),
-                                        },
-                                        "failed" => SettlementOutcome::Failed {
-                                            message: summary.clone(),
-                                            partial_text: String::new(),
-                                        },
-                                        _ => SettlementOutcome::Interrupted {
-                                            message: summary.clone(),
-                                        },
-                                    };
-                                    let notices = settle_delegation_in_tx(
-                                        tx,
-                                        &ws_id_bg,
-                                        session_id_opt.as_deref(),
-                                        &conversation_id,
-                                        &request_id,
-                                        &attempt_id_bg,
-                                        &resolved_outcome,
-                                        &resolved_checkpoints,
-                                        now,
-                                        false,
-                                        &mut evts,
-                                    )?;
-                                    evts.push(append_stream_event(
-                                        tx,
-                                        &format!("conversation:{conversation_id}"),
-                                        "attempt_uncertain_resolved",
-                                        &json!({
-                                            "conversation_id": conversation_id,
-                                            "request_id": request_id,
-                                            "attempt_id": attempt_id_bg,
-                                            "status": target_status,
-                                            "released_repos": released_repos,
-                                        }),
-                                    )?);
-                                    if !released_repos.is_empty() {
-                                        evts.push(append_stream_event(
-                                            tx,
-                                            &format!("workspace:{ws_id_bg}"),
-                                            "session_repo_locks_changed",
-                                            &json!({
-                                                "session_id": session_id_opt,
-                                                "attempt_id": attempt_id_bg,
-                                                "released_repos": released_repos,
-                                            }),
-                                        )?);
-                                    }
-
-                                    let att = load_attempt_record(tx, &attempt_id_bg)?;
-                                    Ok(((att, released_repos, expired_rr_ids, notices), evts))
-                                },
-                                |(_, evts)| {
-                                    for evt in evts {
-                                        events_bg.publish_workspace(&ws_id_bg, evt.clone());
-                                    }
-                                    Ok(())
-                                },
-                            )?;
-
-                        for (repo_path, before_ref) in refs_to_delete {
-                            let _ = delete_checkpoint_ref(&repo_path, &before_ref);
-                        }
-
-                        Ok::<_, HostError>((attempt, released_repos, expired_rr_ids, notices))
-                    })?;
-                    for notice in notices {
-                        notice.deliver(&inbox);
-                    }
-                    let _ = inbox.resolve_live_source(&ws_id_bg, "uncertain_attempt", &attempt_id_bg);
-                    for rr_id in expired_rr_ids {
-                        let _ = inbox.resolve_live_source(&ws_id_bg, "runtime_request", &rr_id);
-                    }
-                    Ok((attempt, released_repos))
-                })
-                .await
-                .map_err(|err| HostError::Internal(anyhow::anyhow!("resolve uncertain worker: {err}")))??;
-
-            if let Some(tid) = session_id_post.as_deref() {
-                orchestrator.schedule_session(&ws_id_session, tid).await;
-            } else {
-                let _ = orchestrator
-                    .try_admit_conversation(&ws_id_session, &conv_id_post)
-                    .await;
-            }
-
-            Ok::<_, HostError>(ResolveUncertainAttemptResponse {
-                attempt: Some(attempt_record),
-                released_repos,
-                deduplicated: false,
-            })
-        });
-
-        handle.await.map_err(|err| {
-            HostError::Internal(anyhow::anyhow!("resolve uncertain session: {err}"))
-        })?
+    fn resolve_stopped_attempt(
+        &self,
+        ws_db: &WorkspaceDb,
+        info: &InFlightAttemptRow,
+        target_status: &str,
+        note: &str,
+    ) -> Result<(AttemptRecord, Vec<String>), HostError> {
+        let ws_id = ws_db.workspace_id();
+        let attempt_id = &info.attempt_id;
+        let ResolvedAttempt {
+            attempt,
+            released_repos,
+            expired_rr_ids,
+            notices,
+        } = self.with_prepared_settlement(
+            ws_db,
+            info.session_id.as_deref(),
+            attempt_id,
+            &info.conversation_id,
+            settlement::SettlementMode::ResolveUncertain,
+            |tx, prepared| commit_resolution(tx, ws_id, info, target_status, note, prepared),
+        )?;
+        for notice in notices {
+            notice.deliver(&self.inbox);
+        }
+        let _ = self
+            .inbox
+            .resolve_live_source(ws_id, "uncertain_attempt", attempt_id);
+        for rr_id in expired_rr_ids {
+            let _ = self
+                .inbox
+                .resolve_live_source(ws_id, "runtime_request", &rr_id);
+        }
+        Ok((attempt, released_repos))
     }
 
     pub async fn answer_request(
@@ -1636,4 +1413,146 @@ impl Orchestrator {
             deduplicated,
         })
     }
+}
+
+struct ResolvedAttempt {
+    attempt: AttemptRecord,
+    released_repos: Vec<String>,
+    expired_rr_ids: Vec<String>,
+    notices: Vec<PendingInboxUpsert>,
+}
+
+fn commit_resolution(
+    tx: &rusqlite::Transaction<'_>,
+    ws_id: &str,
+    info: &InFlightAttemptRow,
+    target_status: &str,
+    note: &str,
+    prepared: &settlement::PreparedSettlement,
+) -> Result<(ResolvedAttempt, Vec<EventEnvelope>), HostError> {
+    let InFlightAttemptRow {
+        attempt_id,
+        conversation_id,
+        request_id,
+        provider_instance_id,
+        cwd,
+        session_id,
+        ..
+    } = info;
+    let cur_status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM attempts WHERE attempt_id = ?1",
+            params![attempt_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if cur_status.as_deref() != Some("uncertain") {
+        return Err(HostError::FailedPrecondition(format!(
+            "attempt '{}' is in status '{}', not 'uncertain'",
+            attempt_id,
+            cur_status.as_deref().unwrap_or("missing")
+        )));
+    }
+
+    prepared.write_checkpoints(tx, attempt_id)?;
+    let now = now_ms();
+    let expired_rr_ids = expire_pending_runtime_requests_in_tx(tx, attempt_id, "expired", now)?;
+
+    let released_repos = settlement::release_repos_in_tx(tx, attempt_id, now)?;
+    let mut summary_parts = Vec::new();
+    if !note.is_empty() {
+        summary_parts.push(note.to_owned());
+    }
+    if !prepared.checkpoint_notes.is_empty() {
+        summary_parts.push(prepared.checkpoint_notes.join("; "));
+    }
+    let summary = if summary_parts.is_empty() {
+        format!("Resolved uncertain attempt as {target_status}")
+    } else {
+        summary_parts.join(" | ")
+    };
+
+    tx.execute(
+        "UPDATE main.attempts
+         SET status = ?1,
+             summary = CASE WHEN summary = '' THEN ?2 ELSE summary || ' | ' || ?2 END,
+             completed_at_ms = COALESCE(completed_at_ms, ?3)
+         WHERE attempt_id = ?4",
+        params![target_status, summary, now, attempt_id],
+    )?;
+    tx.execute(
+        "UPDATE main.work_requests
+         SET status = ?1, updated_at_ms = ?2
+         WHERE request_id = ?3 AND status != 'completed'",
+        params![target_status, now, request_id],
+    )?;
+
+    clear_native_session_in_tx(tx, conversation_id, provider_instance_id, cwd)?;
+
+    let mut evts = Vec::new();
+    let resolved_outcome = match target_status {
+        "completed" => SettlementOutcome::Completed {
+            final_text: summary.clone(),
+            progress: String::new(),
+            steps: Vec::new(),
+        },
+        "cancelled" => SettlementOutcome::Cancelled {
+            partial_text: String::new(),
+        },
+        "failed" => SettlementOutcome::Failed {
+            message: summary.clone(),
+            partial_text: String::new(),
+        },
+        _ => SettlementOutcome::Interrupted {
+            message: summary.clone(),
+        },
+    };
+    let notices = settle_delegation_in_tx(
+        tx,
+        ws_id,
+        session_id.as_deref(),
+        conversation_id,
+        request_id,
+        attempt_id,
+        &resolved_outcome,
+        &prepared.changed_stats,
+        now,
+        false,
+        &mut evts,
+    )?;
+    evts.push(append_stream_event(
+        tx,
+        &format!("conversation:{conversation_id}"),
+        "attempt_uncertain_resolved",
+        &json!({
+            "conversation_id": conversation_id,
+            "request_id": request_id,
+            "attempt_id": attempt_id,
+            "status": target_status,
+            "released_repos": released_repos,
+        }),
+    )?);
+    if !released_repos.is_empty() {
+        evts.push(append_stream_event(
+            tx,
+            &format!("workspace:{ws_id}"),
+            "session_repo_locks_changed",
+            &json!({
+                "session_id": session_id,
+                "attempt_id": attempt_id,
+                "released_repos": released_repos,
+            }),
+        )?);
+    }
+
+    let attempt = load_attempt_record(tx, attempt_id)?;
+    Ok((
+        ResolvedAttempt {
+            attempt,
+            released_repos,
+            expired_rr_ids,
+            notices,
+        },
+        evts,
+    ))
 }

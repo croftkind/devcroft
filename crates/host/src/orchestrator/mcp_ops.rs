@@ -180,235 +180,32 @@ impl Orchestrator {
 
         let (response, _) = ws_db.with_tx_post_commit(
             |tx| {
-
-
-                let phase: Option<String> = tx
-                    .query_row(
-                        "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                        params![session_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                match phase.as_deref() {
-                    Some("active") => {}
-                    Some(other) => {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "cannot delegate child while session '{session_id}' cleanup_phase is '{other}'"
-                        )));
-                    }
-                    None => {
-                        return Err(HostError::NotFound(format!(
-                            "session '{session_id}' was not found"
-                        )));
-                    }
-                }
-
-                validate_delegating_attempt(tx, ctx)?;
-
-                let session_repos = load_session_repos_conn(tx, &session_id)?;
-                let normalized_target_repos =
-                    resolve_target_repos(&session_repos, &input.target_repos)?;
-                for target_name in &normalized_target_repos {
-                    if let Some(repo) = session_repos.iter().find(|r| &r.repo_name == target_name)
-                        && repo.checkout_phase == "failed"
-                    {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "session repository '{}' checkout failed; retry checkouts before delegating",
-                            repo.repo_name
-                        )));
-                    }
-                }
-
-                let resolved_instance = resolved.instance;
-                let resolved_model = resolved.model;
-                let resolved_effort = resolved.effort;
-                let child_title = raw_title.clone().unwrap_or_else(|| {
-                    default_child_title(&normalized_target_repos, &prompt)
-                });
-                let now = now_ms();
-                let child_conv_id = format!("conv-{}", Uuid::new_v4());
-                let child_request_id = format!("req-{}", Uuid::new_v4());
-                let child_user_item_id = format!("item-{}", Uuid::new_v4());
-                let delegation_id = format!("del-{}", Uuid::new_v4());
-                let target_repos_json = serde_json::to_string(&normalized_target_repos)?;
-
-                tx.execute(
-                    "INSERT INTO main.conversations (
-                         conversation_id, kind, session_id, parent_conversation_id, pull_request_id,
-                         title, provider_instance_id, pinned_refs_json, snapshot_rel_path,
-                         revision, created_at_ms, updated_at_ms
-                     ) VALUES (?1, 'session_child', ?2, ?3, NULL, ?4, ?5, '{}', NULL, 1, ?6, ?6)",
-                    params![
+                let (
+                    delegation::CreatedChild {
                         child_conv_id,
-                        session_id,
-                        ctx.conversation_id,
-                        child_title,
-                        resolved_instance.provider_instance_id,
-                        now
-                    ],
-                )?;
-
-                let child_req_command_id = format!("{command_id}:req");
-                tx.execute(
-                    "INSERT INTO main.work_requests (
-                         request_id, command_id, conversation_id, source_kind,
-                         provider_instance_id, model, effort, options_json,
-                         target_repos_json, anchors_json, prompt, wake_depth,
-                         status, created_at_ms, updated_at_ms, command_fingerprint
-                     ) VALUES (?1, ?2, ?3, 'parent_delegation', ?4, ?5, ?6, ?7, ?8, '[]', ?9, 0, 'queued', ?10, ?10, ?11)",
-                    params![
                         child_request_id,
-                        child_req_command_id,
-                        child_conv_id,
-                        resolved_instance.provider_instance_id,
-                        resolved_model,
-                        resolved_effort,
-                        effective_options_json,
-                        target_repos_json,
-                        prompt,
-                        now, fingerprint
-                    ],
-                )?;
-
-                tx.execute(
-                    "INSERT INTO main.timeline_items (
-                         item_id, conversation_id, item_seq, role, kind, content,
-                         anchors_json, attempt_id, metadata_json, created_at_ms
-                     ) VALUES (?1, ?2, 1, 'user', 'message', ?3, '[]', NULL, ?4, ?5)",
-                    params![
-                        child_user_item_id,
-                        child_conv_id,
-                        prompt,
-                        json!({
-                            "request_id": child_request_id,
-                            "source_kind": "parent_delegation",
-                            "delegation_id": delegation_id,
-                            "parent_conversation_id": ctx.conversation_id,
-                            "parent_attempt_id": ctx.attempt_id,
-                        })
-                        .to_string(),
-                        now
-                    ],
-                )?;
-
-                tx.execute(
-                    "INSERT INTO main.delegations (
-                         delegation_id, command_id, session_id, parent_conversation_id,
-                         parent_attempt_id, child_conversation_id, child_request_id,
-                         batch_id, wake_parent, status, result_summary,
-                         created_at_ms, settled_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', '', ?10, NULL)",
-                    params![
                         delegation_id,
+                        child_title,
+                        normalized_target_repos,
+                    },
+                    evts,
+                ) = delegation::create_delegated_child_in_tx(
+                    tx,
+                    delegation::ChildDelegation {
+                        workspace_id: &ctx.workspace_id,
+                        session_id: &session_id,
                         command_id,
-                        session_id,
-                        ctx.conversation_id,
-                        ctx.attempt_id,
-                        child_conv_id,
-                        child_request_id,
-                        batch_id,
-                        i64::from(wake_parent),
-                        now
-                    ],
+                        fingerprint: &fingerprint,
+                        caller: Some(ctx),
+                        batch_id: &batch_id,
+                        wake_parent,
+                        prompt: &prompt,
+                        raw_title,
+                        target_repos: &input.target_repos,
+                        effective_options_json: &effective_options_json,
+                        resolved: &resolved,
+                    },
                 )?;
-
-                let repo_summary = if normalized_target_repos.is_empty() {
-                    "read-only".to_owned()
-                } else {
-                    normalized_target_repos.join(", ")
-                };
-                let card_content = format!(
-                    "Delegated child thread '{child_title}' ({repo_summary}): {}",
-                    truncate_summary(&prompt)
-                );
-
-                let mut evts = Vec::new();
-                evts.push(append_system_timeline_item_in_tx(
-                    tx,
-                    &ctx.conversation_id,
-                    "delegation_created",
-                    &card_content,
-                    Some(&ctx.attempt_id),
-                    &json!({
-                        "delegation_id": delegation_id,
-                        "batch_id": batch_id,
-                        "child_conversation_id": child_conv_id,
-                        "child_request_id": child_request_id,
-                        "title": child_title,
-                        "target_repos": normalized_target_repos,
-                        "provider_instance_id": resolved_instance.provider_instance_id,
-                        "model": resolved_model,
-                        "effort": resolved_effort,
-                        "wake_parent": wake_parent,
-                    }),
-                    now,
-                )?);
-                evts.push(append_stream_event(
-                    tx,
-                    &format!("conversation:{child_conv_id}"),
-                    "conversation_created",
-                    &json!({
-                        "workspace_id": ctx.workspace_id,
-                        "conversation_id": child_conv_id,
-                        "kind": "session_child",
-                        "session_id": session_id,
-                        "parent_conversation_id": ctx.conversation_id,
-                    }),
-                )?);
-                evts.push(append_stream_event(
-                    tx,
-                    &format!("conversation:{child_conv_id}"),
-                    "timeline_item_added",
-                    &json!({
-                        "conversation_id": child_conv_id,
-                        "item_id": child_user_item_id,
-                        "item_seq": 1,
-                        "role": "user",
-                        "kind": "message",
-                    }),
-                )?);
-                evts.push(append_stream_event(
-                    tx,
-                    &format!("conversation:{child_conv_id}"),
-                    "work_enqueued",
-                    &json!({
-                        "conversation_id": child_conv_id,
-                        "request_id": child_request_id,
-                        "source_kind": "parent_delegation",
-                        "status": "queued",
-                        "target_repos": normalized_target_repos,
-                        "revision": 1,
-                    }),
-                )?);
-                evts.push(append_stream_event(
-                    tx,
-                    &format!("conversation:{}", ctx.conversation_id),
-                    "delegation_created",
-                    &json!({
-                        "delegation_id": delegation_id,
-                        "batch_id": batch_id,
-                        "session_id": session_id,
-                        "child_conversation_id": child_conv_id,
-                        "child_request_id": child_request_id,
-                        "target_repos": normalized_target_repos,
-                        "wake_parent": wake_parent,
-                    }),
-                )?);
-                evts.push(append_stream_event(
-                    tx,
-                    &format!("workspace:{}", ctx.workspace_id),
-                    "delegation_created",
-                    &json!({
-                        "delegation_id": delegation_id,
-                        "batch_id": batch_id,
-                        "session_id": session_id,
-                        "child_conversation_id": child_conv_id,
-                        "child_request_id": child_request_id,
-                        "target_repos": normalized_target_repos,
-                        "wake_parent": wake_parent,
-                    }),
-                )?);
-
                 let resp = json!({
                     "delegation_id": delegation_id,
                     "batch_id": batch_id,
@@ -419,9 +216,9 @@ impl Orchestrator {
                     "child_request_id": child_request_id,
                     "title": child_title,
                     "target_repos": normalized_target_repos,
-                    "provider_instance_id": resolved_instance.provider_instance_id,
-                    "model": resolved_model,
-                    "effort": resolved_effort,
+                    "provider_instance_id": resolved.instance.provider_instance_id,
+                    "model": resolved.model,
+                    "effort": resolved.effort,
                     "wake_parent": wake_parent,
                     "status": "queued",
                     "deduplicated": false,
@@ -431,7 +228,8 @@ impl Orchestrator {
             },
             |(_, evts)| {
                 for evt in evts {
-                    self.events.publish_workspace(&ctx.workspace_id, evt.clone());
+                    self.events
+                        .publish_workspace(&ctx.workspace_id, evt.clone());
                 }
                 Ok(())
             },
@@ -1064,7 +862,6 @@ impl Orchestrator {
         summary: &str,
         detail: Option<&str>,
         percent: Option<i64>,
-        _command_id: &str,
     ) -> Result<Value, HostError> {
         if ctx.conversation_kind != "session_child" {
             return Err(HostError::FailedPrecondition(
@@ -1235,7 +1032,6 @@ impl Orchestrator {
         ctx: &McpAttemptContext,
         reason: &str,
         suggested_options: &[String],
-        _command_id: &str,
     ) -> Result<Value, HostError> {
         if ctx.conversation_kind != "session_child" {
             return Err(HostError::FailedPrecondition(
@@ -1372,24 +1168,27 @@ impl Orchestrator {
                         } else {
                             child_title.as_str()
                         };
-                        evts.push(append_system_timeline_item_in_tx(
-                            tx,
-                            &parent_conv_id,
-                            "child_blocker",
-                            &format!("Child thread '{label}' reported a blocker: {reason}"),
-                            None,
-                            &json!({
-                                "delegation_id": del_id,
-                                "batch_id": batch_id,
-                                "child_conversation_id": ctx.conversation_id,
-                                "child_request_id": req_id,
-                                "child_attempt_id": ctx.attempt_id,
-                                "child_title": child_title,
-                                "reason": reason,
-                                "suggested_options": normalized_options,
-                            }),
-                            now,
-                        )?);
+                        evts.push(
+                            append_system_timeline_item_in_tx(
+                                tx,
+                                &parent_conv_id,
+                                "child_blocker",
+                                &format!("Child thread '{label}' reported a blocker: {reason}"),
+                                None,
+                                &json!({
+                                    "delegation_id": del_id,
+                                    "batch_id": batch_id,
+                                    "child_conversation_id": ctx.conversation_id,
+                                    "child_request_id": req_id,
+                                    "child_attempt_id": ctx.attempt_id,
+                                    "child_title": child_title,
+                                    "reason": reason,
+                                    "suggested_options": normalized_options,
+                                }),
+                                now,
+                            )?
+                            .event,
+                        );
                         evts.push(append_stream_event(
                             tx,
                             &format!("conversation:{parent_conv_id}"),

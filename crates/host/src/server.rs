@@ -241,7 +241,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
     if let Err(error) = content_manager.recover_artifact_storage() {
         eprintln!("Recover artifact storage on startup: {error:#}");
     }
-    if let Err(error) = thread_manager.recover_attempts_on_startup() {
+    if let Err(error) = orchestrator.recover_attempts_on_startup() {
         eprintln!("Recover interrupted attempts on startup: {error:#}");
     }
     if let Err(error) = inbox_manager.reconcile_on_startup() {
@@ -295,9 +295,11 @@ pub fn serve(paths: &Paths) -> Result<()> {
             signal_shutdown.notify_waiters();
         });
 
-        let startup_threads = Arc::clone(&thread_manager);
+        let startup_orchestrator = Arc::clone(&orchestrator);
         tokio::spawn(async move {
-            let _ = startup_threads.schedule_queued_work_after_startup().await;
+            let _ = startup_orchestrator
+                .schedule_queued_work_after_startup()
+                .await;
         });
         pull_request_manager.release_interrupted_drafts()?;
         pull_request_manager.spawn_watched_pr_poller(Arc::clone(&shutdown));
@@ -325,7 +327,8 @@ pub fn serve(paths: &Paths) -> Result<()> {
             manager: Arc::clone(&task_manager),
         };
         let thread_svc = ThreadServiceImpl {
-            manager: Arc::clone(&thread_manager),
+            manager: thread_manager,
+            orchestrator: Arc::clone(&orchestrator),
         };
         let terminal_svc = TerminalServiceImpl {
             manager: Arc::clone(&terminal_manager),
@@ -365,7 +368,7 @@ pub fn serve(paths: &Paths) -> Result<()> {
             _ = force_deadline => Ok(()),
         };
         tokio::task::spawn_blocking(move || {
-            thread_manager.terminate_in_memory_handles();
+            orchestrator.terminate_in_memory_handles();
             terminal_manager.close_all();
         })
         .await
@@ -509,11 +512,7 @@ impl WorkspaceServiceImpl {
         action: impl FnOnce(&WorkspaceManager) -> Result<T, HostError> + Send + 'static,
     ) -> Result<Response<T>, Status> {
         let manager = Arc::clone(&self.manager);
-        tokio::task::spawn_blocking(move || action(&manager))
-            .await
-            .map_err(|error| Status::internal(format!("Workspace worker: {error}")))?
-            .map(Response::new)
-            .map_err(Status::from)
+        run_blocking("Workspace worker", move || action(&manager)).await
     }
 }
 
@@ -529,17 +528,14 @@ impl TaskServiceImpl {
         action: impl FnOnce(&TaskManager) -> Result<T, HostError> + Send + 'static,
     ) -> Result<Response<T>, Status> {
         let manager = Arc::clone(&self.manager);
-        tokio::task::spawn_blocking(move || action(&manager))
-            .await
-            .map_err(|error| Status::internal(format!("Task worker: {error}")))?
-            .map(Response::new)
-            .map_err(Status::from)
+        run_blocking("Task worker", move || action(&manager)).await
     }
 }
 
 mod task;
 
 struct ThreadServiceImpl {
+    orchestrator: Arc<Orchestrator>,
     manager: Arc<ThreadManager>,
 }
 
@@ -564,11 +560,7 @@ impl ContentServices {
         action: impl FnOnce(&ContentManager) -> Result<T, HostError> + Send + 'static,
     ) -> Result<Response<T>, Status> {
         let manager = Arc::clone(&self.manager);
-        tokio::task::spawn_blocking(move || action(&manager))
-            .await
-            .map_err(|error| Status::internal(format!("Content worker: {error}")))?
-            .map(Response::new)
-            .map_err(Status::from)
+        run_blocking("Content worker", move || action(&manager)).await
     }
 }
 

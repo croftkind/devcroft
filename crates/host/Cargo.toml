@@ -35,7 +35,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", 
 tokio-stream.workspace = true
 tonic = { workspace = true, features = ["router", "server", "transport"] }
 uuid.workspace = true
-yaml-rust = "0.4"
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [features]
 dev-seed = ["devcroft-agent-runtime/dev-seed"]

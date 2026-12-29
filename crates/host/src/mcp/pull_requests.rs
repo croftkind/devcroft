@@ -69,7 +69,6 @@ pub(super) async fn execute(
     ctx: &McpAttemptContext,
     name: &str,
     args: &Value,
-    _command_id: String,
 ) -> Result<Value, HostError> {
     let pr_id = ctx
         .pull_request_id

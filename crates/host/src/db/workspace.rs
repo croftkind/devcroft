@@ -162,40 +162,7 @@ impl WorkspaceDb {
     }
 
     pub fn list_session_repos(&self, session_id: &str) -> Result<Vec<SessionRepoRow>, HostError> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT sr.session_id, sr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
-                        wr.default_branch, sr.strategy, sr.canonical_rel_path, sr.branch_name,
-                        sr.base_ref, sr.base_oid, sr.checkout_phase, sr.checkout_error,
-                        sr.write_lock_attempt_id, sr.updated_at_ms, wr.source_repo_id
-                 FROM session_repos sr
-                 JOIN checkout_repos wr ON wr.workspace_repo_id = sr.workspace_repo_id
-                 WHERE sr.session_id = ?1
-                 ORDER BY wr.repo_name ASC",
-            )?;
-            let mut rows = stmt.query(params![session_id])?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next()? {
-                out.push(SessionRepoRow {
-                    source_repo_id: row.get(14)?,
-                    session_id: row.get(0)?,
-                    workspace_repo_id: row.get(1)?,
-                    repo_name: row.get(2)?,
-                    discovery_rel_path: row.get(3)?,
-                    default_branch: row.get(4)?,
-                    strategy: row.get(5)?,
-                    canonical_rel_path: row.get(6)?,
-                    branch_name: row.get(7)?,
-                    base_ref: row.get(8)?,
-                    base_oid: row.get(9)?,
-                    checkout_phase: row.get(10)?,
-                    checkout_error: row.get(11)?,
-                    write_lock_attempt_id: row.get(12)?,
-                    updated_at_ms: row.get(13)?,
-                });
-            }
-            Ok(out)
-        })
+        self.with_conn(|conn| load_session_repos_conn(conn, session_id))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -370,4 +337,42 @@ pub fn has_active_attempts_for_session_conn(
         )
         .optional()?;
     Ok(exists.is_some())
+}
+
+pub(crate) fn load_session_repos_conn(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<SessionRepoRow>, HostError> {
+    let mut stmt = conn.prepare(
+        "SELECT tr.session_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
+                wr.default_branch, tr.strategy, tr.canonical_rel_path, tr.branch_name,
+                tr.base_ref, tr.base_oid, tr.checkout_phase, tr.checkout_error,
+                tr.write_lock_attempt_id, tr.updated_at_ms, wr.source_repo_id
+         FROM session_repos tr
+         JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
+         WHERE tr.session_id = ?1
+         ORDER BY wr.repo_name ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![session_id], |row| {
+            Ok(SessionRepoRow {
+                source_repo_id: row.get(14)?,
+                session_id: row.get(0)?,
+                workspace_repo_id: row.get(1)?,
+                repo_name: row.get(2)?,
+                discovery_rel_path: row.get(3)?,
+                default_branch: row.get(4)?,
+                strategy: row.get(5)?,
+                canonical_rel_path: row.get(6)?,
+                branch_name: row.get(7)?,
+                base_ref: row.get(8)?,
+                base_oid: row.get(9)?,
+                checkout_phase: row.get(10)?,
+                checkout_error: row.get(11)?,
+                write_lock_attempt_id: row.get(12)?,
+                updated_at_ms: row.get(13)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }

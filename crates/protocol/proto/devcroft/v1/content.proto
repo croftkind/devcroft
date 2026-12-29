@@ -550,6 +550,7 @@ message CreatePullRequestRequest {
   string body = 5;
   string base_ref = 6;
   bool draft = 7;
+  // Link these workspace tasks when saving the PR, preserving any existing links.
   repeated string task_ids = 8;
 }
 

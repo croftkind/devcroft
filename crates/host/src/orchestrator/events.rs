@@ -608,7 +608,7 @@ impl Orchestrator {
                             }),
                             now,
                         )?;
-                        evts.push(parent_item);
+                        evts.push(parent_item.event);
                         evts.push(append_stream_event(
                             tx,
                             &format!("conversation:{parent_conv_id}"),

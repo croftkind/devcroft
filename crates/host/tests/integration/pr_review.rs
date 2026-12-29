@@ -512,7 +512,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         "quote": "pub fn answer() -> i32 { 43 }"
     }])
     .to_string();
-    threads
+    orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "cmd-pr-enq".to_owned(),
             workspace_id: ws_id.clone(),

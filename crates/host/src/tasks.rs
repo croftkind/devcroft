@@ -403,7 +403,6 @@ impl TaskManager {
         req: LinkTaskPullRequestRequest,
     ) -> Result<LinkTaskPullRequestResponse, HostError> {
         let pull_request_id = self.change(&req.workspace_id, "task_pull_request_linked", &req.task_id, |tx| {
-            require_entity(tx, "tasks", "task_id", &req.task_id)?;
             let id = if let Some(id) = non_empty(&req.pull_request_id) {
                 require_entity(tx, "pull_requests", "pull_request_id", id)?;
                 id.to_owned()
@@ -417,11 +416,7 @@ impl TaskManager {
                     params![repo_id, number], |row| row.get(0),
                 ).optional()?.ok_or_else(|| HostError::NotFound(format!("pull request #{number} is not in the workspace")))?
             };
-            tx.execute(
-                "INSERT INTO main.task_pull_requests (task_id, pull_request_id, created_at_ms)
-                 VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
-                params![req.task_id, id, now_ms()],
-            )?;
+            link_task_pull_request_in_tx(tx, &req.task_id, &id)?;
             Ok(id)
         })?;
         Ok(LinkTaskPullRequestResponse { pull_request_id })
@@ -480,6 +475,24 @@ impl TaskManager {
         )?;
         Ok(result)
     }
+}
+
+pub(crate) fn require_task(conn: &Connection, task_id: &str) -> Result<(), HostError> {
+    require_entity(conn, "tasks", "task_id", task_id)
+}
+
+/// The caller resolves the PR in this workspace before linking it.
+pub(crate) fn link_task_pull_request_in_tx(
+    conn: &Connection,
+    task_id: &str,
+    pull_request_id: &str,
+) -> Result<bool, HostError> {
+    require_task(conn, task_id)?;
+    Ok(conn.execute(
+        "INSERT INTO main.task_pull_requests (task_id, pull_request_id, created_at_ms)
+         VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+        params![task_id, pull_request_id, now_ms()],
+    )? > 0)
 }
 
 pub(crate) enum SessionTaskLink {

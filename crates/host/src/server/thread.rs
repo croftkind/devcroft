@@ -65,7 +65,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<EnqueueWorkRequest>,
     ) -> Result<Response<EnqueueWorkResponse>, Status> {
-        self.manager
+        self.orchestrator
             .enqueue_work(request.into_inner())
             .await
             .map(Response::new)
@@ -78,7 +78,7 @@ impl ThreadService for ThreadServiceImpl {
     ) -> Result<Response<devcroft_protocol::v1::StopBackgroundWorkResponse>, Status> {
         let req = request.into_inner();
         let result = self
-            .manager
+            .orchestrator
             .cancel_attempt(CancelAttemptRequest {
                 workspace_id: req.workspace_id,
                 profile_id: req.profile_id,
@@ -98,7 +98,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<CancelAttemptRequest>,
     ) -> Result<Response<CancelAttemptResponse>, Status> {
-        self.manager
+        self.orchestrator
             .cancel_attempt(request.into_inner())
             .await
             .map(Response::new)
@@ -109,7 +109,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<devcroft_protocol::v1::CancelQueuedWorkRequest>,
     ) -> Result<Response<devcroft_protocol::v1::CancelQueuedWorkResponse>, Status> {
-        self.manager
+        self.orchestrator
             .cancel_queued_work(request.into_inner())
             .await
             .map(Response::new)
@@ -120,7 +120,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<RetryAttemptRequest>,
     ) -> Result<Response<RetryAttemptResponse>, Status> {
-        self.manager
+        self.orchestrator
             .retry_attempt(request.into_inner())
             .await
             .map(Response::new)
@@ -131,7 +131,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<ResolveUncertainAttemptRequest>,
     ) -> Result<Response<ResolveUncertainAttemptResponse>, Status> {
-        self.manager
+        self.orchestrator
             .resolve_uncertain_attempt(request.into_inner())
             .await
             .map(Response::new)
@@ -142,7 +142,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<DelegateChildRequest>,
     ) -> Result<Response<DelegateChildResponse>, Status> {
-        self.manager
+        self.orchestrator
             .delegate_child(request.into_inner())
             .await
             .map(Response::new)
@@ -153,7 +153,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<StartReviewRequest>,
     ) -> Result<Response<StartReviewResponse>, Status> {
-        self.manager
+        self.orchestrator
             .start_review(request.into_inner())
             .await
             .map(Response::new)
@@ -164,7 +164,7 @@ impl ThreadService for ThreadServiceImpl {
         &self,
         request: Request<AnswerRequestRequest>,
     ) -> Result<Response<AnswerRequestResponse>, Status> {
-        self.manager
+        self.orchestrator
             .answer_request(request.into_inner())
             .await
             .map(Response::new)

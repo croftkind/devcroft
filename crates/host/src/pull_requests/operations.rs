@@ -277,6 +277,10 @@ impl PullRequestManager {
 
         let (origin, repo_name, canonical_rel, session_base_ref, default_branch, source_id) = db
             .with_conn(|conn| {
+                // Reject missing or out-of-workspace tasks before pushing or creating a PR.
+                for task_id in &req.task_ids {
+                    crate::tasks::require_task(conn, task_id)?;
+                }
                 conn.query_row(
                     "SELECT wr.clone_url, src.repo_name, tr.canonical_rel_path,
                             tr.base_ref, wr.default_branch, wr.source_repo_id
@@ -410,7 +414,7 @@ impl PullRequestManager {
                 |tx| {
                     let existing = find_pr(tx, &req.workspace_id, repo_id, number)?;
                     validate_link_owner(existing.as_ref(), session_id)?;
-                    tx.execute(
+                    let saved_id: String = tx.query_row(
                         "INSERT INTO main.pull_requests (
                             pull_request_id, workspace_repo_id, pr_number, session_id, title, author, state,
                             base_ref, head_ref, base_oid, head_oid, checks_json, synced_at_ms, url,
@@ -424,7 +428,7 @@ impl PullRequestManager {
                             synced_at_ms = excluded.synced_at_ms, url = excluded.url, refresh_error = '',
                             body = excluded.body, is_draft = excluded.is_draft, review_decision = excluded.review_decision,
                             participating = excluded.participating, repo_name = excluded.repo_name,
-                            updated_at_ms = excluded.updated_at_ms",
+                            updated_at_ms = excluded.updated_at_ms RETURNING pull_request_id",
                         params![
                             pr_id,
                             repo_id,
@@ -447,23 +451,17 @@ impl PullRequestManager {
                             repo_name,
                             snapshot.fingerprint(),
                         ],
+                        |row| row.get(0),
                     )?;
                     snapshot.save_dashboard(tx, repo_id)?;
-                    let saved = find_pr(tx, &req.workspace_id, repo_id, number)?.ok_or_else(|| {
-                        HostError::Internal(anyhow::anyhow!(
-                            "Created PR record disappeared after insert"
-                        ))
-                    })?;
-                    let event = pr_event(
-                        tx,
-                        &req.workspace_id,
-                        session_id,
-                        &saved.pull_request_id,
-                        "pull_request_linked",
-                    )?;
-                    Ok((saved, Some(event)))
+                    link_created_pr(tx, &req, session_id, &saved_id)
                 },
-                |(_, event)| self.publish(&req.workspace_id, event.as_ref()),
+                |(_, events)| {
+                    for event in events {
+                        self.events.publish_workspace(&req.workspace_id, event.clone());
+                    }
+                    Ok(())
+                },
             )?
             .0;
 
@@ -648,9 +646,89 @@ impl PullRequestManager {
     }
 }
 
+fn link_created_pr(
+    tx: &Transaction<'_>,
+    req: &CreatePullRequestRequest,
+    session_id: &str,
+    saved_id: &str,
+) -> Result<(PullRequestRecord, Vec<EventEnvelope>), HostError> {
+    let workspace = &req.workspace_id;
+    let mut events = vec![pr_event(
+        tx,
+        workspace,
+        session_id,
+        saved_id,
+        "pull_request_linked",
+    )?];
+    for task_id in &req.task_ids {
+        if crate::tasks::link_task_pull_request_in_tx(tx, task_id, saved_id)? {
+            events.push(append_stream_event(
+                tx,
+                &format!("workspace:{workspace}"),
+                "task_pull_request_linked",
+                &json!({ "task_id": task_id }),
+            )?);
+        }
+    }
+    let saved = find_pr_by_id(tx, workspace, saved_id)?.ok_or_else(|| {
+        HostError::Internal(anyhow::anyhow!(
+            "Created PR record disappeared after insert"
+        ))
+    })?;
+    Ok((saved, events))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn created_pr_links_selected_tasks_once_and_preserves_existing_links() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(crate::db::HostDb::open(root.path()).unwrap());
+        host.with_tx(|tx| {
+            tx.execute_batch("
+                INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','P',1,1);
+                INSERT INTO workspaces(workspace_id,profile_id,name,created_at_ms,updated_at_ms) VALUES ('w','p','W',1,1);
+            ")?;
+            Ok(())
+        }).unwrap();
+        let db = WorkspaceDb::new(host, "w".into(), root.path().into());
+        db.with_tx(|tx| {
+            tx.execute_batch("
+                INSERT INTO main.workspace_repos(workspace_repo_id,repo_name,clone_url,discovery_rel_path,default_branch,created_at_ms)
+                    VALUES ('r','api','local','repos/api','main',1);
+                INSERT INTO main.tasks(task_id,task_number,title,created_at_ms,updated_at_ms)
+                    VALUES ('a',1,'Existing',1,1),('b',2,'Selected',1,1),('c',3,'Unselected',1,1);
+                INSERT INTO main.pull_requests(pull_request_id,workspace_repo_id,pr_number,title,author,state,base_ref,head_ref,base_oid,head_oid,synced_at_ms,repo_name)
+                    VALUES ('pr','r',7,'Ship','me','open','main','feature','a','b',1,'api');
+                INSERT INTO main.task_pull_requests(task_id,pull_request_id,created_at_ms) VALUES ('a','pr',1);
+            ")?;
+            Ok(())
+        }).unwrap();
+        let mut req = CreatePullRequestRequest {
+            workspace_id: "w".into(),
+            task_ids: vec!["b".into(), "b".into()],
+            ..Default::default()
+        };
+        let (saved, events) = db
+            .with_tx(|tx| link_created_pr(tx, &req, "s", "pr"))
+            .unwrap();
+        assert_eq!(saved.task_ids, ["a", "b"]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].kind, "task_pull_request_linked");
+        assert_eq!(events[1].payload_json, r#"{"task_id":"b"}"#);
+        req.task_ids = vec!["c".into(), "missing".into()];
+        assert!(matches!(
+            db.with_tx(|tx| link_created_pr(tx, &req, "s", "pr")),
+            Err(HostError::NotFound(_))
+        ));
+        let saved = db
+            .with_conn(|conn| find_pr_by_id(conn, "w", "pr"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.task_ids, ["a", "b"]);
+    }
 
     #[test]
     fn rest_reply_requires_an_ascii_numeric_comment_id() {
