@@ -83,7 +83,7 @@ export function ArtifactHtmlPreview(props: {
                 class="min-h-0 flex-1"
                 accessibilityLabel="HTML artifact preview"
                 document={activeDocument}
-                mode={ready() ? props.mode : activeDocument.initialMode}
+                mode={props.mode}
                 reveal={props.reveal}
                 onMessage={(message) => {
                   if (document()?.token !== message.token) return;

@@ -1,4 +1,275 @@
-use super::*;
+use super::{
+    client::*,
+    env::{binary_exists, run_git_config},
+};
+use devcroft_client::Paths;
+use devcroft_protocol::v1::{
+    DataDirectoryInfo, DeleteProfileRequest, GetDataDirectoryRequest, GetGitHubAccountRequest,
+    GetUsageSummaryRequest, ListProfilesRequest, ListProviderModelsRequest,
+    ListProviderModelsResponse, Profile, ProviderAvailability, ProviderEffortOption,
+    ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo, ProviderUsageEntry,
+    SetDataDirectoryRequest, UpsertProfileRequest,
+};
+use nsh_core::prelude::*;
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+
+#[derive(JsObject)]
+pub struct ConnectionDto {
+    pub host_id: String,
+    pub channel: String,
+    pub protocol_major: u32,
+    pub checkout_strategy: String,
+    pub data_dir: String,
+    pub data_dir_overridden_by_env: bool,
+    pub host_update_available: bool,
+    pub dev_mode: bool,
+    pub host_log_path: String,
+}
+
+#[derive(JsObject)]
+pub struct DataDirectoryInfoDto {
+    pub active_dir: String,
+    pub saved_dir: String,
+    pub default_dir: String,
+    pub overridden_by_env: bool,
+    pub restart_required: bool,
+}
+
+#[derive(JsObject)]
+pub struct EnvironmentInfoDto {
+    pub git_user_name: String,
+    pub git_user_email: String,
+    pub codex_available: bool,
+    pub claude_available: bool,
+    pub antigravity_available: bool,
+    pub opencode_available: bool,
+    pub default_codex_home: String,
+    pub default_claude_dir: String,
+    pub default_gh_config_dir: String,
+}
+
+#[derive(JsObject)]
+pub struct ProviderInstanceDto {
+    pub provider_instance_id: String,
+    pub profile_id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub default_model: String,
+    pub default_effort: String,
+    pub config_json: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(JsObject)]
+pub struct ProviderUsageEntryDto {
+    pub provider_instance_id: String,
+    pub status: String,
+    pub summary_json: String,
+    pub updated_at_ms: i64,
+}
+
+impl From<ProviderUsageEntry> for ProviderUsageEntryDto {
+    fn from(entry: ProviderUsageEntry) -> Self {
+        Self {
+            provider_instance_id: entry.provider_instance_id,
+            status: entry.status,
+            summary_json: entry.summary_json,
+            updated_at_ms: entry.updated_at_ms,
+        }
+    }
+}
+
+#[derive(JsObject)]
+pub struct ProviderInstanceInputDto {
+    pub provider_instance_id: String,
+    pub provider: String,
+    pub display_name: String,
+    pub default_model: String,
+    pub default_effort: String,
+    pub config_json: String,
+}
+
+#[derive(JsObject)]
+pub struct ProviderEffortOptionDto {
+    pub value: String,
+    pub description: String,
+}
+
+#[derive(JsObject)]
+pub struct ProviderModelInfoDto {
+    pub slug: String,
+    pub display_name: String,
+    pub description: String,
+    pub is_default: bool,
+    pub default_effort: String,
+    pub supported_efforts: Vec<ProviderEffortOptionDto>,
+}
+
+#[derive(JsObject)]
+pub struct ProviderModelsResultDto {
+    pub provider: String,
+    pub models: Vec<ProviderModelInfoDto>,
+    pub live: bool,
+    pub note: String,
+    pub availability: String,
+    pub availability_detail: String,
+}
+
+#[derive(JsObject)]
+pub struct ProfileDto {
+    pub profile_id: String,
+    pub name: String,
+    pub gh_config_dir: String,
+    pub use_managed_github_config: bool,
+    pub github_host: String,
+    pub git_author_name: String,
+    pub git_author_email: String,
+    pub ssh_command: String,
+    pub git_signing_format: String,
+    pub git_signing_key: String,
+    pub mcp_servers_json: String,
+    pub instructions_md: String,
+    pub skills_dir: String,
+    pub provider_instances: Vec<ProviderInstanceDto>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl From<DataDirectoryInfo> for DataDirectoryInfoDto {
+    fn from(info: DataDirectoryInfo) -> Self {
+        Self {
+            active_dir: info.active_dir,
+            saved_dir: info.saved_dir,
+            default_dir: info.default_dir,
+            overridden_by_env: info.overridden_by_env,
+            restart_required: info.restart_required,
+        }
+    }
+}
+
+fn provider_kind_str(kind: i32) -> String {
+    match ProviderKind::try_from(kind).unwrap_or(ProviderKind::Unspecified) {
+        ProviderKind::Codex => "codex".into(),
+        ProviderKind::Claude => "claude".into(),
+        ProviderKind::Antigravity => "antigravity".into(),
+        ProviderKind::Opencode => "opencode".into(),
+        ProviderKind::Scripted => "scripted".into(),
+        ProviderKind::Unspecified => "unspecified".into(),
+    }
+}
+
+fn parse_provider_kind(kind: &str) -> i32 {
+    match kind {
+        "codex" => ProviderKind::Codex as i32,
+        "claude" => ProviderKind::Claude as i32,
+        "antigravity" => ProviderKind::Antigravity as i32,
+        "opencode" => ProviderKind::Opencode as i32,
+        "scripted" => ProviderKind::Scripted as i32,
+        _ => ProviderKind::Unspecified as i32,
+    }
+}
+
+impl From<ProviderInstance> for ProviderInstanceDto {
+    fn from(inst: ProviderInstance) -> Self {
+        Self {
+            provider_instance_id: inst.provider_instance_id,
+            profile_id: inst.profile_id,
+            provider: provider_kind_str(inst.provider),
+            display_name: inst.display_name,
+            default_model: inst.default_model,
+            default_effort: inst.default_effort,
+            config_json: inst.config_json,
+            created_at_ms: inst.created_at_ms,
+            updated_at_ms: inst.updated_at_ms,
+        }
+    }
+}
+
+impl From<ProviderEffortOption> for ProviderEffortOptionDto {
+    fn from(opt: ProviderEffortOption) -> Self {
+        Self {
+            value: opt.value,
+            description: opt.description,
+        }
+    }
+}
+
+impl From<ProviderModelInfo> for ProviderModelInfoDto {
+    fn from(model: ProviderModelInfo) -> Self {
+        Self {
+            slug: model.slug,
+            display_name: model.display_name,
+            description: model.description,
+            is_default: model.is_default,
+            default_effort: model.default_effort,
+            supported_efforts: model
+                .supported_efforts
+                .into_iter()
+                .map(ProviderEffortOptionDto::from)
+                .collect(),
+        }
+    }
+}
+
+fn provider_availability_str(v: i32) -> String {
+    match ProviderAvailability::try_from(v).unwrap_or(ProviderAvailability::Unspecified) {
+        ProviderAvailability::Authenticated => "authenticated",
+        ProviderAvailability::SignedOut => "signed_out",
+        ProviderAvailability::MissingBinary => "missing_binary",
+        ProviderAvailability::UnsupportedMode => "unsupported_mode",
+        ProviderAvailability::Unavailable => "unavailable",
+        ProviderAvailability::Unspecified => "unspecified",
+    }
+    .to_owned()
+}
+
+impl From<ListProviderModelsResponse> for ProviderModelsResultDto {
+    fn from(resp: ListProviderModelsResponse) -> Self {
+        Self {
+            provider: provider_kind_str(resp.provider),
+            models: resp
+                .models
+                .into_iter()
+                .map(ProviderModelInfoDto::from)
+                .collect(),
+            live: resp.live,
+            note: resp.note,
+            availability: provider_availability_str(resp.availability),
+            availability_detail: resp.availability_detail,
+        }
+    }
+}
+
+impl From<Profile> for ProfileDto {
+    fn from(profile: Profile) -> Self {
+        Self {
+            profile_id: profile.profile_id,
+            name: profile.name,
+            gh_config_dir: profile.gh_config_dir,
+            use_managed_github_config: profile.use_managed_github_config,
+            github_host: profile.github_host,
+            git_author_name: profile.git_author_name,
+            git_author_email: profile.git_author_email,
+            ssh_command: profile.ssh_command,
+            git_signing_format: profile.git_signing_format,
+            git_signing_key: profile.git_signing_key,
+            mcp_servers_json: profile.mcp_servers_json,
+            instructions_md: profile.instructions_md,
+            skills_dir: profile.skills_dir,
+            provider_instances: profile
+                .provider_instances
+                .into_iter()
+                .map(ProviderInstanceDto::from)
+                .collect(),
+            created_at_ms: profile.created_at_ms,
+            updated_at_ms: profile.updated_at_ms,
+        }
+    }
+}
 
 #[derive(JsObject)]
 pub struct AppGetUsageSummaryInput {
@@ -101,16 +372,14 @@ impl HostBridge {
 
     /// Reads the host's active, saved, and default data directory state.
     pub async fn get_data_directory() -> Result<DataDirectoryInfoDto, String> {
-        let info = call_host(move |client| async move {
+        let info = call_host_retryable(move |client| async move {
             client
                 .host_service()
                 .get_data_directory(GetDataDirectoryRequest {})
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(data_dir_to_dto(info))
+        Ok(DataDirectoryInfoDto::from(info))
     }
 
     /// Saves a custom data directory (or resets to default when empty).
@@ -120,18 +389,16 @@ impl HostBridge {
                 .host_service()
                 .set_data_directory(SetDataDirectoryRequest { data_dir })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
         invalidate_cached_paths();
-        Ok(data_dir_to_dto(info))
+        Ok(DataDirectoryInfoDto::from(info))
     }
 
     /// Stops the running host daemon (used when applying a data directory change).
     pub async fn stop_host() -> Result<bool, String> {
         background(async {
-            invalidate_cached_client().await;
+            invalidate_cached_client();
             invalidate_cached_paths();
             let paths = Paths::from_environment().map_err(|error| format!("{error:#}"))?;
             let stopped = devcroft_client::stop_async(&paths)
@@ -150,11 +417,9 @@ impl HostBridge {
                 .profile_service()
                 .list_profiles(ListProfilesRequest {})
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(resp.profiles.into_iter().map(profile_to_dto).collect())
+        Ok(resp.profiles.into_iter().map(ProfileDto::from).collect())
     }
 
     /// Reads the latest provider-reported usage for each account in a profile.
@@ -165,7 +430,7 @@ impl HostBridge {
             profile_id,
             refresh_codex,
         } = input;
-        let response = call_host(move |client| async move {
+        let response = call_host_retryable(move |client| async move {
             client
                 .profile_service()
                 .get_usage_summary(GetUsageSummaryRequest {
@@ -173,19 +438,12 @@ impl HostBridge {
                     refresh_codex,
                 })
                 .await
-                .map(|response| response.into_inner())
-                .map_err(|error| error.message().to_owned())
         })
         .await?;
         Ok(response
             .entries
             .into_iter()
-            .map(|entry| ProviderUsageEntryDto {
-                provider_instance_id: entry.provider_instance_id,
-                status: entry.status,
-                summary_json: entry.summary_json,
-                updated_at_ms: entry.updated_at_ms,
-            })
+            .map(ProviderUsageEntryDto::from)
             .collect())
     }
 
@@ -238,24 +496,21 @@ impl HostBridge {
                     mcp_servers_json,
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(profile_to_dto(profile))
+        Ok(ProfileDto::from(profile))
     }
 
     /// Returns the active GitHub login for a saved profile.
     pub async fn get_git_hub_account(profile_id: String) -> Result<String, String> {
-        call_host(move |client| async move {
+        call_host_retryable(move |client| async move {
             client
                 .profile_service()
                 .get_git_hub_account(GetGitHubAccountRequest { profile_id })
                 .await
-                .map(|response| response.into_inner().login)
-                .map_err(|error| error.message().to_owned())
         })
         .await
+        .map(|response| response.login)
     }
 
     /// Deletes a profile (rejected by the host if any workspace still references it).
@@ -266,8 +521,6 @@ impl HostBridge {
                 .profile_service()
                 .delete_profile(DeleteProfileRequest { profile_id })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
         Ok(resp.deleted)
@@ -283,7 +536,7 @@ impl HostBridge {
             force_refresh,
         } = input;
         let provider_val = parse_provider_kind(&provider);
-        let resp = call_host(move |client| async move {
+        let resp = call_host_retryable(move |client| async move {
             client
                 .profile_service()
                 .list_provider_models(ListProviderModelsRequest {
@@ -292,11 +545,9 @@ impl HostBridge {
                     force_refresh,
                 })
                 .await
-                .map(|r| r.into_inner())
-                .map_err(|e| e.message().to_owned())
         })
         .await?;
-        Ok(provider_models_to_dto(resp))
+        Ok(ProviderModelsResultDto::from(resp))
     }
 
     /// Opens a workspace target with a preset app or a user-configured editor.
@@ -316,119 +567,16 @@ impl HostBridge {
 
     /// Saves image bytes from an input paste event and returns the local attachment path.
     pub async fn save_pasted_image(input: AppSavePastedImageInput) -> Result<String, String> {
-        let AppSavePastedImageInput { mime, data } = input;
-        background(async move {
-            tokio::task::spawn_blocking(move || {
-                let extension = match mime.as_str() {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpg",
-                    "image/gif" => "gif",
-                    "image/webp" => "webp",
-                    _ => return Err(format!("Unsupported pasted image format: {mime}")),
-                };
-                let bytes = STANDARD
-                    .decode(data)
-                    .map_err(|e| format!("decode image: {e}"))?;
-                let dir = std::env::temp_dir().join("devcroft-attachments");
-                std::fs::create_dir_all(&dir).map_err(|e| format!("create attachment dir: {e}"))?;
-                let path = dir.join(format!("clipboard-{}.{extension}", uuid::Uuid::new_v4()));
-                std::fs::write(&path, bytes).map_err(|e| format!("save pasted image: {e}"))?;
-                Ok(path.to_string_lossy().into_owned())
-            })
+        tokio::task::spawn_blocking(move || super::clipboard::save_image(&input.mime, &input.data))
             .await
             .map_err(|e| format!("image attachment task: {e}"))?
-        })
-        .await
-        .map_err(|error| format!("image attachment worker: {error}"))?
     }
 
-    /// Reads an image from the OS clipboard, saves it as a PNG under the Devcroft temp attachments
-    /// folder, and returns its absolute path (or null if the clipboard has no image).
+    /// Reads an image from the OS clipboard, or null if it has no image.
     pub async fn paste_clipboard_image() -> Result<Option<String>, String> {
-        background(async move {
-            tokio::task::spawn_blocking(move || {
-                let dir = std::env::temp_dir().join("devcroft-attachments");
-                std::fs::create_dir_all(&dir)
-                    .map_err(|e| format!("create attachment dir: {e}"))?;
-                let filename = format!(
-                    "clipboard-{}.png",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0)
-                );
-                let target = dir.join(filename);
-                let target_str = target.to_string_lossy().into_owned();
-
-                #[cfg(target_os = "macos")]
-                {
-                    let script = "on run argv\nset targetPath to (item 1 of argv)\ntry\nset imgData to (the clipboard as «class PNGf»)\nset outFile to open for access (POSIX file targetPath) with write permission\nset eof outFile to 0\nwrite imgData to outFile\nclose access outFile\nreturn targetPath\non error\ntry\nclose access (POSIX file targetPath)\nend try\nreturn \"\"\nend try\nend run";
-                    let output = Command::new("osascript")
-                        .arg("-e")
-                        .arg(script)
-                        .arg("--")
-                        .arg(&target_str)
-                        .output()
-                        .map_err(|e| format!("read clipboard image: {e}"))?;
-                    if !output.status.success() {
-                        return Ok(None);
-                    }
-                    let saved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                    if saved.is_empty() || !target.is_file() {
-                        return Ok(None);
-                    }
-                    Ok(Some(saved))
-                }
-
-                #[cfg(target_os = "linux")]
-                {
-                    let prefer_wayland = env::var_os("WAYLAND_DISPLAY").is_some();
-                    let candidates: &[(&str, &[&str])] = if prefer_wayland {
-                        &[
-                            ("wl-paste", &["--no-newline", "--type", "image/png"]),
-                            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
-                        ]
-                    } else {
-                        &[
-                            ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
-                            ("wl-paste", &["--no-newline", "--type", "image/png"]),
-                        ]
-                    };
-                    let mut found_tool = false;
-                    for (bin, args) in candidates {
-                        match Command::new(bin).args(*args).output() {
-                            Ok(output) => {
-                                found_tool = true;
-                                if output.status.success() && !output.stdout.is_empty() {
-                                    std::fs::write(&target, &output.stdout)
-                                        .map_err(|e| format!("write clipboard image: {e}"))?;
-                                    return Ok(Some(target_str));
-                                }
-                            }
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                            Err(err) => return Err(format!("read clipboard image via {bin}: {err}")),
-                        }
-                    }
-                    if !found_tool {
-                        return Err(
-                            "Clipboard image paste on Linux requires 'wl-paste' (Wayland) or 'xclip' (X11)."
-                                .to_owned(),
-                        );
-                    }
-                    Ok(None)
-                }
-
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                {
-                    let _ = target_str;
-                    Err("Clipboard image paste is not supported on this platform.".to_owned())
-                }
-            })
+        tokio::task::spawn_blocking(super::clipboard::paste_image)
             .await
             .map_err(|e| format!("clipboard image task: {e}"))?
-        })
-        .await
-        .map_err(|error| format!("clipboard image worker: {error}"))?
     }
 
     /// Detects local Git identity, installed provider CLIs, and existing credential directories for onboarding defaults.
