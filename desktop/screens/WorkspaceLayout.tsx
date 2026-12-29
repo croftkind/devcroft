@@ -4734,7 +4734,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             : page() === "general-chats" ? chatScreen()?.selection() : undefined}
           onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
         <View class="mx-0.5 h-3 w-px bg-dev-divider" />
-        <WorkspaceInbox store={inbox} agentStore={agentActivity}
+        <WorkspaceInbox today={sidebarDay()} store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
           currentSessionTitle={id => activeWorkspace()?.sessions.find(session => session.sessionId === id)?.title}
           workspaceName={workspaceName} workspaceColor={id => workspaces().find(ws => ws.workspaceId === id)?.accentColor}
