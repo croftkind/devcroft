@@ -1076,96 +1076,23 @@ impl ProfileManager {
         let response = match driver {
             ProviderDriver::OpenCode => {
                 let adapter = OpenCodeAdapter::new(self.workspaces.data_root().to_path_buf());
-                if let Some(precheck) = adapter.precheck_availability(&account) {
-                    ListProviderModelsResponse {
-                        provider: provider_kind as i32,
-                        models: Vec::new(),
-                        live: false,
-                        note: precheck.detail.clone(),
-                        availability: availability_to_proto(precheck.state) as i32,
-                        availability_detail: precheck.detail,
-                    }
-                } else {
-                    match adapter.list_models(&account).await {
-                        Ok(models) => ListProviderModelsResponse {
-                            provider: provider_kind as i32,
-                            models: models.into_iter().map(runtime_model_to_proto).collect(),
-                            live: true,
-                            note: String::new(),
-                            availability: ProviderAvailability::Authenticated as i32,
-                            availability_detail: String::new(),
-                        },
-                        Err(err) => {
-                            let msg = format!("{err:#}");
-                            let lower = msg.to_lowercase();
-                            let is_signed_out = lower.contains("authentication")
-                                || msg.contains("-32000")
-                                || lower.contains("sign in");
-                            ListProviderModelsResponse {
-                                provider: provider_kind as i32,
-                                models: Vec::new(),
-                                live: false,
-                                note: msg.clone(),
-                                availability: if is_signed_out {
-                                    ProviderAvailability::SignedOut as i32
-                                } else {
-                                    ProviderAvailability::Unavailable as i32
-                                },
-                                availability_detail: if is_signed_out {
-                                    "OpenCode account is signed out for this profile.".to_owned()
-                                } else {
-                                    msg
-                                },
-                            }
-                        }
-                    }
-                }
+                discover_acp_models(
+                    provider_kind,
+                    "OpenCode",
+                    adapter.precheck_availability(&account),
+                    adapter.list_models(&account),
+                )
+                .await
             }
             ProviderDriver::Antigravity => {
                 let adapter = AntigravityAdapter::new(self.workspaces.data_root().to_path_buf());
-                if let Some(precheck) = adapter.precheck_availability(&account) {
-                    ListProviderModelsResponse {
-                        provider: provider_kind as i32,
-                        models: Vec::new(),
-                        live: false,
-                        note: precheck.detail.clone(),
-                        availability: availability_to_proto(precheck.state) as i32,
-                        availability_detail: precheck.detail,
-                    }
-                } else {
-                    match adapter.list_models(&account).await {
-                        Ok(models) => ListProviderModelsResponse {
-                            provider: provider_kind as i32,
-                            models: models.into_iter().map(runtime_model_to_proto).collect(),
-                            live: true,
-                            note: String::new(),
-                            availability: ProviderAvailability::Authenticated as i32,
-                            availability_detail: String::new(),
-                        },
-                        Err(err) => {
-                            let msg = format!("{err:#}");
-                            let is_signed_out = msg.to_lowercase().contains("authentication")
-                                || msg.contains("-32000")
-                                || msg.to_lowercase().contains("sign in");
-                            ListProviderModelsResponse {
-                                provider: provider_kind as i32,
-                                models: Vec::new(),
-                                live: false,
-                                note: msg.clone(),
-                                availability: if is_signed_out {
-                                    ProviderAvailability::SignedOut as i32
-                                } else {
-                                    ProviderAvailability::Unavailable as i32
-                                },
-                                availability_detail: if is_signed_out {
-                                    "Antigravity account is signed out for this profile.".to_owned()
-                                } else {
-                                    msg
-                                },
-                            }
-                        }
-                    }
-                }
+                discover_acp_models(
+                    provider_kind,
+                    "Antigravity",
+                    adapter.precheck_availability(&account),
+                    adapter.list_models(&account),
+                )
+                .await
             }
             ProviderDriver::Claude => {
                 let adapter = ClaudeAdapter::new();
@@ -1281,6 +1208,43 @@ fn availability_to_proto(state: ProviderAvailabilityState) -> ProviderAvailabili
         ProviderAvailabilityState::UnsupportedMode => ProviderAvailability::UnsupportedMode,
         ProviderAvailabilityState::Unavailable => ProviderAvailability::Unavailable,
     }
+}
+
+async fn discover_acp_models(
+    kind: ProviderKind,
+    name: &str,
+    precheck: Option<ProviderAvailabilityReport>,
+    discover: impl Future<Output = anyhow::Result<Vec<RuntimeModelInfo>>>,
+) -> ListProviderModelsResponse {
+    if let Some(report) = precheck {
+        return ListProviderModelsResponse {
+            provider: kind as i32,
+            note: report.detail.clone(),
+            availability: availability_to_proto(report.state) as i32,
+            availability_detail: report.detail,
+            ..Default::default()
+        };
+    }
+    let models = discover.await;
+    let (state, detail) = match &models {
+        Ok(_) => (ProviderAvailabilityState::Authenticated, String::new()),
+        Err(err) => {
+            let message = format!("{err:#}");
+            let lower = message.to_lowercase();
+            if lower.contains("authentication")
+                || lower.contains("-32000")
+                || lower.contains("sign in")
+            {
+                (
+                    ProviderAvailabilityState::SignedOut,
+                    format!("{name} account is signed out for this profile."),
+                )
+            } else {
+                (ProviderAvailabilityState::Unavailable, message)
+            }
+        }
+    };
+    build_probe_response(kind, ProviderAvailabilityReport { state, detail }, models)
 }
 
 fn build_probe_response(
@@ -1689,6 +1653,48 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn acp_model_discovery_preserves_prechecks_and_sign_in_details() {
+        let missing = discover_acp_models(
+            ProviderKind::Opencode,
+            "OpenCode",
+            Some(ProviderAvailabilityReport {
+                state: ProviderAvailabilityState::MissingBinary,
+                detail: "missing CLI".into(),
+            }),
+            async { panic!("precheck should skip model discovery") },
+        )
+        .await;
+        assert!(!missing.live);
+        assert_eq!(
+            missing.availability,
+            ProviderAvailability::MissingBinary as i32
+        );
+        assert_eq!(missing.note, "missing CLI");
+        assert_eq!(missing.availability_detail, missing.note);
+
+        for (kind, name) in [
+            (ProviderKind::Antigravity, "Antigravity"),
+            (ProviderKind::Opencode, "OpenCode"),
+        ] {
+            let signed_out = discover_acp_models(kind, name, None, async {
+                anyhow::bail!("session/new failed (ACP -32000)")
+            })
+            .await;
+            assert_eq!(signed_out.provider, kind as i32);
+            assert_eq!(
+                signed_out.availability,
+                ProviderAvailability::SignedOut as i32
+            );
+            assert_eq!(
+                signed_out.availability_detail,
+                format!("{name} account is signed out for this profile.")
+            );
+            assert_eq!(signed_out.note, "session/new failed (ACP -32000)");
+            assert!(!signed_out.live);
+        }
+    }
 
     #[tokio::test]
     async fn persisted_catalog_is_returned_before_refresh_and_invalidated_per_instance() {

@@ -1,4 +1,5 @@
 pub mod accounts;
+mod acp;
 mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -21,14 +22,18 @@ pub use accounts::{
     DEVCROFT_HOST_ENV_VARS, ProfileAccountConfig, ProviderDriver, ScrubbedEnv,
     expand_ssh_command_for_current_home, expand_tilde_path_for_current_home,
 };
-pub use antigravity::{AntigravityAdapter, MAX_ACP_FRAME_BYTES as ANTIGRAVITY_MAX_ACP_FRAME_BYTES};
+pub use acp::{
+    MAX_ACP_FRAME_BYTES as ANTIGRAVITY_MAX_ACP_FRAME_BYTES,
+    MAX_ACP_FRAME_BYTES as OPENCODE_MAX_ACP_FRAME_BYTES,
+};
+pub use antigravity::AntigravityAdapter;
 pub use claude::ClaudeAdapter;
 pub use codex::CodexAdapter;
 pub use context::{
     ConversationKindContext, DiscoveredSkill, LaunchContextInput, LaunchContextMaterializer,
     MaterializedLaunchContext, ProviderRoutingSummary,
 };
-pub use opencode::{MAX_ACP_FRAME_BYTES as OPENCODE_MAX_ACP_FRAME_BYTES, OpenCodeAdapter};
+pub use opencode::OpenCodeAdapter;
 pub use process::{
     is_process_alive, is_process_group_alive, process_start_time_ms, terminate_process_group,
 };

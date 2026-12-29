@@ -408,7 +408,7 @@ pub(crate) fn antigravity_plan(session: &Value) -> ProviderUsage {
     }
 }
 
-pub(crate) fn antigravity_context(update: &Value) -> ProviderUsage {
+pub(crate) fn acp_context(update: &Value) -> ProviderUsage {
     ProviderUsage {
         context: update["size"].as_u64().map(|capacity_tokens| ContextUsage {
             used_tokens: update["used"].as_u64(),
@@ -419,7 +419,7 @@ pub(crate) fn antigravity_context(update: &Value) -> ProviderUsage {
     }
 }
 
-pub(crate) fn antigravity_turn(usage: &Value) -> ProviderUsage {
+pub(crate) fn acp_turn(usage: &Value) -> ProviderUsage {
     let turn = TurnUsage {
         input_tokens: usage["inputTokens"].as_u64().map(|tokens| {
             tokens.saturating_add(usage["cachedReadTokens"].as_u64().unwrap_or_default())
@@ -624,11 +624,11 @@ mod tests {
         let update = messages(fixture)
             .find(|frame| frame["params"]["update"]["sessionUpdate"] == "usage_update")
             .unwrap();
-        usage.merge(antigravity_context(&update["params"]["update"]));
+        usage.merge(acp_context(&update["params"]["update"]));
         let result = messages(fixture)
             .find(|frame| frame["result"]["usage"].is_object())
             .unwrap();
-        usage.merge(antigravity_turn(&result["result"]["usage"]));
+        usage.merge(acp_turn(&result["result"]["usage"]));
         assert_eq!(usage.plan.as_deref(), Some("Google AI Pro"));
         let context = usage.context.unwrap();
         assert_eq!(context.capacity_tokens, 1_048_576);
