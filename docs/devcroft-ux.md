@@ -54,7 +54,7 @@ Global (Not workspace-scoped)
 
 ## 4. Sessions and Tasks
 
-Start a Session from the sidebar or from a Task. The first prompt creates the session and gives it an editable title. Agents can explore workspace repositories immediately and check out repositories as work requires. Tasks keep the issue description, subtasks, comments, progress, and links available across sessions. A session started from a task receives that context.
+Start a Session from the sidebar or from a Task. Starting a task or subtask opens a linked draft with implementation instructions prefilled. Edit the instructions and choose a model and reasoning effort before sending. The first prompt creates the session and gives it an editable title; an attached implementation target moves from Todo to In Progress only once the session is created. Agents can explore workspace repositories immediately and check out repositories as work requires. Tasks keep the issue description, subtasks, comments, progress, and links available across sessions. A session started from a task receives that context.
 
 Archive a session to keep its conversations available after its checkouts are removed. The app warns about uncommitted work and local-only commits before cleanup. Linked tasks, their artifacts, and pull requests survive the session.
 
