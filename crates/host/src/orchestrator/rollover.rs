@@ -230,7 +230,7 @@ impl Orchestrator {
                     "DELETE FROM main.native_sessions WHERE conversation_id=?1",
                     [id],
                 )?;
-                let event = append_system_timeline_item_in_tx(
+                let item = append_system_timeline_item_in_tx(
                     tx,
                     id,
                     "context_checkpoint",
@@ -239,13 +239,7 @@ impl Orchestrator {
                     &json!({"handoff": handoff}),
                     now_ms(),
                 )?;
-                let item_id: String = tx.query_row(
-                    "SELECT item_id FROM timeline_items WHERE conversation_id=?1
-                     ORDER BY item_seq DESC LIMIT 1",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                Ok((load_timeline_item_record(tx, &item_id)?, event))
+                Ok((load_timeline_item_record(tx, &item.item_id)?, item.event))
             },
             |(_, event)| {
                 self.events.publish_workspace(ws, event.clone());

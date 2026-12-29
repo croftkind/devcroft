@@ -12,7 +12,9 @@ use std::{
 use anyhow::{Context, Result};
 use devcroft_protocol::v1::EventEnvelope;
 use rusqlite::{Connection, Transaction, params};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::Status;
 
 use crate::error::{HostError, event_ring_size, now_ms};
 
@@ -342,6 +344,71 @@ impl EventBus {
         self.workspace_sender(workspace_id).subscribe()
     }
 
+    /// Subscribe before reading the durable replay so commits during the read
+    /// can only overlap the replay, never fall into a gap.
+    pub(crate) fn stream(
+        &self,
+        workspace_id: &str,
+        scope: String,
+        after_seq: i64,
+        replay: impl FnOnce(&str, i64) -> Result<(bool, Vec<EventEnvelope>), HostError>,
+    ) -> Result<ReceiverStream<Result<EventEnvelope, Status>>, HostError> {
+        let mut live = if workspace_id.is_empty() {
+            self.subscribe_host()
+        } else {
+            self.subscribe_workspace(workspace_id)
+        };
+        let (pruned, events) = replay(&scope, after_seq)?;
+        let (tx, rx) = mpsc::channel(256);
+        tokio::spawn(async move {
+            let resnapshot = |reason: &str| EventEnvelope {
+                scope: scope.clone(),
+                kind: "resnapshot".into(),
+                payload_json: serde_json::json!({"reason": reason}).to_string(),
+                resnapshot_required: true,
+                ..Default::default()
+            };
+            if pruned {
+                let _ = tx.send(Ok(resnapshot("cursor_pruned"))).await;
+                return;
+            }
+            let mut last_seq = after_seq;
+            for event in events {
+                last_seq = last_seq.max(event.seq);
+                if tx.send(Ok(event)).await.is_err() {
+                    return;
+                }
+            }
+            loop {
+                let incoming = tokio::select! {
+                    biased;
+                    _ = tx.closed() => break,
+                    event = live.recv() => event,
+                };
+                match incoming {
+                    Ok(event) => {
+                        // Sequence zero is a transient notification with no replay cursor.
+                        if !scope_matches(&scope, &event.scope)
+                            || (event.seq > 0 && event.seq <= last_seq)
+                        {
+                            continue;
+                        }
+                        last_seq = last_seq.max(event.seq);
+                        if tx.send(Ok(event)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = tx.send(Ok(resnapshot("stream_lagged"))).await;
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        Ok(ReceiverStream::new(rx))
+    }
+
     pub fn remove_workspace(&self, workspace_id: &str) {
         self.workspace_txs
             .lock()
@@ -448,4 +515,71 @@ pub fn validate_workspace_id(workspace_id: &str) -> Result<(), HostError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use tokio_stream::StreamExt;
+
+    fn event(scope: &str, seq: i64) -> EventEnvelope {
+        EventEnvelope {
+            seq,
+            scope: scope.into(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn replay_overlaps_live_events_without_losing_transient_updates() {
+        let bus = EventBus::new();
+        let mut stream = bus
+            .stream("w", "conversation:*".into(), 3, |scope, after| {
+                assert_eq!((scope, after), ("conversation:*", 3));
+                // Publish while the database read is in progress.
+                for evt in [
+                    event("conversation:a", 4),
+                    event("inbox", 5),
+                    event("conversation:b", 0),
+                    event("conversation:a", 6),
+                ] {
+                    bus.publish_workspace("w", evt);
+                }
+                Ok((false, vec![event("conversation:a", 4)]))
+            })
+            .unwrap();
+        bus.remove_workspace("w");
+        let mut seqs = Vec::new();
+        while let Some(event) = stream.next().await {
+            seqs.push(event.unwrap().seq);
+        }
+        assert_eq!(seqs, [4, 0, 6]);
+    }
+
+    #[tokio::test]
+    async fn pruned_and_lagged_streams_send_one_resnapshot_then_close() {
+        for reason in ["cursor_pruned", "stream_lagged"] {
+            let bus = EventBus::new();
+            let mut stream = bus
+                .stream("", "inbox".into(), 1, |_, _| {
+                    if reason == "stream_lagged" {
+                        for seq in 2..=1025 {
+                            bus.publish_host(event("inbox", seq));
+                        }
+                    }
+                    Ok((reason == "cursor_pruned", vec![]))
+                })
+                .unwrap();
+            drop(bus);
+            let evt = stream.next().await.unwrap().unwrap();
+            assert!(evt.resnapshot_required);
+            assert_eq!(evt.kind, "resnapshot");
+            assert_eq!(evt.scope, "inbox");
+            assert_eq!(
+                evt.payload_json,
+                serde_json::json!({"reason":reason}).to_string()
+            );
+            assert!(stream.next().await.is_none());
+        }
+    }
 }

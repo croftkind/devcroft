@@ -213,20 +213,7 @@ impl Orchestrator {
             let outcome = SettlementOutcome::Interrupted {
                 message: "host restarted before provider launch".to_owned(),
             };
-            let settled = finalize_and_commit_attempt_settlement(
-                ws_db,
-                ws_db.workspace_dir(),
-                ws_id,
-                row.session_id.as_deref(),
-                &row.conversation_id,
-                &row.request_id,
-                &row.attempt_id,
-                &row.provider_instance_id,
-                &row.cwd,
-                &outcome,
-                &self.checkout_io_locks,
-                &self.events,
-            )?;
+            let settled = self.settle_recovered_attempt(ws_db, row, &outcome)?;
             for rr_id in settled.expired_runtime_request_ids {
                 let _ = self
                     .inbox
@@ -293,20 +280,7 @@ impl Orchestrator {
                     message: "host restarted after provider process exited".to_owned(),
                 }
             };
-            match finalize_and_commit_attempt_settlement(
-                ws_db,
-                ws_db.workspace_dir(),
-                ws_id,
-                row.session_id.as_deref(),
-                &row.conversation_id,
-                &row.request_id,
-                &row.attempt_id,
-                &row.provider_instance_id,
-                &row.cwd,
-                &outcome,
-                &self.checkout_io_locks,
-                &self.events,
-            ) {
+            match self.settle_recovered_attempt(ws_db, row, &outcome) {
                 Ok(settled) => {
                     for rr_id in settled.expired_runtime_request_ids {
                         let _ = self
@@ -433,23 +407,26 @@ impl Orchestrator {
                     } else {
                         child_title.as_str()
                     };
-                    evts.push(append_system_timeline_item_in_tx(
-                        tx,
-                        &parent_conv_id,
-                        "child_uncertain",
-                        &format!("Child thread '{label}' stopped in uncertain state: {reason}"),
-                        None,
-                        &json!({
-                            "delegation_id": del_id,
-                            "batch_id": batch_id,
-                            "child_conversation_id": conversation_id,
-                            "child_request_id": request_id,
-                            "child_attempt_id": attempt_id,
-                            "child_title": child_title,
-                            "error_message": reason,
-                        }),
-                        now,
-                    )?);
+                    evts.push(
+                        append_system_timeline_item_in_tx(
+                            tx,
+                            &parent_conv_id,
+                            "child_uncertain",
+                            &format!("Child thread '{label}' stopped in uncertain state: {reason}"),
+                            None,
+                            &json!({
+                                "delegation_id": del_id,
+                                "batch_id": batch_id,
+                                "child_conversation_id": conversation_id,
+                                "child_request_id": request_id,
+                                "child_attempt_id": attempt_id,
+                                "child_title": child_title,
+                                "error_message": reason,
+                            }),
+                            now,
+                        )?
+                        .event,
+                    );
                     evts.push(append_stream_event(
                         tx,
                         &format!("conversation:{parent_conv_id}"),

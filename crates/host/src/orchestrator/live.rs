@@ -223,10 +223,8 @@ impl ActiveAttemptRuntime {
         let scope = format!("conversation:{id}");
         let (item, transition, proactive) = self.tx(host, |tx| {
             let changed = tx.execute(
-                &format!(
-                    "UPDATE main.attempts SET status='background_running'
-                 WHERE attempt_id=?1 AND status='running'"
-                ),
+                "UPDATE main.attempts SET status='background_running'
+                 WHERE attempt_id=?1 AND status='running'",
                 [owner],
             )?;
             if changed != 1 {
@@ -235,11 +233,9 @@ impl ActiveAttemptRuntime {
                 ));
             }
             let proactive: bool = tx.query_row(
-                &format!(
-                    "UPDATE main.work_requests SET status='completed',updated_at_ms=?2
+                "UPDATE main.work_requests SET status='completed',updated_at_ms=?2
                  WHERE request_id=?3 AND owner_attempt_id=?1 AND status='running'
-                 RETURNING source_kind='provider_proactive'"
-                ),
+                 RETURNING source_kind='provider_proactive'",
                 params![owner, now, request],
                 |r| r.get(0),
             )?;
@@ -251,20 +247,16 @@ impl ActiveAttemptRuntime {
                 metadata["steps"] = json!(steps);
             }
             let seq: i64 = tx.query_row(
-                &format!(
-                    "INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,
+                "INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,
                     content,anchors_json,attempt_id,metadata_json,created_at_ms)
                  SELECT ?1,?2,COALESCE(MAX(item_seq),0)+1,'assistant',?3,?4,'[]',?5,?6,?7
-                 FROM timeline_items WHERE conversation_id=?2 RETURNING item_seq"
-                ),
+                 FROM timeline_items WHERE conversation_id=?2 RETURNING item_seq",
                 params![item_id, id, kind, text, owner, metadata.to_string(), now],
                 |r| r.get(0),
             )?;
             tx.execute(
-                &format!(
-                    "UPDATE main.conversations SET revision=revision+1,updated_at_ms=?1
-                        WHERE conversation_id=?2"
-                ),
+                "UPDATE main.conversations SET revision=revision+1,updated_at_ms=?1
+                        WHERE conversation_id=?2",
                 params![now, id],
             )?;
             let item = append_stream_event(
@@ -389,9 +381,7 @@ impl LiveProviderSession {
         let id = &rt.conversation_id;
 
         let running: bool = tx.query_row(
-            &format!(
-                "SELECT status='background_running' AND cwd=?2 FROM attempts WHERE attempt_id=?1"
-            ),
+            "SELECT status='background_running' AND cwd=?2 FROM attempts WHERE attempt_id=?1",
             params![owner, self.cwd.to_string_lossy()],
             |r| r.get(0),
         )?;
@@ -450,11 +440,10 @@ impl LiveProviderSession {
         let now = now_ms();
         let turn = if let Some(task_id) = trigger {
             let request_id = format!("wr-{}", Uuid::new_v4());
-            tx.execute(&format!(
-                    "INSERT INTO main.work_requests(request_id,command_id,conversation_id,source_kind,
+            tx.execute("INSERT INTO main.work_requests(request_id,command_id,conversation_id,source_kind,
                         provider_instance_id,model,effort,options_json,prompt,status,owner_attempt_id,created_at_ms,updated_at_ms)
                      SELECT ?1,?1,conversation_id,'provider_proactive',provider_instance_id,model,effort,
-                        ?5,'','running',?2,?3,?3 FROM work_requests WHERE request_id=?4"),
+                        ?5,'','running',?2,?3,?3 FROM work_requests WHERE request_id=?4",
                     params![request_id,owner,now,rt.request_id,json!({"trigger_task_id":task_id}).to_string()])?;
             SendTurnRequest {
                 request_id,
@@ -503,9 +492,8 @@ impl LiveProviderSession {
             {
                 return Ok(None);
             }
-            tx.execute(&format!(
-                    "UPDATE main.work_requests SET status='running',owner_attempt_id=?1,updated_at_ms=?2
-                     WHERE request_id=?3"),params![owner,now,request_id])?;
+            tx.execute("UPDATE main.work_requests SET status='running',owner_attempt_id=?1,updated_at_ms=?2
+                     WHERE request_id=?3",params![owner,now,request_id])?;
             promote_admitted_user_item_in_tx(tx, id, &request_id, now)?;
             SendTurnRequest {
                 request_id,
@@ -516,7 +504,7 @@ impl LiveProviderSession {
             }
         };
         tx.execute(
-            &format!("UPDATE main.attempts SET status='running' WHERE attempt_id=?1"),
+            "UPDATE main.attempts SET status='running' WHERE attempt_id=?1",
             [owner],
         )?;
         let event = append_stream_event(
@@ -685,10 +673,8 @@ pub(crate) async fn next(
                     .worker(move |host| {
                         rt.tx(host, |tx| {
                             Ok(tx.execute(
-                                &format!(
                                 "UPDATE main.work_requests SET status='queued',owner_attempt_id=NULL
-                     WHERE request_id=?1 AND status='running' AND owner_attempt_id=?2"
-                            ),
+                     WHERE request_id=?1 AND status='running' AND owner_attempt_id=?2",
                                 params![request, rt.attempt_id],
                             )?)
                         })

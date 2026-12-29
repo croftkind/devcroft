@@ -168,7 +168,6 @@ impl Orchestrator {
                     &ws_id_bg,
                     &session_id_bg,
                     &command_id_bg,
-                    "start_review",
                     None,
                     input,
                 )
@@ -252,7 +251,6 @@ impl Orchestrator {
                     &ws_id_bg,
                     &session_id_bg,
                     &command_id_bg,
-                    "mcp_start_review",
                     Some((conv_id_bg.as_str(), att_id_bg.as_str())),
                     input,
                 )
@@ -480,7 +478,6 @@ impl Orchestrator {
         ws_id: &str,
         session_id: &str,
         command_id: &str,
-        _command_kind: &str,
         parent_caller: Option<(&str, &str)>,
         input: StartReviewInput,
     ) -> Result<CreatedReviewConversation, HostError> {
@@ -536,599 +533,656 @@ impl Orchestrator {
             }
             let ws_db = self.workspaces.open(ws_id)?;
 
-
-            // A detached pinning worker may have committed before its caller disconnected.
-            // Resume admission from the actual request, including after a failed checkout.
-            if let Some(created) = ws_db.with_conn(|conn| {
-                let mut stmt = conn.prepare("SELECT c.conversation_id, w.request_id, c.title,
-                    w.provider_instance_id, w.model, w.effort, c.snapshot_rel_path, c.pinned_refs_json,
-                    w.target_repos_json, w.prompt FROM work_requests w JOIN conversations c USING(conversation_id)
-                    WHERE w.command_id = ?1 AND c.session_id = ?2 AND c.kind = 'session_review'")?;
-                let mut rows = stmt.query(params![format!("{command_id}:req"), session_id])?;
-                let Some(row) = rows.next()? else { return Ok(None) };
-                if row.get::<_,String>(9)? != prompt {
-                    return Err(HostError::CommandConflict("review prompt changed".into()));
-                }
-                Ok(Some(CreatedReviewConversation {
-                    session_id: session_id.to_owned(), review_conversation_id: row.get(0)?,
-                    review_request_id: row.get(1)?, title: row.get(2)?, provider_instance_id: row.get(3)?,
-                    model: row.get(4)?, effort: row.get(5)?, snapshot_rel_path: row.get(6)?,
-                    pinned_refs: serde_json::from_str(&row.get::<_,String>(7)?)?,
-                    target_repos: serde_json::from_str(&row.get::<_,String>(8)?)?, deduplicated: true,
-                }))
-            })? {return Ok(created);}
-            // Load profile before acquiring checkout locks (lock order:
-            // host.db before checkout work / checkout locks).
-            let (profile_id, parent_defaults, parent_options_json) = ws_db
-                .with_conn(|conn| {
-                    let profile_id: String = conn
-                        .query_row(
-                            "SELECT profile_id FROM workspace_meta LIMIT 1",
-                            [],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .ok_or_else(|| {
-                            HostError::NotFound(format!("workspace '{ws_id}' metadata missing"))
-                        })?;
-                    let parent_row: Option<(String, String, String, String)> =
-                        if let Some((_, parent_att_id)) = parent_caller {
-                            conn.query_row(
-                                "SELECT wr.provider_instance_id, wr.model, wr.effort, wr.options_json
+            // A detached worker may have committed before the caller disconnected.
+            if let Some(created) =
+                ws_db.with_conn(|conn| existing_review(conn, command_id, session_id, &prompt))?
+            {
+                return Ok(created);
+            }
+            // Load the profile before taking checkout locks.
+            let (profile_id, parent_defaults, parent_options_json) = ws_db.with_conn(|conn| {
+                let profile_id: String = conn
+                    .query_row("SELECT profile_id FROM workspace_meta LIMIT 1", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .ok_or_else(|| {
+                        HostError::NotFound(format!("workspace '{ws_id}' metadata missing"))
+                    })?;
+                let parent_row: Option<(String, String, String, String)> =
+                    if let Some((_, parent_att_id)) = parent_caller {
+                        conn.query_row(
+                            "SELECT wr.provider_instance_id, wr.model, wr.effort, wr.options_json
                                  FROM attempts a
                                  JOIN work_requests wr ON wr.request_id = a.request_id
                                  WHERE a.attempt_id = ?1",
-                                params![parent_att_id],
-                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                            )
-                            .optional()?
-                        } else {
-                            None
-                        };
-                    let (parent_defaults, parent_opts) = match parent_row {
-                        Some((pi, model, effort, opts)) => (
-                            Some(ParentExecutionDefaults {
-                                provider_instance_id: pi,
-                                model,
-                                effort,
-                            }),
-                            opts,
-                        ),
-                        None => (None, "{}".to_owned()),
-                    };
-                    let parent_defaults = if parent_caller.is_none() {
-                        latest_main_defaults(conn, session_id)?
+                            params![parent_att_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()?
                     } else {
-                        parent_defaults
+                        None
                     };
-                    Ok((profile_id, parent_defaults, parent_opts))
-                })?;
+                let (parent_defaults, parent_opts) = match parent_row {
+                    Some((pi, model, effort, opts)) => (
+                        Some(ParentExecutionDefaults {
+                            provider_instance_id: pi,
+                            model,
+                            effort,
+                        }),
+                        opts,
+                    ),
+                    None => (None, "{}".to_owned()),
+                };
+                let parent_defaults = if parent_caller.is_none() {
+                    latest_main_defaults(conn, session_id)?
+                } else {
+                    parent_defaults
+                };
+                Ok((profile_id, parent_defaults, parent_opts))
+            })?;
             let profile = self.profiles.get(&profile_id)?;
             let resolved = resolve_delegated_target(
-                &profile, &raw_pi, &raw_provider, &raw_model, &raw_effort, parent_defaults.as_ref(),
+                &profile,
+                &raw_pi,
+                &raw_provider,
+                &raw_model,
+                &raw_effort,
+                parent_defaults.as_ref(),
             )?;
             let effective_options_json = match explicit_options_json {
                 Some(opts) => opts,
                 None => inherit_child_policy_options(&parent_options_json),
             };
 
-            let ws_dir = ws_db.workspace_dir().to_path_buf();
+            let review = ReviewCreation {
+                ws_id,
+                session_id,
+                command_id,
+                prompt: &prompt,
+                raw_title,
+                parent_caller,
+                resolved,
+                effective_options_json,
+            };
+            self.checkout_io_locks
+                .with_session_layout_lock(ws_id, session_id, || {
+                    review.pin_and_commit(self, &ws_db, &input.target_repos)
+                })
+        })
+    }
+}
 
-            self.checkout_io_locks.with_session_layout_lock(ws_id, session_id, || {
-                let initial_repos = ws_db.with_conn(|conn| {
-                    let phase: Option<String> = conn
-                        .query_row(
-                            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                            params![session_id],
-                            |r| r.get(0),
+fn existing_review(
+    conn: &Connection,
+    command_id: &str,
+    session_id: &str,
+    prompt: &str,
+) -> Result<Option<CreatedReviewConversation>, HostError> {
+    let mut stmt = conn.prepare("SELECT c.conversation_id, w.request_id, c.title,
+        w.provider_instance_id, w.model, w.effort, c.snapshot_rel_path, c.pinned_refs_json,
+        w.target_repos_json, w.prompt FROM work_requests w JOIN conversations c USING(conversation_id)
+        WHERE w.command_id = ?1 AND c.session_id = ?2 AND c.kind = 'session_review'")?;
+    let mut rows = stmt.query(params![format!("{command_id}:req"), session_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    if row.get::<_, String>(9)? != prompt {
+        return Err(HostError::CommandConflict("review prompt changed".into()));
+    }
+    Ok(Some(CreatedReviewConversation {
+        session_id: session_id.to_owned(),
+        review_conversation_id: row.get(0)?,
+        review_request_id: row.get(1)?,
+        title: row.get(2)?,
+        provider_instance_id: row.get(3)?,
+        model: row.get(4)?,
+        effort: row.get(5)?,
+        snapshot_rel_path: row.get(6)?,
+        pinned_refs: serde_json::from_str(&row.get::<_, String>(7)?)?,
+        target_repos: serde_json::from_str(&row.get::<_, String>(8)?)?,
+        deduplicated: true,
+    }))
+}
+
+fn review_repos(conn: &Connection, session_id: &str) -> Result<Vec<SessionRepoRow>, HostError> {
+    let phase: Option<String> = conn
+        .query_row(
+            "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match phase.as_deref() {
+        Some("active") => {}
+        Some(other) => {
+            return Err(HostError::FailedPrecondition(format!(
+                "cannot start review while session '{session_id}' cleanup_phase is '{other}'"
+            )));
+        }
+        None => {
+            return Err(HostError::NotFound(format!(
+                "session '{session_id}' was not found"
+            )));
+        }
+    }
+
+    let repos = load_session_repos_conn(conn, session_id)?;
+    if repos.is_empty() {
+        return Err(HostError::FailedPrecondition(format!(
+            "session '{session_id}' has no repositories"
+        )));
+    }
+    for repo in &repos {
+        if repo.checkout_phase == "failed" {
+            return Err(HostError::FailedPrecondition(format!(
+                "session repository '{}' checkout failed; retry checkouts before starting a review",
+                repo.repo_name
+            )));
+        }
+        if repo.checkout_phase != "ready" {
+            return Err(HostError::FailedPrecondition(format!(
+                "session repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all session checkouts to become ready before starting a full-layout review",
+                repo.repo_name, repo.checkout_phase
+            )));
+        }
+    }
+
+    Ok(repos)
+}
+
+fn pin_review_repos(
+    ws_db: &WorkspaceDb,
+    session_id: &str,
+    review_conv_id: &str,
+    repos_to_pin: &[SessionRepoRow],
+    normalized_target_repos: &[String],
+    created_review_refs: &mut Vec<(PathBuf, String)>,
+) -> Result<BTreeMap<String, PinnedReviewRepo>, HostError> {
+    let ws_dir = ws_db.workspace_dir();
+    let mut manifest: BTreeMap<String, PinnedReviewRepo> = BTreeMap::new();
+
+    for repo in repos_to_pin {
+        let repo_path = ws_dir.join(&repo.canonical_rel_path);
+        let baseline_checkpoint_oid = ws_db
+            .with_conn(|conn| {
+                latest_completed_checkpoint_oid(conn, session_id, &repo.workspace_repo_id)
+            })?
+            .unwrap_or_default();
+        if repo.write_lock_attempt_id.is_some() {
+            // Locked repo: NEVER inspect live working tree! Pin strictly to
+            // the latest completed canonical `attempt_checkpoints.after_oid`
+            // (or `base_oid` if no attempt has completed yet).
+            let (pinned_oid, effective_base_oid, pin_source) = if baseline_checkpoint_oid.is_empty()
+            {
+                (repo.base_oid.clone(), repo.base_oid.clone(), "base")
+            } else {
+                let effective_base = resolve_effective_base_oid_for_target(
+                    &repo_path,
+                    &repo.base_ref,
+                    &baseline_checkpoint_oid,
+                    &repo.base_oid,
+                );
+                (
+                    baseline_checkpoint_oid.clone(),
+                    effective_base,
+                    "checkpoint",
+                )
+            };
+            let modified = !effective_base_oid.is_empty() && pinned_oid != effective_base_oid;
+            manifest.insert(
+                repo.workspace_repo_id.clone(),
+                PinnedReviewRepo {
+                    repo_name: repo.repo_name.clone(),
+                    canonical_rel_path: repo.canonical_rel_path.clone(),
+                    base_oid: effective_base_oid,
+                    pinned_oid,
+                    baseline_checkpoint_oid,
+                    modified,
+                    targeted: false,
+                    dirty: false,
+                    locked_at_pin: true,
+                    pin_source: pin_source.to_owned(),
+                    review_ref: None,
+                },
+            );
+        } else {
+            // Idle repo: pin dirty working tree via synthetic commit under
+            // `refs/devcroft/reviews/<conv_id>/<repo>`, or clean `HEAD` (+
+            // protective review ref if not already retained by a checkpoint).
+            let effective_base_oid =
+                resolve_effective_base_oid(&repo_path, &repo.base_ref, &repo.base_oid);
+            let pin = pin_idle_repo_for_review(
+                &repo_path,
+                review_conv_id,
+                &repo.repo_name,
+                &effective_base_oid,
+                |head_oid| {
+                    ws_db.with_conn(|conn| {
+                        is_oid_retained_by_session_checkpoint(
+                            conn,
+                            session_id,
+                            &repo.workspace_repo_id,
+                            head_oid,
                         )
-                        .optional()?;
-                    match phase.as_deref() {
-                        Some("active") => {}
-                        Some(other) => {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "cannot start review while session '{session_id}' cleanup_phase is '{other}'"
-                            )));
-                        }
-                        None => {
-                            return Err(HostError::NotFound(format!(
-                                "session '{session_id}' was not found"
-                            )));
-                        }
-                    }
-                    load_session_repos_conn(conn, session_id)
-                })?;
+                    })
+                },
+            )?;
+            if let Some(ref_name) = &pin.review_ref {
+                created_review_refs.push((repo_path.clone(), ref_name.clone()));
+            }
+            manifest.insert(
+                repo.workspace_repo_id.clone(),
+                PinnedReviewRepo {
+                    repo_name: repo.repo_name.clone(),
+                    canonical_rel_path: repo.canonical_rel_path.clone(),
+                    base_oid: effective_base_oid,
+                    pinned_oid: pin.pinned_oid,
+                    baseline_checkpoint_oid,
+                    modified: pin.modified,
+                    targeted: false,
+                    dirty: pin.dirty,
+                    locked_at_pin: false,
+                    pin_source: pin.pin_source.to_owned(),
+                    review_ref: pin.review_ref,
+                },
+            );
+        }
+    }
 
-                if initial_repos.is_empty() {
+    // Compute `targeted` focus set: explicit `target_repos` if provided,
+    // otherwise all modified repos (falling back to all repos if clean).
+    let any_modified = manifest.values().any(|e| e.modified);
+    for entry in manifest.values_mut() {
+        entry.targeted = if !normalized_target_repos.is_empty() {
+            normalized_target_repos
+                .iter()
+                .any(|name| name == &entry.repo_name)
+        } else if any_modified {
+            entry.modified
+        } else {
+            true
+        };
+    }
+
+    Ok(manifest)
+}
+
+struct ReviewCreation<'a> {
+    ws_id: &'a str,
+    session_id: &'a str,
+    command_id: &'a str,
+    prompt: &'a str,
+    raw_title: Option<String>,
+    parent_caller: Option<(&'a str, &'a str)>,
+    resolved: ResolvedDelegatedTarget<'a>,
+    effective_options_json: String,
+}
+
+impl ReviewCreation<'_> {
+    fn pin_and_commit(
+        self,
+        host: &Orchestrator,
+        ws_db: &WorkspaceDb,
+        target_repos: &[String],
+    ) -> Result<CreatedReviewConversation, HostError> {
+        let session_id = self.session_id;
+        let initial_repos = ws_db.with_conn(|conn| review_repos(conn, session_id))?;
+        let targets = resolve_target_repos(&initial_repos, target_repos)?;
+        let ready_repo_ids: Vec<_> = initial_repos
+            .into_iter()
+            .map(|r| r.workspace_repo_id)
+            .collect();
+        host.checkout_io_locks
+            .with_repo_io_locks(self.ws_id, session_id, &ready_repo_ids, || {
+                let (main_id, repos) = self.recheck_layout(ws_db, &ready_repo_ids)?;
+                let review_conv_id = format!("conv-{}", Uuid::new_v4());
+                let mut created_refs = Vec::new();
+                let result = pin_review_repos(
+                    ws_db,
+                    session_id,
+                    &review_conv_id,
+                    &repos,
+                    &targets,
+                    &mut created_refs,
+                )
+                .and_then(|manifest| {
+                    self.commit(ws_db, &host.events, main_id, review_conv_id, manifest)
+                });
+                // A failed pin or transaction leaves no owner for the new refs.
+                if result.is_err() {
+                    for (path, name) in created_refs {
+                        let _ = delete_review_ref(&path, &name);
+                    }
+                }
+                result
+            })
+    }
+
+    fn recheck_layout(
+        &self,
+        ws_db: &WorkspaceDb,
+        ready_repo_ids: &[String],
+    ) -> Result<(Option<String>, Vec<SessionRepoRow>), HostError> {
+        let Self {
+            session_id,
+            parent_caller,
+            ..
+        } = *self;
+        // Re-read fresh session state & repo lock holders inside `checkout_io_locks`.
+        let (session_main_conv_id, fresh_repos) = ws_db.with_conn(|conn| {
+            let repos = review_repos(conn, session_id)?;
+            if let Some((parent_conv_id, parent_att_id)) = parent_caller {
+                let row: Option<(String, String)> = conn
+                    .query_row(
+                        "SELECT a.status, wr.conversation_id
+                         FROM attempts a
+                         JOIN work_requests wr ON wr.request_id = a.request_id
+                         WHERE a.attempt_id = ?1",
+                        params![parent_att_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((att_status, att_conv)) = row else {
                     return Err(HostError::FailedPrecondition(format!(
-                        "session '{session_id}' has no repositories"
+                        "parent attempt '{parent_att_id}' was not found"
+                    )));
+                };
+                if att_conv != parent_conv_id {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "parent attempt '{parent_att_id}' does not belong to conversation '{parent_conv_id}'"
                     )));
                 }
-                let normalized_target_repos =
-                    resolve_target_repos(&initial_repos, &input.target_repos)?;
-                for repo in &initial_repos {
-                    if repo.checkout_phase == "failed" {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "session repository '{}' checkout failed; retry checkouts before starting a review",
-                            repo.repo_name
-                        )));
-                    }
-                    if repo.checkout_phase != "ready" {
-                        return Err(HostError::FailedPrecondition(format!(
-                            "session repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all session checkouts to become ready before starting a full-layout review",
-                            repo.repo_name, repo.checkout_phase
-                        )));
-                    }
+                if !matches!(
+                    att_status.as_str(),
+                    "dispatching" | "running" | "waiting_for_input"
+                ) {
+                    return Err(HostError::FailedPrecondition(format!(
+                        "parent attempt '{parent_att_id}' in status '{att_status}' cannot start a review"
+                    )));
                 }
+            }
 
-                let ready_repo_ids: Vec<String> = initial_repos
-                    .iter()
-                    .map(|r| r.workspace_repo_id.clone())
-                    .collect();
-
-                self.checkout_io_locks.with_repo_io_locks(
-                    ws_id,
-                    session_id,
-                    &ready_repo_ids,
-                    || {
-
-
-                        // Re-read fresh session state & repo lock holders inside `checkout_io_locks`.
-                        let (session_main_conv_id, fresh_repos) = ws_db.with_conn(|conn| {
-                            let phase: Option<String> = conn
-                                .query_row(
-                                    "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
-                                    params![session_id],
-                                    |r| r.get(0),
-                                )
-                                .optional()?;
-                            if phase.as_deref() != Some("active") {
-                                return Err(HostError::FailedPrecondition(format!(
-                                    "cannot start review while session '{session_id}' cleanup_phase is '{}'",
-                                    phase.as_deref().unwrap_or("missing")
-                                )));
-                            }
-
-                            if let Some((parent_conv_id, parent_att_id)) = parent_caller {
-                                let row: Option<(String, String)> = conn
-                                    .query_row(
-                                        "SELECT a.status, wr.conversation_id
-                                         FROM attempts a
-                                         JOIN work_requests wr ON wr.request_id = a.request_id
-                                         WHERE a.attempt_id = ?1",
-                                        params![parent_att_id],
-                                        |r| Ok((r.get(0)?, r.get(1)?)),
-                                    )
-                                    .optional()?;
-                                let Some((att_status, att_conv)) = row else {
-                                    return Err(HostError::FailedPrecondition(format!(
-                                        "parent attempt '{parent_att_id}' was not found"
-                                    )));
-                                };
-                                if att_conv != parent_conv_id {
-                                    return Err(HostError::FailedPrecondition(format!(
-                                        "parent attempt '{parent_att_id}' does not belong to conversation '{parent_conv_id}'"
-                                    )));
-                                }
-                                if !matches!(
-                                    att_status.as_str(),
-                                    "dispatching" | "running" | "waiting_for_input"
-                                ) {
-                                    return Err(HostError::FailedPrecondition(format!(
-                                        "parent attempt '{parent_att_id}' in status '{att_status}' cannot start a review"
-                                    )));
-                                }
-                            }
-
-                            let main_conv: Option<String> = conn
-                                .query_row(
-                                    "SELECT conversation_id FROM conversations
-                                     WHERE session_id = ?1 AND kind = 'session_main'
-                                     LIMIT 1",
-                                    params![session_id],
-                                    |r| r.get(0),
-                                )
-                                .optional()?;
-                            let repos = load_session_repos_conn(conn, session_id)?;
-                            Ok((main_conv, repos))
-                        })?;
-
-                        for repo in &fresh_repos {
-                            if repo.checkout_phase == "failed" {
-                                return Err(HostError::FailedPrecondition(format!(
-                                    "session repository '{}' checkout failed; retry checkouts before starting a review",
-                                    repo.repo_name
-                                )));
-                            }
-                            if repo.checkout_phase != "ready" {
-                                return Err(HostError::FailedPrecondition(format!(
-                                    "session repository '{}' checkout is '{}' (deferred while a root-writable turn is active); wait for all session checkouts to become ready before starting a full-layout review",
-                                    repo.repo_name, repo.checkout_phase
-                                )));
-                            }
-                        }
-                        let ready_set: HashSet<&str> =
-                            ready_repo_ids.iter().map(String::as_str).collect();
-                        if fresh_repos
-                            .iter()
-                            .any(|r| !ready_set.contains(r.workspace_repo_id.as_str()))
-                        {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "session '{session_id}' repository layout changed during review pinning; retry starting the review"
-                            )));
-                        }
-                        let repos_to_pin = fresh_repos;
-                        if repos_to_pin.is_empty() {
-                            return Err(HostError::FailedPrecondition(format!(
-                                "session '{session_id}' has no ready repositories to review"
-                            )));
-                        }
-
-                        let review_conv_id = format!("conv-{}", Uuid::new_v4());
-                        let mut created_review_refs: Vec<(PathBuf, String)> = Vec::new();
-                        let mut manifest: BTreeMap<String, PinnedReviewRepo> = BTreeMap::new();
-
-                        for repo in &repos_to_pin {
-                            let repo_path = ws_dir.join(&repo.canonical_rel_path);
-                            let baseline_checkpoint_oid = ws_db
-                                .with_conn(|conn| {
-                                    latest_completed_checkpoint_oid(
-                                        conn,
-                                        session_id,
-                                        &repo.workspace_repo_id,
-                                    )
-                                })?
-                                .unwrap_or_default();
-                            if repo.write_lock_attempt_id.is_some() {
-                                // Locked repo: NEVER inspect live working tree! Pin strictly to
-                                // the latest completed canonical `attempt_checkpoints.after_oid`
-                                // (or `base_oid` if no attempt has completed yet).
-                                let (pinned_oid, effective_base_oid, pin_source) =
-                                    if baseline_checkpoint_oid.is_empty() {
-                                        (repo.base_oid.clone(), repo.base_oid.clone(), "base")
-                                    } else {
-                                        let effective_base = resolve_effective_base_oid_for_target(
-                                            &repo_path,
-                                            &repo.base_ref,
-                                            &baseline_checkpoint_oid,
-                                            &repo.base_oid,
-                                        );
-                                        (
-                                            baseline_checkpoint_oid.clone(),
-                                            effective_base,
-                                            "checkpoint",
-                                        )
-                                    };
-                                let modified = !effective_base_oid.is_empty()
-                                    && pinned_oid != effective_base_oid;
-                                manifest.insert(
-                                    repo.workspace_repo_id.clone(),
-                                    PinnedReviewRepo {
-                                        repo_name: repo.repo_name.clone(),
-                                        canonical_rel_path: repo.canonical_rel_path.clone(),
-                                        base_oid: effective_base_oid,
-                                        pinned_oid,
-                                        baseline_checkpoint_oid,
-                                        modified,
-                                        targeted: false,
-                                        dirty: false,
-                                        locked_at_pin: true,
-                                        pin_source: pin_source.to_owned(),
-                                        review_ref: None,
-                                    },
-                                );
-                            } else {
-                                // Idle repo: pin dirty working tree via synthetic commit under
-                                // `refs/devcroft/reviews/<conv_id>/<repo>`, or clean `HEAD` (+
-                                // protective review ref if not already retained by a checkpoint).
-                                let effective_base_oid = resolve_effective_base_oid(
-                                    &repo_path,
-                                    &repo.base_ref,
-                                    &repo.base_oid,
-                                );
-                                let pin_res = pin_idle_repo_for_review(
-                                    &repo_path,
-                                    &review_conv_id,
-                                    &repo.repo_name,
-                                    &effective_base_oid,
-                                    |head_oid| {
-                                        ws_db.with_conn(|conn| {
-                                            is_oid_retained_by_session_checkpoint(
-                                                conn,
-                                                session_id,
-                                                &repo.workspace_repo_id,
-                                                head_oid,
-                                            )
-                                        })
-                                    },
-                                );
-                                match pin_res {
-                                    Ok(pin) => {
-                                        if let Some(ref_name) = &pin.review_ref {
-                                            created_review_refs
-                                                .push((repo_path.clone(), ref_name.clone()));
-                                        }
-                                        manifest.insert(
-                                            repo.workspace_repo_id.clone(),
-                                            PinnedReviewRepo {
-                                                repo_name: repo.repo_name.clone(),
-                                                canonical_rel_path: repo.canonical_rel_path.clone(),
-                                                base_oid: effective_base_oid,
-                                                pinned_oid: pin.pinned_oid,
-                                                baseline_checkpoint_oid,
-                                                modified: pin.modified,
-                                                targeted: false,
-                                                dirty: pin.dirty,
-                                                locked_at_pin: false,
-                                                pin_source: pin.pin_source.to_owned(),
-                                                review_ref: pin.review_ref,
-                                            },
-                                        );
-                                    }
-                                    Err(err) => {
-                                        for (prev_path, prev_ref) in &created_review_refs {
-                                            let _ = delete_review_ref(prev_path, prev_ref);
-                                        }
-                                        return Err(err);
-                                    }
-                                }
-                            }
-                        }
-
-                        // Compute `targeted` focus set: explicit `target_repos` if provided,
-                        // otherwise all modified repos (falling back to all repos if clean).
-                        let any_modified = manifest.values().any(|e| e.modified);
-                        for entry in manifest.values_mut() {
-                            entry.targeted = if !normalized_target_repos.is_empty() {
-                                normalized_target_repos
-                                    .iter()
-                                    .any(|name| name == &entry.repo_name)
-                            } else if any_modified {
-                                entry.modified
-                            } else {
-                                true
-                            };
-                        }
-
-                        let targeted_repo_names: Vec<String> = manifest
-                            .values()
-                            .filter(|e| e.targeted)
-                            .map(|e| e.repo_name.clone())
-                            .collect();
-                        let resolved_instance = resolved.instance;
-                        let resolved_model = resolved.model;
-                        let resolved_effort = resolved.effort;
-                        let review_title = raw_title
-                            .clone()
-                            .unwrap_or_else(|| default_review_title(&manifest));
-                        let pinned_refs_json = serde_json::to_string(&manifest)?;
-                        let snapshot_rel_path =
-                            format!("sessions/{session_id}/review-snapshots/{review_conv_id}");
-                        let review_request_id = format!("req-{}", Uuid::new_v4());
-                        let review_user_item_id = format!("item-{}", Uuid::new_v4());
-                        let source_kind = if parent_caller.is_some() {
-                            "parent_delegation"
-                        } else {
-                            "user"
-                        };
-                        let parent_conv_id = parent_caller
-                            .map(|(c, _)| c.to_owned())
-                            .or(session_main_conv_id);
-                        let parent_att_id = parent_caller.map(|(_, a)| a.to_owned());
-
-                        let tx_res = ws_db.with_tx_post_commit(
-                            |tx| {
-
-
-                                let now = now_ms();
-                                tx.execute(
-                                    "INSERT INTO main.conversations (
-                                         conversation_id, kind, session_id, parent_conversation_id,
-                                         pull_request_id, title, provider_instance_id,
-                                         pinned_refs_json, snapshot_rel_path,
-                                         revision, created_at_ms, updated_at_ms
-                                     ) VALUES (?1, 'session_review', ?2, ?3, NULL, ?4, ?5, ?6, ?7, 1, ?8, ?8)",
-                                    params![
-                                        review_conv_id,
-                                        session_id,
-                                        parent_conv_id,
-                                        review_title,
-                                        resolved_instance.provider_instance_id,
-                                        pinned_refs_json,
-                                        snapshot_rel_path,
-                                        now
-                                    ],
-                                )?;
-
-                                let review_req_command_id = format!("{command_id}:req");
-                                tx.execute(
-                                    "INSERT INTO main.work_requests (
-                                         request_id, command_id, conversation_id, source_kind,
-                                         provider_instance_id, model, effort, options_json,
-                                         target_repos_json, anchors_json, prompt, wake_depth,
-                                         status, created_at_ms, updated_at_ms
-                                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', '[]', ?9, 0, 'queued', ?10, ?10)",
-                                    params![
-                                        review_request_id,
-                                        review_req_command_id,
-                                        review_conv_id,
-                                        source_kind,
-                                        resolved_instance.provider_instance_id,
-                                        resolved_model,
-                                        resolved_effort,
-                                        effective_options_json,
-                                        prompt,
-                                        now
-                                    ],
-                                )?;
-
-                                tx.execute(
-                                    "INSERT INTO main.timeline_items (
-                                         item_id, conversation_id, item_seq, role, kind, content,
-                                         anchors_json, attempt_id, metadata_json, created_at_ms
-                                     ) VALUES (?1, ?2, 1, 'user', 'message', ?3, '[]', NULL, ?4, ?5)",
-                                    params![
-                                        review_user_item_id,
-                                        review_conv_id,
-                                        prompt,
-                                        json!({
-                                            "request_id": review_request_id,
-                                            "source_kind": source_kind,
-                                            "target_repos": targeted_repo_names,
-                                        })
-                                        .to_string(),
-                                        now
-                                    ],
-                                )?;
-
-                                let mut evts = Vec::new();
-                                if let Some(main_cid) = parent_conv_id.as_deref() {
-                                    let pin_badges: Vec<String> = manifest
-                                        .values()
-                                        .filter(|e| e.targeted || e.modified)
-                                        .map(|e| {
-                                            format!(
-                                                "{} @ {}",
-                                                e.repo_name,
-                                                short_oid(&e.pinned_oid)
-                                            )
-                                        })
-                                        .collect();
-                                    let badge_text = if pin_badges.is_empty() {
-                                        "clean session".to_owned()
-                                    } else {
-                                        pin_badges.join(" · ")
-                                    };
-                                    let card_content = format!(
-                                        "Started independent review '{review_title}' ({badge_text})"
-                                    );
-                                    evts.push(append_system_timeline_item_in_tx(
-                                        tx,
-                                        main_cid,
-                                        "review_started",
-                                        &card_content,
-                                        parent_att_id.as_deref(),
-                                        &json!({
-                                            "review_conversation_id": review_conv_id,
-                                            "review_request_id": review_request_id,
-                                            "title": review_title,
-                                            "target_repos": targeted_repo_names,
-                                            "pinned_refs": manifest,
-                                            "provider_instance_id": resolved_instance.provider_instance_id,
-                                            "model": resolved_model,
-                                            "effort": resolved_effort,
-                                        }),
-                                        now,
-                                    )?);
-                                    evts.push(append_stream_event(
-                                        tx,
-                                        &format!("conversation:{main_cid}"),
-                                        "review_started",
-                                        &json!({
-                                            "session_id": session_id,
-                                            "review_conversation_id": review_conv_id,
-                                            "review_request_id": review_request_id,
-                                            "title": review_title,
-                                            "target_repos": targeted_repo_names,
-                                        }),
-                                    )?);
-                                }
-
-                                evts.push(append_stream_event(
-                                    tx,
-                                    &format!("conversation:{review_conv_id}"),
-                                    "conversation_created",
-                                    &json!({
-                                        "workspace_id": ws_id,
-                                        "conversation_id": review_conv_id,
-                                        "kind": "session_review",
-                                        "session_id": session_id,
-                                        "parent_conversation_id": parent_conv_id,
-                                    }),
-                                )?);
-                                evts.push(append_stream_event(
-                                    tx,
-                                    &format!("conversation:{review_conv_id}"),
-                                    "timeline_item_added",
-                                    &json!({
-                                        "conversation_id": review_conv_id,
-                                        "item_id": review_user_item_id,
-                                        "item_seq": 1,
-                                        "role": "user",
-                                        "kind": "message",
-                                    }),
-                                )?);
-                                evts.push(append_stream_event(
-                                    tx,
-                                    &format!("conversation:{review_conv_id}"),
-                                    "work_enqueued",
-                                    &json!({
-                                        "conversation_id": review_conv_id,
-                                        "request_id": review_request_id,
-                                        "source_kind": source_kind,
-                                        "status": "queued",
-                                        "target_repos": [],
-                                        "revision": 1,
-                                    }),
-                                )?);
-                                evts.push(append_stream_event(
-                                    tx,
-                                    &format!("workspace:{ws_id}"),
-                                    "review_started",
-                                    &json!({
-                                        "session_id": session_id,
-                                        "review_conversation_id": review_conv_id,
-                                        "review_request_id": review_request_id,
-                                        "title": review_title,
-                                        "target_repos": targeted_repo_names,
-                                    }),
-                                )?);
-
-                                let created = CreatedReviewConversation {
-                                    session_id: session_id.to_owned(),
-                                    review_conversation_id: review_conv_id.clone(),
-                                    review_request_id: review_request_id.clone(),
-                                    title: review_title.clone(),
-                                    provider_instance_id: resolved_instance
-                                        .provider_instance_id
-                                        .clone(),
-                                    model: resolved_model.clone(),
-                                    effort: resolved_effort.clone(),
-                                    snapshot_rel_path: snapshot_rel_path.clone(),
-                                    pinned_refs: manifest.clone(),
-                                    target_repos: targeted_repo_names.clone(),
-                                    deduplicated: false,
-                                };
-
-                                Ok((created, evts))
-                            },
-                            |(_, evts)| {
-                                for evt in evts {
-                                    self.events.publish_workspace(ws_id, evt.clone());
-                                }
-                                Ok(())
-                            },
-                        );
-
-                        match tx_res {
-                            Ok((created, _)) => {
-                                if created.deduplicated {
-                                    for (prev_path, prev_ref) in &created_review_refs {
-                                        let _ = delete_review_ref(prev_path, prev_ref);
-                                    }
-                                }
-                                Ok(created)
-                            }
-                            Err(err) => {
-                                for (prev_path, prev_ref) in &created_review_refs {
-                                    let _ = delete_review_ref(prev_path, prev_ref);
-                                }
-                                Err(err)
-                            }
-                        }
-                    },
+            let main_conv: Option<String> = conn
+                .query_row(
+                    "SELECT conversation_id FROM conversations
+                     WHERE session_id = ?1 AND kind = 'session_main'
+                     LIMIT 1",
+                    params![session_id],
+                    |r| r.get(0),
                 )
-            })
-        })
+                .optional()?;
+            Ok((main_conv, repos))
+        })?;
+        let ready_set: HashSet<&str> = ready_repo_ids.iter().map(String::as_str).collect();
+        if fresh_repos
+            .iter()
+            .any(|r| !ready_set.contains(r.workspace_repo_id.as_str()))
+        {
+            return Err(HostError::FailedPrecondition(format!(
+                "session '{session_id}' repository layout changed during review pinning; retry starting the review"
+            )));
+        }
+
+        Ok((session_main_conv_id, fresh_repos))
+    }
+
+    fn commit(
+        self,
+        ws_db: &WorkspaceDb,
+        events: &EventBus,
+        session_main_conv_id: Option<String>,
+        review_conv_id: String,
+        manifest: BTreeMap<String, PinnedReviewRepo>,
+    ) -> Result<CreatedReviewConversation, HostError> {
+        let Self {
+            ws_id,
+            session_id,
+            command_id,
+            prompt,
+            raw_title,
+            parent_caller,
+            resolved,
+            effective_options_json,
+        } = self;
+        let targeted_repo_names: Vec<String> = manifest
+            .values()
+            .filter(|e| e.targeted)
+            .map(|e| e.repo_name.clone())
+            .collect();
+        let review_title = raw_title.unwrap_or_else(|| default_review_title(&manifest));
+        let pinned_refs_json = serde_json::to_string(&manifest)?;
+        let snapshot_rel_path = format!("sessions/{session_id}/review-snapshots/{review_conv_id}");
+        let review_request_id = format!("req-{}", Uuid::new_v4());
+        let review_user_item_id = format!("item-{}", Uuid::new_v4());
+        let source_kind = review_source_kind(parent_caller.is_some());
+        let parent_conv_id = parent_caller
+            .map(|(c, _)| c.to_owned())
+            .or(session_main_conv_id);
+        let parent_att_id = parent_caller.map(|(_, a)| a.to_owned());
+
+        let created = CreatedReviewConversation {
+            session_id: session_id.to_owned(),
+            review_conversation_id: review_conv_id,
+            review_request_id,
+            title: review_title,
+            provider_instance_id: resolved.instance.provider_instance_id.clone(),
+            model: resolved.model,
+            effort: resolved.effort,
+            snapshot_rel_path,
+            pinned_refs: manifest,
+            target_repos: targeted_repo_names,
+            deduplicated: false,
+        };
+        ws_db.with_tx_post_commit(
+            |tx| {
+                let now = now_ms();
+                tx.execute(
+                    "INSERT INTO main.conversations (
+                         conversation_id, kind, session_id, parent_conversation_id,
+                         pull_request_id, title, provider_instance_id,
+                         pinned_refs_json, snapshot_rel_path,
+                         revision, created_at_ms, updated_at_ms
+                     ) VALUES (?1, 'session_review', ?2, ?3, NULL, ?4, ?5, ?6, ?7, 1, ?8, ?8)",
+                    params![
+                        created.review_conversation_id,
+                        session_id,
+                        parent_conv_id,
+                        created.title,
+                        created.provider_instance_id,
+                        pinned_refs_json,
+                        created.snapshot_rel_path,
+                        now
+                    ],
+                )?;
+
+                let review_req_command_id = format!("{command_id}:req");
+                tx.execute(
+                    "INSERT INTO main.work_requests (
+                         request_id, command_id, conversation_id, source_kind,
+                         provider_instance_id, model, effort, options_json,
+                         target_repos_json, anchors_json, prompt, wake_depth,
+                         status, created_at_ms, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', '[]', ?9, 0, 'queued', ?10, ?10)",
+                    params![
+                        created.review_request_id,
+                        review_req_command_id,
+                        created.review_conversation_id,
+                        source_kind,
+                        created.provider_instance_id,
+                        created.model,
+                        created.effort,
+                        effective_options_json,
+                        prompt,
+                        now
+                    ],
+                )?;
+
+                tx.execute(
+                    "INSERT INTO main.timeline_items (
+                         item_id, conversation_id, item_seq, role, kind, content,
+                         anchors_json, attempt_id, metadata_json, created_at_ms
+                     ) VALUES (?1, ?2, 1, 'user', 'message', ?3, '[]', NULL, ?4, ?5)",
+                    params![
+                        review_user_item_id,
+                        created.review_conversation_id,
+                        prompt,
+                        json!({
+                            "request_id": created.review_request_id,
+                            "source_kind": source_kind,
+                            "target_repos": created.target_repos,
+                        })
+                        .to_string(),
+                        now
+                    ],
+                )?;
+
+                created.append_start_events(
+                    tx, ws_id, parent_conv_id.as_deref(), parent_att_id.as_deref(),
+                    &review_user_item_id, now,
+                )
+            },
+            |evts| {
+                for evt in evts {
+                    events.publish_workspace(ws_id, evt.clone());
+                }
+                Ok(())
+            },
+        )?;
+        Ok(created)
+    }
+}
+
+fn review_source_kind(delegated: bool) -> &'static str {
+    if delegated {
+        "parent_delegation"
+    } else {
+        "user"
+    }
+}
+
+impl CreatedReviewConversation {
+    fn append_start_events(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        ws_id: &str,
+        parent_conv_id: Option<&str>,
+        parent_att_id: Option<&str>,
+        review_user_item_id: &str,
+        now: i64,
+    ) -> Result<Vec<EventEnvelope>, HostError> {
+        let Self {
+            session_id,
+            review_conversation_id: review_conv_id,
+            review_request_id,
+            title: review_title,
+            provider_instance_id,
+            model: resolved_model,
+            effort: resolved_effort,
+            target_repos: targeted_repo_names,
+            pinned_refs: manifest,
+            ..
+        } = self;
+        let source_kind = review_source_kind(parent_att_id.is_some());
+        let mut evts = Vec::new();
+        if let Some(main_cid) = parent_conv_id {
+            let pin_badges: Vec<String> = manifest
+                .values()
+                .filter(|e| e.targeted || e.modified)
+                .map(|e| format!("{} @ {}", e.repo_name, short_oid(&e.pinned_oid)))
+                .collect();
+            let badge_text = if pin_badges.is_empty() {
+                "clean session".to_owned()
+            } else {
+                pin_badges.join(" · ")
+            };
+            let card_content =
+                format!("Started independent review '{review_title}' ({badge_text})");
+            evts.push(
+                append_system_timeline_item_in_tx(
+                    tx,
+                    main_cid,
+                    "review_started",
+                    &card_content,
+                    parent_att_id,
+                    &json!({
+                        "review_conversation_id": review_conv_id,
+                        "review_request_id": review_request_id,
+                        "title": review_title,
+                        "target_repos": targeted_repo_names,
+                        "pinned_refs": manifest,
+                        "provider_instance_id": provider_instance_id,
+                        "model": resolved_model,
+                        "effort": resolved_effort,
+                    }),
+                    now,
+                )?
+                .event,
+            );
+            evts.push(append_stream_event(
+                tx,
+                &format!("conversation:{main_cid}"),
+                "review_started",
+                &json!({
+                    "session_id": session_id,
+                    "review_conversation_id": review_conv_id,
+                    "review_request_id": review_request_id,
+                    "title": review_title,
+                    "target_repos": targeted_repo_names,
+                }),
+            )?);
+        }
+
+        evts.push(append_stream_event(
+            tx,
+            &format!("conversation:{review_conv_id}"),
+            "conversation_created",
+            &json!({
+                "workspace_id": ws_id,
+                "conversation_id": review_conv_id,
+                "kind": "session_review",
+                "session_id": session_id,
+                "parent_conversation_id": parent_conv_id,
+            }),
+        )?);
+        evts.push(append_stream_event(
+            tx,
+            &format!("conversation:{review_conv_id}"),
+            "timeline_item_added",
+            &json!({
+                "conversation_id": review_conv_id,
+                "item_id": review_user_item_id,
+                "item_seq": 1,
+                "role": "user",
+                "kind": "message",
+            }),
+        )?);
+        evts.push(append_stream_event(
+            tx,
+            &format!("conversation:{review_conv_id}"),
+            "work_enqueued",
+            &json!({
+                "conversation_id": review_conv_id,
+                "request_id": review_request_id,
+                "source_kind": source_kind,
+                "status": "queued",
+                "target_repos": [],
+                "revision": 1,
+            }),
+        )?);
+        evts.push(append_stream_event(
+            tx,
+            &format!("workspace:{ws_id}"),
+            "review_started",
+            &json!({
+                "session_id": session_id,
+                "review_conversation_id": review_conv_id,
+                "review_request_id": review_request_id,
+                "title": review_title,
+                "target_repos": targeted_repo_names,
+            }),
+        )?);
+
+        Ok(evts)
     }
 }

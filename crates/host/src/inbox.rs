@@ -6,7 +6,6 @@ use devcroft_protocol::v1::{
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
-use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 use uuid::Uuid;
@@ -14,7 +13,7 @@ use uuid::Uuid;
 use crate::{
     db::{
         AGENT_INBOX_SCOPE, EventBus, HostDb, WorkspaceRegistry, append_stream_event,
-        query_high_water_seq, scope_matches,
+        query_high_water_seq,
     },
     error::{HostError, now_ms, require_text},
 };
@@ -790,74 +789,11 @@ impl InboxManager {
         &self,
         request: SubscribeInboxRequest,
     ) -> Result<ReceiverStream<Result<EventEnvelope, Status>>, HostError> {
-        let after_seq = request.after_seq;
         let scope = inbox_scope(request.global_notifications);
-        let mut live_rx = self.events.subscribe_host();
-        let (resnapshot_required, replay) = self.host_db.replay_events(scope, after_seq)?;
-        let (tx, rx) = mpsc::channel(256);
-
-        tokio::spawn(async move {
-            if resnapshot_required {
-                let _ = tx
-                    .send(Ok(EventEnvelope {
-                        seq: 0,
-                        scope: scope.to_owned(),
-                        kind: "resnapshot".to_owned(),
-                        payload_json: "{\"reason\":\"cursor_pruned\"}".to_owned(),
-                        resnapshot_required: true,
-                    }))
-                    .await;
-                return;
-            }
-
-            let mut last_seq = after_seq;
-            for evt in replay {
-                if evt.seq > last_seq {
-                    last_seq = evt.seq;
-                }
-                if tx.send(Ok(evt)).await.is_err() {
-                    return;
-                }
-            }
-
-            loop {
-                let incoming = tokio::select! {
-                    incoming = live_rx.recv() => incoming,
-                    () = tx.closed() => break,
-                };
-                match incoming {
-                    Ok(evt) => {
-                        if !scope_matches(scope, &evt.scope) {
-                            continue;
-                        }
-                        if evt.seq > 0 {
-                            if evt.seq <= last_seq {
-                                continue;
-                            }
-                            last_seq = evt.seq;
-                        }
-                        if tx.send(Ok(evt)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let _ = tx
-                            .send(Ok(EventEnvelope {
-                                seq: 0,
-                                scope: scope.to_owned(),
-                                kind: "resnapshot".to_owned(),
-                                payload_json: "{\"reason\":\"stream_lagged\"}".to_owned(),
-                                resnapshot_required: true,
-                            }))
-                            .await;
-                        break;
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-
-        Ok(ReceiverStream::new(rx))
+        self.events
+            .stream("", scope.to_owned(), request.after_seq, |scope, after| {
+                self.host_db.replay_events(scope, after)
+            })
     }
 }
 

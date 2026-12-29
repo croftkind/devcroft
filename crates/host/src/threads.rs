@@ -2,28 +2,23 @@ use std::sync::Arc;
 
 use devcroft_agent_runtime::usage::{ContextUsage, ProviderUsage};
 use devcroft_protocol::v1::{
-    AnswerRequestRequest, AnswerRequestResponse, ArtifactPublication, AttemptRecord, AttemptStatus,
-    CancelAttemptRequest, CancelAttemptResponse, CancelQueuedWorkRequest, CancelQueuedWorkResponse,
-    ColdWake, ConversationKind, ConversationSnapshot, ConversationSummary,
-    CreateConversationRequest, DelegateChildRequest, DelegateChildResponse, DelegationRecord,
-    DelegationStatus, DeleteGeneralChatRequest, DeleteGeneralChatResponse, EnqueueWorkRequest,
-    EnqueueWorkResponse, EventEnvelope, GetConversationRequest, ListConversationsRequest,
-    ListConversationsResponse, RenameConversationRequest, ResolveUncertainAttemptRequest,
-    ResolveUncertainAttemptResponse, RetryAttemptRequest, RetryAttemptResponse, RuntimeRequestKind,
-    RuntimeRequestRecord, RuntimeRequestStatus, StartReviewRequest, StartReviewResponse,
+    ArtifactPublication, AttemptRecord, AttemptStatus, ColdWake, ConversationKind,
+    ConversationSnapshot, ConversationSummary, CreateConversationRequest, DelegationRecord,
+    DelegationStatus, DeleteGeneralChatRequest, DeleteGeneralChatResponse, EventEnvelope,
+    GetConversationRequest, ListConversationsRequest, ListConversationsResponse,
+    RenameConversationRequest, RuntimeRequestKind, RuntimeRequestRecord, RuntimeRequestStatus,
     SubscribeEventsRequest, TimelineItem, WorkRequestRecord, WorkRequestSource, WorkRequestStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 use uuid::Uuid;
 
 use crate::{
-    db::{EventBus, HostDb, WorkspaceDb, WorkspaceRegistry, append_stream_event, scope_matches},
+    db::{EventBus, HostDb, WorkspaceRegistry, append_stream_event},
     error::{HostError, now_ms, require_text},
-    orchestrator::{AttemptRecoverySummary, Orchestrator},
+    orchestrator::Orchestrator,
     profiles::ProfileManager,
 };
 
@@ -46,6 +41,11 @@ pub(crate) fn attempt_context_event(
     }
 }
 
+pub(crate) struct AppendedTimelineItem {
+    pub item_id: String,
+    pub event: EventEnvelope,
+}
+
 pub(crate) fn append_system_timeline_item_in_tx(
     tx: &rusqlite::Transaction<'_>,
     conversation_id: &str,
@@ -54,7 +54,7 @@ pub(crate) fn append_system_timeline_item_in_tx(
     attempt_id: Option<&str>,
     metadata: &Value,
     now: i64,
-) -> Result<EventEnvelope, HostError> {
+) -> Result<AppendedTimelineItem, HostError> {
     let next_seq: i64 = tx.query_row(
         "SELECT COALESCE(MAX(item_seq), 0) + 1
          FROM timeline_items WHERE conversation_id = ?1",
@@ -84,7 +84,7 @@ pub(crate) fn append_system_timeline_item_in_tx(
          WHERE conversation_id = ?2",
         params![now, conversation_id],
     )?;
-    append_stream_event(
+    let event = append_stream_event(
         tx,
         &format!("conversation:{conversation_id}"),
         "timeline_item_added",
@@ -96,7 +96,8 @@ pub(crate) fn append_system_timeline_item_in_tx(
             "kind": kind,
             "attempt_id": attempt_id,
         }),
-    )
+    )?;
+    Ok(AppendedTimelineItem { item_id, event })
 }
 
 pub struct ThreadManager {
@@ -122,74 +123,6 @@ impl ThreadManager {
             events,
             orchestrator,
         })
-    }
-
-    pub fn recover_attempts_on_startup(&self) -> Result<AttemptRecoverySummary, HostError> {
-        self.orchestrator.recover_attempts_on_startup()
-    }
-
-    pub async fn schedule_queued_work_after_startup(&self) -> usize {
-        self.orchestrator.schedule_queued_work_after_startup().await
-    }
-
-    pub fn terminate_in_memory_handles(&self) {
-        self.orchestrator.terminate_in_memory_handles();
-    }
-
-    pub async fn enqueue_work(
-        &self,
-        req: EnqueueWorkRequest,
-    ) -> Result<EnqueueWorkResponse, HostError> {
-        self.orchestrator.enqueue_work(req).await
-    }
-
-    pub async fn cancel_attempt(
-        &self,
-        req: CancelAttemptRequest,
-    ) -> Result<CancelAttemptResponse, HostError> {
-        self.orchestrator.cancel_attempt(req).await
-    }
-
-    pub async fn cancel_queued_work(
-        &self,
-        req: CancelQueuedWorkRequest,
-    ) -> Result<CancelQueuedWorkResponse, HostError> {
-        self.orchestrator.cancel_queued_work(req).await
-    }
-
-    pub async fn retry_attempt(
-        &self,
-        req: RetryAttemptRequest,
-    ) -> Result<RetryAttemptResponse, HostError> {
-        self.orchestrator.retry_attempt(req).await
-    }
-
-    pub async fn resolve_uncertain_attempt(
-        &self,
-        req: ResolveUncertainAttemptRequest,
-    ) -> Result<ResolveUncertainAttemptResponse, HostError> {
-        self.orchestrator.resolve_uncertain_attempt(req).await
-    }
-
-    pub async fn answer_request(
-        &self,
-        req: AnswerRequestRequest,
-    ) -> Result<AnswerRequestResponse, HostError> {
-        self.orchestrator.answer_request(req).await
-    }
-
-    pub async fn delegate_child(
-        &self,
-        req: DelegateChildRequest,
-    ) -> Result<DelegateChildResponse, HostError> {
-        self.orchestrator.delegate_child(req).await
-    }
-
-    pub async fn start_review(
-        &self,
-        req: StartReviewRequest,
-    ) -> Result<StartReviewResponse, HostError> {
-        self.orchestrator.start_review(req).await
     }
 
     pub fn list_conversations(
@@ -600,83 +533,19 @@ impl ThreadManager {
         &self,
         req: SubscribeEventsRequest,
     ) -> Result<ReceiverStream<Result<EventEnvelope, Status>>, HostError> {
-        let scope = req.scope;
-        let after_seq = req.after_seq;
-        let (mut live_rx, resnapshot_required, replay) = if req.workspace_id.trim().is_empty() {
-            let live_rx = self.events.subscribe_host();
-            let (resnapshot, replay) = self.host_db.replay_events(&scope, after_seq)?;
-            (live_rx, resnapshot, replay)
+        let ws_id = req.workspace_id.trim();
+        if ws_id.is_empty() {
+            self.events
+                .stream("", req.scope, req.after_seq, |scope, after| {
+                    self.host_db.replay_events(scope, after)
+                })
         } else {
-            let ws_id = req.workspace_id.trim();
-            let ws_db = self.workspaces.open(ws_id)?;
-            let live_rx = self.events.subscribe_workspace(ws_id);
-            let (resnapshot, replay) = ws_db.replay_events(&scope, after_seq)?;
-            (live_rx, resnapshot, replay)
-        };
-
-        let (tx, rx) = mpsc::channel(256);
-        tokio::spawn(async move {
-            if resnapshot_required {
-                let _ = tx
-                    .send(Ok(EventEnvelope {
-                        seq: 0,
-                        scope: scope.clone(),
-                        kind: "resnapshot".to_owned(),
-                        payload_json: "{\"reason\":\"cursor_pruned\"}".to_owned(),
-                        resnapshot_required: true,
-                    }))
-                    .await;
-                return;
-            }
-
-            let mut last_seq = after_seq;
-            for evt in replay {
-                if evt.seq > last_seq {
-                    last_seq = evt.seq;
-                }
-                if tx.send(Ok(evt)).await.is_err() {
-                    return;
-                }
-            }
-
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = tx.closed() => break,
-                    recv = live_rx.recv() => match recv {
-                        Ok(evt) => {
-                            if !scope_matches(&scope, &evt.scope) {
-                                continue;
-                            }
-                            if evt.seq > 0 {
-                                if evt.seq <= last_seq {
-                                    continue;
-                                }
-                                last_seq = evt.seq;
-                            }
-                            if tx.send(Ok(evt)).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            let _ = tx
-                                .send(Ok(EventEnvelope {
-                                    seq: 0,
-                                    scope: scope.clone(),
-                                    kind: "resnapshot".to_owned(),
-                                    payload_json: "{\"reason\":\"stream_lagged\"}".to_owned(),
-                                    resnapshot_required: true,
-                                }))
-                                .await;
-                            break;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-            }
-        });
-
-        Ok(ReceiverStream::new(rx))
+            let db = self.workspaces.open(ws_id)?;
+            self.events
+                .stream(ws_id, req.scope, req.after_seq, |scope, after| {
+                    db.replay_events(scope, after)
+                })
+        }
     }
 }
 
@@ -686,8 +555,20 @@ pub fn load_workspace_conversation_summaries(
     session_id: Option<&str>,
     kind: Option<&str>,
 ) -> Result<Vec<ConversationSummary>, HostError> {
-    let mut stmt = conn.prepare(
-        "SELECT c.conversation_id, c.kind, COALESCE(c.session_id, ''),
+    let mut stmt = conn.prepare(&format!(
+        "{SUMMARY_QUERY}
+         WHERE (?1 IS NULL OR c.session_id = ?1)
+           AND (?2 IS NULL OR c.kind = ?2)
+         ORDER BY c.created_at_ms ASC"
+    ))?;
+    Ok(stmt
+        .query_map(params![session_id, kind], |row| {
+            conversation_summary(row, workspace_id)
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+const SUMMARY_QUERY: &str = "SELECT c.conversation_id, c.kind, COALESCE(c.session_id, ''),
                 COALESCE(c.parent_conversation_id, ''), COALESCE(c.pull_request_id, ''),
                 c.title, c.provider_instance_id, c.pinned_refs_json,
                 c.revision, c.created_at_ms, c.updated_at_ms,
@@ -702,42 +583,39 @@ pub fn load_workspace_conversation_summaries(
                  WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending') AS pending_req_count,
                 EXISTS(SELECT 1 FROM delegations d
                  WHERE d.child_conversation_id = c.conversation_id AND d.status = 'blocked') AS is_blocked,
-                (SELECT COUNT(*) FROM background_tasks b WHERE b.conversation_id=c.conversation_id)
-         FROM conversations c
-         WHERE (?1 IS NULL OR c.session_id = ?1)
-           AND (?2 IS NULL OR c.kind = ?2)
-         ORDER BY c.created_at_ms ASC",
-    )?;
-    let mut rows = stmt.query(params![session_id, kind])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let kind_str: String = row.get(1)?;
-        let attempt_status_str: Option<String> = row.get(11)?;
-        out.push(ConversationSummary {
-            active_background_task_count: row.get(15)?,
-            conversation_id: row.get(0)?,
-            workspace_id: workspace_id.to_owned(),
-            profile_id: String::new(),
-            session_id: row.get(2)?,
-            parent_conversation_id: row.get(3)?,
-            pull_request_id: row.get(4)?,
-            kind: conversation_kind_from_db(&kind_str) as i32,
-            title: row.get(5)?,
-            provider_instance_id: row.get(6)?,
-            pinned_refs_json: row.get(7)?,
-            active_attempt_status: attempt_status_str
-                .as_deref()
-                .map(attempt_status_from_db)
-                .unwrap_or(AttemptStatus::Unspecified) as i32,
-            queued_count: row.get(12)?,
-            pending_request_count: row.get(13)?,
-            blocked: row.get::<_, i64>(14)? != 0,
-            revision: row.get(8)?,
-            created_at_ms: row.get(9)?,
-            updated_at_ms: row.get(10)?,
-        });
-    }
-    Ok(out)
+                (SELECT COUNT(*) FROM background_tasks b WHERE b.conversation_id = c.conversation_id),
+                COALESCE(c.profile_id, '')
+         FROM conversations c";
+
+fn conversation_summary(
+    row: &rusqlite::Row<'_>,
+    workspace_id: &str,
+) -> rusqlite::Result<ConversationSummary> {
+    let kind_str: String = row.get(1)?;
+    let attempt_status_str: Option<String> = row.get(11)?;
+    Ok(ConversationSummary {
+        active_background_task_count: row.get(15)?,
+        conversation_id: row.get(0)?,
+        workspace_id: workspace_id.to_owned(),
+        profile_id: row.get(16)?,
+        session_id: row.get(2)?,
+        parent_conversation_id: row.get(3)?,
+        pull_request_id: row.get(4)?,
+        kind: conversation_kind_from_db(&kind_str) as i32,
+        title: row.get(5)?,
+        provider_instance_id: row.get(6)?,
+        pinned_refs_json: row.get(7)?,
+        active_attempt_status: attempt_status_str
+            .as_deref()
+            .map(attempt_status_from_db)
+            .unwrap_or(AttemptStatus::Unspecified) as i32,
+        queued_count: row.get(12)?,
+        pending_request_count: row.get(13)?,
+        blocked: row.get::<_, i64>(14)? != 0,
+        revision: row.get(8)?,
+        created_at_ms: row.get(9)?,
+        updated_at_ms: row.get(10)?,
+    })
 }
 
 fn list_workspace_conversations(
@@ -758,52 +636,13 @@ fn list_general_conversations(
     conn: &Connection,
     profile_id: &str,
 ) -> Result<Vec<ConversationSummary>, HostError> {
-    let mut stmt = conn.prepare(
-        "SELECT c.conversation_id, c.profile_id, c.title, c.provider_instance_id,
-                c.revision, c.created_at_ms, c.updated_at_ms,
-                (SELECT a.status
-                 FROM attempts a
-                 JOIN work_requests wr ON wr.request_id = a.request_id
-                 WHERE wr.conversation_id = c.conversation_id
-                 ORDER BY a.created_at_ms DESC LIMIT 1),
-                (SELECT COUNT(*) FROM work_requests wr
-                 WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
-                (SELECT COUNT(*) FROM runtime_requests rr
-                 WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending'),
-                (SELECT COUNT(*) FROM background_tasks b WHERE b.conversation_id=c.conversation_id)
-         FROM conversations c
-         WHERE c.profile_id = ?1
-         ORDER BY c.updated_at_ms DESC",
-    )?;
-    let mut rows = stmt.query(params![profile_id])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let attempt_status_str: Option<String> = row.get(7)?;
-        out.push(ConversationSummary {
-            active_background_task_count: row.get(10)?,
-            conversation_id: row.get(0)?,
-            workspace_id: String::new(),
-            profile_id: row.get(1)?,
-            session_id: String::new(),
-            parent_conversation_id: String::new(),
-            pull_request_id: String::new(),
-            kind: ConversationKind::General as i32,
-            title: row.get(2)?,
-            provider_instance_id: row.get(3)?,
-            pinned_refs_json: "{}".to_owned(),
-            active_attempt_status: attempt_status_str
-                .as_deref()
-                .map(attempt_status_from_db)
-                .unwrap_or(AttemptStatus::Unspecified) as i32,
-            queued_count: row.get(8)?,
-            pending_request_count: row.get(9)?,
-            blocked: false,
-            revision: row.get(4)?,
-            created_at_ms: row.get(5)?,
-            updated_at_ms: row.get(6)?,
-        });
-    }
-    Ok(out)
+    let mut stmt = conn.prepare(&format!(
+        "{SUMMARY_QUERY}
+         WHERE c.profile_id = ?1 ORDER BY c.updated_at_ms DESC"
+    ))?;
+    Ok(stmt
+        .query_map([profile_id], |row| conversation_summary(row, ""))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 pub(crate) fn load_workspace_conversation_snapshot(
@@ -815,56 +654,9 @@ pub(crate) fn load_workspace_conversation_snapshot(
 ) -> Result<ConversationSnapshot, HostError> {
     let summary = conn
         .query_row(
-            "SELECT c.conversation_id, c.kind, COALESCE(c.session_id, ''),
-                    COALESCE(c.parent_conversation_id, ''), COALESCE(c.pull_request_id, ''),
-                    c.title, c.provider_instance_id, c.pinned_refs_json,
-                    c.revision, c.created_at_ms, c.updated_at_ms,
-                    (SELECT a.status
-                     FROM attempts a
-                     JOIN work_requests wr ON wr.request_id = a.request_id
-                     WHERE wr.conversation_id = c.conversation_id
-                     ORDER BY a.created_at_ms DESC, a.rowid DESC LIMIT 1),
-                    (SELECT COUNT(*) FROM work_requests wr
-                     WHERE wr.conversation_id = c.conversation_id AND wr.status = 'queued'),
-                    (SELECT COUNT(*) FROM runtime_requests rr
-                     WHERE rr.conversation_id = c.conversation_id AND rr.status = 'pending'),
-                    EXISTS(SELECT 1 FROM delegations d
-                     WHERE d.child_conversation_id = c.conversation_id AND d.status = 'blocked'), COALESCE(c.profile_id, '')
-             FROM conversations c
-             WHERE c.conversation_id = ?1",
-            params![conversation_id],
-            |row| {
-                let kind_str: String = row.get(1)?;
-                let attempt_status_str: Option<String> = row.get(11)?;
-                Ok(ConversationSummary {
-                    active_background_task_count: conn.query_row(
-                        "SELECT COUNT(*) FROM background_tasks WHERE conversation_id=?1",
-                        [row.get::<_, String>(0)?],
-                        |r| r.get(0),
-                    )?,
-                    conversation_id: row.get(0)?,
-                    workspace_id: workspace_id.to_owned(),
-                    profile_id: row.get(15)?,
-                    session_id: row.get(2)?,
-                    parent_conversation_id: row.get(3)?,
-                    pull_request_id: row.get(4)?,
-                    kind: conversation_kind_from_db(&kind_str) as i32,
-                    title: row.get(5)?,
-                    provider_instance_id: row.get(6)?,
-                    pinned_refs_json: row.get(7)?,
-                    active_attempt_status: attempt_status_str
-                        .as_deref()
-                        .map(attempt_status_from_db)
-                        .unwrap_or(AttemptStatus::Unspecified)
-                        as i32,
-                    queued_count: row.get(12)?,
-                    pending_request_count: row.get(13)?,
-                    blocked: row.get::<_, i64>(14)? != 0,
-                    revision: row.get(8)?,
-                    created_at_ms: row.get(9)?,
-                    updated_at_ms: row.get(10)?,
-                })
-            },
+            &format!("{SUMMARY_QUERY} WHERE c.conversation_id = ?1"),
+            [conversation_id],
+            |row| conversation_summary(row, workspace_id),
         )
         .optional()?
         .ok_or_else(|| {
@@ -1423,9 +1215,6 @@ fn delegation_status_from_db(status: &str) -> DelegationStatus {
         _ => DelegationStatus::Unspecified,
     }
 }
-
-#[allow(dead_code)]
-fn _assert_workspace_db_type(_db: &WorkspaceDb) {}
 
 pub(crate) fn load_background_tasks(
     conn: &Connection,

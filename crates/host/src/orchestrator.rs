@@ -1,3 +1,4 @@
+use crate::db::workspace::load_session_repos_conn;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     future::Future,
@@ -24,8 +25,7 @@ use devcroft_protocol::v1::{
     DelegateChildRequest, DelegateChildResponse, EnqueueWorkRequest, EnqueueWorkResponse,
     EventEnvelope, GetSessionRequest, Profile, ProviderInstance, ProviderKind,
     ResolveUncertainAttemptRequest, ResolveUncertainAttemptResponse, RetryAttemptRequest,
-    RetryAttemptResponse, RuntimeRequestRecord, Session, StartReviewRequest, StartReviewResponse,
-    TimelineItem, WorkRequestRecord,
+    RetryAttemptResponse, Session, StartReviewRequest, StartReviewResponse, TimelineItem,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -682,13 +682,11 @@ pub(crate) fn promote_admitted_user_item_in_tx(
 ) -> Result<(), HostError> {
     let item: Option<(String, i64)> = tx
         .query_row(
-            &format!(
-                "SELECT item_id, item_seq FROM timeline_items
+            "SELECT item_id, item_seq FROM timeline_items
                  WHERE conversation_id = ?1
                    AND role = 'user'
                    AND json_extract(metadata_json, '$.request_id') = ?2
-                 LIMIT 1"
-            ),
+                 LIMIT 1",
             params![conversation_id, request_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -697,15 +695,13 @@ pub(crate) fn promote_admitted_user_item_in_tx(
         return Ok(());
     };
     let max_seq: i64 = tx.query_row(
-        &format!(
-            "SELECT COALESCE(MAX(item_seq), 0) FROM timeline_items WHERE conversation_id = ?1"
-        ),
+        "SELECT COALESCE(MAX(item_seq), 0) FROM timeline_items WHERE conversation_id = ?1",
         params![conversation_id],
         |r| r.get(0),
     )?;
     if item_seq < max_seq {
         tx.execute(
-            &format!("UPDATE main.timeline_items SET item_seq = ?1, created_at_ms = ?2 WHERE item_id = ?3"),
+            "UPDATE main.timeline_items SET item_seq = ?1, created_at_ms = ?2 WHERE item_id = ?3",
             params![max_seq + 1, now, item_id],
         )?;
     }
@@ -739,44 +735,6 @@ struct InFlightAttemptRow {
     session_id: Option<String>,
     provider_instance_id: String,
     requires_session_close: bool,
-}
-
-fn load_session_repos_conn(
-    conn: &Connection,
-    session_id: &str,
-) -> Result<Vec<SessionRepoRow>, HostError> {
-    let mut stmt = conn.prepare(
-        "SELECT tr.session_id, tr.workspace_repo_id, wr.repo_name, wr.discovery_rel_path,
-                wr.default_branch, tr.strategy, tr.canonical_rel_path, tr.branch_name,
-                tr.base_ref, tr.base_oid, tr.checkout_phase, tr.checkout_error,
-                tr.write_lock_attempt_id, tr.updated_at_ms, wr.source_repo_id
-         FROM session_repos tr
-         JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-         WHERE tr.session_id = ?1
-         ORDER BY wr.repo_name ASC",
-    )?;
-    let rows = stmt
-        .query_map(params![session_id], |row| {
-            Ok(SessionRepoRow {
-                source_repo_id: row.get(14)?,
-                session_id: row.get(0)?,
-                workspace_repo_id: row.get(1)?,
-                repo_name: row.get(2)?,
-                discovery_rel_path: row.get(3)?,
-                default_branch: row.get(4)?,
-                strategy: row.get(5)?,
-                canonical_rel_path: row.get(6)?,
-                branch_name: row.get(7)?,
-                base_ref: row.get(8)?,
-                base_oid: row.get(9)?,
-                checkout_phase: row.get(10)?,
-                checkout_error: row.get(11)?,
-                write_lock_attempt_id: row.get(12)?,
-                updated_at_ms: row.get(13)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
 }
 
 fn load_session_and_handoff(
@@ -1375,17 +1333,6 @@ struct ResolvedDelegatedTarget<'a> {
     effort: String,
 }
 
-#[allow(dead_code)]
-fn _assert_proto_types(
-    _: (
-        &WorkRequestRecord,
-        &AttemptRecord,
-        &TimelineItem,
-        &RuntimeRequestRecord,
-    ),
-) {
-}
-
 #[test]
 fn completed_turn_keeps_only_updates_before_the_reply() {
     for (stream, answer, updates) in [
@@ -1661,19 +1608,17 @@ mod delegation_tests {
 mod recovery;
 use recovery::load_attempt_execution_meta;
 mod admission;
+mod delegation;
 mod dispatch;
 mod events;
+mod mcp_ops;
 mod queue;
 mod rollover;
 mod settlement;
 pub(crate) mod warm;
-use settlement::finalize_and_commit_attempt_settlement;
-mod delegation;
-mod mcp_ops;
 use delegation::{
-    default_child_title, inherit_child_policy_options, is_delegated_parent_attempt_active,
-    latest_main_defaults, profile_context_fields, resolve_delegated_target,
-    settle_delegation_in_tx,
+    inherit_child_policy_options, is_delegated_parent_attempt_active, latest_main_defaults,
+    profile_context_fields, resolve_delegated_target, settle_delegation_in_tx,
 };
 mod reviews;
 use reviews::{build_review_extra_instructions, parse_pinned_review_manifest, short_oid};
