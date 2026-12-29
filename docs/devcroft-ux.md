@@ -79,6 +79,10 @@ See the [Session and Task redesign](session-and-task-redesign.md) for the worksp
 - After a repo lock clears, clean buffers reload from disk. Unsaved buffers offer a comparison and let the developer keep their draft.
 - The session diff groups changes by repo and offers changes against the checkout base, uncommitted changes, and per-turn checkpoint diffs. A diff selection can be attached to a prompt as a link back to the selected lines.
 
+### Links in session chat
+- Use `[Limiter](api/src/limiter.rs)` for a file in the `api` repository. Encode spaces as `%20`. The Editor opens the session checkout when ready, otherwise the workspace mirror. Absolute paths and local `file://` links must point inside a ready checkout for this session or a workspace repository.
+- To share a screenshot, add it as a PNG, JPEG, GIF or WebP asset using `create_artifact` and paste the asset’s returned `chat_markdown` into the reply. Keep the leading `!` for an inline image or remove it for a text link that opens the preview.
+
 ### Artifacts
 - Open the origin thread when available or choose **Discuss in new session**. Switching between them preserves the draft and its selection.
 - The sidebar shows each artifact’s last update and supports search and format filters. Choose a revision from the title, switch between Preview and Source, or jump to a Markdown section from On this page. The assistant can summarize the selected revision, explain decisions, and identify open questions and risks.
