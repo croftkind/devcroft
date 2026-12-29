@@ -9,6 +9,7 @@ import {
   type WorkspaceRepoDto,
 } from "devcroft/native";
 import { nextCommandId } from "./hostUtils";
+import { recordModelUse } from "./recentModels";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import {
   defaultSelectionForInstances,
@@ -120,6 +121,7 @@ export function CreateChildThreadDialog(props: {
       if (!res.conversation) {
         throw new Error("Host did not return the created child conversation.");
       }
+      recordModelUse(instances().find((inst) => inst.providerInstanceId === sel.providerInstanceId), sel);
       props.onCreated(res.conversation);
     } catch (err) {
       error.set(err instanceof Error ? err.message : String(err));

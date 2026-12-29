@@ -28,6 +28,7 @@ import folderSvg from "../assets/icons/ui/folder.svg";
 import terminalSvg from "../assets/icons/ui/terminal.svg";
 import commandSvg from "../assets/icons/ui/command.svg";
 import refreshSvg from "../assets/icons/ui/refresh.svg";
+import swapSvg from "../assets/icons/ui/swap.svg";
 import panelLeftSvg from "../assets/icons/ui/panel-left.svg";
 import listViewSvg from "../assets/icons/ui/list-view.svg";
 import panelRightSvg from "../assets/icons/ui/panel-right.svg";
@@ -92,6 +93,7 @@ const ICON_ASSETS = {
   terminal: terminalSvg,
   command: commandSvg,
   refresh: refreshSvg,
+  swap: swapSvg,
   panelLeft: panelLeftSvg,
   listView: listViewSvg,
   panelRight: panelRightSvg,

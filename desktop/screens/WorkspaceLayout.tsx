@@ -4,6 +4,7 @@ import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveChecko
 import { createWorkspaceNavigation } from "./workspaceNavigation";
 import { createSessionStore, type SessionDraftTask } from "./sessionStore";
 import { createWorkspaceStore } from "./workspaceStore";
+import { recordModelUse } from "./recentModels";
 import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 import { token, Scroll, Storage, View, batch, cleanup, computed, effect, host, keymap, lifecycle, openUrl, platform, signal, untracked, windowSize, type InputRef, type ViewRef } from "nsh";
 import { Tooltip } from "../ui/Overlay";
@@ -2013,6 +2014,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     actionBusy.set(true);
     actionError.set("");
     try {
+      const inst = activeProfile()?.providerInstances.find((item) => item.providerInstanceId === selection.providerInstanceId);
       const session = await WorkspaceHost.createSession({
         continuation: branch,
         commandId,
@@ -2026,6 +2028,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         anchorsJson: JSON.stringify(anchors),
       }
       );
+      recordModelUse(inst, selection);
       // Starting a task draft is not a status change. Only mark the attached
       // implementation target in progress once its session actually exists.
       if (startTaskId && session.linkedTasks.some((task) => task.taskId === startTaskId && task.status === "todo")) {
@@ -2217,6 +2220,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       expectedRevision: 0,
     }
     );
+    recordModelUse(inst, sel);
     rememberModel(wsId, sel);
     enqueueReceipts.delete(convId);
     if (disposed) return;

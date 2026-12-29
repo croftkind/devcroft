@@ -3197,10 +3197,8 @@ test("drafts implementation sessions from task and subtask headings before sendi
   await app.waitFor("label:Message");
   await app.press("label:Model");
   await app.waitFor("label:GPT-6.2-Astra");
-  await app.press("label:GPT-6.2-Astra");
-  await app.waitFor("label:Reasoning effort: Ultra");
-  await app.press("label:Reasoning effort: Ultra");
-  await app.keyboard.press("escape");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Ultra");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.type("label:Message", " Add regression tests.");
   rejectCreation = true;
   await app.press("label:Send message");
@@ -4701,8 +4699,8 @@ test("provider tabs fit labels, compact icons and reserve overflow slots for the
   expect(providerTabLayout(ids, 104, 301, ["c"], "", "f").visible).toEqual(["c", "f"]);
 });
 
-test("model picker keeps all seven effort labels inside their buttons at default and extra large sizes", async () => {
-  for (const scale of ["default", "xlarge"]) {
+test("model picker keeps all seven effort labels inside their buttons across font sizes", async () => {
+  for (const scale of ["small", "default", "xlarge"]) {
     const app = await open("./App.tsx", {
       width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
       modules: {
@@ -4713,18 +4711,119 @@ test("model picker keeps all seven effort labels inside their buttons at default
     await app.waitFor("Add rate limiting");
     await app.press("label:Model");
     await app.waitFor("label:GPT-6.2-Sol");
-    await app.press("label:GPT-6.2-Sol");
-    await app.waitFor("label:Reasoning effort: Persistent");
-    const group = app.layout("id:effort-options")!;
-    const first = app.layout("label:Reasoning effort: Low")!;
-    const last = app.layout("label:Reasoning effort: Persistent")!;
+    await app.waitFor("label:GPT-6.2-Sol · Codex Work · Persistent");
+    const group = app.layout("id:effort-options-pi-codex-1-gpt-6.2-sol")!;
+    const first = app.layout("label:GPT-6.2-Sol · Codex Work · Low")!;
+    const last = app.layout("label:GPT-6.2-Sol · Codex Work · Persistent")!;
     const label = app.layout("Persistent")!;
     expect(last.x + last.width).toBeLessThanOrEqual(group.x + group.width);
     expect(last.y + last.height).toBeLessThanOrEqual(group.y + group.height);
     expect(label.x - last.x).toBeGreaterThanOrEqual(4);
     expect(last.x + last.width - label.x - label.width).toBeGreaterThanOrEqual(4);
-    if (scale === "default") expect(last.y).toBe(first.y);
+    expect(last.y).toBe(first.y);
   }
+});
+
+test("model picker restores five recent models across accounts and moves reused models to the top", async () => {
+  const state = createFixtureState();
+  const instances = state.profiles[0].providerInstances;
+  instances.push({ ...instances[0], providerInstanceId: "pi-alt", displayName: "Codex Personal" });
+  instances.push({ ...instances[0], providerInstanceId: "pi-old", displayName: "Codex Other" });
+  const key = "devcroft.modelPicker.recentByProfile";
+  const sol = { providerInstanceId: "pi-codex-1", model: "gpt-6.2-sol", effort: "High" };
+  const personal = { ...sol, providerInstanceId: "pi-alt", effort: "Persistent" };
+  const scripted = { providerInstanceId: "pi-scripted-1", model: "scripted-v1", effort: "Fixed" };
+  const astra = { ...sol, model: "gpt-6.2-astra" };
+  const altAstra = { ...astra, providerInstanceId: "pi-alt" };
+  const retired = { ...sol, model: "retired" };
+  const older = { ...sol, providerInstanceId: "pi-old", effort: "Low" };
+  const storage = new Map([[key, JSON.stringify({
+    "prof-work": [retired, scripted, sol, personal, astra, altAstra, older],
+  })]]);
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+    modules: {
+      "devcroft/native": buildNativeMocks(state),
+      "nsh": {
+        "Storage.getItem": async (key: string) => storage.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => { storage.set(key, value); },
+      },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  await app.press("label:Model");
+  const first = "label:Recent: Scripted v1 · Scripted Local";
+  const work = "label:Recent: GPT-6.2-Sol · Codex Work";
+  const alternate = "label:Recent: GPT-6.2-Sol · Codex Personal";
+  await app.waitFor(first);
+  expect(app.layout(first)!.y).toBeLessThan(app.layout(work)!.y);
+  expect(app.layout("label:Recent: GPT-6.2-Astra · Codex Personal")!.y)
+    .toBeGreaterThan(app.layout(alternate)!.y);
+  expect(app.shows("label:Recent: GPT-6.2-Sol · Codex Other")).toBe(false);
+  expect(app.accessibility("label:GPT-6.2-Sol · Codex Other · Low")?.selected).toBe(true);
+  expect(app.accessibility(work)?.selected).toBe(true);
+  await app.keyboard.press("down");
+  expect(app.accessibility(alternate)?.selected).toBe(true);
+  await app.keyboard.press("enter");
+  await app.type("label:Message", "Use the personal account");
+  await app.press("label:Send message");
+  await app.waitFor("Use the personal account");
+  const created = state.calls.find((call) => call.name === "WorkspaceHost.createSession");
+  expect(created?.args[3]).toBe("pi-alt");
+  expect(created?.args[6]).toBe("persistent");
+  expect(JSON.parse(storage.get(key)!)["prof-work"]).toEqual([personal, retired, scripted, sol, astra, altAstra, older]);
+  await app.press("label:Model");
+  await app.waitFor(alternate);
+  expect(app.layout(alternate)!.y).toBeLessThan(app.layout(first)!.y);
+  await app.press("label:Filter models: Codex");
+  expect(app.shows(alternate)).toBe(false);
+  await app.press("label:Filter models: All");
+  await app.type("label:Search models", "Sol");
+  expect(app.shows(alternate)).toBe(false);
+  await app.waitFor("label:GPT-6.2-Sol");
+});
+
+test("model picker previews efforts, cancels, applies once, and swaps exact combinations", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  const sol = "label:Model >> text:GPT-6.2-Sol";
+  const ultra = "label:GPT-6.2-Astra · Codex Work · Ultra";
+  await app.press("label:Model");
+  await app.waitFor(ultra);
+  await app.keyboard.press("down");
+  await app.keyboard.press("right");
+  expect(app.accessibility(ultra)?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor(sol);
+  await app.waitFor("label:Model >> text:High");
+  await app.press("label:Model");
+  expect(app.accessibility(ultra)?.selected).toBe(false);
+  await app.type("label:Search models", "astra");
+  await app.keyboard.press("right");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("label:Search models"));
+  await app.waitFor("label:Model >> text:Ultra");
+  await app.press("label:Switch to GPT-6.2-Sol · High (Codex Work)");
+  await app.waitFor(sol);
+  await app.press("label:Switch to GPT-6.2-Astra · Ultra (Codex Work)");
+  await app.waitFor("label:Model >> text:Ultra");
+  await app.press("label:Model");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Low");
+  await app.waitFor("label:Model >> text:Low");
+  await app.press("label:Switch to GPT-6.2-Astra · Ultra (Codex Work)");
+  await app.press("label:Model");
+  await app.press("label:Scripted v1");
+  await app.waitFor("label:Model >> text:Fixed");
+  await app.press("label:Model");
+  await app.press("label:GPT-6.2-Astra");
+  await app.waitFor("label:Model >> text:Ultra");
+  expect(state.calls.some(c => c.name === "WorkspaceHost.createSession")).toBe(false);
 });
 
 test("provider tabs keep one-click filters on a single row at both label densities", async () => {
@@ -4737,7 +4836,7 @@ test("provider tabs keep one-click filters on a single row at both label densiti
       }
     }
     const app = await open("./App.tsx", {
-      width: 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
+      width: compact ? 390 : 1440, height: 900, platform: "macos", clock: { time: Date.now() }, host: {},
       modules: { "devcroft/native": buildNativeMocks(state) },
     });
     await app.waitFor("Add rate limiting");
@@ -4748,6 +4847,9 @@ test("provider tabs keep one-click filters on a single row at both label densiti
     const last = compact ? "label:Filter models: OpenCode" : "label:Filter models: Scripted";
     await app.waitFor(last);
     expect(app.layout(codex)!.width === 28).toBe(compact);
+    const model = app.layout("label:GPT-6.2-Sol")!;
+    const effort = app.layout("label:GPT-6.2-Sol · Codex Work · Low")!;
+    expect(effort.y >= model.y + model.height).toBe(compact);
     expect(app.layout(last)!.y).toBe(app.layout("label:Filter models: All")!.y);
     await app.press(last);
     expect(app.accessibility(last)?.selected).toBe(true);
@@ -4849,10 +4951,8 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   // Active session: choose live Codex model + Ultra effort.
   await app.press("label:Model");
   await app.waitFor("label:GPT-6.2-Astra");
-  await app.press("label:GPT-6.2-Astra");
-  await app.waitFor("label:Reasoning effort: Ultra");
-  await app.press("label:Reasoning effort: Ultra");
-  await app.keyboard.press("escape");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Ultra");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.type("label:Message", "Run with Astra ultra");
   await app.press("label:Send message");
   const codexEnqueue = state.calls.find((c) => c.name === "ThreadHost.enqueueWork");
@@ -4882,11 +4982,11 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   await app.waitFor("label:Gemini 4 Carbon");
   await app.waitFor("label:Refresh Antigravity Personal models");
   await app.press("label:Claude Opus");
-  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.waitFor("label:Usage & Limits >> text:19%");
   await app.press("label:Model");
   await app.press("label:Gemini 4 Carbon");
-  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.waitFor("label:Usage & Limits >> text:92%");
   await app.type("label:Message", "Explore the workspace");
   await app.press("label:Send message");
@@ -4897,8 +4997,7 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   await app.waitFor("Antigravity Personal");
   await app.press("label:Model");
   await app.press("label:Orchestrator (Neon)");
-  await app.waitFor("label:Reasoning effort: Fixed");
-  await app.keyboard.press("escape");
+  await app.waitFor("label:Model >> text:Fixed");
   await app.type("label:Message", "Continue using Orchestrator");
   await app.press("label:Send message");
   const switched = state.calls.filter((call) => call.name === "ThreadHost.enqueueWork").at(-1);
@@ -4909,12 +5008,18 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   // New session: Claude live model selection & persistence across subsequent New Session.
   await app.press("label:New Session");
   await app.press("label:Model");
+  const orchestrator = "label:Recent: Orchestrator (Neon) · Antigravity Personal";
+  const carbon = "label:Recent: Gemini 4 Carbon · Antigravity Personal";
+  const codex = "label:Recent: GPT-6.2-Astra · Codex Work";
+  await app.waitFor(orchestrator);
+  expect(app.layout(orchestrator)!.y).toBeLessThan(app.layout(carbon)!.y);
+  expect(app.layout(carbon)!.y).toBeLessThan(app.layout(codex)!.y);
+  expect(app.shows("label:Recent: Claude Opus · Antigravity Personal")).toBe(false);
   await app.press("label:Filter models: Claude");
   await app.waitFor("label:Sonnet 5.5");
   await app.waitFor("label:Refresh Claude Personal models");
-  await app.press("label:Sonnet 5.5");
-  await app.press("label:Reasoning effort: High");
-  await app.keyboard.press("escape");
+  await app.press("label:Sonnet 5.5 · Claude Personal · High");
+  await app.waitUntil(() => !app.shows("label:Search models"));
   await app.type("label:Message", "Explore with Claude");
   await app.press("label:Send message");
   const claudeFirst = state.calls.filter((call) => call.name === "WorkspaceHost.createSession")[1];
