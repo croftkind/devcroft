@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use devcroft_protocol::v1::{WikiDraft, WikiEntry, WikiEntrySummary};
 use pulldown_cmark::{Event, Parser, Tag};
 use sha2::{Digest, Sha256};
-use yaml_rust::{Yaml, YamlEmitter, YamlLoader};
+use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 
 use crate::error::HostError;
 
@@ -183,4 +183,32 @@ pub(super) fn links(markdown: &str) -> BTreeSet<String> {
     }
     wiki_links(&pending_text, &mut result);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_edits_round_trip_quoted_scalars_and_nested_fields() {
+        let source = "---\ntitle: Old\ncustom:\n  team: [api, ui]\n  enabled: true\n---\nBefore";
+        let draft = WikiDraft {
+            title: "Guide: #1".into(),
+            tags: vec!["true".into(), "TRUE".into(), "123".into()],
+            markdown: "After".into(),
+        };
+        let entry = compose("guide", source.into(), draft.clone()).unwrap();
+        let summary = entry.summary.unwrap();
+        assert_eq!(summary.title, draft.title);
+        assert_eq!(summary.tags, ["true", "123"]);
+        let (_, yaml, body) = split_frontmatter(&entry.source);
+        let metadata = yaml_mapping(yaml).unwrap();
+        assert_eq!(metadata["custom"]["team"][1].as_str(), Some("ui"));
+        assert_eq!(metadata["custom"]["enabled"].as_bool(), Some(true));
+        assert_eq!(body, "After");
+        assert!(matches!(
+            compose("guide", "---\n- invalid\n---\n".into(), draft),
+            Err(HostError::InvalidArgument(_))
+        ));
+    }
 }
