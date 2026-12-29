@@ -51,8 +51,8 @@ const itemKey = (item: InboxItemDto) => item.inboxItemId;
 
 const sessionStatuses: Record<string, string> = {
   dispatching: "Starting",
-  running: "Running",
-  background_running: "Running",
+  running: "",
+  background_running: "",
   cancelling: "Stopping",
 };
 
@@ -431,17 +431,17 @@ export function WorkspaceInbox(props: {
 
   const workspaceLabel = (id: string) => id ? props.workspaceName(id) : "General Chat";
   const SectionHeader = (section: { label: string; count: number; countColor?: string; urgent?: boolean }) => (
-    <View class="min-h-8 flex-row items-center gap-2 px-2">
-      <Button variant="ghost" size="xs" class={actionClass}
+    <View class="min-h-8 flex-row items-center gap-2 pr-2">
+      <Button variant="ghost" size="xs" class={`${actionClass} border-0`}
         accessibilityLabel={`${visible(section.label) ? "Collapse" : "Expand"} ${section.label}`}
         onPress={() => collapsed.update(previous => {
           const next = new Set(previous);
           if (!next.delete(section.label)) next.add(section.label);
           return next;
         })}>
-        <Icon name={visible(section.label) ? "chevron" : "right"} size={10} color={token("muted-foreground")} />
         <Text class="text-xs font-semibold text-foreground">{section.label}</Text>
         <Text class="tabular-nums text-[11px]" style={{ color: section.countColor ?? token("muted-foreground") }}>{section.count}</Text>
+        <Icon name={visible(section.label) ? "chevron" : "right"} size={10} color={token("muted-foreground")} />
       </Button>
       {section.urgent && (
         <>
@@ -605,7 +605,9 @@ export function WorkspaceInbox(props: {
                             <Text class={`${ageClass} ${canStop() ? "group-hover:opacity-0" : ""}`}>{elapsed(row().createdAtMs)}</Text>
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">
-                            <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
+                            {row().statusLabel && (
+                              <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
+                            )}
                             <WorkspaceLabel id={row().workspaceId}
                               suffix={row().session.lockedRepos.length ? ` / ${row().session.lockedRepos.join(", ")}` : ""} />
                           </View>

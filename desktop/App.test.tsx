@@ -1810,6 +1810,10 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.waitFor("2 urgent · 1 running");
   await app.waitFor("label:Open next");
   const updatesHeading = app.layout("Today")!;
+  const inboxLeft = app.layout("id:inbox-popover >> text:Inbox")!.x;
+  for (const heading of ["Needs attention", "Running now", "Today", "Yesterday"]) {
+    expect(app.layout(heading)!.x).toBe(inboxLeft);
+  }
   expect(app.layout("Running now")!.y).toBeGreaterThan(app.layout("Needs attention")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Run workspace checks")!.y);
   expect(updatesHeading.y).toBeGreaterThan(app.layout("Approve workspace test run")!.y);
@@ -1848,6 +1852,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   await app.press("label:Load older Inbox items");
   await app.waitFor("label:Collapse Older");
   await app.waitFor("Previous checks passed");
+  expect(app.layout("Older")!.x).toBe(inboxLeft);
   expect(app.shows("label:Jump to thread: Previous run")).toBe(false);
 
   // Jumping to an approval in another workspace switches workspaces cleanly without null-snapshot crashes.
@@ -1929,7 +1934,7 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   };
   const review = { ...lock, inboxItemId: "review", sourceKind: "pull_request_update",
     sourceId: "pr-1:review_requested:abcdef", severity: "attention", title: "Review PR #1", createdAtMs: 20 };
-  const sessions = ["running", "running", "running", "background_running", "waiting_for_input"].map((status, i) => ({
+  const sessions = ["running", "dispatching", "cancelling", "background_running", "waiting_for_input"].map((status, i) => ({
     workspaceId: i < 2 ? "ws-1" : "ws-2", sessionId: "session-1", conversationId: "conv-session-1",
     title: `Running job ${i + 1}`, attemptId: `job-${i + 1}`, status, providerInstanceId: "pi-codex-1",
     model: "gpt-6", lockedRepos: [], createdAtMs: Date.now(),
@@ -1963,6 +1968,9 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
   expect(app.shows("Running job 4")).toBe(false);
   await app.press("Show 1 more running");
   await app.waitFor("Running job 4");
+  expect(app.shows("id:inbox-popover >> text:Running")).toBe(false);
+  expect(app.shows("id:inbox-popover >> text:Starting")).toBe(true);
+  expect(app.shows("id:inbox-popover >> text:Stopping")).toBe(true);
   await app.press("Show fewer running");
   expect(app.shows("Running job 4")).toBe(false);
   await app.press("label:Open next");
