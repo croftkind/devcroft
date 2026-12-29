@@ -1,38 +1,47 @@
 use super::*;
 
+// attempts.request_id stays bound to the initial turn. Later user and
+// proactive turns persist the same owner_attempt_id, including across restarts.
+const EXECUTION_META: &str = "
+    SELECT a.attempt_id, COALESCE((
+               SELECT active.request_id FROM work_requests active
+               WHERE active.owner_attempt_id = a.attempt_id
+               ORDER BY active.status IN ('running','uncertain') DESC, active.rowid DESC LIMIT 1
+           ), a.request_id), a.status, a.cwd, a.process_pid, a.process_start_ms,
+           a.launch_started_at_ms, a.acknowledged_at_ms, wr.conversation_id, c.session_id,
+           wr.provider_instance_id, a.requires_session_close
+    FROM attempts a
+    JOIN work_requests wr ON wr.request_id = a.request_id
+    JOIN conversations c ON c.conversation_id = wr.conversation_id";
+
+fn execution_meta_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InFlightAttemptRow> {
+    Ok(InFlightAttemptRow {
+        attempt_id: r.get(0)?,
+        request_id: r.get(1)?,
+        status: r.get(2)?,
+        cwd: r.get(3)?,
+        process_pid: r.get(4)?,
+        process_start_ms: r.get(5)?,
+        launch_started_at_ms: r.get(6)?,
+        acknowledged_at_ms: r.get(7)?,
+        conversation_id: r.get(8)?,
+        session_id: r.get(9)?,
+        provider_instance_id: r.get(10)?,
+        requires_session_close: r.get(11)?,
+    })
+}
+
 pub(super) fn query_in_flight_attempts(
     conn: &Connection,
 ) -> Result<Vec<InFlightAttemptRow>, HostError> {
-    let mut stmt = conn.prepare(
-        "SELECT a.attempt_id, a.request_id, a.status, a.cwd,
-                a.process_pid, a.process_start_ms, a.launch_started_at_ms,
-                a.acknowledged_at_ms, wr.conversation_id, c.session_id, wr.provider_instance_id,
-                a.requires_session_close
-         FROM attempts a
-         JOIN work_requests wr ON wr.request_id = a.request_id
-         JOIN conversations c ON c.conversation_id = wr.conversation_id
+    let mut stmt = conn.prepare(&format!(
+        "{EXECUTION_META}
          WHERE a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling')
          ORDER BY a.created_at_ms ASC, a.rowid ASC",
-    )?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok(InFlightAttemptRow {
-                attempt_id: r.get(0)?,
-                request_id: r.get(1)?,
-                status: r.get(2)?,
-                cwd: r.get(3)?,
-                process_pid: r.get(4)?,
-                process_start_ms: r.get(5)?,
-                launch_started_at_ms: r.get(6)?,
-                acknowledged_at_ms: r.get(7)?,
-                conversation_id: r.get(8)?,
-                session_id: r.get(9)?,
-                provider_instance_id: r.get(10)?,
-                requires_session_close: r.get(11)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    ))?;
+    Ok(stmt
+        .query_map([], execution_meta_row)?
+        .collect::<Result<Vec<_>, _>>()?)
 }
 
 pub(super) fn load_attempt_execution_meta(
@@ -40,31 +49,9 @@ pub(super) fn load_attempt_execution_meta(
     attempt_id: &str,
 ) -> Result<InFlightAttemptRow, HostError> {
     conn.query_row(
-        "SELECT a.attempt_id, a.request_id, a.status, a.cwd,
-                a.process_pid, a.process_start_ms, a.launch_started_at_ms,
-                a.acknowledged_at_ms, wr.conversation_id, c.session_id, wr.provider_instance_id,
-                a.requires_session_close
-         FROM attempts a
-         JOIN work_requests wr ON wr.request_id = a.request_id
-         JOIN conversations c ON c.conversation_id = wr.conversation_id
-         WHERE a.attempt_id = ?1",
-        params![attempt_id],
-        |r| {
-            Ok(InFlightAttemptRow {
-                attempt_id: r.get(0)?,
-                request_id: r.get(1)?,
-                status: r.get(2)?,
-                cwd: r.get(3)?,
-                process_pid: r.get(4)?,
-                process_start_ms: r.get(5)?,
-                launch_started_at_ms: r.get(6)?,
-                acknowledged_at_ms: r.get(7)?,
-                conversation_id: r.get(8)?,
-                session_id: r.get(9)?,
-                provider_instance_id: r.get(10)?,
-                requires_session_close: r.get(11)?,
-            })
-        },
+        &format!("{EXECUTION_META} WHERE a.attempt_id = ?1"),
+        [attempt_id],
+        execution_meta_row,
     )
     .optional()?
     .ok_or_else(|| HostError::NotFound(format!("attempt '{attempt_id}' was not found")))
@@ -75,7 +62,7 @@ impl Orchestrator {
     /// after host startup recovery completes. Uncertain attempts and their retained repo write
     /// locks naturally remain admission barriers inside `admit_conversation_locked`.
     pub async fn schedule_queued_work_after_startup(self: &Arc<Self>) -> usize {
-        let scan = match self.workspaces.list() {
+        let scan = match self.worker(|host| host.workspaces.list()).await {
             Ok(scan) => scan,
             Err(error) => {
                 eprintln!("Startup queue scheduling failed to scan workspaces: {error}");
@@ -85,10 +72,11 @@ impl Orchestrator {
         let mut admitted = 0;
         for ws_db in scan.into_iter().chain([self.workspaces.general()]) {
             let ws_id = ws_db.workspace_id().to_owned();
-            let conv_ids: Vec<String> = ws_db
-                .with_conn(|conn| {
-                    let mut stmt = conn.prepare(
-                        "SELECT wr.conversation_id
+            let conv_ids: Vec<String> = self
+                .worker(move |_| {
+                    ws_db.with_conn(|conn| {
+                        let mut stmt = conn.prepare(
+                            "SELECT wr.conversation_id
                          FROM work_requests wr
                          JOIN conversations c ON c.conversation_id = wr.conversation_id
                          LEFT JOIN sessions t ON t.session_id = c.session_id
@@ -96,12 +84,14 @@ impl Orchestrator {
                            AND (c.session_id IS NULL OR t.cleanup_phase = 'active')
                          GROUP BY wr.conversation_id
                          ORDER BY MIN(wr.created_at_ms) ASC, MIN(wr.rowid) ASC",
-                    )?;
-                    let ids = stmt
-                        .query_map([], |r| r.get(0))?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Ok(ids)
+                        )?;
+                        let ids = stmt
+                            .query_map([], |r| r.get(0))?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok(ids)
+                    })
                 })
+                .await
                 .unwrap_or_default();
 
             for conv_id in conv_ids {
@@ -243,23 +233,18 @@ impl Orchestrator {
                     .resolve_live_source(ws_id, "runtime_request", &rr_id);
             }
             for notice in settled.inbox_upserts {
-                let _ = self.inbox.upsert_live_item(
-                    &notice.workspace_id,
-                    &notice.session_id,
-                    &notice.conversation_id,
-                    &notice.source_kind,
-                    &notice.source_id,
-                    &notice.severity,
-                    &notice.title,
-                    &notice.body,
-                );
+                notice.deliver(&self.inbox);
             }
             return Ok(RecoveredState::Interrupted);
         }
 
-        // Antigravity shell tools can run in a separate PTY group. The ACP
+        // Provider shell tools can run in a separate PTY group. The ACP
         // process may be gone even when its session stop was unconfirmed.
         if row.requires_session_close {
+            let provider: String = ws_db.with_conn(|conn| Ok(conn.query_row(
+                "SELECT CASE provider WHEN 'opencode' THEN 'OpenCode' WHEN 'antigravity' THEN 'Antigravity' ELSE provider END
+                 FROM provider_instances WHERE provider_instance_id=?1", [&row.provider_instance_id], |r| r.get(0)
+            ).optional()?.unwrap_or_else(|| "the provider".into())))?;
             self.mark_attempt_uncertain_db(
                 ws_db,
                 ws_id,
@@ -270,7 +255,7 @@ impl Orchestrator {
                 &row.provider_instance_id,
                 &row.cwd,
                 row.process_pid,
-                "Host restarted during Antigravity execution. Verify that Antigravity and its shell tools have stopped before resolving the attempt.",
+                &format!("Host restarted during execution. Verify that {provider} and its shell tools have stopped before resolving the attempt."),
             )?;
             return Ok(RecoveredState::Uncertain);
         }
@@ -329,16 +314,7 @@ impl Orchestrator {
                             .resolve_live_source(ws_id, "runtime_request", &rr_id);
                     }
                     for notice in settled.inbox_upserts {
-                        let _ = self.inbox.upsert_live_item(
-                            &notice.workspace_id,
-                            &notice.session_id,
-                            &notice.conversation_id,
-                            &notice.source_kind,
-                            &notice.source_id,
-                            &notice.severity,
-                            &notice.title,
-                            &notice.body,
-                        );
+                        notice.deliver(&self.inbox);
                     }
                     return Ok(if was_cancelling {
                         RecoveredState::Cancelled

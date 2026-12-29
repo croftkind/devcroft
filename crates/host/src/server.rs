@@ -280,6 +280,21 @@ pub fn serve(paths: &Paths) -> Result<()> {
             .context("start embedded local MCP server")?;
         let shutdown = Arc::new(Notify::new());
 
+        let server_shutdown = shutdown.clone().notified_owned();
+        let stopping = shutdown.clone().notified_owned();
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        let signal_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = terminate.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+            signal_shutdown.notify_waiters();
+        });
+
         let startup_threads = Arc::clone(&thread_manager);
         tokio::spawn(async move {
             let _ = startup_threads.schedule_queued_work_after_startup().await;
@@ -321,7 +336,6 @@ pub fn serve(paths: &Paths) -> Result<()> {
             pull_requests: Arc::clone(&pull_request_manager),
         };
 
-        let server_shutdown = Arc::clone(&shutdown);
         let server_future = Server::builder()
             .add_service(HostServiceServer::new(host_svc))
             .add_service(ProfileServiceServer::new(profile_svc))
@@ -337,12 +351,12 @@ pub fn serve(paths: &Paths) -> Result<()> {
             .add_service(PullRequestServiceServer::new(content_svc))
             .add_service(WikiServiceServer::new(WikiServiceImpl(wiki)))
             .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async move {
-                server_shutdown.notified().await;
+                server_shutdown.await;
             });
 
         tokio::pin!(server_future);
         let force_deadline = async {
-            shutdown.notified().await;
+            stopping.await;
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
 
@@ -350,9 +364,12 @@ pub fn serve(paths: &Paths) -> Result<()> {
             res = &mut server_future => res.context("serve host gRPC server"),
             _ = force_deadline => Ok(()),
         };
-        mcp_server.shutdown();
-        thread_manager.terminate_in_memory_handles();
-        terminal_manager.close_all();
+        tokio::task::spawn_blocking(move || {
+            thread_manager.terminate_in_memory_handles();
+            terminal_manager.close_all();
+        })
+        .await
+        .context("shut down host services")?;
         result
     })
 }

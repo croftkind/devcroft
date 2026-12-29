@@ -1365,9 +1365,10 @@ pub use reviews::{
 mod branches;
 pub(crate) use branches::fetch_discovery_repo;
 pub use branches::{
-    fetch_branch_ref_from_local_repo, inspect_repo_current_branch, inspect_repo_head,
-    list_linked_worktrees, list_local_branches, repo_current_branch, repo_has_commit_object,
-    resolve_base_branch_ref, resolve_effective_base_oid, resolve_effective_base_oid_for_target,
+    fetch_branch_ref_from_local_repo, inspect_local_branches, inspect_repo_current_branch,
+    inspect_repo_head, list_linked_worktrees, list_local_branches, repo_current_branch,
+    repo_has_commit_object, resolve_base_branch_ref, resolve_effective_base_oid,
+    resolve_effective_base_oid_for_target,
 };
 mod diff;
 pub use diff::{

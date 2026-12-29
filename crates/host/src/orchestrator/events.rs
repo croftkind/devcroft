@@ -21,126 +21,32 @@ impl Orchestrator {
         )
         .await
         {
+            // Keep draining after watchdog settlement, including any late PID.
             if runtime.is_settled() {
-                // Attempt was already transitioned (e.g., watchdog marked `uncertain`), so keep
-                // draining until the provider actually emits its terminal stop or closes the
-                // channel—persisting any late `ProcessStarted` PID along the way.
                 match event {
-                    ProviderEvent::ProcessStarted {
-                        process_pid,
-                        process_start_ms,
-                    } => {
-                        runtime.record_process(process_pid, process_start_ms);
-                        if process_pid > 0
-                            && let Ok(ws_db) =
-                                self.workspaces.conversation_db(&dispatch.workspace_id)
-                        {
-                            let _ = ws_db.with_tx(|tx| {
-                                tx.execute(
-                                    "UPDATE main.attempts
-                                     SET process_pid = COALESCE(process_pid, ?1),
-                                         process_start_ms = COALESCE(process_start_ms, ?2)
-                                     WHERE attempt_id = ?3",
-                                    params![
-                                        process_pid as i64,
-                                        process_start_ms,
-                                        dispatch.attempt_id
-                                    ],
-                                )?;
-                                Ok(())
-                            });
-                        }
-                    }
+                    ProviderEvent::ProcessStarted { .. } => {}
                     ProviderEvent::Completed { .. }
                     | ProviderEvent::Cancelled
                     | ProviderEvent::Failed { .. }
-                    | ProviderEvent::StopUnconfirmed { .. } => {
-                        break;
-                    }
-                    _ => {}
+                    | ProviderEvent::SessionStopUnconfirmed { .. }
+                    | ProviderEvent::StopUnconfirmed { .. } => break,
+                    _ => continue,
                 }
-                continue;
             }
             match event {
-                ProviderEvent::ProcessStarted {
-                    process_pid,
-                    process_start_ms,
-                } => {
-                    runtime.record_process(process_pid, process_start_ms);
-                    if process_pid > 0
-                        && let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id)
-                    {
-                        let _ = ws_db.with_tx(|tx| {
-                            tx.execute(
-                                "UPDATE main.attempts
-                                 SET process_pid = ?1, process_start_ms = ?2
-                                 WHERE attempt_id = ?3",
-                                params![process_pid as i64, process_start_ms, dispatch.attempt_id],
-                            )?;
-                            Ok(())
-                        });
-                    }
-                }
-                ProviderEvent::Acknowledged {
-                    native_conversation_id,
-                    native_turn_id,
-                    cwd,
-                } => {
-                    if let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) {
-                        let cwd_str = cwd.to_string_lossy().into_owned();
-                        let _ = ws_db.with_tx_post_commit(
-                            |tx| {
-                                let now = now_ms();
-                                tx.execute(
-                                    "UPDATE main.attempts
-                                     SET status = CASE WHEN status = 'dispatching' THEN 'running' ELSE status END,
-                                         native_conversation_id = ?1,
-                                         native_turn_id = ?2,
-                                         acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?3)
-                                     WHERE attempt_id = ?4",
-                                    params![
-                                        native_conversation_id,
-                                        native_turn_id,
-                                        now,
-                                        dispatch.attempt_id
-                                    ],
-                                )?;
-                                if !native_conversation_id.trim().is_empty() {
-                                    let (scope_hash, tasks_hash) = runtime
-                                        .delivered_scope_hashes
-                                        .lock()
-                                        .expect("delivered_scope_hashes lock")
-                                        .clone();
-                                    upsert_native_session_in_tx(
-                                        tx,
-                                        &dispatch.conversation_id,
-                                        &dispatch.provider_instance_id,
-                                        &cwd_str,
-                                        &native_conversation_id,
-                                        &scope_hash,
-                                        &tasks_hash,
-                                        now,
-                                    )?;
-                                }
-                                append_stream_event(
-                                    tx,
-                                    &format!("conversation:{}", dispatch.conversation_id),
-                                    "attempt_acknowledged",
-                                    &json!({
-                                        "conversation_id": dispatch.conversation_id,
-                                        "attempt_id": dispatch.attempt_id,
-                                        "native_conversation_id": native_conversation_id,
-                                        "native_turn_id": native_turn_id,
-                                    }),
-                                )
-                            },
-                            |evt| {
-                                self.events
-                                    .publish_workspace(&dispatch.workspace_id, evt.clone());
-                                Ok(())
-                            },
-                        );
-                    }
+                event @ (ProviderEvent::ProcessStarted { .. }
+                | ProviderEvent::Acknowledged { .. }
+                | ProviderEvent::RuntimeRequest { .. }
+                | ProviderEvent::TitleUpdated(_)
+                | ProviderEvent::UsageUpdated(_)) => {
+                    let host = self.clone();
+                    let rt = runtime.clone();
+                    dispatch = tokio::task::spawn_blocking(move || {
+                        host.persist_provider_event(&dispatch, &rt, event);
+                        dispatch
+                    })
+                    .await
+                    .expect("provider event worker");
                 }
                 ProviderEvent::ThoughtDelta { text } => {
                     if !text.is_empty() {
@@ -299,75 +205,6 @@ impl Orchestrator {
                         },
                     );
                 }
-                ProviderEvent::RuntimeRequest {
-                    native_request_id,
-                    kind,
-                    title,
-                    detail,
-                    options,
-                    metadata_json: _,
-                } => {
-                    self.handle_runtime_request(
-                        &dispatch,
-                        &native_request_id,
-                        kind,
-                        &title,
-                        &detail,
-                        &options,
-                    );
-                }
-                ProviderEvent::TitleUpdated(title) => {
-                    if dispatch.conversation_kind == "session_main"
-                        && let Some(session_id) = &dispatch.session_id
-                        && let Err(error) = self.workspace_manager.apply_provider_title(
-                            &dispatch.workspace_id,
-                            session_id,
-                            &title,
-                        )
-                    {
-                        eprintln!("Could not update session title: {error}");
-                    }
-                }
-                ProviderEvent::UsageUpdated(usage) => {
-                    if let Some(details) = usage.attempt_details() {
-                        let stored = self
-                            .workspaces
-                            .conversation_db(&dispatch.workspace_id)
-                            .and_then(|ws_db| {
-                                ws_db.with_tx(|tx| {
-                                    tx.execute(
-                                        "UPDATE main.attempts
-                                     SET usage_json = json_patch(COALESCE(usage_json, '{}'), ?1)
-                                     WHERE attempt_id = ?2",
-                                        params![
-                                            serde_json::to_string(&details)?,
-                                            dispatch.attempt_id
-                                        ],
-                                    )?;
-                                    Ok(())
-                                })
-                            });
-                        if let Err(error) = stored {
-                            eprintln!("Could not store attempt usage: {error}");
-                        } else if let Some(context) = &details.context {
-                            self.events.publish_workspace(
-                                &dispatch.workspace_id,
-                                crate::threads::attempt_context_event(
-                                    &dispatch.conversation_id,
-                                    &dispatch.attempt_id,
-                                    context,
-                                ),
-                            );
-                        }
-                    }
-                    if let Err(error) = self.profiles.record_usage(
-                        &dispatch.provider_instance_id,
-                        dispatch.driver,
-                        usage,
-                    ) {
-                        eprintln!("Could not store provider usage: {error}");
-                    }
-                }
                 ProviderEvent::Completed { final_text } => {
                     let steps = runtime.finalize_trace(&final_text, now_ms());
                     terminal = Some(Ok(SettlementOutcome::completed_with_steps(
@@ -428,62 +265,218 @@ impl Orchestrator {
             return;
         }
 
-        match terminal {
+        let (pid, message) = match terminal {
             Some(Ok(outcome)) => {
                 self.settle_confirmed_attempt(&dispatch, outcome).await;
+                return;
             }
-            Some(Err((pid_opt, message))) => {
-                if let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) {
-                    let _ = self.mark_attempt_uncertain_db(
-                        &ws_db,
-                        &dispatch.workspace_id,
-                        dispatch.session_id.as_deref(),
-                        &dispatch.conversation_id,
-                        &dispatch.request_id,
-                        &dispatch.attempt_id,
-                        &dispatch.provider_instance_id,
-                        &dispatch.cwd.to_string_lossy(),
-                        pid_opt,
-                        &message,
-                    );
-                }
-            }
+            Some(Err(failure)) => failure,
             None => {
-                // Event channel closed without an explicit terminal event.
-                let still_alive = runtime
-                    .process_info()
-                    .is_some_and(|(pid, start)| is_attempt_process_still_alive(pid, Some(start)));
-                if matches!(
+                let process = runtime.process_info();
+                let still_alive = tokio::task::spawn_blocking(move || {
+                    process.is_some_and(|(pid, start)| {
+                        is_attempt_process_still_alive(pid, Some(start))
+                    })
+                })
+                .await
+                .unwrap_or(true);
+                if !matches!(
                     dispatch.driver,
                     ProviderDriver::Antigravity | ProviderDriver::OpenCode
-                ) || still_alive
-                    || (dispatch.driver != ProviderDriver::Scripted
-                        && runtime.process_info().is_none())
+                ) && !still_alive
+                    && (dispatch.driver == ProviderDriver::Scripted || process.is_some())
                 {
-                    if let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) {
-                        let _ = self.mark_attempt_uncertain_db(
-                            &ws_db,
-                            &dispatch.workspace_id,
-                            dispatch.session_id.as_deref(),
-                            &dispatch.conversation_id,
-                            &dispatch.request_id,
-                            &dispatch.attempt_id,
-                            &dispatch.provider_instance_id,
-                            &dispatch.cwd.to_string_lossy(),
-                            runtime.process_info().map(|(p, _)| p as i64),
-                            "provider event channel closed without confirming stop",
-                        );
-                    }
-                } else {
                     self.settle_confirmed_attempt(
                         &dispatch,
                         SettlementOutcome::Interrupted {
-                            message: "provider event channel closed unexpectedly".to_owned(),
+                            message: "provider event channel closed unexpectedly".into(),
                         },
                     )
                     .await;
+                    return;
+                }
+                (
+                    process.map(|(pid, _)| pid as i64),
+                    "provider event channel closed without confirming stop".into(),
+                )
+            }
+        };
+        if let Err(error) = self
+            .worker(move |host| {
+                let db = host.workspaces.conversation_db(&dispatch.workspace_id)?;
+                host.mark_attempt_uncertain_db(
+                    &db,
+                    &dispatch.workspace_id,
+                    dispatch.session_id.as_deref(),
+                    &dispatch.conversation_id,
+                    &dispatch.request_id,
+                    &dispatch.attempt_id,
+                    &dispatch.provider_instance_id,
+                    &dispatch.cwd.to_string_lossy(),
+                    pid,
+                    &message,
+                )
+            })
+            .await
+        {
+            eprintln!("Could not record uncertain provider stop: {error}");
+        }
+    }
+
+    fn persist_provider_event(
+        &self,
+        dispatch: &PreparedDispatch,
+        runtime: &ActiveAttemptRuntime,
+        event: ProviderEvent,
+    ) {
+        match event {
+            ProviderEvent::ProcessStarted {
+                process_pid,
+                process_start_ms,
+            } => {
+                runtime.record_process(process_pid, process_start_ms);
+                if process_pid > 0
+                    && let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id)
+                {
+                    let _ = ws_db.with_tx(|tx| {
+                            tx.execute(
+                                "UPDATE main.attempts
+                                 SET process_pid = COALESCE(process_pid, ?1), process_start_ms = COALESCE(process_start_ms, ?2)
+                                 WHERE attempt_id = ?3",
+                                params![process_pid as i64, process_start_ms, dispatch.attempt_id],
+                            )?;
+                            Ok(())
+                        });
                 }
             }
+            ProviderEvent::Acknowledged {
+                native_conversation_id,
+                native_turn_id,
+                cwd,
+            } => {
+                if let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) {
+                    let cwd_str = cwd.to_string_lossy().into_owned();
+                    let _ = ws_db.with_tx_post_commit(
+                            |tx| {
+                                let now = now_ms();
+                                tx.execute(
+                                    "UPDATE main.attempts
+                                     SET status = CASE WHEN status = 'dispatching' THEN 'running' ELSE status END,
+                                         native_conversation_id = ?1,
+                                         native_turn_id = ?2,
+                                         acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?3)
+                                     WHERE attempt_id = ?4",
+                                    params![
+                                        native_conversation_id,
+                                        native_turn_id,
+                                        now,
+                                        dispatch.attempt_id
+                                    ],
+                                )?;
+                                if !native_conversation_id.trim().is_empty() {
+                                    let (scope_hash, tasks_hash) = runtime
+                                        .delivered_scope_hashes
+                                        .lock()
+                                        .expect("delivered_scope_hashes lock")
+                                        .clone();
+                                    upsert_native_session_in_tx(
+                                        tx,
+                                        &dispatch.conversation_id,
+                                        &dispatch.provider_instance_id,
+                                        &cwd_str,
+                                        &native_conversation_id,
+                                        &scope_hash,
+                                        &tasks_hash,
+                                        now,
+                                    )?;
+                                }
+                                append_stream_event(
+                                    tx,
+                                    &format!("conversation:{}", dispatch.conversation_id),
+                                    "attempt_acknowledged",
+                                    &json!({
+                                        "conversation_id": dispatch.conversation_id,
+                                        "attempt_id": dispatch.attempt_id,
+                                        "native_conversation_id": native_conversation_id,
+                                        "native_turn_id": native_turn_id,
+                                    }),
+                                )
+                            },
+                            |evt| {
+                                self.events
+                                    .publish_workspace(&dispatch.workspace_id, evt.clone());
+                                Ok(())
+                            },
+                        );
+                }
+            }
+            ProviderEvent::RuntimeRequest {
+                native_request_id,
+                kind,
+                title,
+                detail,
+                options,
+                metadata_json: _,
+            } => {
+                self.handle_runtime_request(
+                    dispatch,
+                    &native_request_id,
+                    kind,
+                    &title,
+                    &detail,
+                    &options,
+                );
+            }
+            ProviderEvent::TitleUpdated(title) => {
+                if dispatch.conversation_kind == "session_main"
+                    && let Some(session_id) = &dispatch.session_id
+                    && let Err(error) = self.workspace_manager.apply_provider_title(
+                        &dispatch.workspace_id,
+                        session_id,
+                        &title,
+                    )
+                {
+                    eprintln!("Could not update session title: {error}");
+                }
+            }
+            ProviderEvent::UsageUpdated(usage) => {
+                if let Some(details) = usage.attempt_details() {
+                    let stored = self
+                        .workspaces
+                        .conversation_db(&dispatch.workspace_id)
+                        .and_then(|ws_db| {
+                            ws_db.with_tx(|tx| {
+                                tx.execute(
+                                    "UPDATE main.attempts
+                                     SET usage_json = json_patch(COALESCE(usage_json, '{}'), ?1)
+                                     WHERE attempt_id = ?2",
+                                    params![serde_json::to_string(&details)?, dispatch.attempt_id],
+                                )?;
+                                Ok(())
+                            })
+                        });
+                    if let Err(error) = stored {
+                        eprintln!("Could not store attempt usage: {error}");
+                    } else if let Some(context) = &details.context {
+                        self.events.publish_workspace(
+                            &dispatch.workspace_id,
+                            crate::threads::attempt_context_event(
+                                &dispatch.conversation_id,
+                                &dispatch.attempt_id,
+                                context,
+                            ),
+                        );
+                    }
+                }
+                if let Err(error) = self.profiles.record_usage(
+                    &dispatch.provider_instance_id,
+                    dispatch.driver,
+                    usage,
+                ) {
+                    eprintln!("Could not store provider usage: {error}");
+                }
+            }
+            _ => unreachable!("ephemeral event sent to persistence worker"),
         }
     }
 

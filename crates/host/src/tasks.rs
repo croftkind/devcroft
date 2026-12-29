@@ -27,7 +27,15 @@ use crate::{
 const SUMMARY_COLUMNS: &str = "
     task_id, task_number, COALESCE(parent_task_id, ''), title, status, sort_order,
     COALESCE(archived_at_ms, 0), created_at_ms,
-    updated_at_ms, description";
+    updated_at_ms, description,
+    (SELECT COUNT(*) FROM tasks child WHERE child.parent_task_id = tasks.task_id AND child.archived_at_ms IS NULL),
+    (SELECT COUNT(*) FROM tasks child WHERE child.parent_task_id = tasks.task_id AND child.archived_at_ms IS NULL AND child.status = 'done'),
+    (SELECT COUNT(*) FROM task_pull_requests l WHERE l.task_id = tasks.task_id),
+    (SELECT COUNT(*) FROM task_pull_requests l JOIN pull_requests USING (pull_request_id)
+     WHERE l.task_id = tasks.task_id AND state = 'merged'),
+    (SELECT COUNT(*) FROM session_tasks st WHERE st.task_id = tasks.task_id),
+    (SELECT COUNT(*) FROM session_tasks st JOIN sessions USING (session_id)
+     WHERE st.task_id = tasks.task_id AND cleanup_phase = 'active')";
 
 const PR_COLUMNS: &str = "
     p.pull_request_id, p.workspace_repo_id, r.repo_name, p.pr_number, p.title, p.author,
@@ -108,7 +116,7 @@ impl TaskManager {
                 |row| summary_row(row, db.workspace_id()),
             )?;
             let tasks = rows
-                .map(|row| apply_progress(conn, row?))
+                .map(|row| row.map(|(summary, _)| summary))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ListTasksResponse { tasks })
         })
@@ -569,6 +577,20 @@ fn non_empty(value: &str) -> Option<&str> {
 }
 
 fn summary_row(row: &Row<'_>, workspace_id: &str) -> rusqlite::Result<(TaskSummary, String)> {
+    let description: String = row.get(9)?;
+    let mut progress = TaskProgress {
+        subtask_total: row.get(10)?,
+        subtask_done: row.get(11)?,
+        pr_total: row.get(12)?,
+        pr_merged: row.get(13)?,
+        session_count: row.get(14)?,
+        active_session_count: row.get(15)?,
+        ..Default::default()
+    };
+    for (_, checked) in checklist_items(&description) {
+        progress.checklist_total += 1;
+        progress.checklist_done += i32::from(checked);
+    }
     Ok((
         TaskSummary {
             workspace_id: workspace_id.to_owned(),
@@ -581,46 +603,10 @@ fn summary_row(row: &Row<'_>, workspace_id: &str) -> rusqlite::Result<(TaskSumma
             archived_at_ms: row.get(6)?,
             created_at_ms: row.get(7)?,
             updated_at_ms: row.get(8)?,
-            progress: None,
+            progress: Some(progress),
         },
-        row.get(9)?,
+        description,
     ))
-}
-
-fn apply_progress(
-    conn: &Connection,
-    (mut task, description): (TaskSummary, String),
-) -> Result<TaskSummary, HostError> {
-    let (subtask_total, subtask_done, pr_total, pr_merged, session_count, active_session_count) = conn.query_row(
-        "SELECT
-           (SELECT COUNT(*) FROM tasks WHERE parent_task_id = ?1 AND archived_at_ms IS NULL),
-           (SELECT COUNT(*) FROM tasks WHERE parent_task_id = ?1 AND archived_at_ms IS NULL AND status = 'done'),
-           (SELECT COUNT(*) FROM task_pull_requests WHERE task_id = ?1),
-           (SELECT COUNT(*) FROM task_pull_requests JOIN pull_requests USING (pull_request_id)
-             WHERE task_id = ?1 AND state = 'merged'),
-           (SELECT COUNT(*) FROM session_tasks WHERE task_id = ?1),
-           (SELECT COUNT(*) FROM session_tasks JOIN sessions USING (session_id)
-             WHERE task_id = ?1 AND cleanup_phase = 'active')",
-        [&task.task_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-    )?;
-    let mut checklist_done = 0;
-    let mut checklist_total = 0;
-    for (_, checked) in checklist_items(&description) {
-        checklist_total += 1;
-        checklist_done += i32::from(checked);
-    }
-    task.progress = Some(TaskProgress {
-        subtask_done,
-        subtask_total,
-        checklist_done,
-        checklist_total,
-        pr_merged,
-        pr_total,
-        active_session_count,
-        session_count,
-    });
-    Ok(task)
 }
 
 const COMMENT_COLUMNS: &str =
@@ -690,7 +676,6 @@ fn load_task(
         )
         .optional()?
         .ok_or_else(|| HostError::NotFound(format!("task '{task_id}' was not found")))?;
-    let summary = apply_progress(conn, (summary, description.clone()))?;
 
     let mut query = conn.prepare(
         "SELECT task_id, task_number, title, status, description FROM tasks
@@ -818,54 +803,66 @@ pub(crate) fn session_pull_requests(
 
 pub(crate) fn launch_context(
     conn: &Connection,
-    workspace_id: &str,
     session_id: &str,
 ) -> Result<Option<String>, HostError> {
-    let mut output = String::new();
-    for link in linked_tasks(conn, session_id)? {
-        let task = load_task(conn, workspace_id, &link.task_id)?;
-        let _ = write!(
-            output,
-            "### #{} {} ({})\nTask ID: {}\n\n{}\n\n",
-            link.task_number, link.title, link.status, link.task_id, task.description
-        );
-        for subtask in task.subtasks {
-            let _ = writeln!(
-                output,
-                "- Subtask #{} {} ({})",
-                subtask.task_number, subtask.title, subtask.status
+    // Fetch just the launch fields in a fixed number of queries. Joining all
+    // relations at once would multiply the rows for each linked task.
+    let mut tasks = conn.prepare(
+        "SELECT t.task_id, t.task_number, t.title, t.status, t.description
+         FROM session_tasks st JOIN tasks t USING(task_id)
+         WHERE st.session_id = ?1 ORDER BY t.task_number",
+    )?;
+    let mut entries = tasks
+        .query_map([session_id], |r| {
+            let id: String = r.get(0)?;
+            let header = format!(
+                "### #{} {} ({})\nTask ID: {id}\n\n{}\n\n",
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?
             );
+            Ok((id, header))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut by_id: std::collections::HashMap<_, _> = entries
+        .iter_mut()
+        .map(|(id, text)| (id.as_str(), text))
+        .collect();
+    for sql in [
+        "SELECT st.task_id, printf('- Subtask #%d %s (%s)', t.task_number, t.title, t.status)
+         FROM session_tasks st JOIN tasks t ON t.parent_task_id = st.task_id
+         WHERE st.session_id = ?1 AND t.archived_at_ms IS NULL ORDER BY t.sort_order, t.task_number",
+        "SELECT st.task_id, printf('- Artifact %s (%s, %s): %s', a.title, ta.relation, a.artifact_id, rev.summary)
+         FROM session_tasks st JOIN task_artifacts ta USING(task_id) JOIN artifacts a USING(artifact_id)
+         LEFT JOIN artifact_revisions rev ON rev.artifact_id = a.artifact_id AND rev.rev = a.latest_rev
+         WHERE st.session_id = ?1 ORDER BY ta.created_at_ms, a.artifact_id, ta.relation",
+        "SELECT st.task_id, printf('- PR %s/#%d %s (%s): %s', r.repo_name, p.pr_number, p.title, p.state, p.url)
+         FROM session_tasks st JOIN task_pull_requests l USING(task_id)
+         JOIN pull_requests p USING(pull_request_id) JOIN workspace_repos r USING(workspace_repo_id)
+         WHERE st.session_id = ?1 ORDER BY l.created_at_ms, p.pull_request_id",
+        "SELECT task_id, printf('\n%s (%s):\n%s', author_label, author_kind, body) FROM (
+            SELECT c.task_id, c.author_label, c.author_kind, c.body,
+                   row_number() OVER (PARTITION BY c.task_id ORDER BY c.created_at_ms DESC, c.rowid DESC) AS rn
+            FROM session_tasks st JOIN task_comments c USING(task_id) WHERE st.session_id = ?1
+         ) WHERE rn <= 5 ORDER BY rn DESC",
+    ] {
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query([session_id])?;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            if let Some(entry) = by_id.get_mut(id.as_str()) {
+                writeln!(entry, "{}", row.get::<_, String>(1)?).unwrap();
+            }
         }
-        for artifact in task.artifacts {
-            let summary: String = conn
-                .query_row(
-                    "SELECT summary FROM artifact_revisions WHERE artifact_id = ?1 AND rev = ?2",
-                    params![artifact.artifact_id, artifact.latest_rev],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .unwrap_or_default();
-            let _ = writeln!(
-                output,
-                "- Artifact {} ({}, {}): {}",
-                artifact.title, artifact.relation, artifact.artifact_id, summary
-            );
-        }
-        for pr in task.pull_requests {
-            let _ = writeln!(
-                output,
-                "- PR {}/#{} {} ({}): {}",
-                pr.repo_name, pr.pr_number, pr.title, pr.state, pr.url
-            );
-        }
-        for comment in &task.comments[task.comments.len().saturating_sub(5)..] {
-            let _ = writeln!(
-                output,
-                "\n{} ({}):\n{}",
-                comment.author_label, comment.author_kind, comment.body
-            );
-        }
+    }
+    let mut output = String::from("## Linked Tasks\n\n");
+    for (_, entry) in entries {
+        output.push_str(&entry);
         output.push('\n');
     }
-    Ok((!output.is_empty()).then(|| format!("## Linked Tasks\n\n{output}")))
+    Ok(Some(output))
 }

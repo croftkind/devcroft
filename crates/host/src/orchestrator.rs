@@ -74,7 +74,7 @@ const DEFAULT_ANTIGRAVITY_CANCEL_GRACE_MS: u64 = 10_000;
 const DEFAULT_SCRIPTED_CANCEL_GRACE_MS: u64 = 350;
 pub(crate) const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DelegateChildInput {
     pub prompt: String,
     pub title: Option<String>,
@@ -411,9 +411,43 @@ pub struct Orchestrator {
     pub(crate) antigravity: AntigravityAdapter,
     pub(crate) opencode: OpenCodeAdapter,
     pub(crate) active_attempts: Mutex<HashMap<String, Arc<ActiveAttemptRuntime>>>,
-    command_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    command_locks: CommandLocks,
     #[cfg(any(test, feature = "dev-seed"))]
     test_hooks: Mutex<Option<Arc<OrchestratorTestHooks>>>,
+}
+
+type CommandLocks = Mutex<HashMap<String, Arc<Mutex<()>>>>;
+
+fn run_command<R>(locks: &CommandLocks, key: &str, f: impl FnOnce() -> R) -> R {
+    struct Entry<'a> {
+        locks: &'a CommandLocks,
+        key: &'a str,
+        lock: Arc<Mutex<()>>,
+    }
+    impl Drop for Entry<'_> {
+        fn drop(&mut self) {
+            let mut map = self.locks.lock().expect("command locks");
+            // The map and this guard are the final two references.
+            if Arc::strong_count(&self.lock) == 2 {
+                map.remove(self.key);
+            }
+        }
+    }
+    let lock = locks
+        .lock()
+        .expect("command locks")
+        .entry(key.to_owned())
+        .or_default()
+        .clone();
+    let entry = Entry { locks, key, lock };
+    // The mutex only serializes callers. No data needs recovery after a panic.
+    let _guard = entry.lock.lock().unwrap_or_else(|err| err.into_inner());
+    f()
+}
+
+fn command_fingerprint(message: &impl prost::Message) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(message.encode_to_vec()))
 }
 
 fn session_prompt_title(prompt: &str) -> String {
@@ -488,31 +522,18 @@ impl Orchestrator {
         orch
     }
 
+    async fn worker<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Arc<Self>) -> Result<T, HostError> + Send + 'static,
+    ) -> Result<T, HostError> {
+        let host = self.clone();
+        tokio::task::spawn_blocking(move || work(&host))
+            .await
+            .map_err(|err| HostError::Internal(anyhow::anyhow!("orchestrator worker: {err}")))?
+    }
+
     fn with_command_lock<R>(&self, key: &str, f: impl FnOnce() -> R) -> R {
-        let lock = {
-            let mut map = self
-                .command_locks
-                .lock()
-                .expect("orchestrator command_locks");
-            map.entry(key.to_owned())
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
-        };
-        let _guard = lock.lock().expect("orchestrator command lock");
-        let result = f();
-        drop(_guard);
-        drop(lock);
-        let mut map = self
-            .command_locks
-            .lock()
-            .expect("orchestrator command_locks");
-        if map
-            .get(key)
-            .is_some_and(|existing| Arc::strong_count(existing) == 1)
-        {
-            map.remove(key);
-        }
-        result
+        run_command(&self.command_locks, key, f)
     }
 
     pub fn mcp_server(&self) -> &Arc<McpServer> {
@@ -610,6 +631,23 @@ struct PendingInboxUpsert {
     severity: &'static str,
     title: String,
     body: String,
+}
+
+impl PendingInboxUpsert {
+    fn deliver(self, inbox: &InboxManager) {
+        if let Err(error) = inbox.upsert_live_item(
+            &self.workspace_id,
+            &self.session_id,
+            &self.conversation_id,
+            self.source_kind,
+            &self.source_id,
+            self.severity,
+            &self.title,
+            &self.body,
+        ) {
+            eprintln!("Failed to deliver {} inbox item: {error}", self.source_kind);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1533,26 +1571,11 @@ mod delegation_tests {
         let max_active = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(Barrier::new(4));
 
-        let with_lock = |map: &Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
-                         key: &str,
-                         f: Box<dyn FnOnce()>| {
-            let lock = {
-                let mut m = map.lock().unwrap();
-                m.entry(key.to_owned())
-                    .or_insert_with(|| Arc::new(Mutex::new(())))
-                    .clone()
-            };
-            let _guard = lock.lock().unwrap();
-            f();
-            drop(_guard);
-            drop(lock);
-            let mut m = map.lock().unwrap();
-            if m.get(key)
-                .is_some_and(|existing| Arc::strong_count(existing) == 1)
-            {
-                m.remove(key);
-            }
-        };
+        let panicked = std::panic::catch_unwind(|| {
+            super::run_command(&map, "shared-cmd", || panic!("worker failed"))
+        });
+        assert!(panicked.is_err());
+        assert!(map.lock().unwrap().is_empty());
 
         std::thread::scope(|s| {
             for _ in 0..4 {
@@ -1562,7 +1585,7 @@ mod delegation_tests {
                 let barrier = Arc::clone(&barrier);
                 s.spawn(move || {
                     barrier.wait();
-                    with_lock(
+                    super::run_command(
                         &map,
                         "shared-cmd",
                         Box::new(move || {

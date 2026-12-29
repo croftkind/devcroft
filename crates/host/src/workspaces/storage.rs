@@ -131,7 +131,7 @@ fn is_gitignored_and_untracked_dir(repo_path: &Path, rel_dir: &str) -> bool {
     }
 }
 
-fn find_cleanable_build_dirs(repo_path: &Path) -> Vec<(PathBuf, String, i64)> {
+fn find_cleanable_build_dirs(repo_path: &Path) -> Vec<(PathBuf, String)> {
     if !fs::symlink_metadata(repo_path).is_ok_and(|m| m.is_dir()) {
         return Vec::new();
     }
@@ -148,7 +148,7 @@ fn collect_cleanable_build_dirs(
     repo_root: &Path,
     rel: &Path,
     depth: usize,
-    out: &mut Vec<(PathBuf, String, i64)>,
+    out: &mut Vec<(PathBuf, String)>,
 ) {
     if depth >= MAX_BUILD_DIR_SEARCH_DEPTH {
         return;
@@ -182,8 +182,7 @@ fn collect_cleanable_build_dirs(
             let rel_str = child_rel.to_string_lossy().replace('\\', "/");
             if is_gitignored_and_untracked_dir(repo_root, &rel_str) {
                 let abs = entry.path();
-                let bytes = measure_dir_bytes(&abs);
-                out.push((abs, rel_str, bytes));
+                out.push((abs, rel_str));
             }
             // Never recurse inside a build artifact directory.
             continue;
@@ -523,7 +522,8 @@ impl WorkspaceManager {
                     local_commits_total = local_commits_total.saturating_add(local_commits);
                 }
 
-                for (_, rel_dir, bytes) in find_cleanable_build_dirs(&repo_path) {
+                for (path, rel_dir) in find_cleanable_build_dirs(&repo_path) {
+                    let bytes = measure_dir_bytes(&path);
                     build_artifact_bytes = build_artifact_bytes.saturating_add(bytes);
                     build_artifact_dirs.push(format!("{}/{rel_dir}", repo.repo_name));
                 }
@@ -733,8 +733,14 @@ impl WorkspaceManager {
                 continue;
             }
 
-            let _admission = self.registry.admission.write().unwrap();
-            let _terminal_fence = self.terminals.lock_session_cleanup_fence();
+            // Detach ignored directories atomically while admission is fenced.
+            // Size walks and recursive deletion run after releasing all locks.
+            let trash = tempfile::Builder::new()
+                .prefix(".devcroft-cleanup-")
+                .tempdir_in(&ws_dir)?;
+            let mut detached = Vec::new();
+            let admission = self.registry.admission.write().unwrap();
+            let terminal_fence = self.terminals.lock_session_cleanup_fence();
             if ws_db.has_active_attempts_for_session(&info.session_id)? {
                 resp.skipped_session_count += 1;
                 resp.skipped_reasons.push(format!(
@@ -772,21 +778,16 @@ impl WorkspaceManager {
                                     continue;
                                 }
                                 let repo_path = ws_dir.join(&repo.canonical_rel_path);
-                                for (dir_path, _rel, bytes) in find_cleanable_build_dirs(&repo_path)
-                                {
+                                for (dir_path, _) in find_cleanable_build_dirs(&repo_path) {
                                     validate_directory_prefix(&ws_dir, &dir_path)?;
                                     if fs::symlink_metadata(&dir_path)
                                         .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
                                     {
-                                        fs::remove_dir_all(&dir_path).with_context(|| {
-                                            format!(
-                                                "remove build artifact directory {}",
-                                                dir_path.display()
-                                            )
+                                        let path = trash.path().join(detached.len().to_string());
+                                        fs::rename(&dir_path, &path).with_context(|| {
+                                            format!("detach {}", dir_path.display())
                                         })?;
-                                        resp.cleaned_build_dir_count += 1;
-                                        resp.reclaimed_bytes =
-                                            resp.reclaimed_bytes.saturating_add(bytes);
+                                        detached.push(path);
                                     }
                                 }
                             }
@@ -795,6 +796,14 @@ impl WorkspaceManager {
                     )
                 },
             )?;
+            drop(terminal_fence);
+            drop(admission);
+            for path in detached {
+                let bytes = measure_dir_bytes(&path);
+                fs::remove_dir_all(&path).with_context(|| format!("remove {}", path.display()))?;
+                resp.cleaned_build_dir_count += 1;
+                resp.reclaimed_bytes = resp.reclaimed_bytes.saturating_add(bytes);
+            }
         }
 
         if resp.cleaned_build_dir_count > 0 {

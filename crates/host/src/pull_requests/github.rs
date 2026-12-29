@@ -278,16 +278,11 @@ pub(super) async fn run_gh_api_json(
     let mut child = command.spawn().map_err(|_| "Could not start GitHub CLI")?;
     let mut stdin = child.stdin.take().expect("piped GitHub stdin");
     let body_bytes = serde_json::to_vec(payload).map_err(|_| "Could not encode GitHub payload")?;
-    stdin
-        .write_all(&body_bytes)
-        .await
-        .map_err(|_| "Could not write payload to GitHub CLI")?;
-    drop(stdin);
-
     let stdout = child.stdout.take().expect("piped GitHub stdout");
     let stderr = child.stderr.take().expect("piped GitHub stderr");
-    let (status, output, diagnostics) = timeout(Duration::from_secs(20), async {
+    let ((), status, output, diagnostics) = timeout(Duration::from_secs(20), async {
         tokio::try_join!(
+            async move { stdin.write_all(&body_bytes).await },
             child.wait(),
             read_prefix(stdout, MAX_GH_OUTPUT + 1),
             read_prefix(stderr, 8192)
@@ -296,6 +291,9 @@ pub(super) async fn run_gh_api_json(
     .await
     .map_err(|_| "GitHub did not respond in time")?
     .map_err(|_| "Could not read the GitHub CLI response")?;
+    if output.len() > MAX_GH_OUTPUT {
+        return Err("The GitHub response exceeded the supported size".into());
+    }
     if !status.success() {
         return Err(gh_error(status.code(), &diagnostics).into());
     }
@@ -443,10 +441,10 @@ pub(super) async fn fetch_pr_review_thread_meta(
     gh: &GitHubCli,
     repo: &GitHubRepo,
     number: i64,
-) -> HashMap<String, (String, bool, bool)> {
+) -> Result<HashMap<String, (String, bool, bool)>, String> {
     let mut map = HashMap::new();
     let Some((owner, name)) = repo.slug.split_once('/') else {
-        return map;
+        return Err("Invalid repository slug".into());
     };
     let query = "query($owner: String!, $name: String!, $number: Int!) {
         repository(owner: $owner, name: $name) {
@@ -464,7 +462,7 @@ pub(super) async fn fetch_pr_review_thread_meta(
             }
         }
     }";
-    let Ok(resp) = run_gh_write_json(
+    let resp = run_gh_write_json(
         cwd,
         gh,
         "graphql",
@@ -473,15 +471,15 @@ pub(super) async fn fetch_pr_review_thread_meta(
             "variables": { "owner": owner, "name": name, "number": number }
         }),
     )
-    .await
-    else {
-        return map;
-    };
+    .await?;
+    if let Some(error) = graphql_error_message(&resp) {
+        return Err(error);
+    }
     let Some(nodes) = resp
         .pointer("/data/repository/pullRequest/reviewThreads/nodes")
         .and_then(Value::as_array)
     else {
-        return map;
+        return Err("Missing GitHub review thread data".into());
     };
     for thread in nodes {
         let thread_id = thread["id"].as_str().unwrap_or_default().to_owned();
@@ -499,7 +497,7 @@ pub(super) async fn fetch_pr_review_thread_meta(
             }
         }
     }
-    map
+    Ok(map)
 }
 
 pub(super) async fn fetch_pr_review_comments_raw(
@@ -516,7 +514,8 @@ pub(super) async fn fetch_pr_review_comments_raw(
         MAX_GH_OUTPUT,
     )
     .await?;
-    let arr: Vec<Value> = serde_json::from_slice(&out).unwrap_or_default();
+    let arr: Vec<Value> =
+        serde_json::from_slice(&out).map_err(|_| "Invalid GitHub review comments")?;
     Ok(arr
         .into_iter()
         .map(|v| RawReviewComment {
@@ -559,88 +558,83 @@ pub(super) async fn fetch_pr_comments(
 
     let mut all = Vec::new();
 
-    if let Ok(out) = issue_res
-        && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
+    for v in serde_json::from_slice::<Vec<Value>>(&issue_res?)
+        .map_err(|_| "Invalid GitHub issue comments")?
     {
-        for v in arr {
-            all.push(PrGitHubComment {
-                comment_id: json_id(&v["id"]),
-                review_id: String::new(),
-                thread_id: String::new(),
-                author: v
-                    .pointer("/user/login")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                kind: "issue_comment".to_owned(),
-                state: String::new(),
-                file_path: String::new(),
-                line: 0,
-                side: String::new(),
-                body: v["body"].as_str().unwrap_or_default().to_owned(),
-                created_at_ms: parse_iso_ms(v["created_at"].as_str()),
-                url: v["html_url"].as_str().unwrap_or_default().to_owned(),
-                outdated: false,
-                resolved: false,
-            });
-        }
+        all.push(PrGitHubComment {
+            comment_id: json_id(&v["id"]),
+            review_id: String::new(),
+            thread_id: String::new(),
+            author: v
+                .pointer("/user/login")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            kind: "issue_comment".to_owned(),
+            state: String::new(),
+            file_path: String::new(),
+            line: 0,
+            side: String::new(),
+            body: v["body"].as_str().unwrap_or_default().to_owned(),
+            created_at_ms: parse_iso_ms(v["created_at"].as_str()),
+            url: v["html_url"].as_str().unwrap_or_default().to_owned(),
+            outdated: false,
+            resolved: false,
+        });
     }
 
-    if let Ok(out) = reviews_res
-        && let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out)
+    for v in
+        serde_json::from_slice::<Vec<Value>>(&reviews_res?).map_err(|_| "Invalid GitHub reviews")?
     {
-        for v in arr {
-            let body = v["body"].as_str().unwrap_or_default().to_owned();
-            let state = v["state"].as_str().unwrap_or_default().to_owned();
-            if body.trim().is_empty() && state.is_empty() {
-                continue;
-            }
-            all.push(PrGitHubComment {
-                comment_id: json_id(&v["id"]),
-                review_id: json_id(&v["id"]),
-                thread_id: String::new(),
-                author: v
-                    .pointer("/user/login")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                kind: "review".to_owned(),
-                state,
-                file_path: String::new(),
-                line: 0,
-                side: String::new(),
-                body,
-                created_at_ms: parse_iso_ms(v["submitted_at"].as_str()),
-                url: v["html_url"].as_str().unwrap_or_default().to_owned(),
-                outdated: false,
-                resolved: false,
-            });
+        let body = v["body"].as_str().unwrap_or_default().to_owned();
+        let state = v["state"].as_str().unwrap_or_default().to_owned();
+        if body.trim().is_empty() && state.is_empty() {
+            continue;
         }
+        all.push(PrGitHubComment {
+            comment_id: json_id(&v["id"]),
+            review_id: json_id(&v["id"]),
+            thread_id: String::new(),
+            author: v
+                .pointer("/user/login")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            kind: "review".to_owned(),
+            state,
+            file_path: String::new(),
+            line: 0,
+            side: String::new(),
+            body,
+            created_at_ms: parse_iso_ms(v["submitted_at"].as_str()),
+            url: v["html_url"].as_str().unwrap_or_default().to_owned(),
+            outdated: false,
+            resolved: false,
+        });
     }
 
-    if let Ok(raw) = raw_res {
-        for c in raw {
-            let (thread_id, resolved, outdated) = thread_meta
-                .get(&c.comment_id)
-                .cloned()
-                .unwrap_or_else(|| (String::new(), false, false));
-            all.push(PrGitHubComment {
-                comment_id: c.comment_id,
-                review_id: c.review_id,
-                thread_id,
-                author: c.author,
-                kind: "review_comment".to_owned(),
-                state: String::new(),
-                file_path: c.path,
-                line: c.line,
-                side: c.side,
-                body: c.body,
-                created_at_ms: c.created_at_ms,
-                url: c.url,
-                outdated,
-                resolved,
-            });
-        }
+    let thread_meta = thread_meta?;
+    for c in raw_res? {
+        let (thread_id, resolved, outdated) = thread_meta
+            .get(&c.comment_id)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), false, false));
+        all.push(PrGitHubComment {
+            comment_id: c.comment_id,
+            review_id: c.review_id,
+            thread_id,
+            author: c.author,
+            kind: "review_comment".to_owned(),
+            state: String::new(),
+            file_path: c.path,
+            line: c.line,
+            side: c.side,
+            body: c.body,
+            created_at_ms: c.created_at_ms,
+            url: c.url,
+            outdated,
+            resolved,
+        });
     }
 
     all.sort_by_key(|c| c.created_at_ms);
@@ -711,6 +705,37 @@ pub(super) fn gh_error(code: Option<i32>, stderr: &[u8]) -> &'static str {
 #[cfg(test)]
 mod endpoint_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn github_errors_and_oversized_responses_are_not_empty_successes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("gh");
+        std::fs::write(&binary, r#"#!/bin/sh
+case "$*" in
+    *oversize*) cat >/dev/null; head -c 4194305 /dev/zero ;;
+    *graphql*) cat >/dev/null; echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}' ;;
+    *issues*) echo 'rate limit' >&2; exit 1 ;;
+    *) echo '[]' ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let gh = GitHubCli::for_profile(dir.path(), &Default::default())
+            .unwrap()
+            .with_gh_binary(Some(binary));
+        let repo = GitHubRepo {
+            host: gh.host().into(),
+            slug: "org/repo".into(),
+        };
+        let error = fetch_pr_comments(dir.path(), &gh, &repo, 1)
+            .await
+            .unwrap_err();
+        assert!(error.contains("rate limited"), "{error}");
+        let error = run_gh_api_json(dir.path(), &gh, "POST", "oversize", &json!({}))
+            .await
+            .unwrap_err();
+        assert!(error.contains("exceeded"), "{error}");
+    }
 
     #[test]
     fn branch_names_cannot_change_github_paths_or_query_parameters() {

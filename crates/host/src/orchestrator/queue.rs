@@ -1,8 +1,33 @@
 use super::*;
 
+pub(super) struct NewSession {
+    id: String,
+    title: String,
+    task_ids: Vec<String>,
+    manual: bool,
+    continuation: Option<devcroft_protocol::v1::CheckoutRepoSpec>,
+    fingerprint: String,
+}
+
+struct Enqueued {
+    db: Arc<WorkspaceDb>,
+    request_id: String,
+    user_item_id: Option<String>,
+    revision: i64,
+    deduplicated: bool,
+}
+
 impl Orchestrator {
     pub async fn cancel_queued_work(
-        &self,
+        self: &Arc<Self>,
+        req: CancelQueuedWorkRequest,
+    ) -> Result<CancelQueuedWorkResponse, HostError> {
+        self.worker(move |host| host.cancel_queued_work_blocking(req))
+            .await
+    }
+
+    fn cancel_queued_work_blocking(
+        self: &Arc<Self>,
         req: CancelQueuedWorkRequest,
     ) -> Result<CancelQueuedWorkResponse, HostError> {
         let request_id = require_text(&req.request_id, "request_id is required")?;
@@ -75,7 +100,7 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
     ) -> Result<EnqueueWorkResponse, HostError> {
-        self.enqueue_workspace_work(req, None, None, None).await
+        self.enqueue_workspace_work(req, None, None).await
     }
 
     pub async fn create_session(
@@ -93,22 +118,7 @@ impl Orchestrator {
         } else {
             req.title.trim().to_owned()
         };
-        let continuation = if let Some(spec) = req.continuation {
-            let manager = Arc::clone(&self.workspace_manager);
-            let ws = workspace_id.to_owned();
-            let id = session_id.clone();
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    manager.stage_continuation(&ws, &id, &spec, None)
-                })
-                .await
-                .map_err(|err| {
-                    HostError::Internal(anyhow::anyhow!("stage continuation: {err}"))
-                })??,
-            )
-        } else {
-            None
-        };
+        let fingerprint = command_fingerprint(&req);
         self.enqueue_workspace_work(
             EnqueueWorkRequest {
                 command_id: command_id.to_owned(),
@@ -122,13 +132,14 @@ impl Orchestrator {
                 anchors_json: req.anchors_json,
                 ..Default::default()
             },
-            Some((
-                &session_id,
-                &title,
-                &req.task_ids,
-                !req.title.trim().is_empty(),
-            )),
-            continuation,
+            Some(NewSession {
+                id: session_id.clone(),
+                title,
+                task_ids: req.task_ids,
+                manual: !req.title.trim().is_empty(),
+                continuation: req.continuation,
+                fingerprint,
+            }),
             None,
         )
         .await?;
@@ -147,10 +158,65 @@ impl Orchestrator {
     pub(super) async fn enqueue_workspace_work(
         self: &Arc<Self>,
         req: EnqueueWorkRequest,
-        new_session: Option<(&str, &str, &[String], bool)>,
-        continuation: Option<crate::workspaces::StagedContinuation>,
-        idle_attempt: Option<&str>,
+        new_session: Option<NewSession>,
+        idle_attempt: Option<String>,
     ) -> Result<EnqueueWorkResponse, HostError> {
+        // A dropped RPC must not strand committed work between persistence and admission.
+        let host = self.clone();
+        tokio::spawn(async move {
+            let ws_id = req.workspace_id.trim().to_owned();
+            let conversation_id = req.conversation_id.trim().to_owned();
+            let key = format!("enqueue:{ws_id}:{}", req.command_id.trim());
+            let enqueued = host
+                .worker(move |host| {
+                    host.with_command_lock(&key, || {
+                        if let Some(session) = new_session {
+                            let id = session.id.clone();
+                            let ws = req.workspace_id.trim().to_owned();
+                            host.checkout_io_locks
+                                .with_session_layout_lock(&ws, &id, || {
+                                    host.persist_work(req, Some(session), idle_attempt.as_deref())
+                                })
+                        } else {
+                            host.persist_work(req, None, idle_attempt.as_deref())
+                        }
+                    })
+                })
+                .await?;
+            host.notify_live(&conversation_id);
+            let admitted = host
+                .try_admit_conversation(&ws_id, &conversation_id)
+                .await?
+                .filter(|a| a.request_id == enqueued.request_id);
+            host.worker(move |_| {
+                enqueued.db.with_conn(|conn| {
+                    let work_request = load_work_request_record(conn, &enqueued.request_id)?;
+                    let user_item = enqueued
+                        .user_item_id
+                        .as_deref()
+                        .map(|id| load_timeline_item_record(conn, id))
+                        .transpose()?;
+                    Ok(EnqueueWorkResponse {
+                        work_request: Some(work_request),
+                        attempt: admitted,
+                        user_item,
+                        conversation_revision: enqueued.revision,
+                        deduplicated: enqueued.deduplicated,
+                    })
+                })
+            })
+            .await
+        })
+        .await
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("enqueue worker: {err}")))?
+    }
+
+    fn persist_work(
+        &self,
+        req: EnqueueWorkRequest,
+        session: Option<NewSession>,
+        idle_attempt: Option<&str>,
+    ) -> Result<Enqueued, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
             require_text(&req.conversation_id, "conversation_id is required")?.to_owned();
@@ -165,16 +231,59 @@ impl Orchestrator {
 
         let ws_db = self.workspaces.conversation_db(&ws_id)?;
 
+        let fingerprint = session
+            .as_ref()
+            .map(|s| s.fingerprint.clone())
+            .unwrap_or_else(|| command_fingerprint(&req));
+        // Look up the original result before staging files or checking the now-stale revision.
+        if let Some(existing) = ws_db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT w.request_id, w.conversation_id, w.prompt, w.command_fingerprint, c.revision,
+                        (SELECT item_id FROM timeline_items t WHERE t.conversation_id=w.conversation_id
+                         AND t.role='user' AND json_extract(t.metadata_json,'$.request_id')=w.request_id LIMIT 1)
+                 FROM work_requests w JOIN conversations c USING(conversation_id) WHERE w.command_id=?1")?;
+            let mut rows = stmt.query([&command_id])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            if row.get::<_, String>(1)? != conversation_id
+                || row.get::<_, String>(2)? != requested_prompt
+                || row.get::<_, Option<String>>(3)?.is_some_and(|saved| saved != fingerprint)
+            {
+                return Err(HostError::CommandConflict("enqueue command payload changed".into()));
+            }
+            Ok(Some(Enqueued {
+                db: ws_db.clone(),
+                request_id: row.get(0)?,
+                revision: row.get(4)?,
+                user_item_id: row.get(5)?,
+                deduplicated: true,
+            }))
+        })? {
+            return Ok(existing);
+        }
+        let new_session = session.as_ref().map(|s| {
+            (
+                s.id.as_str(),
+                s.title.as_str(),
+                s.task_ids.as_slice(),
+                s.manual,
+            )
+        });
+        let mut continuation = session
+            .as_ref()
+            .and_then(|s| s.continuation.as_ref().map(|spec| (s, spec)))
+            .map(|(s, spec)| {
+                self.workspace_manager
+                    .stage_continuation(&ws_id, &s.id, spec, None)
+            })
+            .transpose()?;
+
         // Copy attached local files/images into workspace-owned storage so queued/retried turns
         // remain self-contained even if the original file is moved or deleted. Dropped copies are
         // cleaned up automatically if validation or the transaction fails.
         let attachments_dir = ws_db.workspace_dir().join("attachments");
-        let (staged_attachments, anchors) = tokio::task::spawn_blocking(move || {
-            let staged = materialize_file_attachments(&attachments_dir, &mut anchors)?;
-            Ok::<_, HostError>((staged, anchors))
-        })
-        .await
-        .map_err(|err| HostError::Internal(anyhow::anyhow!("attachments worker: {err}")))??;
+        let staged_attachments = materialize_file_attachments(&attachments_dir, &mut anchors)?;
         let anchors_json = serde_json::to_string(&anchors)?;
 
         // Load workspace profile before opening the workspace write tx
@@ -204,10 +313,21 @@ impl Orchestrator {
         })?;
         let profile = self.profiles.get(&profile_id)?;
 
-        let ((request_id, user_item_id, conversation_revision, _deduplicated, session_id), _) =
+        if let Some((id, _, _, _)) = new_session {
+            std::fs::create_dir_all(
+                ws_db
+                    .workspace_dir()
+                    .join("sessions")
+                    .join(id)
+                    .join("repos"),
+            )?;
+        }
+        if let Some(checkout) = &mut continuation {
+            checkout.install()?;
+        }
+        let ((request_id, user_item_id, conversation_revision), _) =
             ws_db.with_tx_post_commit(
                 |tx| {
-
 
                     if let Some(attempt) = idle_attempt {
                         warm::check_idle_turn(tx, &conversation_id, attempt, now_ms())?;
@@ -433,8 +553,8 @@ impl Orchestrator {
                              request_id, command_id, conversation_id, source_kind,
                              provider_instance_id, model, effort, options_json,
                              target_repos_json, anchors_json, prompt, wake_depth,
-                             status, created_at_ms, updated_at_ms
-                         ) VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 'queued', ?11, ?11)",
+                             status, created_at_ms, updated_at_ms, command_fingerprint
+                         ) VALUES (?1, ?2, ?3, 'user', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, 'queued', ?11, ?11, ?12)",
                         params![
                             request_id,
                             command_id,
@@ -446,7 +566,7 @@ impl Orchestrator {
                             target_repos_json,
                             anchors_json,
                             prompt,
-                            now
+                            now, fingerprint
                         ],
                     )?;
 
@@ -564,16 +684,11 @@ impl Orchestrator {
                         }),
                     )?);
 
-                    if let Some((session_id, _, _, _)) = new_session {
-                        std::fs::create_dir_all(ws_db.workspace_dir().join("sessions").join(session_id).join("repos"))?;
-                    }
-
-
                     if let Some(checkout) = &continuation {
                         checkout.publish(tx)?;
                     }
                     Ok((
-                        (request_id, user_item_id, new_revision, false, session_id),
+                        (request_id, user_item_id, new_revision),
                         evts,
                     ))
                 },
@@ -585,6 +700,9 @@ impl Orchestrator {
                 },
             )?;
 
+        if let Some(checkout) = &mut continuation {
+            checkout.commit();
+        }
         staged_attachments.commit();
 
         for source_kind in ["wake_limit_reached", "child_blocker"] {
@@ -593,31 +711,24 @@ impl Orchestrator {
                     .resolve_conversation_source_kind(&ws_id, &conversation_id, source_kind);
         }
 
-        // Immediately attempt admission for this conversation (progressing older queued work if
-        // present), returning the admitted attempt ONLY when it belongs to this `request_id`.
-        let _ = session_id;
-        self.notify_live(&conversation_id);
-        let admitted_attempt = self
-            .try_admit_conversation(&ws_id, &conversation_id)
-            .await?
-            .filter(|attempt| attempt.request_id == request_id);
-
-        let (work_request, user_item) = ws_db.with_conn(|conn| {
-            let wr = load_work_request_record(conn, &request_id)?;
-            let item = load_timeline_item_record(conn, &user_item_id)?;
-            Ok((wr, item))
-        })?;
-
-        Ok(EnqueueWorkResponse {
-            work_request: Some(work_request),
-            attempt: admitted_attempt,
-            user_item: Some(user_item),
-            conversation_revision,
+        Ok(Enqueued {
+            db: ws_db,
+            request_id,
+            user_item_id: Some(user_item_id),
+            revision: conversation_revision,
             deduplicated: false,
         })
     }
 
     pub async fn cancel_attempt(
+        self: &Arc<Self>,
+        req: CancelAttemptRequest,
+    ) -> Result<CancelAttemptResponse, HostError> {
+        self.worker(move |host| host.cancel_attempt_blocking(req))
+            .await
+    }
+
+    fn cancel_attempt_blocking(
         self: &Arc<Self>,
         req: CancelAttemptRequest,
     ) -> Result<CancelAttemptResponse, HostError> {
@@ -736,6 +847,33 @@ impl Orchestrator {
         self: &Arc<Self>,
         req: RetryAttemptRequest,
     ) -> Result<RetryAttemptResponse, HostError> {
+        let host = self.clone();
+        tokio::spawn(async move {
+            let (ws_db, ws_id, conversation_id, request_id) =
+                host.worker(move |host| host.persist_retry(req)).await?;
+            let admitted = host
+                .try_admit_conversation(&ws_id, &conversation_id)
+                .await?;
+            let attempt = admitted.filter(|a| a.request_id == request_id);
+            let work_request = host
+                .worker(move |_| {
+                    ws_db.with_conn(|conn| load_work_request_record(conn, &request_id))
+                })
+                .await?;
+            Ok(RetryAttemptResponse {
+                work_request: Some(work_request),
+                attempt,
+                deduplicated: false,
+            })
+        })
+        .await
+        .map_err(|err| HostError::Internal(anyhow::anyhow!("retry worker: {err}")))?
+    }
+
+    fn persist_retry(
+        &self,
+        req: RetryAttemptRequest,
+    ) -> Result<(Arc<WorkspaceDb>, String, String, String), HostError> {
         let request_id = require_text(&req.request_id, "request_id is required")?.to_owned();
         let ws_id = req.workspace_id.trim().to_owned();
 
@@ -744,7 +882,6 @@ impl Orchestrator {
         let ((conversation_id, _prior_max_attempt_no, retried_delegation_id, _deduplicated), _) =
             ws_db.with_tx_post_commit(
                 |tx| {
-
 
                     let row: Option<(String, String, Option<String>)> = tx
                         .query_row(
@@ -828,8 +965,6 @@ impl Orchestrator {
                         )));
                     }
 
-
-
                     let prior_max_attempt_no: i64 = tx.query_row("SELECT COALESCE(MAX(attempt_no),0) FROM attempts WHERE request_id=?1",params![request_id],|r|r.get(0))?;
                     let now = now_ms();
                     tx.execute(
@@ -896,7 +1031,6 @@ impl Orchestrator {
                         }),
                     )?);
 
-
                     Ok((
                         (
                             conversation_id,
@@ -924,17 +1058,7 @@ impl Orchestrator {
                 .resolve_live_source(&ws_id, "delegation_failed", &del_id);
         }
 
-        let admitted = self
-            .try_admit_conversation(&ws_id, &conversation_id)
-            .await?;
-        let work_request = ws_db.with_conn(|conn| load_work_request_record(conn, &request_id))?;
-        let attempt = admitted.filter(|a| a.request_id == request_id);
-
-        Ok(RetryAttemptResponse {
-            work_request: Some(work_request),
-            attempt,
-            deduplicated: false,
-        })
+        Ok((ws_db, ws_id, conversation_id, request_id))
     }
 
     pub async fn resolve_uncertain_attempt(
@@ -947,9 +1071,15 @@ impl Orchestrator {
         let target_status = parse_uncertain_resolution(&req.resolution)?;
         let note = req.note.trim().to_owned();
 
-        let ws_db = self.workspaces.conversation_db(&ws_id)?;
-
-        let info = ws_db.with_conn(|conn| load_attempt_execution_meta(conn, &attempt_id))?;
+        let ws = ws_id.clone();
+        let id = attempt_id.clone();
+        let (ws_db, info) = self
+            .worker(move |host| {
+                let db = host.workspaces.conversation_db(&ws)?;
+                let info = db.with_conn(|conn| load_attempt_execution_meta(conn, &id))?;
+                Ok((db, info))
+            })
+            .await?;
         if info.status != "uncertain" {
             return Err(HostError::FailedPrecondition(format!(
                 "attempt '{attempt_id}' is in status '{}', not 'uncertain'",
@@ -969,7 +1099,12 @@ impl Orchestrator {
             .cloned();
         let mut live_pid_from_rt: Option<(u32, i64)> = None;
         if let Some(rt) = live_rt {
-            rt.request_force_kill();
+            let kill = rt.clone();
+            self.worker(move |_| {
+                kill.request_force_kill();
+                Ok(())
+            })
+            .await?;
             #[cfg(any(test, feature = "dev-seed"))]
             let hook_resolve_wait = self
                 .test_hooks()
@@ -1004,15 +1139,21 @@ impl Orchestrator {
             if let Some(pid) = info.process_pid.and_then(persisted_attempt_pid) {
                 (Some(pid), info.process_start_ms)
             } else {
-                let refreshed = ws_db.with_conn(|conn| {
-                    conn.query_row(
+                let db = ws_db.clone();
+                let id = attempt_id.clone();
+                let refreshed = self
+                    .worker(move |_| {
+                        db.with_conn(|conn| {
+                            conn.query_row(
                         "SELECT process_pid, process_start_ms FROM attempts WHERE attempt_id = ?1",
-                        params![attempt_id],
+                        params![id],
                         |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
                     )
                     .optional()
                     .map_err(Into::into)
-                })?;
+                        })
+                    })
+                    .await?;
                 if let Some((Some(raw), start_ms)) = refreshed
                     && let Some(pid) = persisted_attempt_pid(raw)
                 {
@@ -1054,20 +1195,6 @@ impl Orchestrator {
         }
 
         let ws_dir = ws_db.workspace_dir().to_path_buf();
-        let locked_repo_ids = ws_db.with_conn(|conn| {
-            let mut ids: Vec<String> = Vec::new();
-            let mut stmt = conn.prepare(
-                "SELECT workspace_repo_id FROM session_repos WHERE write_lock_attempt_id = ?1
-                 UNION
-                 SELECT workspace_repo_id FROM attempt_checkpoints WHERE attempt_id = ?1",
-            )?;
-            let rows = stmt.query_map(params![attempt_id], |r| r.get::<_, String>(0))?;
-            for row in rows {
-                ids.push(row?);
-            }
-            Ok(ids)
-        })?;
-
         let checkout_locks = Arc::clone(&self.checkout_io_locks);
         let ws_db_bg = Arc::clone(&ws_db);
         let events_bg = Arc::clone(&self.events);
@@ -1082,7 +1209,6 @@ impl Orchestrator {
 
         let orchestrator = Arc::clone(self);
         let ws_id_session = ws_id.clone();
-        let attempt_id_session = attempt_id.clone();
         let session_id_post = info.session_id.clone();
         let conv_id_post = info.conversation_id.clone();
 
@@ -1090,12 +1216,15 @@ impl Orchestrator {
         // dropping the caller's RPC future never strands scratch cleanup, Inbox resolution, or
         // queued follow-ups after locks are released.
         let handle = tokio::spawn(async move {
-            let (attempt_record, released_repos, expired_rr_ids, deduplicated) =
+            let inbox = orchestrator.inbox.clone();
+            let (attempt_record, released_repos) =
                 tokio::task::spawn_blocking(move || -> Result<_, HostError> {
+                    let locked_repo_ids = settlement::settlement_repo_ids(&ws_db_bg, &attempt_id_bg)?;
                     let lock_session_id = session_id_opt.as_deref().unwrap_or("");
-                    checkout_locks.with_repo_io_locks(&ws_id_bg, lock_session_id, &locked_repo_ids, || {
+                    let (attempt, released_repos, expired_rr_ids, notices) = checkout_locks.with_repo_io_locks(&ws_id_bg, lock_session_id, &locked_repo_ids, || {
                         let baselines = ws_db_bg.list_attempt_checkpoints(&attempt_id_bg)?;
                         let mut checkpoint_results = Vec::with_capacity(baselines.len());
+                        let mut resolved_checkpoints = Vec::new();
                         let mut checkpoint_notes = Vec::new();
                         for cp in &baselines {
                             let repo_path = ws_dir.join(&cp.canonical_rel_path);
@@ -1106,6 +1235,9 @@ impl Orchestrator {
                                 &cp.before_head_oid,
                             ) {
                                 Ok(outcome) => {
+                                    if let Some(stats) = settlement::checkpoint_stats(&repo_path, cp, &outcome) {
+                                        resolved_checkpoints.push(stats);
+                                    }
                                     checkpoint_results.push((cp.clone(), Some(outcome)));
                                 }
                                 Err(err) => {
@@ -1143,10 +1275,9 @@ impl Orchestrator {
                         }
 
                         let mut refs_to_delete: Vec<(PathBuf, String)> = Vec::new();
-                        let ((attempt, released_repos, expired_rr_ids, deduplicated), _) =
+                        let ((attempt, released_repos, expired_rr_ids, notices), _) =
                             ws_db_bg.with_tx_post_commit(
                                 |tx| {
-
 
                                     let cur_status: Option<String> = tx
                                         .query_row(
@@ -1278,39 +1409,7 @@ impl Orchestrator {
                                             message: summary.clone(),
                                         },
                                     };
-                                    let resolved_checkpoints: Vec<CheckpointStatSummary> =
-                                        checkpoint_results
-                                            .iter()
-                                            .filter_map(|(cp, outcome)| match outcome {
-                                                Some(FinalizedCheckpoint::Changed {
-                                                    after_oid,
-                                                    head_oid,
-                                                    ..
-                                                }) => {
-                                                    let repo_path =
-                                                        ws_dir.join(&cp.canonical_rel_path);
-                                                    let (added, deleted) =
-                                                        compute_repo_numstat_commits(
-                                                            &repo_path,
-                                                            &cp.before_oid,
-                                                            after_oid,
-                                                        )
-                                                        .unwrap_or((0, 0));
-                                                    Some(CheckpointStatSummary {
-                                                        workspace_repo_id: cp
-                                                            .workspace_repo_id
-                                                            .clone(),
-                                                        before_oid: cp.before_oid.clone(),
-                                                        after_oid: after_oid.clone(),
-                                                        head_oid: head_oid.clone(),
-                                                        lines_added: added,
-                                                        lines_deleted: deleted,
-                                                    })
-                                                }
-                                                _ => None,
-                                            })
-                                            .collect();
-                                    let _ = settle_delegation_in_tx(
+                                    let notices = settle_delegation_in_tx(
                                         tx,
                                         &ws_id_bg,
                                         session_id_opt.as_deref(),
@@ -1348,10 +1447,8 @@ impl Orchestrator {
                                         )?);
                                     }
 
-
-
                                     let att = load_attempt_record(tx, &attempt_id_bg)?;
-                                    Ok(((att, released_repos, expired_rr_ids, false), evts))
+                                    Ok(((att, released_repos, expired_rr_ids, notices), evts))
                                 },
                                 |(_, evts)| {
                                     for evt in evts {
@@ -1365,40 +1462,32 @@ impl Orchestrator {
                             let _ = delete_checkpoint_ref(&repo_path, &before_ref);
                         }
 
-                        Ok((attempt, released_repos, expired_rr_ids, deduplicated))
-                    })
+                        Ok::<_, HostError>((attempt, released_repos, expired_rr_ids, notices))
+                    })?;
+                    for notice in notices {
+                        notice.deliver(&inbox);
+                    }
+                    let _ = inbox.resolve_live_source(&ws_id_bg, "uncertain_attempt", &attempt_id_bg);
+                    for rr_id in expired_rr_ids {
+                        let _ = inbox.resolve_live_source(&ws_id_bg, "runtime_request", &rr_id);
+                    }
+                    Ok((attempt, released_repos))
                 })
                 .await
-                .map_err(|err| {
-                    HostError::Internal(anyhow::anyhow!("resolve uncertain worker: {err}"))
-                })??;
+                .map_err(|err| HostError::Internal(anyhow::anyhow!("resolve uncertain worker: {err}")))??;
 
-            if !deduplicated {
-                let _ = orchestrator.inbox.resolve_live_source(
-                    &ws_id_session,
-                    "uncertain_attempt",
-                    &attempt_id_session,
-                );
-                for rr_id in expired_rr_ids {
-                    let _ = orchestrator.inbox.resolve_live_source(
-                        &ws_id_session,
-                        "runtime_request",
-                        &rr_id,
-                    );
-                }
-                if let Some(tid) = session_id_post.as_deref() {
-                    orchestrator.schedule_session(&ws_id_session, tid).await;
-                } else {
-                    let _ = orchestrator
-                        .try_admit_conversation(&ws_id_session, &conv_id_post)
-                        .await;
-                }
+            if let Some(tid) = session_id_post.as_deref() {
+                orchestrator.schedule_session(&ws_id_session, tid).await;
+            } else {
+                let _ = orchestrator
+                    .try_admit_conversation(&ws_id_session, &conv_id_post)
+                    .await;
             }
 
             Ok::<_, HostError>(ResolveUncertainAttemptResponse {
                 attempt: Some(attempt_record),
                 released_repos,
-                deduplicated,
+                deduplicated: false,
             })
         });
 
@@ -1408,6 +1497,14 @@ impl Orchestrator {
     }
 
     pub async fn answer_request(
+        self: &Arc<Self>,
+        req: AnswerRequestRequest,
+    ) -> Result<AnswerRequestResponse, HostError> {
+        self.worker(move |host| host.answer_request_blocking(req))
+            .await
+    }
+
+    fn answer_request_blocking(
         self: &Arc<Self>,
         req: AnswerRequestRequest,
     ) -> Result<AnswerRequestResponse, HostError> {
@@ -1515,6 +1612,9 @@ impl Orchestrator {
                 )?);
 
                 let rec = load_runtime_request_record(tx, &runtime_request_id)?;
+                // All SQL has succeeded. Enqueue the answer on the provider's control
+                // channel before committing, so a closed channel rolls back the transition.
+                runtime.answer_request(&native_request_id, &decision, &answer_json)?;
                 Ok(((rec, false), evts))
             },
             |(_, evts)| {
@@ -1526,7 +1626,6 @@ impl Orchestrator {
         )?;
 
         if !deduplicated {
-            let _ = runtime.answer_request(&native_request_id, &decision, &answer_json);
             let _ = self
                 .inbox
                 .resolve_live_source(&ws_id, "runtime_request", &runtime_request_id);

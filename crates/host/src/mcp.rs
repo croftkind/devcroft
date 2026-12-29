@@ -172,6 +172,12 @@ impl McpState {
     }
 }
 
+#[derive(Default)]
+struct ListenerState {
+    generation: u64,
+    running: Option<RunningListener>,
+}
+
 struct RunningListener {
     addr: SocketAddr,
     shutdown: Arc<Notify>,
@@ -209,8 +215,7 @@ pub struct McpServer {
     tasks: Arc<TaskManager>,
     orchestrator: Mutex<Option<Weak<Orchestrator>>>,
     state: Mutex<McpState>,
-    local_addr: Mutex<Option<SocketAddr>>,
-    listener: tokio::sync::Mutex<Option<RunningListener>>,
+    listener: Mutex<ListenerState>,
     #[cfg(any(test, feature = "dev-seed"))]
     test_hooks: Mutex<Option<Arc<McpTestHooks>>>,
 }
@@ -231,8 +236,7 @@ impl McpServer {
             tasks,
             orchestrator: Mutex::new(None),
             state: Mutex::new(McpState::new()),
-            local_addr: Mutex::new(None),
-            listener: tokio::sync::Mutex::new(None),
+            listener: Mutex::default(),
             #[cfg(any(test, feature = "dev-seed"))]
             test_hooks: Mutex::new(None),
         })
@@ -262,22 +266,37 @@ impl McpServer {
     }
 
     pub fn local_addr(&self) -> Option<SocketAddr> {
-        *self.local_addr.lock().expect("mcp local_addr lock")
+        self.listener
+            .lock()
+            .expect("mcp listener")
+            .running
+            .as_ref()
+            .map(|r| r.addr)
     }
 
     /// Starts the embedded loopback HTTP MCP server on `127.0.0.1:0` if not already running.
     pub async fn start(self: &Arc<Self>) -> Result<SocketAddr> {
-        let mut guard = self.listener.lock().await;
-        if let Some(running) = guard.as_ref() {
-            return Ok(running.addr);
-        }
-
+        let generation = {
+            let guard = self.listener.lock().expect("mcp listener");
+            if let Some(running) = &guard.running {
+                return Ok(running.addr);
+            }
+            guard.generation
+        };
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .context("bind embedded MCP server on 127.0.0.1:0")?;
         let addr = listener
             .local_addr()
             .context("read embedded MCP server local address")?;
+        let mut guard = self.listener.lock().expect("mcp listener");
+        anyhow::ensure!(
+            generation == guard.generation,
+            "MCP server shut down while binding"
+        );
+        if let Some(running) = &guard.running {
+            return Ok(running.addr);
+        }
         let shutdown = Arc::new(Notify::new());
 
         let server = Arc::clone(self);
@@ -305,8 +324,7 @@ impl McpServer {
             }
         });
 
-        *self.local_addr.lock().expect("mcp local_addr lock") = Some(addr);
-        *guard = Some(RunningListener {
+        guard.running = Some(RunningListener {
             addr,
             shutdown,
             accept_session,
@@ -336,10 +354,9 @@ impl McpServer {
                 conv.active_attempt_id = None;
             }
         }
-        *self.local_addr.lock().expect("mcp local_addr lock") = None;
-        if let Ok(mut guard) = self.listener.try_lock()
-            && let Some(running) = guard.take()
-        {
+        let mut guard = self.listener.lock().expect("mcp listener");
+        guard.generation += 1;
+        if let Some(running) = guard.running.take() {
             running.shutdown.notify_waiters();
             running.accept_session.abort();
         }

@@ -450,6 +450,7 @@ impl WorkspaceManager {
                     return Ok(());
                 }
                 if !new_checkouts.is_empty() || !continued.is_empty() {
+                    for checkout in &mut continued { checkout.install()?; }
                     ws_db.with_tx(|tx| {
                         for (id, source_id, name) in new_checkouts {
                             tx.execute("INSERT INTO main.checkout_sources (checkout_id, source_repo_id, checkout_name, session_id)
@@ -458,6 +459,7 @@ impl WorkspaceManager {
                         for checkout in &continued { checkout.publish(tx)?; }
                         Ok(())
                     })?;
+                    for checkout in &mut continued { checkout.commit(); }
                 }
                 let checkout = CheckoutManager::new(&ws_db).with_git_identity(identity);
                 let mut outcome = checkout.prepare_session_checkouts(
@@ -606,36 +608,42 @@ impl WorkspaceManager {
                 }
                 if !discovered_worktrees.is_empty() {
                     let now = now_ms();
-                    if ws_db
-                        .with_tx(|tx| {
-                            for wt in &discovered_worktrees {
-                                tx.execute(
-                                    "INSERT INTO main.checkout_sources (checkout_id, source_repo_id, checkout_name, session_id)
-                                     VALUES (?1, ?2, ?3, ?4)",
-                                    params![wt.workspace_repo_id, wt.source_repo_id, wt.repo_name, session_id],
-                                )?;
-                                tx.execute(
-                                    "INSERT INTO main.session_repos (
-                                         session_id, workspace_repo_id, strategy, canonical_rel_path,
-                                         branch_name, base_ref, base_oid, checkout_phase, checkout_error, updated_at_ms
-                                     ) VALUES (?1, ?2, 'git_worktree', ?3, ?4, ?5, ?6, 'ready', NULL, ?7)",
-                                    params![
-                                        session_id,
-                                        wt.workspace_repo_id,
-                                        wt.canonical_rel_path,
-                                        wt.branch_name,
-                                        wt.base_ref,
-                                        wt.base_oid,
-                                        now,
-                                    ],
-                                )?;
+                    ws_db.with_tx(|tx| {
+                        for wt in &discovered_worktrees {
+                            // Another GetSession may have discovered this path since our snapshot.
+                            if tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM session_repos
+                                 WHERE session_id = ?1 AND canonical_rel_path = ?2)",
+                                params![session_id, wt.canonical_rel_path],
+                                |row| row.get::<_, bool>(0),
+                            )? {
+                                continue;
                             }
-                            Ok::<_, HostError>(())
-                        })
-                        .is_ok()
-                    {
-                        session.repos.extend(discovered_worktrees);
-                    }
+                            tx.execute(
+                                "INSERT INTO main.checkout_sources (checkout_id, source_repo_id, checkout_name, session_id)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                                params![wt.workspace_repo_id, wt.source_repo_id, wt.repo_name, session_id],
+                            )?;
+                            tx.execute(
+                                "INSERT INTO main.session_repos (
+                                     session_id, workspace_repo_id, strategy, canonical_rel_path,
+                                     branch_name, base_ref, base_oid, checkout_phase, checkout_error, updated_at_ms
+                                 ) VALUES (?1, ?2, 'git_worktree', ?3, ?4, ?5, ?6, 'ready', NULL, ?7)",
+                                params![
+                                    session_id,
+                                    wt.workspace_repo_id,
+                                    wt.canonical_rel_path,
+                                    wt.branch_name,
+                                    wt.base_ref,
+                                    wt.base_oid,
+                                    now,
+                                ],
+                            )?;
+                        }
+                        Ok::<_, HostError>(())
+                    })?;
+                    session =
+                        ws_db.with_conn(|conn| load_session(conn, workspace_id, session_id))?;
                 }
             }
 
@@ -657,20 +665,9 @@ impl WorkspaceManager {
                             if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
                                 return None;
                             }
-                            let branch_state = inspect_repo_current_branch(&repo_path).ok();
-                            let local_branches = list_local_branches(&repo_path);
-                            repo.upstream = crate::checkouts::git_output(
-                                &repo_path,
-                                [
-                                    "rev-parse",
-                                    "--abbrev-ref",
-                                    "--symbolic-full-name",
-                                    "@{upstream}",
-                                ],
-                            )
-                            .unwrap_or_default()
-                            .trim()
-                            .to_owned();
+                            let (branch_state, local_branches, upstream) =
+                                crate::checkouts::inspect_local_branches(&repo_path);
+                            repo.upstream = upstream;
                             let stat_result = if !fallback_base_oid.is_empty()
                                 || !base_ref.trim().is_empty()
                             {

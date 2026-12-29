@@ -43,19 +43,27 @@ pub fn open_sqlite(path: &Path) -> Result<Connection> {
 // Reads use connection-local views. Writes explicitly address main so SQLite retains
 // normal row counts, UPSERT, RETURNING and foreign-key semantics.
 pub fn configure_scope(conn: &Connection, workspace: Option<&str>) -> Result<()> {
-    set_scope(conn, workspace)?;
+    bind_scope(conn, workspace)?;
     install_views(conn)
 }
-fn set_scope(conn: &Connection, workspace: Option<&str>) -> rusqlite::Result<()> {
-    let scope = workspace.map(str::to_owned);
+
+// rusqlite callbacks must be Send. The pool owns each connection exclusively
+// while changing its scope or executing SQL, so this mutex is uncontended.
+type Scope = Arc<Mutex<Option<String>>>;
+
+fn bind_scope(conn: &Connection, workspace: Option<&str>) -> rusqlite::Result<Scope> {
+    let scope = Arc::new(Mutex::new(workspace.map(str::to_owned)));
+    let current = scope.clone();
     conn.create_scalar_function(
         "current_workspace",
         0,
         rusqlite::functions::FunctionFlags::SQLITE_UTF8
             | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
-        move |_| Ok(scope.clone()),
-    )
+        move |_| Ok(current.lock().expect("workspace scope").clone()),
+    )?;
+    Ok(scope)
 }
+
 fn install_views(conn: &Connection) -> Result<()> {
     for table in [
         "workspace_cleanup_policies",
@@ -121,14 +129,34 @@ pub fn append_stream_event(
         params![scope, kind, payload_json, now_ms()],
     )?;
     let seq = tx.last_insert_rowid();
-    let ring = event_ring_size();
-    let cutoff = seq - ring;
-    let prune_interval = (ring / 8).clamp(1, 64);
-    if cutoff > 0 && seq % prune_interval == 0 {
-        tx.execute(
-            "DELETE FROM main.stream_events WHERE seq <= ?1",
-            params![cutoff],
-        )?;
+    static RING: std::sync::LazyLock<i64> = std::sync::LazyLock::new(event_ring_size);
+    let interval = (*RING / 8).clamp(1, 64);
+    // Use the inserted row's scope: workspace transactions can also emit host events.
+    let (workspace, pending): (String, i64) = tx
+        .prepare_cached(
+            "INSERT INTO stream_retention(scope_key, pending)
+         SELECT COALESCE(workspace_id, ''), 1 % ?2 FROM main.stream_events WHERE seq = ?1
+         ON CONFLICT(scope_key) DO UPDATE SET pending = (pending + 1) % ?2
+         RETURNING scope_key, pending",
+        )?
+        .query_row(params![seq, interval], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if pending == 0 {
+        let cutoff: Option<i64> = tx
+            .prepare_cached(
+                "SELECT (SELECT seq FROM main.stream_events WHERE workspace_id IS NULLIF(?1, '')
+                     ORDER BY seq DESC LIMIT 1 OFFSET ?2)",
+            )?
+            .query_row(params![workspace, *RING], |r| r.get(0))?;
+        if let Some(cutoff) = cutoff {
+            tx.execute(
+                "DELETE FROM main.stream_events WHERE workspace_id IS NULLIF(?1, '') AND seq <= ?2",
+                params![workspace, cutoff],
+            )?;
+            tx.execute(
+                "UPDATE stream_retention SET pruned_through = ?2 WHERE scope_key = ?1",
+                params![workspace, cutoff],
+            )?;
+        }
     }
     Ok(EventEnvelope {
         seq,
@@ -144,16 +172,15 @@ pub fn replay_stream_events(
     scope: &str,
     after_seq: i64,
 ) -> Result<(bool, Vec<EventEnvelope>), HostError> {
-    let min_seq: Option<i64> =
-        conn.query_row("SELECT MIN(seq) FROM main.stream_events", [], |row| {
-            row.get(0)
-        })?;
-    if after_seq > 0 {
-        if let Some(min_retained) = min_seq {
-            if after_seq + 1 < min_retained {
-                return Ok((true, Vec::new()));
-            }
-        }
+    if after_seq > 0
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM stream_retention
+         WHERE scope_key = COALESCE(current_workspace(), '') AND pruned_through > ?1)",
+            [after_seq],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok((true, Vec::new()));
     }
 
     let mut events = Vec::new();

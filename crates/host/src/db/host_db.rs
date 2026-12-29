@@ -1,6 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use anyhow::Result;
@@ -19,10 +22,28 @@ pub struct PendingWorkspaceDeletion {
     pub workspace_id: String,
 }
 
+struct ScopedConnection {
+    conn: Connection,
+    scope: super::Scope,
+}
+
+impl ScopedConnection {
+    fn new(conn: Connection) -> Result<Self> {
+        let scope = super::bind_scope(&conn, None)?;
+        super::install_views(&conn)?;
+        Ok(Self { conn, scope })
+    }
+
+    fn set_scope(&self, workspace: Option<&str>) {
+        *self.scope.lock().expect("workspace scope") = workspace.map(str::to_owned);
+    }
+}
+
 pub struct HostDb {
     path: PathBuf,
-    conn: Mutex<Connection>,
-    readers: [Mutex<Connection>; 2],
+    conn: Mutex<ScopedConnection>,
+    readers: [Mutex<ScopedConnection>; 2],
+    next_reader: AtomicUsize,
 }
 
 impl HostDb {
@@ -127,17 +148,35 @@ impl HostDb {
             "CREATE INDEX IF NOT EXISTS idx_open_pr_session ON pull_requests(session_id)
              WHERE state = 'open' AND session_id IS NOT NULL",
         )?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('work_requests') WHERE name='command_fingerprint')",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE work_requests ADD COLUMN command_fingerprint TEXT;")?;
+        }
+        let upgrading_ring = !tx.table_exists(None, "stream_retention")?;
+        tx.execute_batch(include_str!("../../migrations/host_0003.sql"))?;
+        if upgrading_ring {
+            // Before per-workspace retention only the global replay floor was known.
+            tx.execute_batch(
+                "INSERT INTO stream_retention(scope_key, pruned_through)
+                 SELECT scope_key, floor FROM (
+                     SELECT workspace_id AS scope_key FROM workspaces UNION ALL SELECT ''
+                 ) CROSS JOIN (SELECT MIN(seq) - 1 AS floor FROM stream_events) WHERE floor > 0;",
+            )?;
+        }
         tx.commit()?;
         migrate_provider_instances_opencode(&mut conn)?;
-        super::configure_scope(&conn, None)?;
+        let conn = ScopedConnection::new(conn)?;
         let reader = || -> Result<_> {
             let read =
                 Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            super::configure_scope(&read, None)?;
-            Ok(Mutex::new(read))
+            read.busy_timeout(std::time::Duration::from_secs(5))?;
+            Ok(Mutex::new(ScopedConnection::new(read)?))
         };
         Ok(Self {
             readers: [reader()?, reader()?],
+            next_reader: AtomicUsize::new(0),
             path,
             conn: Mutex::new(conn),
         })
@@ -158,15 +197,16 @@ impl HostDb {
         scope: Option<&str>,
         f: impl FnOnce(&Connection) -> Result<T, HostError>,
     ) -> Result<T, HostError> {
-        let guard = self
-            .readers
+        let first = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
+        let guard = self.readers[first..]
             .iter()
+            .chain(&self.readers[..first])
             .find_map(|r| r.try_lock().ok())
-            .unwrap_or_else(|| self.readers[0].lock().expect("read connection"));
-        super::set_scope(&guard, scope)?;
+            .unwrap_or_else(|| self.readers[first].lock().expect("read connection"));
+        guard.set_scope(scope);
         // All queries in a snapshot must observe the same WAL revision, even when
         // a turn settles between reading its timeline and its attempt status.
-        let snapshot = guard.unchecked_transaction()?;
+        let snapshot = guard.conn.unchecked_transaction()?;
         let result = f(&snapshot)?;
         snapshot.commit()?;
         Ok(result)
@@ -191,10 +231,11 @@ impl HostDb {
         post: impl FnOnce(&T) -> Result<(), HostError>,
     ) -> Result<T, HostError> {
         let mut guard = self.conn.lock().expect("host.db writer");
-        super::set_scope(&guard, scope)?;
-        let tx = guard.transaction()?;
+        guard.set_scope(scope);
+        let tx = guard.conn.transaction()?;
         let result = f(&tx)?;
         tx.commit()?;
+        drop(guard);
         post(&result)?;
         Ok(result)
     }
@@ -266,6 +307,14 @@ impl HostDb {
     }
 }
 
+const PROVIDER_OBJECTS: &str = "
+    CREATE INDEX IF NOT EXISTS idx_provider_instances_profile
+        ON provider_instances(profile_id, created_at_ms);
+    CREATE TRIGGER IF NOT EXISTS invalidate_provider_models
+    AFTER UPDATE OF provider, config_json ON provider_instances
+    WHEN OLD.provider <> NEW.provider OR OLD.config_json <> NEW.config_json
+    BEGIN DELETE FROM provider_model_catalogs WHERE provider_instance_id = OLD.provider_instance_id; END;";
+
 fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
     let table_sql: Option<String> = conn
         .query_row(
@@ -278,6 +327,7 @@ fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
         return Ok(());
     };
     if sql.contains("'opencode'") {
+        conn.execute_batch(PROVIDER_OBJECTS)?;
         return Ok(());
     }
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
@@ -306,10 +356,11 @@ fn migrate_provider_instances_opencode(conn: &mut Connection) -> Result<()> {
             DROP TABLE provider_instances;
             ALTER TABLE provider_instances_new RENAME TO provider_instances;",
         )?;
+        tx.execute_batch(PROVIDER_OBJECTS)?;
         tx.commit()?;
         Ok(())
     })();
-    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     migrate_result?;
     let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
     let has_fk_violation = fk_stmt.exists([])?;
@@ -469,6 +520,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 2);
+        let check_objects = |db: &HostDb| {
+            db.with_tx(|tx| {
+                let index: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_index_list('provider_instances') WHERE name='idx_provider_instances_profile')", [], |r| r.get(0))?;
+                assert!(index);
+                tx.execute_batch("INSERT INTO provider_model_catalogs VALUES ('pi-1',1,'[]',1,'','',1,0);
+                    UPDATE provider_instances SET config_json = config_json || ' ' WHERE provider_instance_id='pi-1';")?;
+                assert_eq!(tx.query_row("SELECT COUNT(*) FROM provider_model_catalogs", [], |r| r.get::<_,i64>(0))?,0);
+                Ok(())
+            }).unwrap();
+        };
+        check_objects(&db);
+        db.with_tx(|tx| {
+            tx.execute_batch("DROP INDEX idx_provider_instances_profile; DROP TRIGGER invalidate_provider_models;")?;
+            Ok(())
+        }).unwrap();
+        drop(db);
+        check_objects(&HostDb::open(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn post_commit_releases_writer_and_readers_keep_connection_local_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HostDb::open(dir.path()).unwrap();
+        db.with_tx_post_commit(
+            |_| Ok(()),
+            |_| {
+                assert!(db.conn.try_lock().is_ok());
+                db.with_tx(|_| Ok(()))
+            },
+        )
+        .unwrap();
+        for expected in [Some("a"), Some("b"), None, Some("c"), Some("d"), None] {
+            db.read(expected, |conn| {
+                assert_eq!(
+                    conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))?,
+                    5000
+                );
+                assert_eq!(
+                    conn.query_row("SELECT current_workspace()", [], |row| row
+                        .get::<_, Option<String>>(0))?
+                        .as_deref(),
+                    expected
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
     }
 
     #[test]

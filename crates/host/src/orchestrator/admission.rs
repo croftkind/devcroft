@@ -212,7 +212,7 @@ pub(super) fn admit_conversation_locked(
 
     // Session conversation (`session_main`, `session_child`, or `session_review`).
     let linked_tasks_md =
-        ws_db.with_conn(|conn| crate::tasks::launch_context(conn, workspace_id, &session_id))?;
+        ws_db.with_conn(|conn| crate::tasks::launch_context(conn, &session_id))?;
     if candidate.conversation_kind == "session_review" {
         let (session_title, pinned_refs_json, snapshot_rel_path) =
             match ws_db.with_conn(|conn| {
@@ -343,6 +343,7 @@ pub(super) fn admit_conversation_locked(
                         )?;
                         let now = now_ms();
 
+                        promote_admitted_user_item_in_tx(tx, conversation_id, &candidate.request_id, now)?;
                         tx.execute(
                             "UPDATE main.work_requests
                              SET status = 'running', updated_at_ms = ?1
@@ -947,24 +948,26 @@ impl Orchestrator {
     /// Scans all conversations in `session_id` with queued work requests (oldest-first) and admits
     /// every eligible conversation whose required repos are unlocked.
     pub async fn schedule_session(self: &Arc<Self>, workspace_id: &str, session_id: &str) {
-        let Ok(ws_db) = self.workspaces.conversation_db(workspace_id) else {
-            return;
-        };
-        let conv_ids: Vec<String> = ws_db
-            .with_conn(|conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT wr.conversation_id
+        let ws = workspace_id.to_owned();
+        let session_id = session_id.to_owned();
+        let conv_ids: Vec<String> = self
+            .worker(move |host| {
+                host.workspaces.conversation_db(&ws)?.with_conn(|conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT wr.conversation_id
                      FROM work_requests wr
                      JOIN conversations c ON c.conversation_id = wr.conversation_id
                      WHERE c.session_id = ?1 AND wr.status = 'queued'
                      GROUP BY wr.conversation_id
                      ORDER BY MIN(wr.created_at_ms) ASC, MIN(wr.rowid) ASC",
-                )?;
-                let ids = stmt
-                    .query_map(params![session_id], |r| r.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(ids)
+                    )?;
+                    let ids = stmt
+                        .query_map(params![session_id], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(ids)
+                })
             })
+            .await
             .unwrap_or_default();
 
         for conv_id in conv_ids {
@@ -1011,53 +1014,55 @@ impl Orchestrator {
         workspace_id: &str,
         conversation_id: &str,
     ) -> Result<Option<PreparedDispatch>, HostError> {
-        let ws_db = self.workspaces.conversation_db(workspace_id)?;
-
-        // Load profile once (lock order: host.db before checkout work / checkout locks).
-        let (profile_id, repo_index_md) = ws_db.with_conn(|conn| {
-            if workspace_id.is_empty() {
-                return Ok(conn.query_row(
-                    "SELECT profile_id, '' FROM conversations WHERE conversation_id=?1",
-                    [conversation_id],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )?);
-            }
-            conn.query_row(
-                "SELECT profile_id, repo_index_md FROM workspace_meta LIMIT 1",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| {
-                HostError::NotFound(format!("workspace '{workspace_id}' metadata missing"))
-            })
-        })?;
-        let profile = self.profiles.get(&profile_id)?;
-
-        let session_id_opt: Option<String> = ws_db.with_conn(|conn| {
-            conn.query_row(
-                "SELECT session_id FROM conversations WHERE conversation_id = ?1",
-                params![conversation_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| {
-                HostError::NotFound(format!("conversation '{conversation_id}' was not found"))
-            })
-        })?;
-
         let ws_id_owned = workspace_id.to_owned();
         let conv_id_owned = conversation_id.to_owned();
-        let data_root = self.workspaces.data_root().to_path_buf();
-        let checkout_locks = Arc::clone(&self.checkout_io_locks);
-        let events = Arc::clone(&self.events);
-        let registry = self.workspaces.clone();
-        #[cfg(any(test, feature = "dev-seed"))]
-        let admission_hook = self
-            .test_hooks()
-            .and_then(|h| h.inside_admission_worker.clone());
+        self.worker(move |host| {
+            let workspace_id = ws_id_owned.as_str();
+            let conversation_id = conv_id_owned.as_str();
+            let ws_db = host.workspaces.conversation_db(workspace_id)?;
 
-        tokio::task::spawn_blocking(move || {
+            // Load profile once (lock order: host.db before checkout work / checkout locks).
+            let (profile_id, repo_index_md) = ws_db.with_conn(|conn| {
+                if workspace_id.is_empty() {
+                    return Ok(conn.query_row(
+                        "SELECT profile_id, '' FROM conversations WHERE conversation_id=?1",
+                        [conversation_id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )?);
+                }
+                conn.query_row(
+                    "SELECT profile_id, repo_index_md FROM workspace_meta LIMIT 1",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    HostError::NotFound(format!("workspace '{workspace_id}' metadata missing"))
+                })
+            })?;
+            let profile = host.profiles.get(&profile_id)?;
+
+            let session_id_opt: Option<String> = ws_db.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT session_id FROM conversations WHERE conversation_id = ?1",
+                    params![conversation_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    HostError::NotFound(format!("conversation '{conversation_id}' was not found"))
+                })
+            })?;
+
+            let data_root = host.workspaces.data_root().to_path_buf();
+            let checkout_locks = Arc::clone(&host.checkout_io_locks);
+            let events = Arc::clone(&host.events);
+            let registry = host.workspaces.clone();
+            #[cfg(any(test, feature = "dev-seed"))]
+            let admission_hook = host
+                .test_hooks()
+                .and_then(|h| h.inside_admission_worker.clone());
+
             #[cfg(any(test, feature = "dev-seed"))]
             if let Some(hook) = admission_hook {
                 hook(&conv_id_owned);
@@ -1083,6 +1088,5 @@ impl Orchestrator {
             }
         })
         .await
-        .map_err(|err| HostError::Internal(anyhow::anyhow!("admission worker: {err}")))?
     }
 }

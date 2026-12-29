@@ -10,6 +10,7 @@ pub(crate) struct StagedContinuation {
     pub(super) spec: CheckoutSpec,
     _staging: tempfile::TempDir,
     destination: PathBuf,
+    installed: bool,
 }
 
 impl StagedContinuation {
@@ -30,6 +31,10 @@ impl StagedContinuation {
                 now_ms()
             ],
         )?;
+        Ok(())
+    }
+
+    pub(crate) fn install(&mut self) -> Result<(), HostError> {
         if self.destination.try_exists()? {
             return Err(HostError::FailedPrecondition(format!(
                 "Checkout already exists at {}",
@@ -37,8 +42,27 @@ impl StagedContinuation {
             )));
         }
         fs::create_dir_all(self.destination.parent().unwrap())?;
-        fs::rename(&spec.canonical_path, &self.destination)?;
+        fs::rename(&self.spec.canonical_path, &self.destination)?;
+        self.installed = true;
         Ok(())
+    }
+
+    pub(crate) fn commit(&mut self) {
+        self.installed = false;
+    }
+}
+
+impl Drop for StagedContinuation {
+    fn drop(&mut self) {
+        if self.installed {
+            // On transaction failure move our checkout back under the TempDir.
+            if let Err(err) = fs::rename(&self.destination, &self.spec.canonical_path) {
+                eprintln!(
+                    "Could not roll back continuation at {}: {err}",
+                    self.destination.display()
+                );
+            }
+        }
     }
 }
 
@@ -70,7 +94,9 @@ impl WorkspaceManager {
         let repo = self.resolve_active_repo(workspace_id, &req.workspace_repo_id)?;
         let (id, name) = checkout.unwrap_or((&repo.workspace_repo_id, &repo.repo_name));
         let discovery_path = db.workspace_dir().join(repo.discovery_rel_path);
-        let staging = tempfile::tempdir_in(db.workspace_dir())?;
+        let staging = tempfile::Builder::new()
+            .prefix(".devcroft-continuation-")
+            .tempdir_in(db.workspace_dir())?;
         let staged_repo = staging.path().join("repo");
         let path = staged_repo.as_path();
         fs::create_dir(path)?;
@@ -185,6 +211,7 @@ impl WorkspaceManager {
             spec,
             _staging: staging,
             destination,
+            installed: false,
         })
     }
 }

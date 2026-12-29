@@ -1288,7 +1288,16 @@ fn resolve_writable_file_path(
 
 fn read_regular_file_nofollow(path: &Path) -> Result<Vec<u8>, HostError> {
     let mut buf = Vec::new();
-    open_regular_file_nofollow(path)?.read_to_end(&mut buf)?;
+    // Leave space for protobuf metadata under the 4 MiB gRPC receive limit.
+    const MAX_READ_BYTES: u64 = 4 * 1024 * 1024 - 64 * 1024;
+    open_regular_file_nofollow(path)?
+        .take(MAX_READ_BYTES + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_READ_BYTES {
+        return Err(HostError::FailedPrecondition(format!(
+            "File exceeds the {MAX_READ_BYTES}-byte read limit"
+        )));
+    }
     Ok(buf)
 }
 
@@ -1313,8 +1322,12 @@ fn open_regular_file_nofollow(path: &Path) -> Result<File, HostError> {
 }
 
 fn read_existing_sha_on_disk(target_path: &Path) -> Result<Option<String>, HostError> {
-    match read_regular_file_nofollow(target_path) {
-        Ok(bytes) => Ok(Some(sha256_hex(&bytes))),
+    match open_regular_file_nofollow(target_path) {
+        Ok(mut file) => {
+            let mut digest = Sha256::new();
+            io::copy(&mut file, &mut digest)?;
+            Ok(Some(format!("{:x}", digest.finalize())))
+        }
         Err(HostError::NotFound(_)) => Ok(None),
         Err(err) => Err(err),
     }

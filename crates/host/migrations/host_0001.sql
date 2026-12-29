@@ -567,9 +567,6 @@ CREATE INDEX idx_session_artifacts_artifact ON session_artifacts(artifact_id);
 CREATE INDEX idx_task_artifacts_artifact
     ON task_artifacts(artifact_id);
 
-CREATE INDEX idx_ws_stream_events_scope_seq
-    ON stream_events(scope, seq);
-
 CREATE UNIQUE INDEX idx_work_requests_one_running_per_conversation
     ON work_requests(conversation_id) WHERE status = 'running';
 
