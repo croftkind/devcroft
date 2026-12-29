@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::Command as StdCommand,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -36,6 +35,7 @@ use uuid::Uuid;
 use crate::{
     db::{EventBus, WorkspaceDb, WorkspaceRegistry, append_stream_event},
     error::{HostError, hash_payload, now_ms, require_text},
+    git::GitCmd,
     github::{DEFAULT_GITHUB_HOST, GitHubCli, profile_github_host},
     inbox::InboxManager,
     profiles::{ProfileGitIdentity, ProfileManager},

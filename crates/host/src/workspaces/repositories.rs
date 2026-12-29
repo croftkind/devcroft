@@ -65,30 +65,26 @@ pub(super) fn clone_repository(
     destination: &Path,
     git_identity: &ProfileGitIdentity,
 ) -> Result<String, HostError> {
-    let mut clone_cmd = Command::new("git");
-    clone_cmd
-        .args([
-            "-c",
-            "protocol.allow=never",
-            "-c",
-            "protocol.file.allow=always",
-            "-c",
-            "protocol.http.allow=always",
-            "-c",
-            "protocol.https.allow=always",
-            "-c",
-            "protocol.ssh.allow=always",
-            "clone",
-            "--no-local",
-            "--no-recurse-submodules",
-            "--",
-            url,
-        ])
-        .arg(destination)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(ssh) = git_identity.ssh_command() {
-        clone_cmd.env("GIT_SSH_COMMAND", ssh);
-    }
+    let mut clone_cmd = GitCmd::default()
+        .ssh(git_identity.ssh_command())
+        .with_operands(
+            &[
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.file.allow=always",
+                "-c",
+                "protocol.http.allow=always",
+                "-c",
+                "protocol.https.allow=always",
+                "-c",
+                "protocol.ssh.allow=always",
+                "clone",
+                "--no-local",
+                "--no-recurse-submodules",
+            ],
+            [std::ffi::OsStr::new(url), destination.as_os_str()],
+        );
     let output = clone_cmd.output().context("start Git clone")?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).replace(url, name);
@@ -97,15 +93,13 @@ pub(super) fn clone_repository(
             detail.trim()
         )));
     }
-    let head = Command::new("git")
-        .arg("-C")
-        .arg(destination)
+    let head = GitCmd::at(destination)
+        .command()
         .args(["symbolic-ref", "--short", "HEAD"])
         .output()
         .context("read repository default branch")?;
-    let commit = Command::new("git")
-        .arg("-C")
-        .arg(destination)
+    let commit = GitCmd::at(destination)
+        .command()
         .args(["rev-parse", "--verify", "HEAD^{commit}"])
         .output()
         .context("read repository HEAD commit")?;

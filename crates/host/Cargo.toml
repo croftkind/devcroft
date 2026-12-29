@@ -22,6 +22,7 @@ hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util.workspace = true
 libc.workspace = true
 libghostty-vt.workspace = true
+percent-encoding = "2"
 portable-pty.workspace = true
 prost.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }

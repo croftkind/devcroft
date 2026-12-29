@@ -48,10 +48,6 @@ pub(super) fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bo
     // Working tree starts completely empty (only `.git` was cloned), so checking out `base_oid`
     // explicitly bound to `dst_git` + `staged_repo` with hooks suppressed materializes only the
     // pinned tracked files—never touching discovery files, ignored artifacts, or hook outputs.
-    let no_hooks = staging.path().join("no-hooks");
-    fs::create_dir(&no_hooks)?;
-    let mut hooks_cfg = OsString::from("core.hooksPath=");
-    hooks_cfg.push(&no_hooks);
     git_checked_bound(
         &dst_git,
         &staged_repo,
@@ -60,13 +56,12 @@ pub(super) fn materialize_clean_git_clone(spec: &CheckoutSpec, allow_reflink: bo
             OsStr::new("core.bare=false"),
             OsStr::new("-c"),
             OsStr::new("core.sparseCheckout=false"),
-            OsStr::new("-c"),
-            hooks_cfg.as_os_str(),
             OsStr::new("checkout"),
             OsStr::new("--force"),
             OsStr::new("-B"),
             OsStr::new(&spec.branch_name),
             OsStr::new(&spec.base_oid),
+            OsStr::new("--"),
         ],
     )?;
 
@@ -259,8 +254,8 @@ pub(super) fn sanitize_cloned_git_config(config_path: &Path) -> Result<()> {
 
     // Also strip any conditional `includeIf.<cond>.path` entries that could re-introduce
     // `core.worktree` or hook paths from an external config file.
-    let include_if_output = Command::new("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let include_if_output = GitCmd::default()
+        .command()
         .arg("config")
         .arg("--file")
         .arg(config_path)
@@ -294,8 +289,8 @@ pub(super) fn sanitize_cloned_git_config(config_path: &Path) -> Result<()> {
 
 pub(super) fn git_config_set_bool(config_path: &Path, key: &str, value: bool) -> Result<()> {
     let val = if value { "true" } else { "false" };
-    let output = Command::new("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let output = GitCmd::default()
+        .command()
         .arg("config")
         .arg("--file")
         .arg(config_path)
@@ -312,8 +307,8 @@ pub(super) fn git_config_set_bool(config_path: &Path, key: &str, value: bool) ->
 }
 
 pub(crate) fn git_config_unset_all_if_present(config_path: &Path, key: &str) -> Result<()> {
-    let output = Command::new("git")
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let output = GitCmd::default()
+        .command()
         .arg("config")
         .arg("--file")
         .arg(config_path)
@@ -393,9 +388,8 @@ pub(super) fn validate_checkout_git_state(spec: &CheckoutSpec) -> Result<bool> {
     if branch.trim() != spec.branch_name {
         return Ok(false);
     }
-    let ancestor = Command::new("git")
-        .arg("-C")
-        .arg(&spec.canonical_path)
+    let ancestor = GitCmd::at(&spec.canonical_path)
+        .command()
         .args(["merge-base", "--is-ancestor", &spec.base_oid, "HEAD"])
         .status();
     Ok(ancestor.is_ok_and(|s| s.success()))

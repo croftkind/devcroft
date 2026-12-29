@@ -115,10 +115,6 @@ pub fn materialize_review_snapshot(
 
     let staged_root = staging.path().join("snapshot");
     fs::create_dir(&staged_root)?;
-    let no_hooks = staging.path().join("no-hooks");
-    fs::create_dir(&no_hooks)?;
-    let mut hooks_cfg = OsString::from("core.hooksPath=");
-    hooks_cfg.push(&no_hooks);
 
     for repo in repos {
         validate_single_repo_segment(&repo.repo_name)?;
@@ -151,12 +147,11 @@ pub fn materialize_review_snapshot(
                 OsStr::new("core.bare=false"),
                 OsStr::new("-c"),
                 OsStr::new("core.sparseCheckout=false"),
-                OsStr::new("-c"),
-                hooks_cfg.as_os_str(),
                 OsStr::new("checkout"),
                 OsStr::new("--force"),
                 OsStr::new("--detach"),
                 OsStr::new(&repo.pinned_oid),
+                OsStr::new("--"),
             ],
         )
         .with_context(|| {

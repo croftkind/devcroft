@@ -339,7 +339,8 @@ impl WorkspaceManager {
                 }
                 if let Some(branch) = non_empty(&req.branch_name) {
                     let is_valid = !branch.starts_with('-')
-                        && Command::new("git")
+                        && GitCmd::default()
+                            .command()
                             .args(["check-ref-format", "--branch", branch])
                             .output()?
                             .status

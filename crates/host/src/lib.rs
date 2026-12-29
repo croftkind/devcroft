@@ -3,6 +3,7 @@ pub mod content;
 pub mod db;
 pub mod error;
 
+mod git;
 mod github;
 pub mod inbox;
 pub mod mcp;

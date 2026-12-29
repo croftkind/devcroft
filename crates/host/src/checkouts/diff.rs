@@ -530,10 +530,8 @@ pub(super) fn numstat_real_index_paths(
 /// Returns `Ok(true)` if the working tree matches `target_ref` (no tracked differences),
 /// `Ok(false)` if differences exist, and `Err` on actual Git failure.
 pub(super) fn git_worktree_diff_quiet(repo_path: &Path, target_ref: &str) -> Result<bool> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let output = GitCmd::at(repo_path)
+        .command()
         .args(["--no-optional-locks", "diff", "--quiet", target_ref, "--"])
         .output()
         .with_context(|| format!("execute git diff --quiet in {}", repo_path.display()))?;
@@ -551,10 +549,8 @@ pub(super) fn git_worktree_diff_quiet(repo_path: &Path, target_ref: &str) -> Res
 /// Returns `Ok(true)` if the repository's real `.git/index` matches `target_ref` (no staged
 /// differences), `Ok(false)` if staged differences exist, and `Err` on actual Git failure.
 pub(super) fn git_real_index_diff_quiet(repo_path: &Path, target_ref: &str) -> Result<bool> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    let output = GitCmd::at(repo_path)
+        .command()
         .args([
             "--no-optional-locks",
             "diff",

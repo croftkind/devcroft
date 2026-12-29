@@ -115,21 +115,15 @@ fn is_cleanable_build_dir_name(name: &str) -> bool {
 }
 
 fn is_gitignored_and_untracked_dir(repo_path: &Path, rel_dir: &str) -> bool {
-    let ignored = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["check-ignore", "-q", "--", rel_dir])
+    let ignored = GitCmd::at(repo_path)
+        .with_operands(&["check-ignore", "-q"], [rel_dir])
         .status()
         .is_ok_and(|s| s.success());
     if !ignored {
         return false;
     }
-    let tracked = Command::new("git")
-        .arg("-C")
-        .arg(repo_path)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["ls-files", "--", rel_dir])
+    let tracked = GitCmd::at(repo_path)
+        .with_operands(&["--literal-pathspecs", "ls-files"], [rel_dir])
         .output();
     match tracked {
         Ok(out) => out.status.success() && out.stdout.is_empty(),

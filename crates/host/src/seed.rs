@@ -1,7 +1,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -18,6 +17,8 @@ use devcroft_protocol::v1::{
 };
 use serde_json::json;
 use uuid::Uuid;
+
+use crate::git::GitCmd;
 
 pub(crate) mod pull_request;
 
@@ -1324,11 +1325,9 @@ fn init_sample_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> Result<P
 }
 
 fn run_git(repo: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .current_dir(repo)
+    let output = GitCmd::at(repo)
+        .isolated()
+        .command()
         .args(args)
         .output()
         .with_context(|| format!("run git {:?} in {}", args, repo.display()))?;
