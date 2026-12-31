@@ -232,13 +232,20 @@ export function WorkspaceInbox(props: {
       if (item.sourceKind === "attempt_completion") loaded.add(item.inboxItemId);
       else if (!requiresAction(item) && otherWorkspace(item.workspaceId)) items.push(item);
     }
+    // A live thread replaces its earlier result, but can still publish a new reply while running in the background.
+    const completions = props.agentStore.completions();
+    const superseded = new Set<string>();
+    for (const session of props.agentStore.agents().sessions) {
+      const result = completions.get(session.conversationId);
+      if (result && result.createdAtMs < session.createdAtMs) superseded.add(result.inboxItemId);
+    }
     // Each conversation contributes only its latest turn. Prefer unseen siblings in the same session.
     const unreadBySession = new Map<string, InboxItemDto[]>();
     const readBySession = new Map<string, InboxItemDto>();
     const newestFirst = (a: InboxItemDto, b: InboxItemDto) =>
       b.createdAtMs - a.createdAtMs || b.inboxItemId.localeCompare(a.inboxItemId);
-    for (const item of [...props.agentStore.completions().values()].sort(newestFirst)) {
-      if (item.resolvedAtMs) continue;
+    for (const item of [...completions.values()].sort(newestFirst)) {
+      if (item.resolvedAtMs || superseded.has(item.inboxItemId)) continue;
       const key = sessionKey(item);
       if (item.readAtMs) {
         if (loaded.has(item.inboxItemId) && !readBySession.has(key)) readBySession.set(key, item);
