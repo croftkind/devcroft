@@ -66,16 +66,13 @@ impl AntigravityAdapter {
             .flatten(),
         )?;
         let (home, state) = &account_paths;
-        let reuse_key = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&json!([
-                home,
-                state,
-                req.account.login_generation,
-                req.approval_policy,
-                req.account.config_json,
-            ]))?)
-        );
+        let reuse_key = hex::encode(Sha256::digest(serde_json::to_vec(&json!([
+            home,
+            state,
+            req.account.login_generation,
+            req.approval_policy,
+            req.account.config_json,
+        ]))?));
         let binary = self.resolve_binary()?;
         let cmd = acp_command(&binary, &req.account, &account_paths, &req.cwd, env)?;
         Ok((cmd, reuse_key))

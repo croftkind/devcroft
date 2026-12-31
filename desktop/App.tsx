@@ -71,6 +71,7 @@ function App() {
       backdrop={platform.os === "macos" ? "sidebar" : "none"}
       defaultSize={{ width: 1440, height: 900 }}
       minSize={{ width: 540, height: 420 }}
+      smoothWheel
       restoreBounds
       open={windowOpen()}
       onOpenChange={({ open }) => {

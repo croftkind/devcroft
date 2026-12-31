@@ -19,8 +19,10 @@ use devcroft_protocol::v1::{
     TerminalSnapshot, terminal_output::Payload as OutputPayload,
 };
 use libghostty_vt::{
-    fmt::{Format, Formatter, FormatterOptions},
-    terminal::{Mode, SizeReportSize, Terminal},
+    Terminal, effect,
+    fmt::{Extras, Format, Formatter},
+    mode::Mode,
+    report::SizeReportSize,
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rusqlite::{OptionalExtension, params};
@@ -409,13 +411,11 @@ impl TerminalManager {
         };
 
         let writer = Arc::new(Mutex::new(Some(writer)));
-        let grid_size = Arc::new(Mutex::new((cols, rows)));
         let (vt_tx, vt_rx) = std_mpsc::channel::<VtCommand>();
         let vt_writer = Arc::clone(&writer);
-        let vt_grid = Arc::clone(&grid_size);
         thread::Builder::new()
             .name("devcroft-ghostty-vt".to_owned())
-            .spawn(move || run_vt_thread(cols, rows, vt_rx, vt_writer, vt_grid))
+            .spawn(move || run_vt_thread(cols, rows, vt_rx, vt_writer))
             .context("spawn ghostty vt worker")?;
 
         let (broadcast_tx, _) = broadcast::channel::<TerminalBroadcast>(1024);
@@ -906,41 +906,43 @@ impl TerminalManager {
     }
 }
 
-fn run_vt_thread(
-    cols: u16,
-    rows: u16,
-    rx: std_mpsc::Receiver<VtCommand>,
-    writer: PtyWriter,
-    grid_size: Arc<Mutex<(u16, u16)>>,
-) {
+struct PtyEffects(PtyWriter);
+
+impl effect::OnPtyWrite for PtyEffects {
+    fn on_pty_write(&mut self, _: &Terminal<'_>, data: &[u8]) {
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(writer) = guard.as_mut()
+        {
+            let _ = writer.write_all(data);
+            let _ = writer.flush();
+        }
+    }
+}
+
+impl effect::OnSize for PtyEffects {
+    fn on_size(&mut self, terminal: &Terminal<'_>) -> Option<SizeReportSize> {
+        Some(SizeReportSize {
+            rows: terminal.rows().ok()?,
+            columns: terminal.cols().ok()?,
+            cell_width: 8,
+            cell_height: 16,
+        })
+    }
+}
+
+fn run_vt_thread(cols: u16, rows: u16, rx: std_mpsc::Receiver<VtCommand>, writer: PtyWriter) {
     let Ok(mut terminal) = Terminal::new(cols, rows) else {
         return;
     };
     let _ = terminal.set_scrollback_max_lines(Some(SCROLLBACK_MAX_LINES));
-    let _ = terminal.set_default_cursor_blink(Some(true));
-    let _ = terminal.on_pty_write({
-        let writer = Arc::clone(&writer);
-        move |_, data| {
-            if let Ok(mut guard) = writer.lock()
-                && let Some(writer) = guard.as_mut()
-            {
-                let _ = writer.write_all(data);
-                let _ = writer.flush();
-            }
-        }
-    });
-    let _ = terminal.on_size({
-        let grid_size = Arc::clone(&grid_size);
-        move |_| {
-            let (c, r) = *grid_size.lock().expect("grid size lock");
-            Some(SizeReportSize {
-                rows: r,
-                columns: c,
-                cell_width: 8,
-                cell_height: 16,
-            })
-        }
-    });
+    let _ = terminal.enable_default_cursor_blink(Some(true));
+    if let Err(error) = terminal
+        .register_effects(PtyEffects(writer))
+        .and_then(|effects| effects.with_on_pty_write()?.with_on_size())
+    {
+        eprintln!("Could not register Ghostty terminal effects: {error}");
+        return;
+    }
 
     let mut applied_offset: u64 = 0;
 
@@ -951,7 +953,6 @@ fn run_vt_thread(
                 applied_offset = end_offset;
             }
             VtCommand::Resize(c, r) => {
-                *grid_size.lock().expect("grid size lock") = (c, r);
                 let _ = terminal.resize(c, r, 8, 16);
             }
             VtCommand::Exited(exit, snapshot) => {
@@ -970,16 +971,13 @@ fn run_vt_thread(
     }
 }
 
-fn snapshot_vt(terminal: &Terminal<'_, '_>) -> Result<(u16, u16, Vec<u8>)> {
+fn snapshot_vt(terminal: &Terminal<'_>) -> Result<(u16, u16, Vec<u8>)> {
     let cols = terminal.cols()?;
     let rows = terminal.rows()?;
-    let opts = FormatterOptions::new()
-        .with_format(Format::Vt)
-        .with_trim(true)
-        .with_modes(true)
-        .with_cursor(true)
-        .with_style(true);
-    let mut formatter = Formatter::new(terminal, opts)?;
+    let mut formatter = Formatter::new(terminal)?;
+    formatter
+        .set_format(Format::Vt)?
+        .set_extras(Extras::MODES | Extras::CURSOR | Extras::STYLE)?;
     let mut bytes = formatter.format_alloc(None)?.to_vec();
     // Ghostty omits mode 12 when it is off, but the desktop starts with it on.
     if !terminal.mode(Mode::CURSOR_BLINKING)? {
@@ -992,16 +990,29 @@ fn snapshot_vt(terminal: &Terminal<'_, '_>) -> Result<(u16, u16, Vec<u8>)> {
 #[test]
 fn snapshot_restores_steady_and_blinking_cursor_modes() -> Result<()> {
     let mut host = Terminal::new(20, 5)?;
-    host.set_default_cursor_blink(Some(true))?;
+    host.enable_default_cursor_blink(Some(true))?;
 
     for (sequence, blinking) in [(b"\x1b[6 q", false), (b"\x1b[5 q", true)] {
         host.vt_write(sequence);
         let (_, _, snapshot) = snapshot_vt(&host)?;
         let mut desktop = Terminal::new(20, 5)?;
-        desktop.set_default_cursor_blink(Some(true))?;
+        desktop.enable_default_cursor_blink(Some(true))?;
         desktop.vt_write(&snapshot);
         assert_eq!(desktop.mode(Mode::CURSOR_BLINKING)?, blinking);
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_restores_mouse_tracking_for_reattached_terminals() -> Result<()> {
+    let mut host = Terminal::new(20, 5)?;
+    host.vt_write(b"\x1b[?1002h\x1b[?1006h");
+    let (_, _, snapshot) = snapshot_vt(&host)?;
+    let mut desktop = Terminal::new(20, 5)?;
+    desktop.vt_write(&snapshot);
+    assert!(desktop.mode(Mode::BUTTON_MOUSE)?);
+    assert!(desktop.mode(Mode::SGR_MOUSE)?);
     Ok(())
 }
 

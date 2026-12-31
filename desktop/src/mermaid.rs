@@ -96,7 +96,14 @@ pub(crate) fn rasterize_svg(svg: &[u8]) -> Result<String, String> {
 
 fn rasterize(svg: &[u8]) -> Result<String, String> {
     let source = std::str::from_utf8(svg).map_err(|e| format!("Invalid SVG encoding: {e}"))?;
-    let tree = usvg::Tree::from_str(source, &SVG_OPTIONS)
+    let resolvers = usvg::Resolvers {
+        font: &*SVG_FONTS,
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = usvg::Tree::from_str(source, &usvg::Options::default(), &resolvers)
         .map_err(|e| format!("Invalid SVG image: {e}"))?;
     let size = tree.size();
     let scale = (MAX_RASTER_SIDE / size.width().max(size.height())).min(2.);
@@ -117,28 +124,26 @@ fn rasterize(svg: &[u8]) -> Result<String, String> {
     ))
 }
 
-static SVG_OPTIONS: LazyLock<usvg::Options<'static>> = LazyLock::new(|| {
-    let mut options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
-    };
-    let fonts = options.fontdb_mut();
-    for face in [
-        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Regular.ttf").as_slice(),
-        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-SemiBold.ttf").as_slice(),
-        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Bold.ttf").as_slice(),
-        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Italic.ttf").as_slice(),
-        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-SemiBoldItalic.ttf")
-            .as_slice(),
-        include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-BoldItalic.ttf").as_slice(),
-    ] {
-        fonts.load_font_data(face.to_vec());
-    }
-    fonts.set_sans_serif_family("Google Sans Flex");
-    options
+static SVG_FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+    usvg::FontdbResolver::new(|| {
+        let mut fonts = usvg::fontdb::Database::new();
+        for face in [
+            include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Regular.ttf")
+                .as_slice(),
+            include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-SemiBold.ttf")
+                .as_slice(),
+            include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Bold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-Italic.ttf").as_slice(),
+            include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-SemiBoldItalic.ttf")
+                .as_slice(),
+            include_bytes!("../assets/fonts/google-sans-flex/GoogleSansFlex-BoldItalic.ttf")
+                .as_slice(),
+        ] {
+            fonts.load_font_data(face.to_vec());
+        }
+        fonts.set_sans_serif_family("Google Sans Flex");
+        fonts
+    })
 });
 
 #[cfg(test)]
@@ -166,6 +171,13 @@ mod tests {
         assert!(rasterize_svg(empty).is_ok());
         assert_eq!(rasterize_svg(empty), rasterize_svg(external));
         assert!(rasterize_svg(b"invalid").is_err());
+    }
+
+    #[test]
+    fn svg_text_renders_with_the_bundled_fonts() {
+        let blank = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24"/>"#;
+        let label = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24"><text y="16" font-family="sans-serif">Start</text></svg>"#;
+        assert_ne!(rasterize_svg(blank).unwrap(), rasterize_svg(label).unwrap());
     }
 
     #[test]

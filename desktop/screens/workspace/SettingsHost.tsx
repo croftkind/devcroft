@@ -84,7 +84,7 @@ export function createSettingsHost(controller: WorkspaceController) {
       >
         <PaneFocusRing pane="settings-nav" style={panelProps.inWindow ? undefined : { borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
         {panelProps.inWindow ? (
-          <TitleBar class="h-11 shrink-0 items-center justify-between pr-3" style={{ paddingLeft: platform.os === "macos" ? 84 : 12 }}>
+          <TitleBar class="h-11 shrink-0 items-center justify-between px-3">
             <Text class="text-[13px] font-semibold text-dev-foreground">
               Settings
             </Text>
@@ -203,6 +203,7 @@ export function createSettingsHost(controller: WorkspaceController) {
           defaultSize: { width: 1000, height: 680 },
           minSize: { width: 640, height: 480 },
           defaultPosition: "parentCenter",
+          smoothWheel: true,
           backdrop: platform.os === "macos" ? "sidebar" : "none",
           titleBar: {
             style: "hidden",

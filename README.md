@@ -6,7 +6,7 @@ Devcroft pairs a native NSH desktop client with a local Rust host (`devcroft-hos
 
 The [mise configuration](mise.toml) pins Rust 1.98.0, Zig 0.17.0,
 [mr-boxington 2.5.1](https://mr-boxington.jdx.dev/) (mbx), and
-[NSH 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0). On first
+[NSH 0.12.0](https://github.com/longbridge/nsh/releases/tag/v0.12.0). On first
 launch, mise downloads the toolchain for your platform. You can run
 `mise install` separately to set it up ahead of time.
 
@@ -121,9 +121,9 @@ mise exec -- mbx gc
 Run `mise exec -- mbx explain --last` in the relevant workspace to investigate
 misses. For bypass details, run `mise exec -- mbx explain build --workspace --locked`
 in a fresh checkout. Zig can still rebuild native libraries in each Cargo
-output directory. Mise downloads the Ghostty source once to avoid a Git
-clone per build. When updating `libghostty-vt-sys`, match the archive in
-`mise.toml` to its `GHOSTTY_COMMIT` and update the checksum. An explicit
+output directory. Mise downloads the Ghostty source once to avoid a separate
+download per build. When updating `libghostty-vt-sys`, match the archive in
+`mise.toml` to its `GHOSTTY_VERSION` and `GHOSTTY_TARBALL_SHA256`. An explicit
 `GHOSTTY_SOURCE_DIR` takes precedence.
 
 On an Apple Silicon Mac, the commands above took 208 s for the workspace

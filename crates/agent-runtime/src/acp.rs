@@ -259,10 +259,9 @@ fn rpc_result(provider: Provider, mut packet: Value, method: &str) -> Result<Val
 }
 
 fn deterministic_mcp_server_name(base: &str, conversation_id: &str) -> String {
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(format!("{conversation_id}:{base}").as_bytes())
-    );
+    let digest = hex::encode(Sha256::digest(
+        format!("{conversation_id}:{base}").as_bytes(),
+    ));
     format!("{base}{}", &digest[..20])
 }
 

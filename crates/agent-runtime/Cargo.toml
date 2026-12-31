@@ -11,6 +11,7 @@ doctest = false
 [dependencies]
 base64.workspace = true
 anyhow.workspace = true
+hex.workspace = true
 libc.workspace = true
 prost-types.workspace = true
 serde.workspace = true
@@ -18,7 +19,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util"] }
-toml = { version = "0.8", default-features = false, features = ["parse"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 uuid.workspace = true
 
 [features]
