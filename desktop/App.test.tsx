@@ -1944,6 +1944,48 @@ test("Inbox deduplicates live requests and checks permission status before Allow
   expect(answered).toEqual(["ws-1/allow/allow", "ws-1/deny/deny"]);
 });
 
+test("Inbox hides a thread's previous result while it runs and keeps same-titled threads separate", async () => {
+  const now = new Date(2026, 0, 1, 12).getTime();
+  const thread = { workspaceId: "ws-other", sessionId: "session-a", conversationId: "conv-a", title: "Implement activity page" };
+  const previous: InboxItemDto = {
+    ...thread, inboxItemId: "result-a", sourceKind: "attempt_completion", sourceId: "previous", severity: "info",
+    body: "Previous result", readAtMs: now - 1000, resolvedAtMs: 0, createdAtMs: now - 2000, updatedAtMs: now - 1000,
+  };
+  const other = {
+    ...previous, inboxItemId: "result-b", sourceId: "other", sessionId: "session-b", conversationId: "conv-b",
+    body: "Another thread's reply", readAtMs: 0,
+  };
+  const running = {
+    ...thread, attemptId: "next", status: "running", providerInstanceId: "codex", model: "gpt-6",
+    lockedRepos: [], createdAtMs: now,
+  };
+  let active = true;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: now },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(createFixtureState()),
+      "InboxHost.list": async ({ globalNotifications }: import("devcroft/native").InboxListInput) => ({
+        items: globalNotifications ? [] : [previous, other], unreadCount: globalNotifications ? 0 : 1, highWaterSeq: 1,
+      }),
+      "InboxHost.listAgentSessions": async () => ({ sessions: active ? [running] : [], attention: [] }),
+    } },
+  });
+  await app.waitFor("label:1 running");
+  await app.press("label:Inbox");
+  await app.waitFor("label:Collapse Running now");
+  await app.waitFor(other.body);
+  expect(app.shows("label:Collapse Today >> text:1")).toBe(true);
+  await app.press("label:Collapse Running now");
+  expect(app.shows("label:Collapse Today >> text:1")).toBe(true);
+
+  active = false;
+  await app.host.send("devcroft:inbox_event", {
+    seq: 0, scope: "inbox", kind: "agent_sessions_changed", payloadJson: "{}", resnapshotRequired: false,
+  });
+  await app.waitFor("label:Collapse Today >> text:2");
+  expect(app.shows("label:Expand Running now")).toBe(false);
+});
+
 test("Inbox shows live running totals across workspaces, prioritizes locks over PR reviews, and expands running agents", async () => {
   const state = createFixtureState();
   const lock: InboxItemDto = {
