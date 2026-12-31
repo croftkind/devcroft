@@ -86,7 +86,7 @@ impl Paths {
         // The effective UID is the owner of both the host and its local client.
         let uid = unsafe { libc::geteuid() };
         let digest = Sha256::digest(root.as_os_str().as_bytes());
-        let key = format!("{digest:x}");
+        let key = hex::encode(digest);
         let runtime = PathBuf::from(format!("/tmp/devcroft-{uid}"));
         let paths = Self {
             root,

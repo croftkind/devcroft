@@ -7,29 +7,28 @@ zig = "0.17.0"
 [wrappers.cargo]
 command = "{{config_root}}/scripts/cargo.sh"
 
-# Match GHOSTTY_COMMIT in libghostty-vt-sys/build.rs. Otherwise every new
-# Cargo OUT_DIR gets a fresh Git clone, even on a warm Rust cache.
+# Share the release archive pinned by libghostty-vt-sys/build.rs across Cargo targets.
 [tools."http:ghostty-source"]
-version = "0b8b9984ee560456194262d190aa850224edb1f4"
-url = "https://codeload.github.com/ghostty-org/ghostty/tar.gz/{{ version }}"
+version = "1.1.0"
+url = "https://release.files.ghostty.org/libghostty-vt/{{ version }}/libghostty-vt-{{ version }}.tar.gz"
 format = "tar.gz"
 strip_components = 1
-checksum = "sha256:4f16c4e35bbb5b22f77f767018062fd93c5a6d69dabf270444bf6e21c8c707d7"
+checksum = "sha256:e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570"
 
 [env]
 GHOSTTY_SOURCE_DIR = { value = "{{ env.GHOSTTY_SOURCE_DIR | default(value=tools['http:ghostty-source'].path) }}", tools = true }
 
 [tools."github:longbridge/nsh"]
-version = "0.11.0"
+version = "0.12.0"
 strip_components = 1
 bin_path = "bin"
 
 # Use the native desktop archive, which includes the CLI and its runtime.
 [tools."github:longbridge/nsh".platforms]
-macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c" }
-macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:dea350654299c81bfbaf2bfbad4a9bbc870e565da49b327f8e489cd38c0370b2" }
-linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:c2b75bdb91ee7eb65af74b26f2a74f7e446e73c6675ef7db9666caea1b7040de" }
-linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287" }
+macos-arm64 = { asset_pattern = "nsh-macos-arm64.tar.gz", checksum = "sha256:630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2" }
+macos-x64 = { asset_pattern = "nsh-macos-x86_64.tar.gz", checksum = "sha256:c916ac8ee3759f7e00db51b7b743e4acc367d6373632f37e61d9b019d578a10f" }
+linux-arm64 = { asset_pattern = "nsh-linux-arm64.tar.gz", checksum = "sha256:f944b07238214d1e625d49dde7a15652d838f759e44524fbe62a3a9ba0d3cbf3" }
+linux-x64 = { asset_pattern = "nsh-linux-x86_64.tar.gz", checksum = "sha256:51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0" }
 
 [tasks.dev]
 description = "Run the seeded Devcroft sandbox (pass --fresh for a new fixture copy)"

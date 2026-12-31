@@ -7,12 +7,12 @@ root="$PWD"
 dev_data_dir="$root/.dev-data/fixtures-v1"
 nsh="${NSH_BIN:-nsh}"
 if ! command -v "$nsh" >/dev/null 2>&1; then
-  echo "NSH 0.11.0 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
+  echo "NSH 0.12.0 was not found. From the repository root, run mise install and mise run dev, or set NSH_BIN to the NSH executable." >&2
   exit 1
 fi
 version=$("$nsh" --version)
-if [[ "$version" != "nsh 0.11.0" && "$version" != "nsh 0.11.0 "* ]]; then
-  echo "Devcroft expects NSH 0.11.0, found $version" >&2
+if [[ "$version" != "nsh 0.12.0" && "$version" != "nsh 0.12.0 "* ]]; then
+  echo "Devcroft expects NSH 0.12.0, found $version" >&2
   exit 1
 fi
 

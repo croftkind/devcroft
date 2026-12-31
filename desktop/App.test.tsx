@@ -2988,6 +2988,34 @@ test("task edits preserve title selection and mid-line description typing with r
   await app.waitUntil(() => reads > beforeEdit);
 });
 
+test("editing a task keeps linked images inline with the surrounding Markdown", async () => {
+  const state = createFixtureState();
+  const inline = "before [![Chart](chart.png)](https://example.org/chart) after";
+  const detail: TaskDetailDto = {
+    summary: state.tickets[0], description: inline, comments: [], sessions: [], subtasks: [], artifacts: [], pullRequests: [],
+  };
+  let saved = "";
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "TaskHost.get": async () => clone(detail),
+      "TaskHost.update": async ({ changes }: import("devcroft/native").TaskUpdateInput) => {
+        saved = changes.description ?? "";
+        return { ...detail, description: saved };
+      },
+    } },
+  });
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Edit description");
+  await app.press("label:Edit description");
+  await app.keyboard.press("mod+right");
+  await app.keyboard.press("x");
+  await app.press("Save description");
+  await app.waitUntil(() => !!saved);
+  expect(saved).toBe(inline + "x");
+});
+
 test("manages tasks and subtasks and opens a prelinked session draft", async () => {
   const state = createFixtureState();
   const parent = state.tickets[0];
@@ -10534,7 +10562,7 @@ test("Navigation Phase 5: KeybindingsHelpModal (? / mod+shift+/), dynamic preset
   await app.waitFor("⌃⎋");
   await app.waitFor("Word & line motions (<Editor>)");
 
-  // 3. Live NSH ShortcutInput recording checks (NSH 0.11.0 headless dispatches KeyDown to focused ShortcutInput on linux).
+  // 3. Live NSH ShortcutInput recording checks.
   const recStorage = new Map<string, string>([["devcroft.nav.preset", "neovim"]]);
   const recApp = await open("./App.tsx", {
     width: 1440,
@@ -11462,7 +11490,9 @@ test("TitleBar headers keep sidebar toggle and header controls interactive acros
 
   // Sessions: toggle sidebar closed and open via TitleBar control
   await app.waitFor("Add rate limiting");
-  expect(app.layout("label:Workspace")!.x).toBeGreaterThanOrEqual(76);
+  const pickerX = app.layout("label:Workspace")!.x;
+  expect(pickerX).toBeGreaterThanOrEqual(76);
+  expect(pickerX).toBeLessThan(110);
   await app.waitFor("label:Hide sidebar");
   await app.press("label:Hide sidebar");
   await app.waitFor("label:Show sidebar");

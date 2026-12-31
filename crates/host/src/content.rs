@@ -1325,8 +1325,16 @@ fn read_existing_sha_on_disk(target_path: &Path) -> Result<Option<String>, HostE
     match open_regular_file_nofollow(target_path) {
         Ok(mut file) => {
             let mut digest = Sha256::new();
-            io::copy(&mut file, &mut digest)?;
-            Ok(Some(format!("{:x}", digest.finalize())))
+            let mut buf = [0; 8192];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => digest.update(&buf[..n]),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            Ok(Some(hex::encode(digest.finalize())))
         }
         Err(HostError::NotFound(_)) => Ok(None),
         Err(err) => Err(err),
@@ -1433,7 +1441,7 @@ fn atomic_write_file(
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    format!("{digest:x}")
+    hex::encode(digest)
 }
 
 fn is_skipped_list_dir(name: &str) -> bool {

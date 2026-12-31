@@ -447,7 +447,7 @@ fn run_command<R>(locks: &CommandLocks, key: &str, f: impl FnOnce() -> R) -> R {
 
 fn command_fingerprint(message: &impl prost::Message) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(message.encode_to_vec()))
+    hex::encode(Sha256::digest(message.encode_to_vec()))
 }
 
 fn session_prompt_title(prompt: &str) -> String {
@@ -893,13 +893,13 @@ pub(crate) fn compute_scope_refresh(
         String::new()
     } else {
         use sha2::Digest;
-        format!("{:x}", sha2::Sha256::digest(exec_trimmed.as_bytes()))
+        hex::encode(sha2::Sha256::digest(exec_trimmed.as_bytes()))
     };
     let tasks_trimmed = linked_tasks.map(str::trim).filter(|s| !s.is_empty());
     let tasks_hash = tasks_trimmed
         .map(|s| {
             use sha2::Digest;
-            format!("{:x}", sha2::Sha256::digest(s.as_bytes()))
+            hex::encode(sha2::Sha256::digest(s.as_bytes()))
         })
         .unwrap_or_default();
 

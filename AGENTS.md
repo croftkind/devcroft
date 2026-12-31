@@ -86,7 +86,7 @@ Devcroft plan artifacts and workspace tasks are the source of truth for delivery
 
 ## Development & Verification
 
-Toolchain versions (Rust `1.98.0`, Zig `0.17.0`, NSH `0.11.0`) are pinned in `mise.toml`.
+Toolchain versions (Rust `1.98.0`, Zig `0.17.0`, NSH `0.12.0`) are pinned in `mise.toml`.
 
 Use `mise run dev` (or `mise run dev -- --fresh`) to launch an isolated `[DEV]` sandbox without affecting `~/devcroft`.
 

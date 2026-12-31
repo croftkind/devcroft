@@ -360,7 +360,7 @@ pub fn file_sha256_hex(path: &Path) -> Option<String> {
         }
         hasher.update(&buf[..read]);
     }
-    Some(format!("{:x}", hasher.finalize()))
+    Some(hex::encode(hasher.finalize()))
 }
 
 struct CachedBinaryHash {
