@@ -64,15 +64,12 @@ impl OpenCodeAdapter {
             .into_iter()
             .flatten(),
         )?;
-        let reuse_key = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&json!([
-                home,
-                req.account.login_generation,
-                req.approval_policy,
-                req.account.config_json,
-            ]))?)
-        );
+        let reuse_key = hex::encode(Sha256::digest(serde_json::to_vec(&json!([
+            home,
+            req.account.login_generation,
+            req.approval_policy,
+            req.account.config_json,
+        ]))?));
         let binary = self.resolve_binary()?;
         let cmd = acp_command(&binary, &req.account, &home, &req.cwd, env)?;
         Ok((cmd, reuse_key))

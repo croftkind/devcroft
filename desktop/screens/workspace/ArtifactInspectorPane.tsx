@@ -203,7 +203,7 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
         accessibilityLabel="Artifact session thread"
         style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
         macos={paneMacosProps}
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
+        class={`min-h-0 max-w-full ${rightPaneSurfaceClass()} ${inspectorDocked() ? "relative flex-1" : "absolute bottom-0 right-0 top-0 z-20 shrink-0 shadow-2xl"}`}
       >
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center border-b border-dev-divider px-2.5">

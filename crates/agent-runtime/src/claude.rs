@@ -233,15 +233,12 @@ fn build_turn_command(
         }
     });
 
-    let reuse_key = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&json!([
-            req.account.home_dir,
-            req.account.login_generation,
-            req.approval_policy,
-            req.account.config_json,
-        ]))?)
-    );
+    let reuse_key = hex::encode(Sha256::digest(serde_json::to_vec(&json!([
+        req.account.home_dir,
+        req.account.login_generation,
+        req.approval_policy,
+        req.account.config_json,
+    ]))?));
 
     let resumed_session_id = req
         .resume_session

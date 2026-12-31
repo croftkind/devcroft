@@ -54,7 +54,7 @@ impl TaskManager {
     pub fn put_task_image(&self, req: PutTaskImageRequest) -> Result<TaskImage, HostError> {
         let db = self.registry.open(&req.workspace_id)?;
         let (extension, mime) = crate::images::image_format(&req.content)?;
-        let name = format!("{:x}.{extension}", Sha256::digest(&req.content));
+        let name = format!("{}.{extension}", hex::encode(Sha256::digest(&req.content)));
         db.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO main.task_images (name, mime_type, content) VALUES (?1, ?2, ?3)

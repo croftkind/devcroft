@@ -12,6 +12,7 @@ doctest = false
 anyhow.workspace = true
 devcroft-protocol.workspace = true
 hyper-util.workspace = true
+hex.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

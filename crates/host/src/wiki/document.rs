@@ -12,7 +12,7 @@ use super::validate_slug;
 pub(super) const MAX_SOURCE_BYTES: usize = 512 * 1024;
 
 pub(super) fn content_hash(source: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(source))
+    hex::encode(Sha256::digest(source))
 }
 
 pub(super) fn split_frontmatter(source: &str) -> (&str, &str, &str) {

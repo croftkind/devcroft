@@ -1115,7 +1115,7 @@ fn codex_reuse_key(req: &DispatchTurnRequest) -> String {
         req.account.parsed_config_object(),
         req.approval_policy,
     ]);
-    format!("{:x}", Sha256::digest(scope.to_string().as_bytes()))
+    hex::encode(Sha256::digest(scope.to_string().as_bytes()))
 }
 
 #[allow(clippy::too_many_arguments)]

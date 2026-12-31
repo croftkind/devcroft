@@ -14,7 +14,7 @@ import { Text } from "./fontScale";
 import { formatLocalClock } from "./providerUsage";
 import { ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
 import { MenuButton, Button, Menu, MenuItem, Tab, Tabs } from "../ui";
-import { isAvailable as desktopAvailable } from "nsh/desktop";
+import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
 import { HostBridge, ThreadHost, WorkspaceHost } from "devcroft/native";
 import { createArtifactView, artifactFormat } from "./ArtifactView";
 import { createGeneralChatsView } from "./GeneralChatsView";
@@ -152,8 +152,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     </View>
   );
 
+  // TitleBar adds the reported inset itself. Reserve only the missing space
+  // when macOS has not reported the window controls yet.
+  const titleBarPadding = (gap: number) => Math.max(gap, windowControlInset() - titleBar().left);
+
   const WorkspaceSidebarHeader = () => (
-    <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-2" style={{ paddingLeft: Math.max(8, windowControlInset()) }}>
+    <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-2" style={{ paddingLeft: titleBarPadding(8) }}>
       <WorkspacePicker placement="sidebar" />
     </TitleBar>
   );
@@ -582,7 +586,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <View class={floating() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0 bg-dev-canvas"}
         onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}>
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
-          style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : Math.max(12, windowControlInset()) }}>
+          style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : titleBarPadding(12) }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
             {!sidebarOpen() && <WorkspacePicker placement="toolbar" />}
             <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />

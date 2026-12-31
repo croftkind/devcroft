@@ -11,20 +11,21 @@ version = "1.0.0"
 
 [workspace.dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 futures-core = "0.3"
+hex = "0.4"
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
-libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "84373f8d48b8f0b794e259f74a71a52686616f5d", default-features = false }
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b987f5bb413bff1a08e42c5ad70af4acf8", default-features = false, features = ["vendored"] }
 portable-pty = "0.9"
 prost = "0.14"
 prost-types = "0.14"
 protox = "0.10"
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "net", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["net", "sync"] }

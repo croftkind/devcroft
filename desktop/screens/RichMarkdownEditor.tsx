@@ -79,7 +79,7 @@ export function RichMarkdownEditor(props: {
       }),
       TableKit, TaskList, TaskItem.configure({ nested: true }),
       RichLink.configure({ protocols: ["devcroft"], openOnClick: false }),
-      RichImage.configure({ allowBase64: true }),
+      RichImage.configure({ inline: true, allowBase64: true }),
       Highlight, Typography,
     ],
     plugins: vim ? [

@@ -10,14 +10,18 @@ use devcroft_protocol::v1::{
 };
 use libghostty_vt::{
     Terminal as GhosttyVt,
+    color::Rgb,
+    effect,
+    grid_ref::GridRef,
+    mode::Mode,
+    point::{Coordinate, Point},
     screen::{CellContentTag, CellWide},
-    style::{RgbColor, StyleColor, Underline},
-    terminal::{Mode, Point, PointCoordinate},
+    style::{StyleColor, Underline},
 };
 use nsh_base::{
     TerminalApi, TerminalColor, TerminalCursor, TerminalEmulator, TerminalEmulatorEvent,
-    TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes, TerminalPalette,
-    TerminalRun, TerminalSize, TerminalStyle, terminal as base_terminal,
+    TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes, TerminalMouseTracking,
+    TerminalPalette, TerminalRun, TerminalSize, TerminalStyle, terminal as base_terminal,
 };
 use nsh_core::{Color, platform::Lifecycle, prelude::*};
 use tokio::sync::mpsc;
@@ -29,13 +33,37 @@ use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
 /// deltas from `devcroft-host`, keeping scrollback, cursor state, and ANSI styling
 /// responsive locally.
 pub struct GhosttyEmulator {
-    term: GhosttyVt<'static, 'static>,
+    term: GhosttyVt<'static>,
     cell_pixels: Box<dyn Fn() -> (u32, u32)>,
     cols: u16,
     rows: u16,
-    events: Rc<RefCell<Vec<TerminalEmulatorEvent>>>,
     cursor_blink: Option<Signal<bool>>,
     cursor_shown: Option<Signal<bool>>,
+}
+
+#[derive(Default)]
+struct TerminalEvents(Vec<TerminalEmulatorEvent>);
+
+impl effect::OnPtyWrite for TerminalEvents {
+    fn on_pty_write(&mut self, _: &GhosttyVt<'_>, data: &[u8]) {
+        self.0.push(TerminalEmulatorEvent::Reply(data.to_vec()));
+    }
+}
+
+impl effect::OnBell for TerminalEvents {
+    fn on_bell(&mut self, _: &GhosttyVt<'_>) {
+        self.0.push(TerminalEmulatorEvent::Bell);
+    }
+}
+
+impl effect::OnTitleChanged for TerminalEvents {
+    fn on_title_changed(&mut self, term: &GhosttyVt<'_>) {
+        if let Ok(title) = term.title() {
+            self.0.push(TerminalEmulatorEvent::Title(
+                String::from_utf8_lossy(title).into_owned(),
+            ));
+        }
+    }
 }
 
 impl GhosttyEmulator {
@@ -49,38 +77,18 @@ impl GhosttyEmulator {
         let mut term = GhosttyVt::new(cols, rows)?;
         let (width, height) = cell_pixels();
         term.resize(cols, rows, width, height)?;
-        let _ = term.set_scrollback_max_lines(Some(scrollback));
-        let _ = term.set_default_cursor_blink(Some(true));
-        let events = Rc::new(RefCell::new(Vec::new()));
-
-        let pty_events = Rc::clone(&events);
-        let _ = term.on_pty_write(move |_term, data| {
-            pty_events
-                .borrow_mut()
-                .push(TerminalEmulatorEvent::Reply(data.to_vec()));
-        });
-
-        let bell_events = Rc::clone(&events);
-        let _ = term.on_bell(move |_term| {
-            bell_events.borrow_mut().push(TerminalEmulatorEvent::Bell);
-        });
-
-        let title_events = Rc::clone(&events);
-        let _ = term.on_title_changed(move |t| {
-            if let Ok(title_bytes) = t.title() {
-                let title = String::from_utf8_lossy(title_bytes).into_owned();
-                title_events
-                    .borrow_mut()
-                    .push(TerminalEmulatorEvent::Title(title));
-            }
-        });
+        term.set_scrollback_max_lines(Some(scrollback))?;
+        term.enable_default_cursor_blink(Some(true))?;
+        term.register_effects(TerminalEvents::default())?
+            .with_on_pty_write()?
+            .with_on_bell()?
+            .with_on_title_changed()?;
 
         Ok(Self {
             cell_pixels: Box::new(cell_pixels),
             term,
             cols,
             rows,
-            events,
             cursor_blink: None,
             cursor_shown: None,
         })
@@ -128,7 +136,7 @@ impl TerminalEmulator for GhosttyEmulator {
         for x in 0..cols {
             let Ok(grid_ref) = self
                 .term
-                .grid_ref(Point::Screen(PointCoordinate { x, y: index as u32 }))
+                .grid_ref(Point::Screen(Coordinate { x, y: index as u32 }))
             else {
                 break;
             };
@@ -149,9 +157,9 @@ impl TerminalEmulator for GhosttyEmulator {
                         .ok()
                         .map(|idx| TerminalColor::Indexed(idx.0)),
                     Ok(CellContentTag::BgColorRgb) => cell
-                        .bg_color_rgb()
+                        .bg_rgb_color()
                         .ok()
-                        .map(|RgbColor { r, g, b }| TerminalColor::Rgb(r, g, b)),
+                        .map(|Rgb { r, g, b }| TerminalColor::Rgb(r, g, b)),
                     _ => None,
                 },
                 other => map_style_color(other),
@@ -201,18 +209,36 @@ impl TerminalEmulator for GhosttyEmulator {
     }
 
     fn take_events(&mut self) -> Vec<TerminalEmulatorEvent> {
-        std::mem::take(&mut *self.events.borrow_mut())
+        std::mem::take(
+            &mut self
+                .term
+                .effect_handler_mut::<TerminalEvents>()
+                .expect("registered terminal effects")
+                .0,
+        )
     }
 
     fn modes(&self) -> TerminalModes {
         let mut modes = TerminalModes::default();
         modes.application_cursor = self.term.mode(Mode::DECCKM).unwrap_or(false);
         modes.bracketed_paste = self.term.mode(Mode::BRACKETED_PASTE).unwrap_or(false);
+        // NSH encodes cell coordinates in SGR format only.
+        if self.term.mode(Mode::SGR_MOUSE).unwrap_or(false)
+            && !self.term.mode(Mode::SGR_PIXELS_MOUSE).unwrap_or(false)
+        {
+            modes.mouse_tracking = [
+                (Mode::ANY_MOUSE, TerminalMouseTracking::Move),
+                (Mode::BUTTON_MOUSE, TerminalMouseTracking::Drag),
+                (Mode::NORMAL_MOUSE, TerminalMouseTracking::Press),
+            ]
+            .into_iter()
+            .find_map(|(mode, tracking)| self.term.mode(mode).unwrap_or(false).then_some(tracking));
+        }
         modes
     }
 }
 
-fn read_cell_text(grid_ref: &libghostty_vt::screen::GridRef<'_>, buf: &mut [char; 16]) -> String {
+fn read_cell_text(grid_ref: &GridRef<'_>, buf: &mut [char; 16]) -> String {
     match grid_ref.graphemes(buf) {
         Ok(0) => " ".to_owned(),
         Ok(len) => buf[..len]
@@ -255,7 +281,7 @@ fn map_style_color(color: StyleColor) -> Option<TerminalColor> {
     match color {
         StyleColor::None => None,
         StyleColor::Palette(idx) => Some(TerminalColor::Indexed(idx.0)),
-        StyleColor::Rgb(RgbColor { r, g, b }) => Some(TerminalColor::Rgb(r, g, b)),
+        StyleColor::Rgb(Rgb { r, g, b }) => Some(TerminalColor::Rgb(r, g, b)),
     }
 }
 
@@ -931,6 +957,34 @@ mod tests {
 
         emu.resize(TerminalSize::new(15, 4));
         assert_eq!(emu.line(0).text(), "hi");
+    }
+
+    #[test]
+    fn mouse_tracking_requires_sgr_and_follows_the_programs_requested_events() {
+        let mut emu = GhosttyEmulator::new(TerminalSize::new(30, 5), 20, || (9, 18)).unwrap();
+        emu.feed(b"\x1b[?1000h");
+        assert_eq!(emu.modes().mouse_tracking, None);
+        emu.feed(b"\x1b[?1006h");
+        assert_eq!(
+            emu.modes().mouse_tracking,
+            Some(TerminalMouseTracking::Press)
+        );
+        emu.feed(b"\x1b[?1002h");
+        assert_eq!(
+            emu.modes().mouse_tracking,
+            Some(TerminalMouseTracking::Drag)
+        );
+        emu.feed(b"\x1b[?1003h");
+        assert_eq!(
+            emu.modes().mouse_tracking,
+            Some(TerminalMouseTracking::Move)
+        );
+        emu.feed(b"\x1b[?1000;1002;1003l");
+        assert_eq!(emu.modes().mouse_tracking, None);
+        emu.feed(b"\x1b[?1002h\x1b[?1016h");
+        assert_eq!(emu.modes().mouse_tracking, None);
+        emu.feed(b"\x1b[?1016l\x1b[?1006l");
+        assert_eq!(emu.modes().mouse_tracking, None);
     }
 
     #[test]

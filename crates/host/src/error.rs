@@ -76,7 +76,7 @@ pub fn now_ms() -> i64 {
 pub fn hash_payload(value: &serde_json::Value) -> String {
     let encoded = serde_json::to_vec(value).unwrap_or_default();
     let digest = Sha256::digest(&encoded);
-    format!("{digest:x}")
+    hex::encode(digest)
 }
 
 pub fn require_text<'a>(value: &'a str, message: &str) -> Result<&'a str, HostError> {
