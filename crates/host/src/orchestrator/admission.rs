@@ -113,6 +113,7 @@ pub(super) fn admit_conversation_locked(
         attempt_id: attempt_record.attempt_id.clone(),
         provider_instance_id: candidate.provider_instance_id,
         driver,
+        provider_name: instance.display_name.clone(),
         account,
         profile_instructions_md: profile.instructions_md.clone(),
         profile_skills_dir: non_empty(&profile.skills_dir).map(PathBuf::from),

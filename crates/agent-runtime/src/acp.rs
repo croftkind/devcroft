@@ -823,6 +823,7 @@ async fn send_prompt(
     .await?;
     acp.send(frame).await?;
     let _ = events.send(ProviderEvent::Acknowledged {
+        fresh_session: first && !session.reused,
         native_conversation_id: encode_native_ref(&session.id, key),
         native_turn_id: turn_id,
         cwd: req.cwd.clone(),

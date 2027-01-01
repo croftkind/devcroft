@@ -148,13 +148,13 @@ fn git_state(root: &Path, repos: &[SessionRepoRow]) -> String {
 }
 
 // Only an explicitly configured local model receives timeline excerpts. Never send Git or links.
-fn distill(profile: &Path, history: &str) -> Option<String> {
+fn distill(profile: &Path, history: &str) -> Option<(String, String)> {
     let model = std::fs::read_to_string(profile.join("rollover-model")).ok()?;
     let model = model.trim();
     if model.is_empty() {
         return None;
     }
-    generate_summary(model, history, 11434)
+    generate_summary(model, history, 11434).map(|summary| (summary, model.to_owned()))
 }
 
 fn generate_summary(model: &str, history: &str, port: u16) -> Option<String> {
@@ -215,11 +215,15 @@ impl Orchestrator {
         // Slow I/O must not hold a database connection or block other conversations.
         let git = git_state(db.workspace_dir(), &repos);
         let profile = self.workspaces.data_root().join("profiles").join(directory);
-        let mut summary = distill(&profile, &history).unwrap_or(history);
+        let (mut summary, model) = match distill(&profile, &history) {
+            Some((summary, model)) => (summary, Some(model)),
+            None => (history, None),
+        };
         summary.push_str(&db.with_conn(|c| super::warm::recent_media(c, id, ""))?);
         let handoff = format!(
             "{summary}\n\n## Linked work (read_artifact for full contents)\n{links}\n## Session checkouts\n{git}"
         );
+        let handoff = handoff.trim();
         let (item, _) = db.with_tx_post_commit(
             |tx| {
                 if idle_session(tx, ws, id)? != state {
@@ -237,7 +241,13 @@ impl Orchestrator {
                     "context_checkpoint",
                     "Context rolled over into fresh handoff",
                     None,
-                    &json!({"handoff": handoff}),
+                    &json!({
+                        "reason": "rollover",
+                        "source": if model.is_some() { "ollama" } else { "deterministic" },
+                        "model": model,
+                        "handoff": handoff,
+                        "chars": handoff.chars().count(),
+                    }),
                     now_ms(),
                 )?;
                 Ok((load_timeline_item_record(tx, &item.item_id)?, item.event))

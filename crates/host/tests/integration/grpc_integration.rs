@@ -2967,7 +2967,7 @@ for raw in sys.stdin:
         WorkRequestStatus::Completed,
     )
     .await;
-    wait_grpc_request_status(
+    let before_rollover = wait_grpc_request_status(
         &client,
         &ws_id,
         &main_conv,
@@ -3022,6 +3022,23 @@ for raw in sys.stdin:
     assert!(dev_d.contains("REPLY_FOR:THIRD_QUEUED_PROMPT_C"));
     assert!(!dev_d.contains("FOURTH_QUEUED_PROMPT_D"));
 
+    // No divider for the initial empty history or either successful resume.
+    let deliveries: Vec<_> = before_rollover
+        .items
+        .iter()
+        .filter(|item| item.kind == "context_handoff")
+        .collect();
+    assert_eq!(deliveries.len(), 1);
+    let fallback: serde_json::Value = serde_json::from_str(&deliveries[0].metadata_json).unwrap();
+    assert_eq!(fallback["reason"], "resume_fallback");
+    assert_eq!(fallback["provider_instance_id"], codex_pi);
+    let delivered = dev_d
+        .split_once("## Prior Conversation Context\n\n")
+        .unwrap()
+        .1;
+    assert_eq!(fallback["handoff"], delivered);
+    assert_eq!(fallback["chars"], delivered.chars().count());
+
     let checkout = fixture
         .root
         .join("workspaces")
@@ -3034,6 +3051,12 @@ for raw in sys.stdin:
         .await
         .unwrap();
     assert_eq!(checkpoint.kind, "context_checkpoint");
+    let saved: serde_json::Value = serde_json::from_str(&checkpoint.metadata_json).unwrap();
+    assert_eq!(saved["source"], "deterministic");
+    assert_eq!(saved["reason"], "rollover");
+    let summary = saved["handoff"].as_str().unwrap();
+    assert!(summary.contains("unfinished.txt"));
+    assert_eq!(saved["chars"], summary.chars().count());
     assert_eq!(git(&checkout, &["branch", "--show-current"]), branch);
     assert_eq!(
         fs::read_to_string(checkout.join("unfinished.txt")).unwrap(),
@@ -3045,7 +3068,7 @@ for raw in sys.stdin:
             command_id: "after-rollover".into(),
             workspace_id: ws_id.clone(),
             conversation_id: main_conv.clone(),
-            provider_instance_id: codex_pi,
+            provider_instance_id: codex_pi.clone(),
             effort: "low".into(),
             options_json: "{}".into(),
             prompt: "AFTER_ROLLOVER".into(),
@@ -3092,6 +3115,97 @@ for raw in sys.stdin:
         );
     }
     assert!(!handoff.contains("AFTER_ROLLOVER"));
+
+    assert_eq!(
+        handoff
+            .split_once("## Prior Conversation Context\n\n")
+            .unwrap()
+            .1,
+        summary
+    );
+    assert_eq!(
+        snapshot
+            .items
+            .iter()
+            .filter(|i| i.kind == "context_handoff")
+            .count(),
+        1,
+        "an unchanged checkpoint should not appear twice"
+    );
+
+    // Switch away and back. Codex still has a native session, but it missed
+    // the scripted turn. Neither delivery should enter the next transcript.
+    for (provider, prompt, options_json) in [
+        (
+            &scripted_pi,
+            "SWITCH_AWAY 🌍",
+            serde_json::json!({"chunks":[{"text":"Scripted answer"}]}).to_string(),
+        ),
+        (&codex_pi, "SWITCH_BACK", "{}".to_owned()),
+    ] {
+        let request = threads
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: prompt.to_owned(),
+                workspace_id: ws_id.clone(),
+                conversation_id: main_conv.clone(),
+                provider_instance_id: provider.clone(),
+                effort: "low".into(),
+                options_json,
+                prompt: prompt.into(),
+                target_repos: vec!["client".into()],
+                anchors_json: "[]".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .work_request
+            .unwrap();
+        let snapshot = wait_grpc_request_status(
+            &client,
+            &ws_id,
+            &main_conv,
+            &request.request_id,
+            WorkRequestStatus::Completed,
+        )
+        .await;
+        let attempt = snapshot
+            .attempts
+            .iter()
+            .find(|a| a.request_id == request.request_id)
+            .unwrap();
+        let item = snapshot
+            .items
+            .iter()
+            .find(|i| i.kind == "context_handoff" && i.attempt_id == attempt.attempt_id)
+            .unwrap();
+        let meta: serde_json::Value = serde_json::from_str(&item.metadata_json).unwrap();
+        assert_eq!(meta["reason"], "provider_switch");
+        assert_eq!(meta["provider_instance_id"], *provider);
+        let text = meta["handoff"].as_str().unwrap();
+        assert_eq!(meta["chars"], text.chars().count());
+        assert!(text.starts_with(&format!("{summary}\n\nSince checkpoint:\n")));
+        assert!(text.contains("AFTER_ROLLOVER"));
+        assert!(!text.contains(prompt));
+        assert!(!text.contains("Handed off to"));
+        if provider == &codex_pi {
+            assert_eq!(item.content, "Handed off to Codex Test");
+            assert!(text.contains("SWITCH_AWAY 🌍"));
+            assert!(text.contains("Scripted answer"));
+            let log = fs::read_to_string(&log_file).unwrap();
+            let turn: serde_json::Value =
+                serde_json::from_str(log.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                turn["developer_instructions"]
+                    .as_str()
+                    .unwrap()
+                    .split_once("## Prior Conversation Context\n\n")
+                    .unwrap()
+                    .1,
+                text
+            );
+        }
+    }
 
     stop_async(&fixture.paths()).await.unwrap();
 }

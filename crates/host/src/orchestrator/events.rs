@@ -1,5 +1,56 @@
 use super::*;
 
+// Only fresh-session acknowledgements reach here. The launch materializer trims
+// the Markdown and each adapter supplies its own surrounding instructions.
+fn append_handoff_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    dispatch: &PreparedDispatch,
+    now: i64,
+) -> Result<Option<crate::threads::AppendedTimelineItem>, HostError> {
+    let Some(handoff) = dispatch.conversation_handoff.as_deref().and_then(non_empty) else {
+        return Ok(None);
+    };
+    // Use the previous acknowledged turn, even when switching back to a provider
+    // that still has a stale native session, or after rollover cleared them all.
+    let prior = tx.query_row(
+        "SELECT w.provider_instance_id, a.cwd FROM attempts a JOIN work_requests w USING(request_id)
+         WHERE w.conversation_id=?1 AND a.attempt_id<>?2 AND a.acknowledged_at_ms IS NOT NULL
+         ORDER BY a.acknowledged_at_ms DESC, a.rowid DESC LIMIT 1",
+        params![dispatch.conversation_id, dispatch.attempt_id],
+        |row| Ok((row.get::<_, String>(0)?, PathBuf::from(row.get::<_, String>(1)?))),
+    ).optional()?;
+    let reason = match prior {
+        _ if dispatch.resume_session.is_some() => "resume_fallback",
+        Some((provider, _)) if provider != dispatch.provider_instance_id => "provider_switch",
+        Some((_, cwd)) if cwd != dispatch.cwd => "cwd_change",
+        _ => {
+            // A plain rollover is already inspectable before the next prompt.
+            let (_, saved) = rollover::latest_checkpoint(tx, &dispatch.conversation_id)?;
+            if saved.as_deref().map(str::trim) == Some(handoff) {
+                return Ok(None);
+            }
+            "coverage_gap"
+        }
+    };
+    let name = non_empty(&dispatch.provider_name).unwrap_or(dispatch.driver.as_str());
+    append_system_timeline_item_in_tx(
+        tx,
+        &dispatch.conversation_id,
+        "context_handoff",
+        &format!("Handed off to {name}"),
+        Some(&dispatch.attempt_id),
+        &json!({
+            "reason": reason,
+            "provider_instance_id": dispatch.provider_instance_id,
+            "provider": dispatch.driver.as_str(),
+            "handoff": handoff,
+            "chars": handoff.chars().count(),
+        }),
+        now,
+    )
+    .map(Some)
+}
+
 impl Orchestrator {
     pub(super) async fn drive_attempt_events(
         self: &Arc<Self>,
@@ -423,6 +474,7 @@ impl Orchestrator {
                 }
             }
             ProviderEvent::Acknowledged {
+                fresh_session,
                 native_conversation_id,
                 native_turn_id,
                 cwd,
@@ -478,7 +530,13 @@ impl Orchestrator {
                                         now,
                                     )?;
                                 }
-                                append_stream_event(
+                                let mut events = Vec::new();
+                                if fresh_session
+                                    && let Some(item) = append_handoff_in_tx(tx, dispatch, now)?
+                                {
+                                    events.push(item.event);
+                                }
+                                events.push(append_stream_event(
                                     tx,
                                     &format!("conversation:{}", dispatch.conversation_id),
                                     "attempt_acknowledged",
@@ -487,12 +545,15 @@ impl Orchestrator {
                                         "attempt_id": dispatch.attempt_id,
                                         "native_conversation_id": native_conversation_id,
                                         "native_turn_id": native_turn_id,
+                                        "fresh_session": fresh_session,
                                     }),
-                                )
+                                )?);
+                                Ok(events)
                             },
-                            |evt| {
-                                self.events
-                                    .publish_workspace(&dispatch.workspace_id, evt.clone());
+                            |events| {
+                                for event in events {
+                                    self.events.publish_workspace(&dispatch.workspace_id, event.clone());
+                                }
                                 Ok(())
                             },
                         );
