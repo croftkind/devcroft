@@ -6,6 +6,7 @@ export type CheckoutRow = {
   label: string;
   repo?: SessionRepoDto;
   pr?: TaskPullRequestLinkDto;
+  local?: boolean;
   // A single PR chain follows one vertical line, even inside a fork.
   straight: boolean;
   foldedCount?: number;
@@ -21,31 +22,36 @@ export type CheckoutGroup = {
   rows: CheckoutRow[];
 };
 
-// Use only a continuous PR stack that includes the checkout's comparison base.
-// A retargeted PR or a manual base edit must not silently replace that base.
-function stackParents(
+// A checkout may have a manually selected comparison base. Follow its PR
+// parent only when the chain actually connects back to that base.
+function checkoutParent(
   branch: string,
   base: string,
   byHead: ReadonlyMap<string, TaskPullRequestLinkDto | undefined>,
-): string[] {
-  const parents: string[] = [];
+): string {
+  const parent = byHead.get(branch)?.baseRef;
+  if (!parent) return base;
   const seen = new Set([branch]);
-  let pr = byHead.get(branch);
-  while (pr) {
-    if (seen.has(pr.baseRef)) return [base];
-    parents.push(pr.baseRef);
-    seen.add(pr.baseRef);
-    pr = byHead.get(pr.baseRef);
+  let current: string | undefined = parent;
+  while (current && !seen.has(current)) {
+    if (current === base) return parent;
+    seen.add(current);
+    current = byHead.get(current)?.baseRef;
   }
-  return parents.includes(base) ? parents : [base];
+  return base;
 }
 
-function checkoutRows(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[]): CheckoutRow[] {
+function branchTree(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[], defaultBranch: string) {
+  // Branch names can be reused. An open PR supersedes merged history,
+  // but multiple open PRs for one head have no unambiguous parent.
   const byHead = new Map<string, TaskPullRequestLinkDto | undefined>();
-  for (const pr of prs) {
-    if (pr.state.toLowerCase() !== "open" || !pr.headRef || !pr.baseRef) continue;
-    // Multiple open PRs with the same head have no unambiguous parent.
-    byHead.set(pr.headRef, byHead.has(pr.headRef) ? undefined : pr);
+  for (const pr of prs.sort((a, b) => a.prNumber - b.prNumber)) {
+    const previous = byHead.get(pr.headRef);
+    if (!byHead.has(pr.headRef) || previous?.state.toLowerCase() === "merged") {
+      byHead.set(pr.headRef, pr);
+    } else if (pr.state.toLowerCase() === "open") {
+      byHead.set(pr.headRef, undefined);
+    }
   }
 
   const byBranch = new Map<string, SessionRepoDto | undefined>();
@@ -55,21 +61,25 @@ function checkoutRows(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[]): C
     if (branch) byBranch.set(branch, byBranch.has(branch) ? undefined : repo);
   }
 
-  // Strings represent branches without a checkout. Share them across stacks,
-  // and let a real checkout supply its own parents and actions when present.
+  // Every session PR contributes a branch, including siblings and stacks
+  // that no longer have a checkout. Real checkouts retain their own actions.
   type Node = SessionRepoDto | string;
   const parents = new Map<Node, Node>();
-  for (const repo of repos) {
-    const base = formatBranchRef(repo.baseRef) || "main";
-    let child: Node = repo;
-    for (const branch of stackParents(repo.branchName, base, byHead)) {
-      const parent = byBranch.get(branch);
-      // A checkout of main can compare against origin/main without parenting itself.
-      parents.set(child, parent === repo ? repo.baseRef || base : parent ?? branch);
-      if (parent || parents.has(branch)) break;
-      child = branch;
-    }
+  for (const [head, pr] of byHead) {
+    if (!pr || byBranch.has(head)) continue;
+    parents.set(head, byBranch.get(pr.baseRef) ?? pr.baseRef);
   }
+  for (const repo of repos) {
+    const base = formatBranchRef(repo.baseRef) || defaultBranch;
+    const branch = checkoutParent(repo.branchName, base, byHead);
+    const parent = byBranch.get(branch);
+    // A checkout of main can compare against origin/main without parenting itself.
+    parents.set(repo, parent === repo ? repo.baseRef || base : parent ?? branch);
+  }
+
+  const local = new Set(repos.flatMap((repo) => repo.localBranches ?? []));
+  local.delete(defaultBranch);
+  const branches = new Set([...byBranch.keys(), ...byHead.keys(), ...local]);
 
   const children = new Map<Node, Node[]>();
   const roots = new Set<string>();
@@ -85,29 +95,33 @@ function checkoutRows(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[]): C
   function visit(node: Node, guides: boolean[], straight = false) {
     visited.add(node);
     const nested = (children.get(node) ?? []).filter((child) => !visited.has(child));
-    const pr = typeof node === "string" ? byHead.get(node) : undefined;
+    const pr = byHead.get(typeof node === "string" ? node : node.branchName);
     if (typeof node === "string") {
       rows.push({
-        id: pr ? `ancestor:${pr.pullRequestId}` : `base:${node}`, label: node, pr,
+        id: pr ? `branch:${pr.pullRequestId}` : `base:${node}`, label: node, pr, local: local.has(node) && !pr,
         guides, straight, hasChildren: nested.length > 0,
       });
     } else {
       rows.push({
-        id: `repo:${node.workspaceRepoId}`, label: node.branchName || "detached", repo: node,
+        id: `repo:${node.workspaceRepoId}`, label: node.branchName || "detached", repo: node, pr,
         guides, straight, hasChildren: nested.length > 0,
       });
     }
     const only = nested[0];
-    if (nested.length === 1 && (pr || (typeof only === "string" && byHead.get(only)))) {
+    if (nested.length === 1 && ((typeof node === "string" && pr) || (typeof only === "string" && byHead.get(only)))) {
       visit(only, guides, true);
     } else {
       nested.forEach((child, index) => visit(child, [...guides, index < nested.length - 1]));
     }
   }
   for (const root of roots) visit(root, []);
-  // Circular comparison bases have no root. Keep every checkout accessible once.
-  for (const repo of repos) if (!visited.has(repo)) visit(repo, []);
-  return rows;
+  // Circular bases have no root. Keep each checkout and PR reachable once.
+  for (const node of parents.keys()) if (!visited.has(node)) visit(node, []);
+  // Local-only branches have no recorded parent. Don't invent a Git relationship.
+  for (const branch of branches) {
+    if (!byBranch.has(branch) && !visited.has(branch)) visit(branch, []);
+  }
+  return { rows, count: branches.size };
 }
 
 const MAX_VISIBLE_ANCESTORS = 4;
@@ -118,9 +132,9 @@ export function visibleCheckoutRows(rows: readonly CheckoutRow[], expanded: Read
   for (let i = 0; i < rows.length; i++) {
     const first = rows[i];
     visible.push(first);
-    if (!first.pr) continue;
+    if (!first.pr || first.repo) continue;
     let end = i;
-    while (rows[end + 1]?.pr && rows[end + 1].straight) end++;
+    while (rows[end + 1]?.pr && !rows[end + 1].repo && rows[end + 1].straight) end++;
     const count = end - i + 1;
     if (count > MAX_VISIBLE_ANCESTORS) {
       const middle = count - 2;
@@ -144,17 +158,26 @@ export function checkoutGroups(
   sources: readonly WorkspaceRepoDto[],
   prs: readonly TaskPullRequestLinkDto[] = [],
 ): CheckoutGroup[] {
-  const groups = new Map<string, SessionRepoDto[]>();
-  for (const repo of repos) {
-    const id = repo.sourceRepoId || repo.workspaceRepoId;
-    const group = groups.get(id) ?? [];
-    group.push(repo);
-    groups.set(id, group);
+  const groups = new Map<string, { repos: SessionRepoDto[]; prs: TaskPullRequestLinkDto[] }>();
+  function groupFor(id: string) {
+    let group = groups.get(id);
+    if (!group) {
+      group = { repos: [], prs: [] };
+      groups.set(id, group);
+    }
+    return group;
   }
-  return Array.from(groups, ([id, group]) => ({
-    id,
-    name: sources.find((source) => source.workspaceRepoId === id)?.repoName ?? group[0].repoName,
-    count: group.length,
-    rows: checkoutRows(group, prs.filter((pr) => pr.workspaceRepoId === id)),
-  }));
+  for (const repo of repos) groupFor(repo.sourceRepoId || repo.workspaceRepoId).repos.push(repo);
+  for (const pr of prs) {
+    if (!pr.headRef || !pr.baseRef || !["open", "merged"].includes(pr.state.toLowerCase())) continue;
+    groupFor(pr.workspaceRepoId).prs.push(pr);
+  }
+  return Array.from(groups, ([id, group]) => {
+    const source = sources.find((repo) => repo.workspaceRepoId === id);
+    return {
+      id,
+      name: source?.repoName ?? group.repos[0]?.repoName ?? group.prs[0].repoName,
+      ...branchTree(group.repos, group.prs, source?.defaultBranch || "main"),
+    };
+  });
 }
