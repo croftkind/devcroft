@@ -410,7 +410,7 @@ function ThreadRow(props: {
       }
       selected={props.selected}
       onPress={props.onPress}
-      class={`min-h-7 min-w-0 flex-1 justify-center rounded-md border px-1 py-1 focus-visible:border-dev-focus ${
+      class={`group min-h-7 min-w-0 flex-1 justify-center rounded-md border px-1 py-1 focus-visible:border-dev-focus ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : "border-transparent hover:bg-dev-glass-hover selected:bg-dev-row-selected"
@@ -436,7 +436,9 @@ function ThreadRow(props: {
             {activity()}
           </Text>
         ) : badge() ? (
-          <ProviderIcon provider={badge()!.provider} size={12} />
+          <View testID="thread-provider-icon" class={`shrink-0 ${props.selected ? "opacity-100" : "opacity-45 group-hover:opacity-100"}`}>
+            <ProviderIcon provider={badge()!.provider} size={12} />
+          </View>
         ) : null}
       </View>
     </Button>
