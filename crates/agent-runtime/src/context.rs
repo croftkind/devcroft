@@ -102,7 +102,10 @@ impl MaterializedLaunchContext {
     pub(crate) fn scope(&self, fresh: bool) -> Option<&str> {
         let delta = self.turn_scope_refresh_md.as_deref();
         if fresh {
-            self.session_fallback_scope.as_deref().or(delta)
+            self.session_fallback_scope
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or(delta)
         } else {
             delta
         }

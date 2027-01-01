@@ -85,6 +85,9 @@ def replay(x):
 def result(text):send(type='result',subtype='success',result=text)
 x=read()
 assert 'scope-first' in x['message']['content']
+if 'previous context' in x['message']['content']:
+    assert x['message']['content'].count('previous context') == 1
+    assert x['message']['content'].endswith('scope-first and all tasks\n\nhello')
 replay(x)
 send(type='system',subtype='task_started',task_id='bg',task_type='local_bash')
 result('first')
@@ -105,9 +108,10 @@ async fn launch(
     mpsc::UnboundedReceiver<ProviderEvent>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let handle = mock(dir, body)
-        .start_session(start(dir, ProviderDriver::Claude), tx)
-        .unwrap();
+    let mut req = start(dir, ProviderDriver::Claude);
+    req.launch_context.session_fallback_scope = Some("scope-first and all tasks".into());
+    req.launch_context.conversation_handoff = Some("previous context".into());
+    let handle = mock(dir, body).start_session(req, tx).unwrap();
     handle.send_turn(turn("first")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
@@ -1134,6 +1138,8 @@ for line in sys.stdin:
             req.mcp_servers = vec![mcp.clone()];
             req.launch_context.developer_instructions =
                 "## Static System Instructions\nNever repeat on resume.".into();
+            req.launch_context.session_fallback_scope = Some("full initial scope".into());
+            req.launch_context.conversation_handoff = Some("earlier goal".into());
             req.resume_session = resume;
             req
         };
@@ -1235,6 +1241,10 @@ for line in sys.stdin:
         );
         assert_eq!(events[0]["method"], "session/new");
         assert_eq!(events[2]["method"], "session/load");
+        let first = events[1]["prompt"].as_str().unwrap();
+        assert_eq!(first.matches("earlier goal").count(), 1);
+        assert_eq!(first.matches("full initial scope").count(), 1);
+        assert!(!first.contains("initial-scope"));
         assert_eq!(
             events[0]["mcp_names"], events[2]["mcp_names"],
             "{driver:?} MCP server names must stay identical across process restarts for the same conversation"

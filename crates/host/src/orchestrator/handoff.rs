@@ -180,7 +180,10 @@ pub(super) fn prepare(
             && state.conversation_id == id
         {
             out.state = state;
-            out.interpretation = meta["interpretation"].as_str().map(str::to_owned);
+            out.interpretation = meta["interpretation"]
+                .as_str()
+                .map(|text| authorized_text(db, id, text))
+                .transpose()?;
             out.model = meta["model"].as_str().map(str::to_owned);
         } else if let Some(saved) = meta["handoff"].as_str() {
             // Legacy Markdown has no provenance for quoted anchors or grants.
@@ -210,6 +213,38 @@ pub(super) fn prepare(
     state.version = 1;
     state.conversation_id = id.into();
     let boundary = state.covered_seq;
+    // Admission can move a retried timeline item past the checkpoint. Remove
+    // moved and ineligible sources before merging their new sequence positions.
+    if boundary > 0 {
+        let ids = state
+            .goal
+            .iter()
+            .chain(&state.user_turns)
+            .chain(&state.dialogue)
+            .map(|e| &e.item_id)
+            .collect::<Vec<_>>();
+        let mut stmt = db.prepare(&format!(
+            "SELECT ti.item_id {ELIGIBLE}
+            AND ti.item_seq<=?3 AND ti.item_id IN (SELECT value FROM json_each(?4))"
+        ))?;
+        let mut retained = stmt
+            .query_map(
+                params![
+                    id,
+                    Some(current).filter(|s| !s.is_empty()),
+                    boundary,
+                    json!(ids).to_string()
+                ],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<Result<HashSet<_>, _>>()?;
+        state.goal = state.goal.take().filter(|e| retained.remove(&e.item_id));
+        state.user_turns.retain(|e| retained.remove(&e.item_id));
+        state.dialogue.retain(|e| retained.remove(&e.item_id));
+        if state.goal.is_none() && !state.user_turns.is_empty() {
+            state.goal = Some(state.user_turns.remove(0));
+        }
+    }
     for e in state
         .goal
         .iter_mut()
@@ -268,9 +303,12 @@ pub(super) fn prepare(
     state.attempts.retain(|s| s.starts_with("[tool "));
     state.blockers.clear();
     state.references.clear();
-    let mut stmt=db.prepare("SELECT a.attempt_id,a.status,cp.workspace_repo_id,cp.before_oid,cp.after_oid
+    let mut stmt=db.prepare("SELECT a.attempt_id,a.status,cp.workspace_repo_id,cp.before_oid,cp.after_oid,
+        coalesce(cr.repo_name,cp.workspace_repo_id),
+        w.status<>'completed' AND a.attempt_no=(SELECT max(a2.attempt_no) FROM attempts a2 WHERE a2.request_id=w.request_id)
         FROM work_requests w JOIN attempts a USING(request_id)
         LEFT JOIN attempt_checkpoints cp ON cp.attempt_id=a.attempt_id AND cp.after_oid IS NOT NULL AND cp.before_oid<>cp.after_oid
+        LEFT JOIN checkout_repos cr ON cr.workspace_repo_id=cp.workspace_repo_id
         WHERE w.conversation_id=?1 AND w.request_id<>?2 AND w.status NOT IN ('queued','running','uncertain')
         AND NOT w.cancelled_while_queued AND trim(w.prompt)<>'/compact' ORDER BY a.rowid,cp.workspace_repo_id")?;
     let mut rows = stmt.query(params![id, current])?;
@@ -281,44 +319,70 @@ pub(super) fn prepare(
         if let Some(repo) = row.get::<_, Option<String>>(2)? {
             let before: String = row.get(3)?;
             let after: String = row.get(4)?;
+            let name: String = row.get(5)?;
             fact.push_str(&format!(
-                " repository {repo} changed (historical {before}..{after})"
+                " repository {name} changed (historical {before}..{after})"
             ));
             out.changes.push((repo, attempt.clone(), before, after));
         }
-        if status != "completed" {
-            state.blockers.insert(attempt, fact);
+        if status != "completed" && row.get::<_, bool>(6)? {
+            state
+                .blockers
+                .entry(attempt)
+                .and_modify(|previous| {
+                    previous.push('\n');
+                    previous.push_str(&fact);
+                })
+                .or_insert(fact);
         } else {
             state.attempts.push(fact)
         }
     }
-    let mut cards=db.prepare("SELECT item_id,kind,content,metadata_json FROM timeline_items WHERE conversation_id=?1
+    let mut cards=db.prepare("SELECT item_id,kind,content,metadata_json,item_seq FROM timeline_items WHERE conversation_id=?1
         AND kind IN ('child_completed','child_failed','child_cancelled','review_completed','review_failed') ORDER BY item_seq")?;
+    // Only the latest terminal card for each delegation or review request
+    // describes its current outcome. Keep distinct siblings in timeline order.
+    let mut outcomes = HashMap::new();
     let mut rows = cards.query([id])?;
     while let Some(row) = rows.next()? {
         let meta: Value = serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
         let key = meta["delegation_id"]
             .as_str()
+            .or(meta["review_request_id"].as_str())
             .or(meta["review_attempt_id"].as_str())
             .map(str::to_owned)
             .unwrap_or(row.get(0)?);
         let kind: String = row.get(1)?;
-        let detail = clip(&row.get::<_, String>(2)?, 1536);
+        let detail = clip(&authorized_text(db, id, &row.get::<_, String>(2)?)?, 1536);
         let fact = format!("[{kind} {key}] {detail}");
-        if kind.ends_with("completed") {
+        outcomes.insert(
+            key,
+            (row.get::<_, i64>(4)?, kind.ends_with("completed"), fact),
+        );
+    }
+    let mut outcomes = outcomes.into_iter().collect::<Vec<_>>();
+    outcomes.sort_by_key(|(_, (seq, ..))| *seq);
+    for (key, (_, completed, fact)) in outcomes {
+        if completed {
             state.attempts.push(fact)
         } else {
             state.blockers.insert(key, fact);
         }
     }
-    let mut blocked=db.prepare("SELECT delegation_id,result_summary FROM delegations WHERE parent_conversation_id=?1 AND status='blocked'")?;
+    let mut blocked=db.prepare("SELECT delegation_id,result_summary FROM delegations WHERE (parent_conversation_id=?1 OR child_conversation_id=?1) AND status='blocked'
+        UNION ALL SELECT ti.item_id,ti.content FROM timeline_items ti
+        WHERE ti.conversation_id=?1 AND ti.kind='blocker'
+        AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.child_request_id=json_extract(ti.metadata_json,'$.request_id'))")?;
     for row in blocked.query_map([id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })? {
         let (key, text) = row?;
         state.blockers.insert(
             key.clone(),
-            format!("[child {key} blocked] {}", clip(&text, 1536)),
+            format!(
+                "[child {key} blocked] {}",
+                clip(&authorized_text(db, id, &text)?, 1536)
+            ),
         );
     }
     // Re-resolve exact references even for evidence older than the checkpoint.
@@ -339,7 +403,12 @@ pub(super) fn prepare(
     }
     let media = warm::recent_media(db, id, current)?;
     if !media.is_empty() {
-        state.references.push(media)
+        state.references.extend(
+            media
+                .lines()
+                .filter(|l| l.starts_with("- "))
+                .map(str::to_owned),
+        )
     }
     if state.goal.is_none()
         && state.dialogue.is_empty()
@@ -362,8 +431,25 @@ pub(super) fn prepare(
             |r| r.get(0),
         )?;
     }
+    if state.covered_seq > boundary {
+        out.model = None;
+        out.interpretation = None;
+    }
     state.bound();
     Ok(Some(out))
+}
+
+// A detached tail of Git output could attribute filenames to the wrong checkout.
+fn git_prefix(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let end = text.floor_char_boundary(limit.saturating_sub(CUT.len()));
+    let prefix = &text[..end];
+    format!(
+        "{}{CUT}",
+        prefix.rsplit_once('\n').map_or(prefix, |(head, _)| head)
+    )
 }
 
 impl Prepared {
@@ -445,7 +531,7 @@ impl Prepared {
                 break;
             }
         }
-        Ok(clip(&out, 8192))
+        Ok(git_prefix(&out, 8192))
     }
 
     pub fn render(&self, git: &str) -> String {
@@ -492,7 +578,11 @@ impl Prepared {
             (
                 "Session checkouts",
                 4,
-                git.lines().map(str::to_owned).collect(),
+                if git.is_empty() {
+                    vec![]
+                } else {
+                    vec![git.to_owned()]
+                },
             ),
         ];
         let mut sections = Vec::new();
@@ -515,21 +605,31 @@ impl Prepared {
             let start = budget;
             let mut kept = Vec::new();
             let goal = name == "Goal and user turns";
+            let mut omitted_newer = false;
             for (i, entry) in entries.iter().enumerate().rev() {
                 let reserve = if goal && i > 0 {
                     (entries[0].len() + 1).min(start / 2)
                 } else {
                     0
                 };
-                let available = budget.saturating_sub(reserve);
+                let available = if omitted_newer && !(goal && i == 0) {
+                    0
+                } else {
+                    budget.saturating_sub(reserve)
+                };
                 if entry.len() < available {
                     budget -= entry.len() + 1;
                     kept.push(entry.clone());
+                } else if available > 192 && name == "Session checkouts" {
+                    let t = git_prefix(entry, available - 1);
+                    budget -= t.len() + 1;
+                    kept.push(t);
                 } else if available > 192 && (goal || name == "Recent dialogue") {
                     let t = clip(entry, available - 1);
                     budget -= t.len() + 1;
                     kept.push(t);
                 } else {
+                    omitted_newer = name != "Blockers and incomplete work";
                     *omissions.entry(name.into()).or_default() += 1;
                 }
             }
@@ -564,6 +664,8 @@ pub(super) struct Delivery {
 
 // Bound the pipe itself. A large untracked directory must not become an unbounded allocation.
 fn git_read(path: &Path, args: &[&str]) -> String {
+    #[cfg(test)]
+    tests::GIT_READS.with(|count| count.set(count.get() + 1));
     use std::{io::Read, process::Stdio};
     let run = || -> std::io::Result<String> {
         let mut child = crate::git::GitCmd::at(path)
@@ -600,6 +702,119 @@ fn git_read(path: &Path, args: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn locked_or_resume_candidate_skips_git_and_unknown_versions_use_legacy_text() {
+        let (dir, db) = warm::tests::fixture();
+        db.execute("INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,content,metadata_json,created_at_ms)
+            VALUES ('legacy','c',1,'system','context_checkpoint','',?1,1)",
+            [json!({"handoff_state":{"version":42},"handoff":"legacy evidence"}).to_string()]).unwrap();
+        let ws = WorkspaceDb::new(
+            Arc::new(HostDb::open(dir.path()).unwrap()),
+            "w".into(),
+            dir.path().join("w"),
+        );
+        let locks = CheckoutIoLocks::new();
+        let mut p = prepare(&db, "c", "next", true).unwrap().unwrap();
+        p.repos.push(SessionRepoRow {
+            workspace_repo_id: "repo".into(),
+            session_id: "s".into(),
+            repo_name: "test".into(),
+            source_repo_id: String::new(),
+            discovery_rel_path: String::new(),
+            default_branch: String::new(),
+            strategy: String::new(),
+            canonical_rel_path: "missing".into(),
+            branch_name: String::new(),
+            base_ref: String::new(),
+            base_oid: String::new(),
+            checkout_phase: "ready".into(),
+            checkout_error: None,
+            write_lock_attempt_id: None,
+            updated_at_ms: 1,
+        });
+        GIT_READS.with(|n| n.set(0));
+        assert!(p.git(&ws, &locks, "w", &[]).unwrap().is_empty());
+        assert!(p.render("").contains(STALE) && p.render("").contains("legacy evidence"));
+        p.fallback = false;
+        locks.with_repo_io_locks("w", "s", &["repo".into()], || {
+            assert!(p.git(&ws, &locks, "w", &[]).unwrap().contains("locked"));
+        });
+        assert_eq!(GIT_READS.with(|n| n.get()), 0);
+    }
+
+    thread_local! { pub(super) static GIT_READS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)}; }
+
+    #[test]
+    fn retries_move_items_and_replace_blockers_without_exposing_revoked_media() {
+        let (_dir, db) = warm::tests::fixture();
+        db.execute_batch("UPDATE main.attempts SET status='failed';
+            UPDATE main.work_requests SET status='failed';
+            INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,content,metadata_json,created_at_ms) VALUES
+            ('u','c',1,'user','message','Unique goal',json_object('request_id','r'),1),
+            ('f','c',2,'system','child_failed','old failure',json_object('delegation_id','del'),1)").unwrap();
+        let first = prepare(&db, "c", "", false).unwrap().unwrap();
+        assert_eq!(first.state.blockers.len(), 2);
+        db.execute("INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,content,metadata_json,created_at_ms)
+            VALUES ('cp','c',3,'system','context_checkpoint','',?1,1)",
+            [json!({"handoff_state":first.state,"model":"old","interpretation":"stale"}).to_string()]).unwrap();
+        assert!(
+            !prepare(&db, "c", "r", false)
+                .unwrap()
+                .unwrap()
+                .render("")
+                .contains("Unique goal")
+        );
+        db.execute_batch("UPDATE main.timeline_items SET item_seq=4 WHERE item_id='u';
+            UPDATE main.work_requests SET status='completed';
+            INSERT INTO main.attempts(attempt_id,request_id,attempt_no,status,cwd,created_at_ms)
+            VALUES ('a2','r',2,'completed','/tmp',2);
+            INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,content,metadata_json,created_at_ms) VALUES
+            ('ok','c',5,'system','child_completed','done devcroft:media/med-0123456789abcdef0123456789abcdef',json_object('delegation_id','del'),2)").unwrap();
+        let next = prepare(&db, "c", "", false).unwrap().unwrap();
+        assert!(next.state.blockers.is_empty());
+        let text = next.render("");
+        assert_eq!(text.matches("Unique goal").count(), 1);
+        assert_eq!(text.matches("child_completed del").count(), 1);
+        assert!(
+            text.contains("[unavailable]")
+                && !text.contains("old failure")
+                && !text.contains("stale")
+        );
+        db.execute_batch(
+            "UPDATE main.conversations SET kind='session_review' WHERE conversation_id='c'",
+        )
+        .unwrap();
+        assert!(prepare(&db, "c", "", false).unwrap().is_none());
+    }
+
+    #[test]
+    fn overflow_keeps_a_contiguous_suffix_and_git_headers() {
+        let mut p = Prepared::default();
+        let user = |seq, text| Excerpt {
+            item_id: format!("i{seq}"),
+            seq,
+            role: "user".into(),
+            text,
+        };
+        p.state.goal = Some(user(1, "goal".into()));
+        p.state.user_turns = vec![
+            user(2, "obsolete".into()),
+            user(3, "correction".repeat(50)),
+            user(4, "z".repeat(4990)),
+        ];
+        p.state.attempts = vec!["v".repeat(4095)];
+        p.state.blockers.insert("b".into(), "b".repeat(3071));
+        p.state.references = vec!["r".repeat(2047)];
+        p.state.dialogue.push(user(5, "d".repeat(6143)));
+        let frame = p.render(&format!(
+            "### repo\n# branch.head main\n{}orphan-tail",
+            "file\n".repeat(2000)
+        ));
+        assert!(frame.contains("goal") && !frame.contains("obsolete"));
+        assert!(frame.contains("# branch.head main") && !frame.contains("orphan-tail"));
+        assert!(frame.len() <= FRAME_LIMIT);
+    }
+
     #[test]
     fn five_rollovers_keep_ordered_corrections_and_open_failures() {
         let (_dir, db) = warm::tests::fixture();

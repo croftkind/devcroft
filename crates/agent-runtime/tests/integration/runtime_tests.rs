@@ -287,6 +287,8 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     let mut launch_ctx = MaterializedLaunchContext {
         developer_instructions: "Be precise.".to_owned(),
         conversation_handoff: Some("Earlier user context.".to_owned()),
+        turn_scope_refresh_md: Some("tasks delta".into()),
+        session_fallback_scope: Some("full scope and tasks".into()),
         skill_roots: vec![fs::canonicalize(&skills_dir).unwrap()],
         ..Default::default()
     };
@@ -448,6 +450,8 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     assert!(
         text.starts_with("<prior_conversation_handoff>") && text.contains("Earlier user context.")
     );
+    assert_eq!(text.matches("full scope and tasks").count(), 1);
+    assert!(!text.contains("tasks delta"));
     // Devcroft does not enforce OS sandboxing; approval policy alone gates interactive prompts.
     assert_eq!(
         turn_start["params"]["sandboxPolicy"]["type"],
@@ -545,6 +549,16 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         );
 
         let messages = rec2["messages"].as_array().unwrap();
+        if prompt != "/compact" {
+            let turn = messages
+                .iter()
+                .find(|m| m["method"] == "turn/start")
+                .unwrap();
+            assert_eq!(
+                turn["params"]["input"][0]["text"],
+                format!("tasks delta\n\n{prompt}")
+            );
+        }
         assert_eq!(
             messages
                 .iter()
@@ -697,6 +711,9 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .collect();
     assert!(m4.contains(&"thread/resume"));
     assert!(m4.contains(&"thread/start"));
+    let wire = rec4["messages"].to_string();
+    assert_eq!(wire.matches("full scope and tasks").count(), 1);
+    assert!(!wire.contains("tasks delta"));
     assert!(
         rec4["messages"]
             .as_array()
