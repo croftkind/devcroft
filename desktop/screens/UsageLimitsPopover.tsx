@@ -21,10 +21,9 @@ const CRITICAL_CAPACITY_THRESHOLD = 10;
 const MAX_DOCK_BADGES = 3;
 
 function usageTextClass(percent: number | null) {
-  if (percent == null) return "text-dev-muted";
-  if (percent <= CRITICAL_CAPACITY_THRESHOLD) return "text-dev-negative";
-  if (percent <= LOW_CAPACITY_THRESHOLD) return "text-warning";
-  return "text-dev-foreground";
+  if (percent != null && percent <= CRITICAL_CAPACITY_THRESHOLD) return "text-dev-negative";
+  if (percent != null && percent <= LOW_CAPACITY_THRESHOLD) return "text-warning";
+  return "";
 }
 
 function usageWindows(provider: string | undefined, entry: ProviderUsageEntryDto | undefined, now: number) {
@@ -154,7 +153,7 @@ export function UsageLimitsPopover(props: {
     const all = badges();
     // Leave half the dock for navigation and keep the row stable as percentages change.
     const available = props.paneWidth / 2 - scaleFont(84); // "Remaining" and padding
-    const badgeWidth = scaleFont(72); // icon, 100% and spacing
+    const badgeWidth = scaleFont(56); // icon, 100% and spacing
     if (all.length <= MAX_DOCK_BADGES && all.length * badgeWidth <= available) return all;
     const slots = Math.floor((available - scaleFont(32)) / badgeWidth);
     const limit = Math.min(MAX_DOCK_BADGES, Math.max(1, slots));
@@ -191,30 +190,30 @@ export function UsageLimitsPopover(props: {
       offset={10}
       popupWidth={Math.min(380, windowSize().width - 16)}
       trigger={
-        <Button variant="ghost" size="xs" accessibilityLabel="Usage & Limits" selected={open()}
+        <Button embedded accessibilityLabel="Usage & Limits" selected={open()}
           accessibilityHint={badges().map(badge => badge.hint).join(", ")}
-          class="min-h-7 gap-2 rounded-lg px-1 py-0 hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed">
+          class="min-h-7 shrink-0 flex-row items-center gap-2 rounded-lg corner-squircle px-1 font-mono text-(length:--text-meta) text-dev-muted hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed">
           {!badges().length ? (
-            minimal() ? <Icon name="barChart" size={14} /> : <Text class="text-xs text-dev-secondary">Usage &amp; Limits</Text>
+            minimal() ? <Icon name="barChart" size={13} /> : <Text>Usage &amp; Limits</Text>
           ) : (
             <>
               {!minimal() && (
-                <Text class="shrink-0 text-xs text-dev-secondary"
+                <Text class="shrink-0"
                   tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Remaining</Text>
               )}
-              <View class="flex-row items-center gap-3">
+              <View class="flex-row items-center gap-2">
                 {dockBadges().map(({ instance, percent, hint }) => (
                   <View testID={`usage-badge-${instance.providerInstanceId}`}
                     class="min-h-6 shrink-0 flex-row items-center gap-1"
                     tooltip={<Tooltip><Text class="text-xs text-foreground">{hint}</Text></Tooltip>}>
-                    <ProviderIcon provider={instance.provider} size={16} />
-                    <Text class={`tabular-nums text-(length:--text-ui) font-semibold ${usageTextClass(percent)}`}>
+                    <ProviderIcon provider={instance.provider} size={13} />
+                    <Text class={usageTextClass(percent)}>
                       {percent == null ? "—" : `${percent}%`}
                     </Text>
                   </View>
                 ))}
                 {!minimal() && dockBadges().length < badges().length && (
-                  <Text class="text-xs font-medium text-dev-secondary">+{badges().length - dockBadges().length}</Text>
+                  <Text>+{badges().length - dockBadges().length}</Text>
                 )}
               </View>
             </>

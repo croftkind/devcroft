@@ -7126,8 +7126,10 @@ test("usage stays at the right of the dock when the sidebar collapses and refres
   expect(app.shows("label:Refresh workspace usage")).toBe(false);
   const usage = app.layout("label:Usage & Limits")!;
   expect(usage.x + usage.width).toBe(dock.x + dock.width - 8);
+  const remaining = app.spanStyle("label:Usage & Limits >> text:Remaining");
   for (const selector of badges) {
     const badge = app.layout(selector)!;
+    expect(app.spanStyle(`${selector} >> text:100%`)).toEqual(remaining);
     expect(badge.height).toBeGreaterThanOrEqual(24);
     expect(badge.x + badge.width).toBeLessThanOrEqual(usage.x + usage.width);
     expect(Math.abs(badge.y + badge.height / 2 - dock.y - dock.height / 2)).toBeLessThanOrEqual(1);
@@ -7146,9 +7148,9 @@ test("usage stays at the right of the dock when the sidebar collapses and refres
   await app.waitFor("id:usage-badge-pi-agy >> text:10%");
   for (const selector of badges) expect(app.viewStyle(selector)?.backgroundColor).toBe(undefined);
   const colors = () => badges.map((selector, i) => app.spanStyle(`${selector} >> text:${100 - used[i]}%`).color);
-  expect(colors()).toEqual(["#14161aff", "#995900ff", "#b42336ff"]);
+  expect(colors()).toEqual(["#596170ff", "#995900ff", "#b42336ff"]);
   await app.setColorScheme("dark");
-  expect(colors()).toEqual(["#f4f5f8ff", "#eab854ff", "#f28b92ff"]);
+  expect(colors()).toEqual(["#ffffffad", "#eab854ff", "#f28b92ff"]);
   await app.press("id:usage-badge-pi-claude");
   await app.waitFor("id:usage-limits-popover");
 });
@@ -7163,6 +7165,9 @@ test("the bottom dock follows both pane dividers and adapts to the center width"
   });
   await app.waitFor("label:Session inspector");
   await app.waitFor("label:Open keyboard shortcuts");
+  const shortcut = app.spanStyle("label:Open keyboard shortcuts >> text:Help");
+  expect(app.spanStyle("label:Usage & Limits >> text:Remaining")).toEqual(shortcut);
+  expect(app.spanStyle("id:usage-badge-pi-codex-1 >> text:—")).toEqual(shortcut);
   const checkDock = () => {
     const left = app.layout("id:workspace-sidebar")!;
     const right = app.layout("label:Session inspector")!;
