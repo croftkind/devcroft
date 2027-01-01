@@ -19,7 +19,8 @@ import {
   type SessionRepoDto,
   type WorkspaceRepoDto,
 } from "devcroft/native";
-import { artifactFormat } from "./ArtifactView";
+import { artifactFileKind, artifactFormat } from "./ArtifactView";
+import { FileIcon } from "./FileIcon";
 import { ProviderIcon } from "./BrandIcons";
 import {
   buildReviewRepoPills,
@@ -53,33 +54,26 @@ const mono = "font-mono text-(length:--text-meta) tabular-nums";
 const rowFocus = "focus-visible:border-dev-focus hover:bg-dev-glass-hover";
 
 function ArtifactInspectorRow(props: {
-  artifact: Pick<ArtifactSummaryDto, "title" | "latestRev"> & { artifactId?: string };
-  detail: string;
+  artifact: ArtifactSummaryDto;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
-  clipRef?: () => ViewRef | undefined;
   onOpen: () => void;
 }) {
   return (
     <Button embedded
       ref={props.rowRef}
       accessibilityLabel={props.artifact.title}
-      accessibilityHint={`Open revision ${props.artifact.latestRev} · ${props.detail}`}
-      class={`min-w-0 rounded-lg border gap-0.5 px-2 py-1.5 focus-visible:border-dev-focus ${
+      accessibilityHint={`Open revision ${props.artifact.latestRev} · ${artifactFormat(props.artifact.mimeType)}`}
+      class={`min-h-7 min-w-0 flex-row items-center gap-1.5 rounded-md border px-1 py-1 focus-visible:border-dev-focus ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : "border-transparent hover:bg-dev-glass-hover"
       }`}
       onPress={props.onOpen}
     >
-      <View class="flex-row items-center gap-1.5">
-        <Icon name={props.detail === "HTML" ? "code" : "layers"} size={12} color={props.detail === "HTML" ? token("dev-violet") : token("dev-muted")} />
-        <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="line-clamp-1 text-xs text-dev-body">{props.artifact.title}</Text>
-          <Text class="text-(length:--text-meta) text-dev-subtle">{props.detail === "HTML" ? "Interactive HTML" : props.detail}</Text>
-        </View>
-        <Text class={`${mono} shrink-0 text-dev-placeholder`}>v{props.artifact.latestRev}</Text>
-      </View>
+      <FileIcon kind={artifactFileKind(props.artifact.mimeType)} />
+      <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-body">{props.artifact.title}</Text>
+      <Text class={`${mono} shrink-0 text-dev-placeholder`}>v{props.artifact.latestRev}</Text>
     </Button>
   );
 }
@@ -1132,10 +1126,8 @@ export function SessionInspector(props: {
                 {artifacts().map((art) => (
                   <ArtifactInspectorRow
                     artifact={art}
-                    detail={artifactFormat(art.mimeType)}
                     cursor={isRowCursor(`artifact:${art.artifactId}`)}
                     rowRef={bindRowRef(`artifact:${art.artifactId}`)}
-                    clipRef={() => inspectorContainerRef}
                     onOpen={() => props.onOpenArtifact(art)}
                   />
                 ))}
