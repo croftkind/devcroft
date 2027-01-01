@@ -1,11 +1,11 @@
 import { setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
-import { TaskForm } from "./CreateTaskDialog";
+import { CreateTaskDialog } from "./CreateTaskDialog";
 import { View } from "nsh";
 import { ConfirmationDialog } from "../ui";
 import { Text } from "./fontScale";
 import { Spinner } from "./workspaceUI";
-import { mutedClass } from "./tasks/taskPresentation";
+import { mutedClass, rowLabel } from "./tasks/taskPresentation";
 import { createTaskController, type TasksViewProps } from "./tasks/taskController";
 import { createTaskSidebar } from "./tasks/TaskSidebar";
 import { createTaskInspector } from "./tasks/TaskInspector";
@@ -29,7 +29,9 @@ export function createTasksView(props: TasksViewProps) {
     <View accessibilityLabel="Tasks view" class="relative min-h-0 min-w-0 flex-1"
       ref={(node) => { controller.taskPane = node; }} focusable onFocusIn={() => setActivePane("center")}>
       <PaneFocusRing pane="center" />
-      {creating() && <TaskForm workspaceId={workspaceId()} subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
+      {creating() && <CreateTaskDialog workspaceId={workspaceId()} subtask={creating() === "subtask"}
+        context={creating() === "subtask" && current() ? rowLabel(current()!.summary) : undefined}
+        busy={busy()} error={mutationError()}
         onCancel={() => creating.set(null)} onCreate={createTask} />}
       {!!detailError() && <Text role="alert" class="p-4 text-xs text-dev-error-label">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (
