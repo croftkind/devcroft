@@ -272,12 +272,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const WorkspaceUtilities = (options: { center?: boolean }) => (
     <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center">
       <ToolbarGroup>
-        {() => options.center && centerHeaderSlot()?.utilities?.()}
-        {(!options.center || !compactHeader()) && (
-          <ToolbarButton grouped iconOnly accessibilityLabel="Open terminal" selected={terminalOpen()} onPress={() => toggleTerminal()}>
-            <ToolbarIcon name="terminal" />
-          </ToolbarButton>
-        )}
         <WorkspaceInbox today={sidebarDay()} store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
           currentSessionTitle={id => activeWorkspace()?.sessions.find(session => session.sessionId === id)?.title}
@@ -291,6 +285,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             profileId: "",
             attemptId: session.attemptId,
           })} />
+        {() => options.center && centerHeaderSlot()?.utilities?.()}
+        {(!options.center || !compactHeader()) && (
+          <ToolbarButton grouped iconOnly accessibilityLabel="Open terminal" selected={terminalOpen()} onPress={() => toggleTerminal()}>
+            <ToolbarIcon name="terminal" />
+          </ToolbarButton>
+        )}
         {options.center && (!sidebarOpen() || compactHeader()) && (
           <Menu align="end" trigger={<ToolbarButton grouped iconOnly accessibilityLabel="More toolbar actions">
             <ToolbarIcon name="more" />

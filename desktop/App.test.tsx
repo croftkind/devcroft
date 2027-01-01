@@ -1898,7 +1898,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   expect(app.shows("label:Agents")).toBe(false);
   const inboxTrigger = app.layout("label:Inbox")!;
   const workspaceTerminal = app.layout("label:Open terminal")!;
-  expect(inboxTrigger.x).toBeGreaterThan(workspaceTerminal.x);
+  expect(inboxTrigger.x + inboxTrigger.width).toBeLessThanOrEqual(workspaceTerminal.x);
   expect(inboxTrigger.y).toBeLessThan(52);
   expect(Math.abs(inboxTrigger.y - workspaceTerminal.y)).toBeLessThan(6);
 
@@ -2157,9 +2157,13 @@ test("Inbox shows live running totals across workspaces, prioritizes locks over 
     const texts = app.texts();
     return texts.some((text, i) => text === "1" && texts[i - 1] === "1");
   });
+  const terminalX = app.layout("label:Open terminal")!.x;
+  const inboxWidth = app.layout("label:Inbox")!.width;
   active = sessions.slice(4);
   await changed();
   await app.waitUntil(() => !app.shows("label:1 running"));
+  expect(app.layout("label:Inbox")!.width).toBeLessThan(inboxWidth);
+  expect(app.layout("label:Open terminal")!.x).toBe(terminalX);
   expect(app.shows("label:0 running")).toBe(false);
   expect(app.shows("Running now")).toBe(false);
 });
@@ -12768,9 +12772,11 @@ test("narrow PR headers separate navigation from the action buttons", async () =
     const tabs = app.layout("label:Workspace sections")!;
     const add = app.layout("label:Add PR")!;
     const more = app.layout("label:Pull request actions")!;
+    const inbox = app.layout("label:Inbox")!;
+    expect(inbox.x + inbox.width).toBeLessThanOrEqual(more.x);
     if (tabs.y < more.y + more.height) {
       expect(tabs.x).toBeGreaterThanOrEqual(add.x + add.width);
-      expect(more.x).toBeGreaterThanOrEqual(tabs.x + tabs.width);
+      expect(inbox.x).toBeGreaterThanOrEqual(tabs.x + tabs.width);
     } else {
       expect(tabs.y).toBeGreaterThanOrEqual(more.y + more.height);
     }
