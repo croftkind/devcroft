@@ -9226,6 +9226,8 @@ test("Navigation Phase 1 review regressions: empty restore, stale wiki query, te
 
 test("Normal mode shows and dispatches shortcuts for the focused pane", async () => {
   const state = createFixtureState();
+  state.conversations["conv-session-1"].pendingRequests = [];
+  state.conversations["conv-session-1"].summary.pendingRequestCount = 0;
   const app = await open("./App.tsx", {
     width: 1600, height: 900, platform: "macos", host: {},
     modules: {
@@ -9239,9 +9241,14 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
     },
   });
   await app.waitFor("Add rate limiting");
-  await app.waitFor("label:Shortcut i: Insert");
+  await app.waitFor("label:Shortcut n: New session");
+  expect(app.shows("label:Shortcut i: Insert")).toBe(true);
+  expect(app.shows("label:Shortcut d: Diff")).toBe(true);
+  expect(app.shows("label:Shortcut e: Editor")).toBe(true);
+  expect(app.shows("label:Shortcut t: Terminal")).toBe(true);
   await app.keyboard.press("mod+\\");
   await app.waitUntil(() => !app.shows("label:Session inspector"));
+  expect(app.shows("id:navigation-status-bar >> text:devcroft/session-1")).toBe(false);
   await app.keyboard.press("mod+\\");
   await app.waitFor("label:Session inspector");
   await app.keyboard.press("mod+b");
@@ -9279,14 +9286,22 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut t: Tasks");
   expect(app.shows("label:Shortcut t: Terminal")).toBe(false);
+  expect(app.shows("label:Shortcut n: New session")).toBe(true);
   await app.keyboard.press("r");
   await app.waitFor("label:Shortcut c: Sessions");
+  expect(app.shows("label:Shortcut n: New session")).toBe(false);
   await app.keyboard.press("a");
   await app.waitFor("label:Shortcut c: Sessions");
   await app.keyboard.press("p");
   await app.waitFor("label:Shortcut t: Tasks");
+  await app.waitFor("label:Shortcut n: Add PR");
+  await app.keyboard.press("n");
+  await app.waitFor("label:Add Pull Request");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Add Pull Request"));
   await app.keyboard.press("t");
   await app.waitFor("label:Tasks view");
+  await app.waitFor("label:Shortcut n: New task");
   await app.keyboard.press("ctrl+l");
   await app.waitFor("label:Shortcut s: New subtask");
   await app.waitFor("label:Task inspector");
@@ -9300,6 +9315,7 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("label:Shortcut n: New task");
   await app.keyboard.press("n");
   await app.waitFor("label:New task title");
+  expect(app.shows("label:Shortcut n: New task")).toBe(false);
   await app.press("label:Cancel new task");
   await app.keyboard.press("ctrl+h");
   await app.waitFor("label:Shortcut s: Search");
@@ -9312,6 +9328,37 @@ test("Normal mode shows and dispatches shortcuts for the focused pane", async ()
   await app.waitFor("label:Shortcut i: Insert");
   await app.keyboard.press("n");
   await app.waitFor("label:Attach Task");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Navigation mode: NORMAL");
+  expect(app.shows("label:Shortcut n: New session")).toBe(false);
+});
+
+test("Normal mode keeps New visible on narrow layouts and follows the active General tab", async () => {
+  const state = createFixtureState();
+  const settings = new Map([["devcroft.nav.preset", "neovim"], ["devcroft.ui.fontScale", "xlarge"]]);
+  const app = await open("./App.tsx", {
+    width: 720, height: 800, platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => settings.get(key) ?? null },
+      "devcroft/native": { ...buildNativeMocks(state), "WikiHost.list": async () => [] },
+    },
+  });
+  await app.waitFor("label:Shortcut n: New session");
+  expect(app.layout("label:Shortcut n: New session")!.clipped).toBe(false);
+  await app.keyboard.press("w");
+  await app.press("label:General");
+  await app.waitFor("label:Navigation mode: INSERT");
+  expect(app.shows("label:Shortcut n: New chat")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Shortcut n: New chat");
+  await app.keyboard.press("n");
+  await app.waitFor("label:Navigation mode: INSERT");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("mod+2");
+  await app.waitFor("label:Shortcut n: New page");
+  expect(app.shows("label:Shortcut n: New chat")).toBe(false);
+  await app.keyboard.press("n");
+  await app.waitFor("label:Wiki title");
 });
 
 test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention jump + inline approval, and TERMINAL mode escape", async () => {

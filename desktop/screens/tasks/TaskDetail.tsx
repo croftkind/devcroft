@@ -267,15 +267,16 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
       taskCommentInput.focus();
       return true;
     },
-    itemShortcutLabels: { n: "New task", s: "New subtask" },
-    canItemAction: { n: () => !busy() && !creating(), s: () => editable() && !creating() },
-    itemActions: { n: newTask, s: () => { if (editable() && !creating()) addSubtask(); } },
+    itemShortcutLabels: { s: "New subtask" },
+    canItemAction: { s: () => editable() && !creating() },
+    itemActions: { s: () => { if (editable() && !creating()) addSubtask(); } },
   }));
 
   const centerHeaderSlot: CenterHeaderSlot = {
     sidebarToggleLabel: () => ({ hide: "Hide task list", show: "Show task list" }),
     primary: () => <NewTaskButton />,
     create: newTask,
+    createDisabled: () => busy() || !!creating(),
     scrolledTitle: () => showToolbarTitle() && current() ? rowLabel(current()!.summary) : undefined,
     scrollToTop: () => detailScroll?.scrollTo({ y: 0, animated: !reduceMotion() }),
   };

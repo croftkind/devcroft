@@ -683,9 +683,6 @@ export function createGeneralChatsView(props: {
         filterInput?.focus();
         return true;
       },
-      itemShortcutLabels: { n: "New chat" },
-      canItemAction: { n: () => !actionBusy() },
-      itemActions: { n: () => { if (!actionBusy()) createNewChat(); } },
     });
   });
 

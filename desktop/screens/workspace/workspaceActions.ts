@@ -549,6 +549,23 @@ export function createWorkspaceActions(controller: WorkspaceController) {
 
   bindApplicationMenu(controller, actionRegistry);
 
+  const newItemLabel = () => {
+    if (!actionRegistry.canRun("create.session")) return;
+    switch (page()) {
+      case "sessions": return !sessionDraft() && !actionBusy() ? "New session" : undefined;
+      case "tasks": {
+        const header = centerHeaderSlot();
+        return header?.create && !header.createDisabled?.() ? "New task" : undefined;
+      }
+      case "pull-requests": return "Add PR";
+      case "general-chats":
+      case "wiki": {
+        const sidebar = sidebarSlot();
+        if (sidebar?.create && !sidebar.createDisabled?.()) return page() === "wiki" ? "New page" : "New chat";
+      }
+    }
+  };
+
   const paneShortcuts = (): PaneShortcut[] => {
     if (settingsPage()) return [];
     const id = activePane();
@@ -578,9 +595,9 @@ export function createWorkspaceActions(controller: WorkspaceController) {
       if (actionRegistry.canRun("session.editor"))
         actions.push({ key: "e", label: "Editor", run: () => selectTool("editor") });
       if (pane?.openModelPicker) actions.push({ key: "M", label: "Model", run: pane.openModelPicker });
-      if (!sessionDraft() && !actionBusy() && actionRegistry.canRun("create.session"))
-        actions.push({ key: "n", label: "New session", run: () => openSessionDraft() });
     }
+    const label = newItemLabel();
+    if (label) actions.push({ key: "n", label, run: () => actionRegistry.run("create.session") });
     return actions;
   };
 

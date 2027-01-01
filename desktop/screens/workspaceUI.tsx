@@ -43,6 +43,7 @@ export interface CenterHeaderSlot {
   /** Contextual creation or back action next to the sidebar toggle. */
   primary?: () => JSX.Element;
   create?: () => void;
+  createDisabled?: () => boolean;
   utilities?: () => JSX.Element;
   scrolledTitle?: () => string | undefined;
   scrollToTop?: () => void;

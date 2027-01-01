@@ -164,9 +164,6 @@ export function createWikiView(props: {
         searchInputRef?.focus();
         return true;
       },
-      itemShortcutLabels: { n: "New page" },
-      canItemAction: { n: () => !locked() },
-      itemActions: { n: () => { if (!locked()) void load(""); } },
     });
     const unregBody = registerPane({
       id: "wiki-body",
