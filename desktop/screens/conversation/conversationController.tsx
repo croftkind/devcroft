@@ -101,7 +101,7 @@ export type WorkspaceConversationProps = {
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onStartReview?: (targetRepos?: string[]) => void;
-  onAddressReviewInMain?: (req: AddressReviewRequest) => void;
+  onAddressReview?: (req: AddressReviewRequest) => void;
   onNewChildWithOtherProvider?: () => void;
 };
 

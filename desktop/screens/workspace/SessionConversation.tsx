@@ -17,7 +17,7 @@ export function createSessionConversation(controller: WorkspaceController) {
     openPullRequest, stream, sendMessage, sendFirstSessionMessage, activeConversationId, warmCompaction,
     canRollover, coldWake, resumeFullContext, rolloverContext, modelSelections, convActions,
     retrySessionCheckouts, selectSessionConversation, returnToArtifactConversation, openCheckpointDiff,
-    startReviewDialog, addressReviewInMain, createChildDialog, renameTarget, renameBusy, renameValue,
+    startReviewDialog, addressReview, createChildDialog, renameTarget, renameBusy, renameValue,
     submitRename, renameError, openRenameSession, openTask, sessionColumns, sessionSurfaceOpen,
   } = controller;
 
@@ -247,7 +247,7 @@ export function createSessionConversation(controller: WorkspaceController) {
             ? (targetRepos) => startReviewDialog.set({ targetRepos })
             : undefined
         }
-        onAddressReviewInMain={props.session ? (req) => void addressReviewInMain(req) : undefined}
+        onAddressReview={props.session ? (req) => void addressReview(req) : undefined}
         onNewChildWithOtherProvider={
           props.session && profileInstances().length > 1
             ? () =>

@@ -74,6 +74,7 @@ export function InboxTargetView(props: { target: InboxFocus; children: JSX.Eleme
 }
 
 export type AddressReviewRequest = {
+  target: "main" | "child";
   reviewConversationId: string;
   reviewAttemptId?: string;
   reviewTitle: string;
@@ -81,6 +82,31 @@ export type AddressReviewRequest = {
   fullFindings?: string;
   fallbackSummary?: string;
 };
+
+export function AddressReviewActions(props: {
+  cardTitle?: string;
+  onAddress: (target: AddressReviewRequest["target"]) => void;
+}) {
+  const suffix = () => props.cardTitle ? `: ${props.cardTitle}` : "";
+  return (
+    <>
+      <Button embedded
+        accessibilityLabel={`Address findings in Main${suffix()}`}
+        onPress={() => props.onAddress("main")}
+        class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16 focus-visible:border-dev-focus"
+      >
+        <Text class="text-(length:--text-meta) font-medium text-dev-violet">Address in Main</Text>
+      </Button>
+      <Button embedded
+        accessibilityLabel={`Address findings in Child${suffix()}`}
+        onPress={() => props.onAddress("child")}
+        class={threadCardActionClass}
+      >
+        <Text class="text-xs font-medium text-dev-foreground">Address in Child</Text>
+      </Button>
+    </>
+  );
+}
 
 export function RuntimeRequestCard(props: {
   request: RuntimeRequestDto;
@@ -211,7 +237,7 @@ function CoordinationCard(props: {
   sessionRepos: readonly SessionRepoDto[];
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
-  onAddressReviewInMain?: (req: AddressReviewRequest) => void;
+  onAddressReview?: (req: AddressReviewRequest) => void;
 }) {
   return () => {
     const card = props.card;
@@ -449,11 +475,12 @@ function CoordinationCard(props: {
               </Text>
             ) : null}
             <View class="flex-row flex-wrap items-center gap-2 pl-5">
-              {isCompleted && props.onAddressReviewInMain && (
-                <Button embedded
-                  accessibilityLabel={`Address findings in Main: ${card.title}`}
-                  onPress={() =>
-                    props.onAddressReviewInMain?.({
+              {isCompleted && props.onAddressReview && (
+                <AddressReviewActions
+                  cardTitle={card.title}
+                  onAddress={(target) =>
+                    props.onAddressReview?.({
+                      target,
                       reviewConversationId: card.reviewConversationId,
                       reviewAttemptId: card.reviewAttemptId || undefined,
                       reviewTitle: card.title,
@@ -461,10 +488,7 @@ function CoordinationCard(props: {
                       fallbackSummary: card.summary,
                     })
                   }
-                  class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16"
-                >
-                  <Text class="text-(length:--text-meta) font-medium text-dev-violet">Address in Main</Text>
-                </Button>
+                />
               )}
               {card.reviewConversationId && props.onOpenThread && (
                 <Button embedded
@@ -534,7 +558,7 @@ export function TimelineEntry(props: {
   onOpenWiki?: (slug: string) => void;
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
-  onAddressReviewInMain?: (req: AddressReviewRequest) => void;
+  onAddressReview?: (req: AddressReviewRequest) => void;
 }) {
   if (untracked(() => props.item.kind === "context_checkpoint")) {
     return (
@@ -557,7 +581,7 @@ export function TimelineEntry(props: {
         sessionRepos={props.sessionRepos}
         onOpenThread={props.onOpenThread}
         onOpenCheckpointDiff={props.onOpenCheckpointDiff}
-        onAddressReviewInMain={props.onAddressReviewInMain}
+        onAddressReview={props.onAddressReview}
       />
     );
   }

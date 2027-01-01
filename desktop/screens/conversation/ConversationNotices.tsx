@@ -1,6 +1,7 @@
 import { Button } from "../../ui";
 import { View, token } from "nsh";
 import { Text } from "../fontScale";
+import { AddressReviewActions } from "../ConversationTimeline";
 import { reviewPillText } from "../threadUiHelpers";
 import { Icon, StatusDot } from "../workspaceUI";
 import type { ConversationController } from "./conversationController";
@@ -110,21 +111,18 @@ export function createConversationNotices(controller: ConversationController) {
               </Text>
             ))}
           </View>
-          {props.onAddressReviewInMain && (
-            <Button embedded
-              accessibilityLabel="Address findings in Main"
-              onPress={() =>
-                props.onAddressReviewInMain?.({
+          {props.onAddressReview && (
+            <AddressReviewActions
+              onAddress={(target) =>
+                props.onAddressReview?.({
+                  target,
                   reviewConversationId: props.snapshot?.summary.conversationId ?? "",
                   reviewTitle: props.snapshot?.summary.title || "Independent Review",
                   pills: reviewPills(),
                   fullFindings: latestReviewFindings(),
                 })
               }
-              class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16"
-            >
-              <Text class="text-xs font-medium text-dev-violet">Address findings in Main</Text>
-            </Button>
+            />
           )}
         </View>
       )}

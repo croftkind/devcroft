@@ -410,7 +410,9 @@ export function extractFullReviewFindings(
     const matchedAttempt = snapshot.attempts.find(
       (att) => att.attemptId === attemptId && att.summary.trim().length > 0,
     );
-    if (matchedAttempt) return matchedAttempt.summary.trim();
+    // An older card can outlive its attempt in the loaded snapshot. Let the
+    // caller use that card's summary instead of a later review's findings.
+    return matchedAttempt?.summary.trim() ?? "";
   }
   const latestAttemptId =
     [...assistantItems].reverse().find((item) => item.attemptId)?.attemptId ?? "";
