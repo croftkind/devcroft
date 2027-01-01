@@ -12921,6 +12921,9 @@ test("inspector nests checkouts by base, moves them after edits and folds each r
     const sibling = "label:Repository card: api-sibling >> text:keys";
     await app.waitFor(child);
     expect(app.shows(header + " >> text:3 checkouts")).toBe(true);
+    const folder = app.layout(header + " >> id:repository-folder")!;
+    const guide = app.layout("label:Repository: api >> id:checkout-root-guide")!;
+    expect(guide.x).toBe(folder.x + folder.width / 2);
     expect(app.layout(child)!.x).toBeGreaterThan(app.layout(parent)!.x);
     expect(app.layout(sibling)!.x).toBe(app.layout(parent)!.x);
     expect(app.layout(child)!.y).toBeGreaterThan(app.layout(parent)!.y);

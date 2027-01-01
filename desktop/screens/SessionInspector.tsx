@@ -119,7 +119,10 @@ function CheckoutGuides(props: { row: CheckoutRow; indent: number }) {
           ) : continues ? <View class="relative left-2 flex-1 border-l border-dev-muted/50" /> : null}
         </View>
       ))}
-      {props.row.hasChildren && <View class="absolute left-full ml-2 top-6 bottom-0 border-l border-dev-muted/50" />}
+      {props.row.hasChildren && (
+        <View testID={props.row.guides.length === 0 ? "checkout-root-guide" : undefined}
+          class="absolute left-full ml-2 top-6 bottom-0 border-l border-dev-muted/50" />
+      )}
     </View>
   );
 }
@@ -899,7 +902,9 @@ export function SessionInspector(props: {
           }}
         >
           <Icon name={open() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
-          <Icon name="folder" size={13} color={token("dev-muted")} />
+          <View testID="repository-folder" class="shrink-0">
+            <Icon name="folder" size={14} color={token("dev-muted")} />
+          </View>
           <Text class={`${rowText} font-medium`}>{group().name}</Text>
           <Text class="shrink-0 text-(length:--text-meta) text-dev-subtle">
             {group().count} {group().count === 1 ? "checkout" : "checkouts"}
@@ -910,7 +915,7 @@ export function SessionInspector(props: {
             {(row) => {
               const repo = () => row().repo!;
               return (
-                <View class="min-w-0 flex-row pl-3">
+                <View class="min-w-0 flex-row pl-5">
                   <CheckoutGuides row={row()} indent={indent()} />
                   {row().repo ? (
                     <CheckoutCard
