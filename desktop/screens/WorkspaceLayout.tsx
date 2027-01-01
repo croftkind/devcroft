@@ -692,7 +692,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           return null;
         }}
       </View>
-      <View testID="sidebar-usage" class="shrink-0 flex-row items-center gap-1 px-2 py-1.5">
+      <View testID="sidebar-usage" class="shrink-0 flex-row items-center gap-1 border-t border-dev-divider px-2 py-1.5">
         <Usage footer />
         <IconButton label="Refresh workspace usage" icon="refresh" iconSize={13} class="size-7"
           disabled={usage.loading()} onPress={usage.refreshUsage} />

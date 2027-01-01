@@ -6924,6 +6924,46 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
 });
 
+test("sidebar usage chips share one compact row and open the same limits popover", async () => {
+  const state = createFixtureState();
+  const instances = state.profiles[0].providerInstances;
+  instances[1] = { ...instances[0], providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude" };
+  instances.push({ ...instances[0], providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Antigravity" });
+  const chips = instances.map(instance => `id:usage-badge-${instance.providerInstanceId}`);
+  let used = [0, 0, 0];
+  const now = Date.now();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 800, platform: "macos", clock: { time: now },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "HostBridge.getUsageSummary": async () => instances.map(({ providerInstanceId }, index) => ({
+        providerInstanceId, status: "observed", updatedAtMs: now,
+        summaryJson: JSON.stringify({ windows: [{ durationMinutes: 300, usedPercent: used[index] }] }),
+      })),
+    } },
+  });
+  for (const selector of chips) await app.waitFor(`${selector} >> text:100%`);
+  const footer = app.layout("id:sidebar-usage")!;
+  expect(footer.height).toBeGreaterThanOrEqual(40);
+  expect(footer.height).toBeLessThanOrEqual(44);
+  expect(app.viewStyle("id:sidebar-usage")?.borderWidths?.[0]).toBe(1);
+  const refresh = app.layout("label:Refresh workspace usage")!;
+  for (const selector of chips) {
+    const chip = app.layout(selector)!;
+    expect(chip.height).toBeGreaterThanOrEqual(24);
+    expect(chip.x + chip.width).toBeLessThanOrEqual(refresh.x);
+    expect(Math.abs(chip.y + chip.height / 2 - refresh.y - refresh.height / 2)).toBeLessThanOrEqual(1);
+  }
+  used = [0, 80, 90];
+  await app.press("label:Refresh workspace usage");
+  await app.waitFor("id:usage-badge-pi-claude >> text:20%");
+  await app.waitFor("id:usage-badge-pi-agy >> text:10%");
+  const fills = chips.map(selector => app.viewStyle(selector)?.backgroundColor);
+  expect(new Set(fills.filter(Boolean)).size).toBe(3);
+  await app.press("id:usage-badge-pi-claude");
+  await app.waitFor("id:usage-limits-popover");
+});
+
 test("sidebar shows each workspace account, refreshes together and clears old profiles", async () => {
   const state = createFixtureState();
   const work = state.profiles[0];
@@ -6949,7 +6989,8 @@ test("sidebar shows each workspace account, refreshes together and clears old pr
   const app = await open("./App.tsx", {
     width: 1440, height: 800, platform: "macos", clock: { time: now },
     modules: {
-      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.sidebarWidth" ? "200" : null },
+      "nsh": { "Storage.getItem": async (key: string) =>
+        key === "devcroft.ui.sidebarWidth" ? "200" : key === "devcroft.ui.fontScale" ? "xlarge" : null },
       "devcroft/native": {
         ...buildNativeMocks(state),
         "HostBridge.getUsageSummary": async ({ profileId, providerInstanceId }: import("devcroft/native").AppGetUsageSummaryInput) => {
