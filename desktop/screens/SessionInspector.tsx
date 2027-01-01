@@ -129,6 +129,7 @@ function CheckoutCard(props: {
   instances: readonly ProviderInstanceDto[];
   repo: SessionRepoDto;
   branch: string;
+  pr?: CheckoutRow["pr"];
   editable: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
@@ -147,6 +148,12 @@ function CheckoutCard(props: {
     return [provider, status].filter(Boolean).join(" · ");
   };
   const failed = () => props.repo.checkoutPhase === "failed";
+  const merged = () => props.pr?.state.toLowerCase() === "merged";
+  const branchDetail = () => {
+    const pr = props.pr;
+    const status = failed() ? "Checkout failed" : "Checked out";
+    return pr ? `${status} · #${pr.prNumber} ${pr.state}` : status;
+  };
   const rawBaseRef = () => props.repo.baseRef.trim();
   const baseLabel = () => formatBranchRef(props.repo.baseRef) || "main";
   const editingBase = signal(false);
@@ -235,7 +242,7 @@ function CheckoutCard(props: {
     <View
       ref={props.rowRef}
       accessibilityLabel={`Repository card: ${props.repo.repoName}`}
-      accessibilityHint={`${props.branch} based on ${baseLabel()}`}
+      accessibilityHint={`${props.branch} based on ${baseLabel()} · ${branchDetail()}`}
       class={`group relative min-w-0 flex-1 rounded-md ${
         props.cursor
           ? "bg-dev-cursor-fill"
@@ -262,12 +269,16 @@ function CheckoutCard(props: {
             <Icon name="lock" size={11} color={token("dev-caution")} />
           </View>
         ) : (
-          <View class="h-4 w-4 shrink-0 items-center justify-center">
-            <Icon name={failed() ? "alert" : "branch"} color={failed() ? token("dev-negative") : token("dev-muted")} size={12} />
+          <View
+            accessibilityLabel={`${branchDetail()} · ${props.branch}`}
+            class={`h-4 w-4 shrink-0 items-center justify-center rounded-full ${failed() ? "" : merged() ? "bg-dev-violet/10" : "bg-dev-link/10"}`}
+          >
+            <Icon name={failed() ? "alert" : "branch"}
+              color={failed() ? token("dev-negative") : merged() ? token("dev-violet") : token("dev-link")} size={12} />
           </View>
         )}
-        <View class="min-w-0 flex-1" tooltip={repoActionTooltip(`${rawBaseRef() || "main"} → ${props.branch}`)}>
-          <Text class={`${mono} line-clamp-1 text-dev-foreground`} style={{ textOverflow: "ellipsis-middle" }}>{props.branch}</Text>
+        <View class="min-w-0 flex-1" tooltip={repoActionTooltip(`${rawBaseRef() || "main"} → ${props.branch} · ${branchDetail()}`)}>
+          <Text class={`${mono} font-medium line-clamp-1 text-dev-foreground`} style={{ textOverflow: "ellipsis-middle" }}>{props.branch}</Text>
         </View>
         <View class="shrink-0 flex-row items-center gap-1 group-hover:min-w-20 group-focus-within:min-w-20 group-hover:opacity-0 group-focus-within:opacity-0">
           {props.repo.linesAdded > 0 && <Text class={`${mono} text-dev-positive`}>+{props.repo.linesAdded}</Text>}
@@ -632,7 +643,7 @@ export function SessionInspector(props: {
     taskError.set("");
     createOpen.set(true);
   };
-  const hasRepos = () => checkedOutRepos().length > 0;
+  const hasRepos = () => trees().length > 0;
   const hasPrs = () => props.session.pullRequests.length > 0;
   const hasArtifacts = () => artifacts().length > 0;
   const linkedTasks = computed(() => props.session.linkedTasks.filter((task) =>
@@ -902,7 +913,7 @@ export function SessionInspector(props: {
       <View accessibilityLabel={`Repository: ${group().name}`}>
         <Button embedded
           ref={bindRowRef(headerId())}
-          accessibilityLabel={`Checkouts: ${group().name}`}
+          accessibilityLabel={`Branches: ${group().name}`}
           accessibilityState={{ expanded: open() }}
           class={`${rowFocus} h-7 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor(headerId()) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
           onPress={() => pressDisclosure(headerId())}
@@ -913,7 +924,7 @@ export function SessionInspector(props: {
           </View>
           <Text class={`${rowText} font-medium`}>{group().name}</Text>
           <Text class="shrink-0 text-(length:--text-meta) text-dev-subtle">
-            {group().count} {group().count === 1 ? "checkout" : "checkouts"}
+            {group().count} {group().count === 1 ? "branch" : "branches"}
           </Text>
         </Button>
         {open() && (
@@ -921,6 +932,7 @@ export function SessionInspector(props: {
             {(row) => {
               const repo = () => row().repo!;
               const pr = () => row().pr!;
+              const merged = () => pr().state.toLowerCase() === "merged";
               const expanded = () => toggledRows().has(row().id);
               return (
                 <View class="min-w-0 flex-row pl-5">
@@ -929,6 +941,7 @@ export function SessionInspector(props: {
                     <CheckoutCard
                       repo={repo()}
                       branch={row().label}
+                      pr={row().pr}
                       owner={repo().writeLockAttemptId ? props.lockOwner(repo().writeLockAttemptId) : undefined}
                       instances={props.instances}
                       editable={editable()}
@@ -958,18 +971,23 @@ export function SessionInspector(props: {
                     <Button embedded
                       ref={bindRowRef(row().id)}
                       accessibilityLabel={`Review PR #${pr().prNumber} for ${row().label}`}
-                      tooltip={repoActionTooltip(`${row().label} · #${pr().prNumber} ${pr().title}`)}
+                      accessibilityHint={pr().state}
+                      tooltip={repoActionTooltip(`${row().label} · #${pr().prNumber} ${pr().state} · ${pr().title}`)}
                       class={`h-6 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md pr-2 ${isRowCursor(row().id) ? "bg-dev-cursor-fill" : ""}`}
                       onPress={() => props.onOpenPullRequest?.(pr().pullRequestId)}
                     >
-                      <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
+                      <View class="w-4 items-center">
+                        {merged() ? <Icon name="checkCircle" size={11} color={token("dev-violet")} />
+                          : <View class="h-2 w-2 rounded-full border border-dev-muted" />}
+                      </View>
                       <Text class={`${mono} min-w-0 flex-1 line-clamp-1 text-dev-caption`} style={{ textOverflow: "ellipsis-middle" }}>{row().label}</Text>
-                      <Text class={`${mono} shrink-0 text-dev-muted`}>#{pr().prNumber}</Text>
+                      <Text class={`${mono} shrink-0 ${merged() ? "text-dev-violet" : "text-dev-muted"}`}>#{pr().prNumber}</Text>
                     </Button>
                   ) : (
                     <View class="h-6 min-w-0 flex-1 flex-row items-center gap-1.5 pr-2">
                       <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
                       <Text class={`${mono} min-w-0 flex-1 line-clamp-1 text-dev-muted`} style={{ textOverflow: "ellipsis-middle" }}>{row().label}</Text>
+                      {row().local && <Text class={`${mono} shrink-0 text-dev-muted`}>local</Text>}
                     </View>
                   )}
                 </View>

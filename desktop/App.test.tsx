@@ -12992,7 +12992,7 @@ test("workspace and session tools preserve the shared sidebar width across heade
 test("checkout trees group by source and keep ambiguous, detached and circular checkouts reachable", () => {
   const [api, web] = createFixtureState().sessions["session-1"].repos;
   const checkout = (id: string, branchName: string, baseRef: string) =>
-    ({ ...api, workspaceRepoId: id, branchName, baseRef });
+    ({ ...api, workspaceRepoId: id, branchName, baseRef, localBranches: [] });
   const groups = checkoutGroups([
     checkout("child", "icons", "refs/remotes/origin/inspector"),
     web,
@@ -13000,7 +13000,7 @@ test("checkout trees group by source and keep ambiguous, detached and circular c
     checkout("sibling", "keys", "refs/heads/main"),
     checkout("detached", "", "release"),
   ], []);
-  expect(groups.map((group) => group.count)).toEqual([4, 1]);
+  expect(groups.map((group) => group.count)).toEqual([3, 1]);
   expect(groups[0].rows.map((row) => [row.label, row.guides])).toEqual([
     ["main", []], ["inspector", [true]], ["icons", [true, false]], ["keys", [false]],
     ["release", []], ["detached", [false]],
@@ -13030,6 +13030,8 @@ function stackPr(prNumber: number, headRef: string, baseRef: string): PullReques
 
 test("checkout trees share PR ancestors, reuse real checkouts and isolate sources", () => {
   const [api, web] = createFixtureState().sessions["session-1"].repos;
+  api.localBranches = [];
+  web.localBranches = [];
   const prs = [
     stackPr(4, "right", "shared"), stackPr(2, "shared", "first"), stackPr(1, "first", "main"),
     stackPr(3, "left", "shared"), stackPr(5, "unrelated", "main"),
@@ -13042,33 +13044,76 @@ test("checkout trees share PR ancestors, reuse real checkouts and isolate source
     { ...api, branchName: "first", workspaceRepoId: "third" },
     { ...web, branchName: "left" },
   ], [], prs);
-  expect(groups[0].count).toBe(3);
+  expect(groups[0].count).toBe(5);
   expect(groups[0].rows.map((row) => [row.label, row.pr?.prNumber ?? 0, row.guides])).toEqual([
-    ["main", 0, []], ["first", 0, [false]], ["shared", 2, [false]],
-    ["left", 0, [false, true]], ["right", 0, [false, false]],
+    ["main", 0, []], ["unrelated", 5, [true]], ["first", 1, [false]], ["shared", 2, [false]],
+    ["left", 3, [false, true]], ["right", 4, [false, false]],
   ]);
-  expect(groups[0].rows[1].repo?.workspaceRepoId).toBe("third");
+  expect(groups[0].rows[2].repo?.workspaceRepoId).toBe("third");
   expect(groups[1].rows.map((row) => row.label)).toEqual(["main", "left"]);
 });
 
 test("checkout trees preserve the configured base for incomplete, ambiguous or circular PR stacks", () => {
-  const repo = { ...createFixtureState().sessions["session-1"].repos[0], branchName: "tip" };
+  const repo = { ...createFixtureState().sessions["session-1"].repos[0], branchName: "tip", localBranches: [] };
   const tip = stackPr(2, "tip", "first");
   const first = stackPr(1, "first", "main");
   const labels = (prs: PullRequestDto[], baseRef = "origin/main") =>
     checkoutGroups([{ ...repo, baseRef }], [], prs)[0].rows.map((row) => row.label);
   expect(labels([tip])).toEqual(["main", "tip"]);
   expect(labels([tip, { ...first, state: "closed" }])).toEqual(["main", "tip"]);
-  expect(labels([tip, first, stackPr(3, "tip", "other")])).toEqual(["main", "tip"]);
-  expect(labels([tip, stackPr(3, "first", "tip")])).toEqual(["main", "tip"]);
-  expect(labels([tip, first], "release")).toEqual(["release", "tip"]);
+  expect(labels([tip, first, stackPr(3, "tip", "other")])).toEqual(["main", "first", "tip"]);
+  expect(labels([tip, stackPr(3, "first", "tip")])).toEqual(["main", "tip", "first"]);
+  expect(labels([tip, first], "release")).toEqual(["main", "first", "release", "tip"]);
 });
 
-test("inspector shows five stacked PRs for one checkout and opens an ancestor review", async () => {
+test("session branches include local work, count repeated names once and retain PR-only history", () => {
+  const state = createFixtureState();
+  const api = state.sessions["session-1"].repos[0];
+  const source = { ...state.workspaces[0].repos[0], defaultBranch: "trunk" };
+  const repo = { ...api, branchName: "tip", baseRef: "origin/trunk", localBranches: ["trunk", "tip", "scratch"] };
+  const prs = [
+    { ...stackPr(12, "old", "trunk"), state: "merged" },
+    { ...stackPr(9, "old", "obsolete"), state: "merged" },
+    { ...stackPr(8, "closed", "trunk"), state: "closed" },
+  ];
+  const [group] = checkoutGroups([repo, { ...repo, workspaceRepoId: "copy" }], [source], prs);
+  expect(group.count).toBe(3);
+  expect(group.rows.map((row) => row.label)).toEqual(["trunk", "old", "tip", "tip", "scratch"]);
+  expect(group.rows[1].pr?.prNumber).toBe(12);
+  expect(group.rows[4].local).toBe(true);
+  const [history] = checkoutGroups([], [source], prs);
+  expect(history.count).toBe(1);
+  expect(history.rows.map((row) => row.label)).toEqual(["trunk", "old"]);
+});
+
+test("inspector shows two merged sibling branches and identifies the checkout", async () => {
   const state = createFixtureState();
   const session = state.sessions["session-1"];
-  session.repos = [{ ...session.repos[0], branchName: "part-5", baseRef: "origin/main" }];
-  const prs = [5, 3, 2, 4, 1].map((n) => stackPr(n, `part-${n}`, n === 1 ? "main" : `part-${n - 1}`));
+  session.repos = [{ ...session.repos[0], branchName: "second", localBranches: ["main", "first", "second"], writeLockAttemptId: "" }];
+  session.pullRequests = [
+    { ...stackPr(133, "second", "main"), state: "merged" },
+    { ...stackPr(132, "first", "main"), state: "merged" },
+  ];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  const tree = "label:Repository: api >> ";
+  await app.waitFor(tree + "text:2 branches");
+  expect(app.shows(tree + "label:Review PR #132 for first >> text:#132")).toBe(true);
+  expect(app.shows(tree + "label:Checked out · #133 merged · second")).toBe(true);
+  expect(app.layout(tree + "text:first")!.x).toBe(app.layout(tree + "text:second")!.x);
+  expect(app.count(tree + "text:second")).toBe(1);
+  expect(app.count(tree + "label:Diff: api")).toBe(1);
+});
+
+test("inspector shows five merged stacked PRs for one checkout and opens an ancestor review", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [{ ...session.repos[0], branchName: "part-5", baseRef: "origin/main", localBranches: ["main", "part-5"] }];
+  const prs = [5, 3, 2, 4, 1].map((n) => ({
+    ...stackPr(n, `part-${n}`, n === 1 ? "main" : `part-${n - 1}`), state: "merged",
+  }));
   session.pullRequests = prs;
   let opened = "";
   const app = await open("./App.tsx", {
@@ -13084,7 +13129,7 @@ test("inspector shows five stacked PRs for one checkout and opens an ancestor re
   });
   const tree = "label:Repository: api >> ";
   await app.waitFor(tree + "label:Repository card: api");
-  expect(app.shows(tree + "text:1 checkout")).toBe(true);
+  expect(app.shows(tree + "text:5 branches")).toBe(true);
   let previous = app.layout(tree + "text:main")!;
   for (let n = 1; n <= 5; n++) {
     const branch = app.layout(tree + `text:part-${n}`)!;
@@ -13103,6 +13148,7 @@ test("inspector shows five stacked PRs for one checkout and opens an ancestor re
 
 test("folding a stack preserves the fork and both checkout branches", () => {
   const [repo] = createFixtureState().sessions["session-1"].repos;
+  repo.localBranches = [];
   const prs = Array.from({ length: 5 }, (_, i) => stackPr(i + 1, `step-${i + 1}`, i ? `step-${i}` : "main"));
   const [tree] = checkoutGroups([
     { ...repo, branchName: "left" },
@@ -13117,7 +13163,7 @@ test("folding a stack preserves the fork and both checkout branches", () => {
 test("long PR stacks keep both ends and the checkout visible and expand in place", async () => {
   const state = createFixtureState();
   const session = state.sessions["session-1"];
-  session.repos = [{ ...session.repos[0], branchName: "part-20" }];
+  session.repos = [{ ...session.repos[0], branchName: "part-20", localBranches: ["main", "part-20"] }];
   session.pullRequests = Array.from({ length: 20 }, (_, i) =>
     stackPr(i + 1, `part-${i + 1}`, i ? `part-${i}` : "main"));
   const settings = new Map([
@@ -13135,6 +13181,7 @@ test("long PR stacks keep both ends and the checkout visible and expand in place
   const middle = tree + "label:Review PR #10 for part-10";
   const checkout = tree + "text:part-20";
   await app.waitFor(disclosure);
+  expect(app.shows(tree + "text:20 branches")).toBe(true);
   expect(app.shows(tree + "text:part-1")).toBe(true);
   expect(app.shows(tree + "text:part-19")).toBe(true);
   expect(app.shows(middle)).toBe(false);
@@ -13159,6 +13206,7 @@ test("inspector nests checkouts by base, moves them after edits and folds each r
     const state = createFixtureState();
     const session = state.sessions["session-1"];
     const [api, web] = session.repos;
+    api.localBranches = ["main"];
     session.repos = [
       { ...api, workspaceRepoId: "child", repoName: "api-child", branchName: "icons", baseRef: "origin/inspector" },
       { ...api, branchName: "inspector" },
@@ -13175,12 +13223,12 @@ test("inspector nests checkouts by base, moves them after edits and folds each r
         "devcroft/native": buildNativeMocks(state),
       },
     });
-    const header = "label:Checkouts: api";
+    const header = "label:Branches: api";
     const parent = "label:Repository card: api >> text:inspector";
     const child = "label:Repository card: api-child >> text:icons";
     const sibling = "label:Repository card: api-sibling >> text:keys";
     await app.waitFor(child);
-    expect(app.shows(header + " >> text:3 checkouts")).toBe(true);
+    expect(app.shows(header + " >> text:3 branches")).toBe(true);
     const folder = app.layout(header + " >> id:repository-folder")!;
     const guide = app.layout("label:Repository: api >> id:checkout-root-guide")!;
     expect(guide.x).toBe(folder.x + folder.width / 2);
