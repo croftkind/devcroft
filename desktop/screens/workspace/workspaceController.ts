@@ -1836,7 +1836,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
 
   const usage = createUsageStore(
     profiles,
-    () => workspacePage() ? activeProfile()?.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined,
+    () => workspacePage() ? activeWorkspace()?.summary.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined,
     () => {
       if (!workspacePage()) return page() === "general-chats" ? chatScreen()?.selection() : undefined;
       const snapshot = activeSnapshot();

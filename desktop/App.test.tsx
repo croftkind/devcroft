@@ -6921,7 +6921,75 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
 });
 
-test("usage polls the active provider with the popover closed and all profiles while open", async () => {
+test("sidebar shows each workspace account, refreshes together and clears old profiles", async () => {
+  const state = createFixtureState();
+  const work = state.profiles[0];
+  const codex = work.providerInstances[0];
+  work.providerInstances.push(
+    { ...codex, providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude Work" },
+    { ...codex, providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Gemini Work", defaultModel: "gemini-4-neon" },
+  );
+  const personal = { ...work, profileId: "personal", name: "Personal",
+    providerInstances: [{ ...codex, profileId: "personal", providerInstanceId: "pi-personal", displayName: "Codex Personal" }] };
+  state.profiles.push(personal);
+  const ws = state.workspaces[0];
+  state.workspaces.push({ ...ws, summary: { ...ws.summary, workspaceId: "ws-2", profileId: personal.profileId,
+    name: "Billing", activeSessionCount: 0 }, sessions: [] });
+
+  const now = Date.now();
+  const requests: string[] = [];
+  let used = 41;
+  const reading = (providerInstanceId: string, usedPercent: number, resetsAtMs = now + 90000, group?: string) => ({
+    providerInstanceId, status: "observed", updatedAtMs: now,
+    summaryJson: JSON.stringify({ windows: [{ group, durationMinutes: 300, usedPercent, resetsAtMs }] }),
+  });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 800, platform: "macos", clock: { time: now },
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.sidebarWidth" ? "200" : null },
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "HostBridge.getUsageSummary": async ({ profileId, providerInstanceId }: import("devcroft/native").AppGetUsageSummaryInput) => {
+          requests.push(`${profileId}/${providerInstanceId}`);
+          if (profileId === "personal") return [reading("pi-personal", 9)];
+          return [reading("pi-claude", used, now + 5000), reading("pi-agy", 76, now + 10000, "Gemini Models"),
+            reading("pi-codex-1", 37)];
+        },
+      },
+    },
+  });
+  await app.waitFor("id:usage-badge-pi-claude >> text:59%");
+  await app.waitFor("id:usage-badge-pi-codex-1 >> text:63%");
+  await app.waitFor("id:usage-badge-pi-agy >> text:24%");
+  await app.waitFor("id:usage-badge-pi-scripted-1 >> text:—");
+  expect(app.shows("id:usage-badge-pi-personal")).toBe(false);
+  const footer = app.layout("id:sidebar-usage")!;
+  const refresh = app.layout("label:Refresh workspace usage")!;
+  expect(footer.width).toBe(200);
+  for (const { providerInstanceId } of work.providerInstances) {
+    const badge = app.layout(`id:usage-badge-${providerInstanceId}`)!;
+    expect(badge.width).toBeGreaterThan(14);
+    expect(badge.x + badge.width).toBeLessThanOrEqual(refresh.x);
+    expect(badge.y + badge.height).toBeLessThanOrEqual(footer.y + footer.height);
+  }
+  requests.length = 0;
+  used = 50;
+  await app.press("label:Refresh workspace usage");
+  await app.waitFor("id:usage-badge-pi-claude >> text:50%");
+  expect(requests).toEqual(["prof-work/"]);
+  await app.wait(5100);
+  await app.waitFor("id:usage-badge-pi-claude >> text:—");
+  expect(app.shows("id:usage-badge-pi-agy >> text:24%")).toBe(true);
+  await app.wait(5100);
+  await app.waitFor("id:usage-badge-pi-agy >> text:—");
+  await app.press("label:Workspace");
+  await app.press("label:Billing");
+  await app.waitFor("id:usage-badge-pi-personal >> text:91%");
+  expect(app.shows("id:usage-badge-pi-codex-1")).toBe(false);
+  expect(app.shows("id:usage-badge-pi-claude")).toBe(false);
+});
+
+test("usage polls all providers in the workspace profile and expands to all profiles while open", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
   const now = Date.now();
@@ -6968,7 +7036,7 @@ test("usage polls the active provider with the popover closed and all profiles w
   fiveHourUsedPercent = 35;
   await app.wait(60_000);
   await app.waitFor("label:Usage & Limits >> text:65%");
-  expect(requests).toEqual(["prof-work/pi-codex-1"]);
+  expect(requests).toEqual(["prof-work/"]);
   requests.length = 0;
   await app.press("label:Usage & Limits");
   await app.waitFor("Updated just now");
@@ -7027,7 +7095,7 @@ test("usage polls the active provider with the popover closed and all profiles w
   await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
   expect(requests).toEqual([]);
   await app.wait(60_000);
-  expect(requests).toEqual(["prof-work/pi-codex-1"]);
+  expect(requests).toEqual(["prof-work/"]);
 });
 
 test("cold wake requires a large context and strictly exceeds the provider idle estimate", () => {

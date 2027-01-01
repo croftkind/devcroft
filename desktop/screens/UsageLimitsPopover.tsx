@@ -44,7 +44,7 @@ export function UsageLimitsPopover(props: {
   onManageProfiles: () => void;
 }) {
   const open = () => props.open;
-  const { loading, summaries, lastFetchedMs, nowMs, refreshUsage, activeId, activeInstance, selection } = props.usage;
+  const { loading, summaries, lastFetchedMs, nowMs, refreshUsage, activeProfile, activeId, activeInstance, selection } = props.usage;
   const collapsedProfiles = signal<Record<string, boolean>>({});
   const selectedProfileId = signal("");
   const profileRowRefs = new Map<string, ViewRef>();
@@ -121,26 +121,30 @@ export function UsageLimitsPopover(props: {
 
   effect(() => open() ? props.usage.observe() : undefined);
 
-  const provider = computed(() => {
-    const profileId = activeId();
-    const instance = activeInstance();
-    const entry = profileId ? summaries()[profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId) : undefined;
-    const limits = usageWindows(instance?.provider, entry, nowMs());
-    const badge = badgeWindow(limits, instance?.provider === "antigravity" ? selection()?.model ?? "" : "");
-    const percent = badge ? Math.round(Math.max(0, Math.min(100, 100 - badge.usedPercent!))) : null;
-    return { instance, percent, expires: badge?.resetsAtMs };
+  const badges = computed(() => {
+    const profile = activeProfile();
+    if (!profile) return [];
+    const entries = summaries()[profile.profileId]?.entries ?? [];
+    const current = selection();
+    return profile.providerInstances.map(instance => {
+      const entry = entries.find(item => item.providerInstanceId === instance.providerInstanceId);
+      const model = current?.providerInstanceId === instance.providerInstanceId ? current.model : instance.defaultModel;
+      const limits = usageWindows(instance.provider, entry, nowMs());
+      const window = badgeWindow(limits, instance.provider === "antigravity" ? model : "");
+      const percent = window ? Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent!))) : null;
+      const label = instance.displayName || providerMeta(instance.provider).label;
+      const duration = window?.durationMinutes === 10080 ? "weekly" : "5 hours";
+      const detail = percent == null ? "Quota unavailable" : `${percent}% remaining · ${duration}`;
+      const hint = [label, window?.group, detail].filter(Boolean).join(" · ");
+      return { instance, percent, hint, expires: window?.resetsAtMs };
+    });
   });
 
-  const providerLabel = () => {
-    const instance = provider().instance;
-    return instance ? instance.displayName || providerMeta(instance.provider).label : "Usage & Limits";
-  };
-
-  // Hide a window that expires between polls.
+  // Each account's window can expire at a different time between polls.
   effect(() => {
-    const expires = provider().expires;
-    if (!expires) return;
-    const timer = setTimeout(() => nowMs.set(Date.now()), Math.max(0, expires - Date.now()));
+    const next = Math.min(...badges().map(badge => badge.expires ?? Infinity));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => nowMs.set(Date.now()), Math.max(0, next - Date.now()));
     return () => clearTimeout(timer);
   });
 
@@ -163,19 +167,27 @@ export function UsageLimitsPopover(props: {
       popupWidth={Math.min(380, windowSize().width - 16)}
       trigger={
         <Button variant="ghost" size="xs" accessibilityLabel="Usage & Limits" selected={open()}
-          tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}
-          class={`h-7 hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed ${props.footer ? "w-full justify-start gap-2 rounded-lg" : "rounded-full"}`}>
-          {provider().instance ? <ProviderIcon provider={provider().instance!.provider} size={13} /> : <Icon name="barChart" size={13} />}
-          {props.footer && <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-secondary">
-            {providerLabel()}
-          </Text>}
-          {() => {
-            const n = provider().percent;
-            return n == null ? null : (
-              <Text class={`tabular-nums text-(length:--text-meta) ${n <= 10 ? "text-dev-negative" : n <= LOW_CAPACITY_THRESHOLD ? "text-warning" : "text-dev-foreground"}`}>{n}%</Text>
-            );
-          }}
-          {props.footer && <Icon name="chevronUp" size={10} />}
+          accessibilityHint={badges().map(badge => badge.hint).join(", ")}
+          class={`hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed ${props.footer ? "min-h-7 min-w-0 flex-1 justify-start gap-3 rounded-lg" : "size-7 rounded-full px-0"}`}>
+          {!props.footer ? <Icon name="barChart" size={14} /> : !badges().length ? (
+            <Text class="text-xs text-dev-secondary">Usage &amp; Limits</Text>
+          ) : (
+            <>
+              <Text class="shrink-0 text-xs text-dev-muted"
+                tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Left</Text>
+              <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-3 gap-y-1.5">
+                {badges().map(({ instance, percent, hint }) => (
+                  <View testID={`usage-badge-${instance.providerInstanceId}`} class="shrink-0 flex-row items-center gap-1"
+                    tooltip={<Tooltip><Text class="text-xs text-foreground">{hint}</Text></Tooltip>}>
+                    <ProviderIcon provider={instance.provider} size={14} />
+                    <Text class={`tabular-nums text-xs font-medium ${percent == null ? "text-dev-muted" : percent <= 10 ? "text-dev-negative" : percent <= LOW_CAPACITY_THRESHOLD ? "text-warning" : "text-dev-foreground"}`}>
+                      {percent == null ? "—" : `${percent}%`}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </>
+          )}
         </Button>
       }
     >
