@@ -20,11 +20,11 @@ const LOW_CAPACITY_THRESHOLD = 20;
 const CRITICAL_CAPACITY_THRESHOLD = 10;
 const MAX_DOCK_BADGES = 3;
 
-function usageChipClass(percent: number | null) {
-  if (percent == null) return "bg-dev-glass-hover text-dev-muted";
-  if (percent <= CRITICAL_CAPACITY_THRESHOLD) return "bg-dev-negative/15 text-dev-negative";
-  if (percent <= LOW_CAPACITY_THRESHOLD) return "bg-warning/15 text-warning";
-  return "bg-dev-foreground/10 text-dev-foreground";
+function usageTextClass(percent: number | null) {
+  if (percent == null) return "text-dev-muted";
+  if (percent <= CRITICAL_CAPACITY_THRESHOLD) return "text-dev-negative";
+  if (percent <= LOW_CAPACITY_THRESHOLD) return "text-warning";
+  return "text-dev-foreground";
 }
 
 function usageWindows(provider: string | undefined, entry: ProviderUsageEntryDto | undefined, now: number) {
@@ -152,9 +152,9 @@ export function UsageLimitsPopover(props: {
     const all = badges();
     // Leave half the dock for navigation and keep the row stable as percentages change.
     const available = windowSize().width / 2 - scaleFont(84); // "Remaining" and padding
-    const chipWidth = scaleFont(72); // icon, 100% and spacing
-    if (all.length <= MAX_DOCK_BADGES && all.length * chipWidth <= available) return all;
-    const slots = Math.floor((available - scaleFont(32)) / chipWidth);
+    const badgeWidth = scaleFont(72); // icon, 100% and spacing
+    if (all.length <= MAX_DOCK_BADGES && all.length * badgeWidth <= available) return all;
+    const slots = Math.floor((available - scaleFont(32)) / badgeWidth);
     const limit = Math.min(MAX_DOCK_BADGES, Math.max(1, slots));
     const visible = all.slice(0, limit);
     const currentId = activeInstance()?.providerInstanceId;
@@ -198,13 +198,13 @@ export function UsageLimitsPopover(props: {
             <>
               <Text class="shrink-0 text-xs text-dev-secondary"
                 tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Remaining</Text>
-              <View class="flex-row items-center gap-1">
+              <View class="flex-row items-center gap-3">
                 {dockBadges().map(({ instance, percent, hint }) => (
                   <View testID={`usage-badge-${instance.providerInstanceId}`}
-                    class={`min-h-6 shrink-0 flex-row items-center gap-1 rounded-md corner-squircle px-1 py-0.5 ${usageChipClass(percent)}`}
+                    class="min-h-6 shrink-0 flex-row items-center gap-1"
                     tooltip={<Tooltip><Text class="text-xs text-foreground">{hint}</Text></Tooltip>}>
                     <ProviderIcon provider={instance.provider} size={16} />
-                    <Text class="tabular-nums text-(length:--text-ui) font-semibold">
+                    <Text class={`tabular-nums text-(length:--text-ui) font-semibold ${usageTextClass(percent)}`}>
                       {percent == null ? "—" : `${percent}%`}
                     </Text>
                   </View>

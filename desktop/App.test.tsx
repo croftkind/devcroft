@@ -7099,7 +7099,7 @@ test("usage stays at the right of the dock when the sidebar collapses and refres
   const instances = state.profiles[0].providerInstances;
   instances[1] = { ...instances[0], providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude" };
   instances.push({ ...instances[0], providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Antigravity" });
-  const chips = instances.map(instance => `id:usage-badge-${instance.providerInstanceId}`);
+  const badges = instances.map(instance => `id:usage-badge-${instance.providerInstanceId}`);
   let used = [0, 0, 0];
   const now = Date.now();
   const app = await open("./App.tsx", {
@@ -7112,18 +7112,18 @@ test("usage stays at the right of the dock when the sidebar collapses and refres
       })),
     } },
   });
-  for (const selector of chips) await app.waitFor(`${selector} >> text:100%`);
+  for (const selector of badges) await app.waitFor(`${selector} >> text:100%`);
   const dock = app.layout("id:navigation-status-bar")!;
   expect([dock.x, dock.y, dock.width, dock.height]).toEqual([0, 768, 1440, 32]);
   expect(app.viewStyle("id:navigation-status-bar")?.borderWidths?.[0]).toBe(1);
   expect(app.shows("label:Refresh workspace usage")).toBe(false);
   const usage = app.layout("label:Usage & Limits")!;
   expect(usage.x + usage.width).toBe(dock.width - 8);
-  for (const selector of chips) {
-    const chip = app.layout(selector)!;
-    expect(chip.height).toBeGreaterThanOrEqual(24);
-    expect(chip.x + chip.width).toBeLessThanOrEqual(usage.x + usage.width);
-    expect(Math.abs(chip.y + chip.height / 2 - dock.y - dock.height / 2)).toBeLessThanOrEqual(1);
+  for (const selector of badges) {
+    const badge = app.layout(selector)!;
+    expect(badge.height).toBeGreaterThanOrEqual(24);
+    expect(badge.x + badge.width).toBeLessThanOrEqual(usage.x + usage.width);
+    expect(Math.abs(badge.y + badge.height / 2 - dock.y - dock.height / 2)).toBeLessThanOrEqual(1);
   }
   await app.press("label:Hide sidebar");
   await app.waitFor("label:Show sidebar");
@@ -7135,8 +7135,11 @@ test("usage stays at the right of the dock when the sidebar collapses and refres
   await app.wait(60_000);
   await app.waitFor("id:usage-badge-pi-claude >> text:20%");
   await app.waitFor("id:usage-badge-pi-agy >> text:10%");
-  const fills = chips.map(selector => app.viewStyle(selector)?.backgroundColor);
-  expect(new Set(fills.filter(Boolean)).size).toBe(3);
+  for (const selector of badges) expect(app.viewStyle(selector)?.backgroundColor).toBe(undefined);
+  const colors = () => badges.map((selector, i) => app.spanStyle(`${selector} >> text:${100 - used[i]}%`).color);
+  expect(colors()).toEqual(["#14161aff", "#995900ff", "#b42336ff"]);
+  await app.setColorScheme("dark");
+  expect(colors()).toEqual(["#f4f5f8ff", "#eab854ff", "#f28b92ff"]);
   await app.press("id:usage-badge-pi-claude");
   await app.waitFor("id:usage-limits-popover");
 });
