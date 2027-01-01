@@ -20,7 +20,7 @@ export function TaskDescriptionEditor(props: {
   const error = signal("");
   return (
     <View class="min-h-0 shrink gap-1">
-      <View class={props.embedded ? "h-40 min-h-0 shrink" : "h-48 overflow-hidden rounded-lg border border-border bg-dev-field"}>
+      <View class={props.embedded ? "h-96 min-h-0 shrink" : "h-48 overflow-hidden rounded-lg border border-border bg-dev-field"}>
         <RichMarkdownEditor label={props.label} placeholder={props.embedded ? "Add details or paste a screenshot…" : "Write a description or paste a screenshot…"}
           autoFocus={props.autoFocus} markdown={props.markdown} editable={!props.busy}
           imagePrefix={prefix} loadImage={(name) => TaskHost.image(props.workspaceId, name)}
