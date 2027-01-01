@@ -1505,6 +1505,7 @@ mod delegation;
 mod dispatch;
 mod events;
 mod handoff;
+mod history;
 mod mcp_ops;
 mod queue;
 mod rollover;

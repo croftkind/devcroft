@@ -68,6 +68,16 @@ pub(crate) enum ArtifactSelection {
     },
 }
 
+impl std::fmt::Display for ArtifactSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Markdown { start, end, quote } => write!(f, "range {start}-{end} {quote:?}"),
+            Self::Html { path, quote } => write!(f, "element {path:?} {quote:?}"),
+            Self::Document { quote } => write!(f, "document {quote:?}"),
+        }
+    }
+}
+
 pub(crate) fn parse_message_anchors(raw: &str) -> Result<Vec<MessageAnchor>, HostError> {
     if raw.len() > MAX_JSON_BYTES {
         return Err(HostError::InvalidArgument(
