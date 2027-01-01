@@ -122,6 +122,15 @@ impl WorkspaceService for WorkspaceServiceImpl {
             .await
     }
 
+    async fn switch_session_pr_branch(
+        &self,
+        request: Request<devcroft_protocol::v1::SwitchSessionPrBranchRequest>,
+    ) -> Result<Response<Session>, Status> {
+        let req = request.into_inner();
+        self.execute(move |manager| manager.switch_session_pr_branch(&req))
+            .await
+    }
+
     async fn update_session_repo_base(
         &self,
         request: Request<devcroft_protocol::v1::UpdateSessionRepoBaseRequest>,

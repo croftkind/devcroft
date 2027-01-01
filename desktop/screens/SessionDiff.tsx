@@ -225,7 +225,7 @@ export function createSessionDiff(props: {
     return props.session.repos.find((r) => r.workspaceRepoId === repoId) ?? props.session.repos[0];
   });
   const activeBaseLabel = computed(() =>
-    formatBranchRef(activeRepoDiff()?.baseRef || activeSessionRepo()?.baseRef || ""),
+    formatBranchRef(activeRepoDiff()?.baseRef || activeSessionRepo()?.diffBaseRef || activeSessionRepo()?.baseRef || ""),
   );
   const activeBranchLabel = computed(() =>
     activeRepoDiff()?.branchName || activeSessionRepo()?.branchName || "",

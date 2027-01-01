@@ -109,7 +109,15 @@ impl WorkspaceManager {
             let matches = db.list_session_repos(source_id)?.into_iter()
                 .filter(|r| r.source_repo_id == repo.workspace_repo_id && r.checkout_phase == "ready")
                 .map(|r| db.workspace_dir().join(r.canonical_rel_path))
-                .filter(|p| matches!(inspect_repo_current_branch(p), Ok(RepoBranchState::Branch(b)) if b == branch))
+                .filter(|p| {
+                    if source_id == session_id {
+                        // An additional checkout may use a local branch left behind
+                        // by a switch in this session. Only copy committed work.
+                        resolve_base_branch_ref(p, &head).is_ok()
+                    } else {
+                        matches!(inspect_repo_current_branch(p), Ok(RepoBranchState::Branch(b)) if b == branch)
+                    }
+                })
                 .collect::<Vec<_>>();
             let [source_path] = matches.as_slice() else {
                 return Err(HostError::FailedPrecondition(format!(

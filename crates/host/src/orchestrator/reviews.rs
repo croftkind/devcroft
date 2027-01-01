@@ -702,6 +702,7 @@ fn pin_review_repos(
     let ws_dir = ws_db.workspace_dir();
     let mut manifest: BTreeMap<String, PinnedReviewRepo> = BTreeMap::new();
 
+    let prs = ws_db.with_conn(|conn| crate::tasks::session_pull_requests(conn, session_id))?;
     for repo in repos_to_pin {
         let repo_path = ws_dir.join(&repo.canonical_rel_path);
         let baseline_checkpoint_oid = ws_db
@@ -709,6 +710,27 @@ fn pin_review_repos(
                 latest_completed_checkpoint_oid(conn, session_id, &repo.workspace_repo_id)
             })?
             .unwrap_or_default();
+        let comparison = |branch: &str, target: &str| {
+            let parent = crate::workspaces::diff::stack_parent(
+                &prs,
+                &repo.source_repo_id,
+                branch,
+                &repo.base_ref,
+            );
+            let oid = crate::workspaces::diff::comparison_oid(
+                &repo_path,
+                target,
+                parent,
+                &repo.base_ref,
+                &repo.base_oid,
+            );
+            if parent.is_some() && oid.is_empty() {
+                return Err(HostError::FailedPrecondition(format!(
+                    "Fetch the parent of '{branch}' before starting a review."
+                )));
+            }
+            Ok(oid)
+        };
         if repo.write_lock_attempt_id.is_some() {
             // Locked repo: NEVER inspect live working tree! Pin strictly to
             // the latest completed canonical `attempt_checkpoints.after_oid`
@@ -717,12 +739,7 @@ fn pin_review_repos(
             {
                 (repo.base_oid.clone(), repo.base_oid.clone(), "base")
             } else {
-                let effective_base = resolve_effective_base_oid_for_target(
-                    &repo_path,
-                    &repo.base_ref,
-                    &baseline_checkpoint_oid,
-                    &repo.base_oid,
-                );
+                let effective_base = comparison(&repo.branch_name, &baseline_checkpoint_oid)?;
                 (
                     baseline_checkpoint_oid.clone(),
                     effective_base,
@@ -750,8 +767,12 @@ fn pin_review_repos(
             // Idle repo: pin dirty working tree via synthetic commit under
             // `refs/devcroft/reviews/<conv_id>/<repo>`, or clean `HEAD` (+
             // protective review ref if not already retained by a checkpoint).
-            let effective_base_oid =
-                resolve_effective_base_oid(&repo_path, &repo.base_ref, &repo.base_oid);
+            let branch = match crate::checkouts::inspect_repo_current_branch(&repo_path) {
+                Ok(crate::checkouts::RepoBranchState::Branch(name)) => name,
+                Ok(crate::checkouts::RepoBranchState::Detached) => String::new(),
+                Err(_) => repo.branch_name.clone(),
+            };
+            let effective_base_oid = comparison(&branch, "HEAD")?;
             let pin = pin_idle_repo_for_review(
                 &repo_path,
                 review_conv_id,

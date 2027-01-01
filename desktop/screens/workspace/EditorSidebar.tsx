@@ -26,7 +26,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
     if (!session || checkingOut()) return;
     checkingOut.set(true);
     try {
-      const updated = await checkoutSessionRepo(repoId, session);
+      const updated = await checkoutSessionRepo({ workspaceRepoId: repoId, baseRef: "", branchName: "" }, session);
       if (!updated || editorSessionId() !== session.summary.sessionId || selectedRepoId() !== null) return;
       if (updated.repos.some((r) => r.workspaceRepoId === repoId && r.checkoutPhase === "ready")) {
         selectWorkspaceRepo(repoId, updated);

@@ -1,4 +1,69 @@
 use super::*;
+use crate::checkouts::resolve_effective_base_oid_for_target;
+use devcroft_protocol::v1::TaskPullRequestLink;
+
+// Only infer a parent when the PR chain reaches the checkout's configured base.
+// This keeps unrelated manual comparisons and ambiguous branch names intact.
+pub(crate) fn stack_parent<'a>(
+    prs: &'a [TaskPullRequestLink],
+    source: &str,
+    branch: &str,
+    base: &str,
+) -> Option<&'a TaskPullRequestLink> {
+    let base = base
+        .strip_prefix("refs/remotes/origin/")
+        .or_else(|| base.strip_prefix("origin/"))
+        .or_else(|| base.strip_prefix("refs/heads/"))
+        .unwrap_or(base);
+    let select = |head: &str| {
+        let candidates = prs.iter().filter(|pr| {
+            pr.workspace_repo_id == source && pr.head_ref == head && !pr.base_ref.is_empty()
+        });
+        let mut open = candidates.clone().filter(|pr| pr.state == "open");
+        match (open.next(), open.next()) {
+            (Some(pr), None) => Some(pr),
+            (None, _) => candidates
+                .filter(|pr| pr.state == "merged")
+                .max_by_key(|pr| pr.pr_number),
+            _ => None,
+        }
+    };
+    let first = select(branch)?;
+    if first.base_ref == base {
+        return None;
+    }
+    let mut seen = HashSet::from([branch]);
+    let mut current = first.base_ref.as_str();
+    while seen.insert(current) {
+        if current == base {
+            return Some(first);
+        }
+        current = &select(current)?.base_ref;
+    }
+    None
+}
+
+pub(crate) fn comparison_oid(
+    path: &Path,
+    target: &str,
+    parent: Option<&TaskPullRequestLink>,
+    base_ref: &str,
+    base_oid: &str,
+) -> String {
+    let Some(pr) = parent else {
+        return resolve_effective_base_oid_for_target(path, base_ref, target, base_oid);
+    };
+    // A merged parent may have had its branch deleted. Its recorded commit
+    // still provides a merge base, even in a fresh checkout of the child.
+    let oid = resolve_effective_base_oid_for_target(path, &pr.base_ref, target, "");
+    if oid.is_empty()
+        && !pr.base_oid.is_empty()
+        && pr.base_oid.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return resolve_effective_base_oid_for_target(path, &pr.base_oid, target, "");
+    }
+    oid
+}
 
 impl WorkspaceManager {
     pub fn get_session_diff(
@@ -17,7 +82,7 @@ impl WorkspaceManager {
         let repo_filter = non_empty(req.workspace_repo_id.trim());
 
         let ws_db = self.registry.open(workspace_id)?;
-        let (cleanup_phase, session_repos) = ws_db.with_conn(|conn| {
+        let (cleanup_phase, session_repos, prs) = ws_db.with_conn(|conn| {
             let phase: Option<String> = conn
                 .query_row(
                     "SELECT cleanup_phase FROM sessions WHERE session_id = ?1",
@@ -30,28 +95,13 @@ impl WorkspaceManager {
                     "session '{session_id}' was not found"
                 )));
             };
-            let mut stmt = conn.prepare(
-                "SELECT tr.workspace_repo_id, wr.repo_name, tr.canonical_rel_path,
-                        tr.base_ref, tr.base_oid, tr.branch_name, tr.checkout_phase
-                 FROM session_repos tr
-                 JOIN checkout_repos wr ON wr.workspace_repo_id = tr.workspace_repo_id
-                 WHERE tr.session_id = ?1
-                 ORDER BY wr.repo_name ASC",
-            )?;
-            let repos: Vec<(String, String, String, String, String, String, String)> = stmt
-                .query_map(params![session_id], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((phase, repos))
+            let repos = crate::db::workspace::load_session_repos_conn(conn, session_id)?;
+            let prs = if effective_mode == SessionDiffMode::AgainstBase {
+                crate::tasks::session_pull_requests(conn, session_id)?
+            } else {
+                Vec::new()
+            };
+            Ok((phase, repos, prs))
         })?;
 
         if !matches!(cleanup_phase.as_str(), "active") {
@@ -60,26 +110,30 @@ impl WorkspaceManager {
             )));
         }
 
-        if let Some(filter_id) = repo_filter {
-            if !session_repos.iter().any(|(id, ..)| id == filter_id) {
-                return Err(HostError::NotFound(format!(
-                    "repository '{filter_id}' was not found in session '{session_id}'"
-                )));
-            }
+        if let Some(filter_id) = repo_filter
+            && !session_repos
+                .iter()
+                .any(|repo| repo.workspace_repo_id == filter_id)
+        {
+            return Err(HostError::NotFound(format!(
+                "repository '{filter_id}' was not found in session '{session_id}'"
+            )));
         }
 
         let mut diffs = Vec::new();
         match effective_mode {
             SessionDiffMode::AgainstBase => {
-                for (
-                    repo_id,
+                for crate::db::SessionRepoRow {
+                    workspace_repo_id: repo_id,
                     repo_name,
-                    canonical_rel,
+                    canonical_rel_path: canonical_rel,
+                    branch_name: stored_branch,
                     base_ref,
-                    base_oid,
-                    stored_branch,
                     checkout_phase,
-                ) in &session_repos
+                    base_oid,
+                    source_repo_id: source_id,
+                    ..
+                } in &session_repos
                 {
                     if repo_filter.is_some_and(|f| f != repo_id) {
                         continue;
@@ -96,13 +150,18 @@ impl WorkspaceManager {
                             if !fs::symlink_metadata(&repo_path).is_ok_and(|m| m.is_dir()) {
                                 return Ok(None);
                             }
-                            let effective_base_oid =
-                                resolve_effective_base_oid(&repo_path, base_ref, base_oid);
                             let live_branch = match inspect_repo_current_branch(&repo_path) {
                                 Ok(RepoBranchState::Branch(branch)) => branch,
                                 Ok(RepoBranchState::Detached) => String::new(),
                                 Err(_) => stored_branch.clone(),
                             };
+                            let parent = stack_parent(&prs, source_id, &live_branch, base_ref);
+                            let effective_base_oid = comparison_oid(&repo_path, "HEAD", parent, base_ref, base_oid);
+                            if effective_base_oid.is_empty() {
+                                return Err(HostError::FailedPrecondition(format!(
+                                    "Cannot resolve the parent of '{live_branch}' in '{repo_name}'. Fetch the parent branch to compare local changes."
+                                )));
+                            }
                             let diff =
                                 compute_repo_diff_against_base(&repo_path, &effective_base_oid)?;
                             if diff.unified_patch.is_empty()
@@ -120,7 +179,7 @@ impl WorkspaceManager {
                                 lines_added: diff.lines_added,
                                 lines_deleted: diff.lines_deleted,
                                 dirty: diff.dirty,
-                                base_ref: base_ref.clone(),
+                                base_ref: parent.map_or(base_ref, |pr| &pr.base_ref).clone(),
                                 branch_name: live_branch,
                             }))
                         },
@@ -131,15 +190,15 @@ impl WorkspaceManager {
                 }
             }
             SessionDiffMode::Uncommitted => {
-                for (
-                    repo_id,
+                for crate::db::SessionRepoRow {
+                    workspace_repo_id: repo_id,
                     repo_name,
-                    canonical_rel,
+                    canonical_rel_path: canonical_rel,
+                    branch_name: stored_branch,
                     base_ref,
-                    _,
-                    stored_branch,
                     checkout_phase,
-                ) in &session_repos
+                    ..
+                } in &session_repos
                 {
                     if repo_filter.is_some_and(|f| f != repo_id) {
                         continue;
@@ -422,5 +481,35 @@ impl WorkspaceManager {
             })?;
 
         Ok(DiscardSessionChangesResponse { reverted: true })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_parent_requires_a_unique_chain_to_the_configured_base() {
+        let pr = |pr_number, head: &str, base: &str, state: &str| TaskPullRequestLink {
+            workspace_repo_id: "api".into(),
+            pr_number,
+            head_ref: head.into(),
+            base_ref: base.into(),
+            state: state.into(),
+            ..Default::default()
+        };
+        let mut prs = vec![pr(1, "tip", "first", "open")];
+        assert!(stack_parent(&prs, "api", "tip", "main").is_none());
+        prs.push(pr(2, "first", "tip", "merged"));
+        assert!(stack_parent(&prs, "api", "tip", "origin/main").is_none());
+        prs.push(pr(3, "first", "main", "merged"));
+        assert_eq!(
+            stack_parent(&prs, "api", "tip", "origin/main"),
+            Some(&prs[0])
+        );
+        assert!(stack_parent(&prs, "api", "tip", "release").is_none());
+        assert!(stack_parent(&prs, "web", "tip", "main").is_none());
+        prs.push(pr(4, "tip", "other", "open"));
+        assert!(stack_parent(&prs, "api", "tip", "main").is_none());
     }
 }

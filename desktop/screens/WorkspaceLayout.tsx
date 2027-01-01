@@ -88,7 +88,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     editorSession, editorStore, repoExplorerKey, drafts, artifactWorkspaceId, selectedRepoId, repoDirty,
     selectWorkspaceRepo, rightPaneSlot, showingOrigin, sessionInspectorWorkspaceId, hasSelectedSession,
     isSessionSelected, activeRepos, loadSession, checkoutSessionRepo, artifactVersion, selectTool,
-    openTask, taskRevision, runSubtask, openArtifact, openPullRequest, updateSessionRepoBase,
+    openTask, taskRevision, runSubtask, openArtifact, openPullRequest, updateSessionRepoBase, openPrBranchTool,
     setInspectorOpen, floatingChatToolbarHeight, sidebarDocked, backToSession, utilityWidth,
     columnTitleBar, hostUpdateVisible, hostRestartPending, restartHost, hostUpdateDismissed, wikiMounted,
     wikiScreen, closeSidebarDrawer, wikiTarget, wikiDrafts, activeWikiSlug, chatMounted,
@@ -524,7 +524,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         session={activeSession()!}
         activeRepos={activeRepos()}
         onProjectionChanged={(sessionId) => loadSession(workspaceId, sessionId)}
-        onCheckoutRepo={async (repoId, branch) => { await checkoutSessionRepo(repoId, activeSession(), branch); }}
+        onCheckoutRepo={async (spec) => { await checkoutSessionRepo(spec); }}
         artifactVersion={artifactVersion()}
         mainSummary={sessionInspectorMainSummary()}
         lockOwner={(attemptId) => lockOwner(attemptId, workspaceId, activeSession()!.summary.sessionId)}
@@ -538,6 +538,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onRunSubtask={(parent, subtask) => runSubtask(activeSession()!, parent, subtask)}
         onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
         onOpenPullRequest={(pullRequestId) => void openPullRequest(workspaceId, pullRequestId)}
+        onOpenPrBranchTool={openPrBranchTool}
         onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}
         onOpenRepoEditor={(repo) => selectTool("editor", repo.workspaceRepoId)}
         onUpdateRepoBase={(repo, baseRef) => updateSessionRepoBase(repo.workspaceRepoId, baseRef)}

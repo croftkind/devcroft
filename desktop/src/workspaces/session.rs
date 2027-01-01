@@ -5,7 +5,8 @@ use devcroft_protocol::v1::{
     CleanupSessionRequest, CleanupSessionResponse, CreateSessionRequest,
     DiscardSessionChangesRequest, GetSessionDiffRequest, GetSessionDiffResponse, GetSessionRequest,
     RenameSessionRequest, RepoDiff, Session, SessionDiffMode, SessionLinkedTask, SessionRepo,
-    SessionSummary, SetSessionPinnedRequest, UpdateSessionRepoBaseRequest,
+    SessionSummary, SetSessionPinnedRequest, SwitchSessionPrBranchRequest,
+    UpdateSessionRepoBaseRequest,
 };
 use nsh_core::prelude::*;
 
@@ -74,6 +75,7 @@ pub struct SessionRepoDto {
     pub lines_deleted: i32,
     pub updated_at_ms: i64,
     pub local_branches: Vec<String>,
+    pub diff_base_ref: Option<String>,
 }
 
 #[derive(JsObject)]
@@ -248,6 +250,7 @@ impl From<SessionRepo> for SessionRepoDto {
             lines_deleted: repo.lines_deleted,
             updated_at_ms: repo.updated_at_ms,
             local_branches: repo.local_branches,
+            diff_base_ref: (!repo.diff_base_ref.is_empty()).then_some(repo.diff_base_ref),
         }
     }
 }
@@ -347,6 +350,15 @@ pub struct WorkspaceCheckoutSessionReposInput {
     pub workspace_id: String,
     pub session_id: String,
     pub repos: Vec<CheckoutRepoInputDto>,
+}
+
+#[derive(JsObject)]
+pub struct WorkspaceSwitchSessionPrBranchInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub workspace_repo_id: String,
+    pub pull_request_id: String,
+    pub expected_branch: String,
 }
 
 #[derive(JsObject)]
@@ -475,6 +487,32 @@ pub(super) async fn checkout_session_repos(
                 workspace_id,
                 session_id,
                 repos,
+            })
+            .await
+    })
+    .await?;
+    SessionDto::try_from(session)
+}
+
+pub(super) async fn switch_session_pr_branch(
+    input: WorkspaceSwitchSessionPrBranchInput,
+) -> Result<SessionDto, String> {
+    let WorkspaceSwitchSessionPrBranchInput {
+        workspace_id,
+        session_id,
+        workspace_repo_id,
+        pull_request_id,
+        expected_branch,
+    } = input;
+    let session = call_host(move |client| async move {
+        client
+            .workspace_service()
+            .switch_session_pr_branch(SwitchSessionPrBranchRequest {
+                workspace_id,
+                session_id,
+                workspace_repo_id,
+                pull_request_id,
+                expected_branch,
             })
             .await
     })
