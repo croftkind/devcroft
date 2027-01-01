@@ -57,9 +57,8 @@ impl ProfileService for ProfileServiceImpl {
         &self,
         request: Request<GetUsageSummaryRequest>,
     ) -> Result<Response<UsageSummaryResponse>, Status> {
-        let request = request.into_inner();
         self.manager
-            .usage_summary(&request.profile_id, request.refresh_codex)
+            .usage_summary(request.into_inner())
             .await
             .map(Response::new)
             .map_err(Status::from)

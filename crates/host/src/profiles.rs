@@ -13,10 +13,10 @@ use devcroft_agent_runtime::{
     usage::{ProviderUsage, RateLimitWindow},
 };
 use devcroft_protocol::v1::{
-    DeleteProfileRequest, DeleteProfileResponse, EventEnvelope, ListProviderModelsRequest,
-    ListProviderModelsResponse, Profile, ProviderAvailability, ProviderEffortOption,
-    ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo, ProviderUsageEntry,
-    UpsertProfileRequest, UsageSummaryResponse,
+    DeleteProfileRequest, DeleteProfileResponse, EventEnvelope, GetUsageSummaryRequest,
+    ListProviderModelsRequest, ListProviderModelsResponse, Profile, ProviderAvailability,
+    ProviderEffortOption, ProviderInstance, ProviderInstanceInput, ProviderKind, ProviderModelInfo,
+    ProviderUsageEntry, UpsertProfileRequest, UsageSummaryResponse,
 };
 
 mod managed_account;
@@ -684,14 +684,18 @@ impl ProfileManager {
 
     pub async fn usage_summary(
         &self,
-        profile_id: &str,
-        refresh_codex: bool,
+        request: GetUsageSummaryRequest,
     ) -> Result<UsageSummaryResponse, HostError> {
-        let profile_id = require_text(profile_id, "profile_id is required")?;
-        let profile = self.get(profile_id)?;
+        let profile_id = require_text(&request.profile_id, "profile_id is required")?;
+        let mut profile = self.get(profile_id)?;
+        if !request.provider_instance_id.is_empty() {
+            profile
+                .provider_instances
+                .retain(|instance| instance.provider_instance_id == request.provider_instance_id);
+        }
         // Refresh before loading snapshots so a failed read keeps the last observation.
         for instance in &profile.provider_instances {
-            if refresh_codex && instance.provider == ProviderKind::Codex as i32 {
+            if request.refresh_codex && instance.provider == ProviderKind::Codex as i32 {
                 let _ = self.refresh_codex_usage(&profile, instance).await;
             }
         }

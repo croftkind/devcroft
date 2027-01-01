@@ -4,6 +4,7 @@ import { resolveFileLink } from "../fileLinks";
 import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveCheckout } from "../SidebarConversationRow";
 import { createWorkspaceNavigation, globalDestinations, type Page } from "../workspaceNavigation";
 import { createSessionStore, type SessionDraftTask } from "../sessionStore";
+import { createUsageStore } from "../usageStore";
 import { createWorkspaceStore } from "../workspaceStore";
 import {
   token,
@@ -143,7 +144,7 @@ export interface WorkspaceLayoutProps {
 export type WorkspaceController = ReturnType<typeof createWorkspaceController>;
 
 export function createWorkspaceController(props: WorkspaceLayoutProps) {
-  const { connection, hostReady, connectionError, connecting, hostUpdateDismissed, hostRestartPending, dataDir, profiles, usage, workspaces, providerLogin, activeWorkspace } = createWorkspaceStore();
+  const { connection, hostReady, connectionError, connecting, hostUpdateDismissed, hostRestartPending, dataDir, profiles, workspaces, providerLogin, activeWorkspace } = createWorkspaceStore();
 
   const { page, settingsPage, generalChatTarget, prTarget, activePrId, wikiTarget, activeWikiSlug, chatMounted, wikiMounted, wikiDrafts, settingsSection, selectedEntryId } = createWorkspaceNavigation();
   let generalChatTargetNonce = 0;
@@ -1827,6 +1828,16 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     return modelSelections()[draftComposerId]
       ?? (workspace ? defaultSessionSelection(workspace) : defaultSelectionForInstances([]));
   };
+
+  const usage = createUsageStore(
+    profiles,
+    () => workspacePage() ? activeProfile()?.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined,
+    () => {
+      if (!workspacePage()) return page() === "general-chats" ? chatScreen()?.selection() : undefined;
+      const snapshot = activeSnapshot();
+      return snapshot ? currentSelectionForConversation(snapshot) : draftModelSelection();
+    },
+  );
 
   type BranchChoice = { label: string; spec: CheckoutRepoInputDto };
   const branchChoices = signal<BranchChoice[]>([]);

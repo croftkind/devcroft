@@ -853,7 +853,7 @@ async fn profile_crud_and_cross_workspace_delete_guard() {
     let usage = profiles
         .get_usage_summary(GetUsageSummaryRequest {
             profile_id: created.profile_id.clone(),
-            refresh_codex: false,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -2542,7 +2542,7 @@ for line in sys.stdin:
         .clone();
     let request = GetUsageSummaryRequest {
         profile_id: profile.profile_id.clone(),
-        refresh_codex: false,
+        ..Default::default()
     };
     let before = profiles
         .get_usage_summary(request.clone())
@@ -2615,6 +2615,16 @@ for line in sys.stdin:
         .iter()
         .find(|entry| entry.provider_instance_id == used_id)
         .unwrap();
+    let badge = client
+        .profile_service()
+        .get_usage_summary(GetUsageSummaryRequest {
+            provider_instance_id: used_id.clone(),
+            ..request.clone()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(badge.entries, [used.clone()]);
     assert_eq!(used.status, "observed");
     assert!(used.updated_at_ms > 0);
     let snapshot: serde_json::Value = serde_json::from_str(&used.summary_json).unwrap();

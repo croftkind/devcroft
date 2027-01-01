@@ -87,7 +87,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     compactHeader, sessionsHaveAttention, sessionSurfaceOpen, hasSidebarFilter, sidebarSlot,
     collapsedSearchGroups, artifactFilter, terminalOpen, toggleTerminal, usage, headerDialog,
     closeHeaderDialog, activeProfile, chatScreen, activeSnapshot, currentSelectionForConversation,
-    draftModelSelection, settingsSection, sidebarDay, inbox, agentActivity, workspaceName,
+    settingsSection, sidebarDay, inbox, agentActivity, workspaceName,
     openAgentConversation, activeSessionThreadId, canRollover, rolloverContext,
     selectSessionConversation, createChildDialog, returnToSessionChat, inspectorDocked,
     rightSidebarToggle, actionError, sidebarOpen, toggleSidebar, connection, activePrId, inspectorOpen,
@@ -309,9 +309,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <View class="h-8 shrink-0 flex-row items-center rounded-full p-0.5" style={materialStyle("group")}>
         <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
           onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-          profiles={profiles()} activeProfileId={workspacePage() ? activeProfile()?.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined}
-          selection={workspacePage() ? (activeSnapshot() ? currentSelectionForConversation(activeSnapshot()!) : draftModelSelection())
-            : page() === "general-chats" ? chatScreen()?.selection() : undefined}
+          profiles={profiles()}
           onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
         <View class="mx-0.5 h-3 w-px bg-dev-divider" />
         <WorkspaceInbox today={sidebarDay()} store={inbox} agentStore={agentActivity}

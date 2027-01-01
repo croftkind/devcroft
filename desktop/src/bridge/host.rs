@@ -275,6 +275,7 @@ impl From<Profile> for ProfileDto {
 pub struct AppGetUsageSummaryInput {
     pub profile_id: String,
     pub refresh_codex: bool,
+    pub provider_instance_id: String,
 }
 
 #[derive(JsObject)]
@@ -434,13 +435,14 @@ impl HostBridge {
         Ok(resp.profiles.into_iter().map(ProfileDto::from).collect())
     }
 
-    /// Reads the latest provider-reported usage for each account in a profile.
+    /// Reads usage for a single provider instance, or the whole profile when the ID is empty.
     pub async fn get_usage_summary(
         input: AppGetUsageSummaryInput,
     ) -> Result<Vec<ProviderUsageEntryDto>, String> {
         let AppGetUsageSummaryInput {
             profile_id,
             refresh_codex,
+            provider_instance_id,
         } = input;
         let response = call_host_retryable(move |client| async move {
             client
@@ -448,6 +450,7 @@ impl HostBridge {
                 .get_usage_summary(GetUsageSummaryRequest {
                     profile_id,
                     refresh_codex,
+                    provider_instance_id,
                 })
                 .await
         })
