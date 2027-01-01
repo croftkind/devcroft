@@ -17,6 +17,14 @@ import { ProviderIcon } from "./BrandIcons";
 import type { UsageStore } from "./usageStore";
 
 const LOW_CAPACITY_THRESHOLD = 20;
+const CRITICAL_CAPACITY_THRESHOLD = 10;
+
+function usageChipClass(percent: number | null) {
+  if (percent == null) return "bg-dev-glass-hover text-dev-muted";
+  if (percent <= CRITICAL_CAPACITY_THRESHOLD) return "bg-dev-negative/15 text-dev-negative";
+  if (percent <= LOW_CAPACITY_THRESHOLD) return "bg-warning/15 text-warning";
+  return "bg-dev-foreground/10 text-dev-foreground";
+}
 
 function usageWindows(provider: string | undefined, entry: ProviderUsageEntryDto | undefined, now: number) {
   const usage = entry?.status === "observed" ? parseUsage(entry.summaryJson) : null;
@@ -168,19 +176,20 @@ export function UsageLimitsPopover(props: {
       trigger={
         <Button variant="ghost" size="xs" accessibilityLabel="Usage & Limits" selected={open()}
           accessibilityHint={badges().map(badge => badge.hint).join(", ")}
-          class={`hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed ${props.footer ? "min-h-7 min-w-0 flex-1 justify-start gap-3 rounded-lg" : "size-7 rounded-full px-0"}`}>
+          class={`hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed ${props.footer ? "min-h-7 min-w-0 flex-1 justify-start gap-2 rounded-lg pr-1" : "size-7 rounded-full px-0"}`}>
           {!props.footer ? <Icon name="barChart" size={14} /> : !badges().length ? (
             <Text class="text-xs text-dev-secondary">Usage &amp; Limits</Text>
           ) : (
             <>
-              <Text class="shrink-0 text-xs text-dev-muted"
+              <Text class="shrink-0 text-xs text-dev-secondary"
                 tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Left</Text>
-              <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-3 gap-y-1.5">
+              <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1">
                 {badges().map(({ instance, percent, hint }) => (
-                  <View testID={`usage-badge-${instance.providerInstanceId}`} class="shrink-0 flex-row items-center gap-1"
+                  <View testID={`usage-badge-${instance.providerInstanceId}`}
+                    class={`min-h-6 shrink-0 flex-row items-center gap-1 rounded-md corner-squircle px-1 py-0.5 ${usageChipClass(percent)}`}
                     tooltip={<Tooltip><Text class="text-xs text-foreground">{hint}</Text></Tooltip>}>
-                    <ProviderIcon provider={instance.provider} size={14} />
-                    <Text class={`tabular-nums text-xs font-medium ${percent == null ? "text-dev-muted" : percent <= 10 ? "text-dev-negative" : percent <= LOW_CAPACITY_THRESHOLD ? "text-warning" : "text-dev-foreground"}`}>
+                    <ProviderIcon provider={instance.provider} size={16} />
+                    <Text class="tabular-nums text-(length:--text-ui) font-semibold">
                       {percent == null ? "—" : `${percent}%`}
                     </Text>
                   </View>
@@ -295,7 +304,7 @@ export function UsageLimitsPopover(props: {
                                   const showGroup = window.group && activeWindows[index - 1]?.group !== window.group;
                                   const remaining = Math.min(100, Math.max(0, 100 - (window.usedPercent ?? 0)));
                                   const isLow = remaining <= LOW_CAPACITY_THRESHOLD;
-                                  const critical = remaining <= 10;
+                                  const critical = remaining <= CRITICAL_CAPACITY_THRESHOLD;
                                   const resetText = isShort
                                     ? formatWindowCountdown(window.resetsAtMs, now)
                                     : formatWindowResetWeekday(window.resetsAtMs);
