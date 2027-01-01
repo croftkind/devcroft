@@ -161,9 +161,19 @@ more than an hour, at the same token threshold. It starts off disabled.
 **Cache lifetime** to **Off** disables cache warnings, automatic rollover and
 warm compaction for that account. Manual rollover and compaction remain available.
 
-By default the host builds the handoff locally without a model call. It combines
-bounded timeline excerpts with Git status, recent commits, tasks, artifact
-summaries and PR states. To have a utility model summarize the excerpts, put an
+By default the host builds the handoff locally without a model call. Each
+rollover saves up to 32 KiB of source evidence. A fresh provider receives up to
+24 KiB of historical text before the current request. Inspect the divider for
+the original goal, ordered corrections, reported checks, open problems, exact
+references and any cuts. Long answers retain both ends. A reported tool success
+alone does not establish a process exit code. Earlier messages remain available.
+
+Switching providers leaves the saved rollover boundary unchanged. A compatible
+resume skips history. If a provider rejects a resume, the divider warns that
+Git was not refreshed. Inspect the checkout before relying on historical changes.
+Independent reviews keep their pinned snapshot.
+
+To have a utility model summarize the excerpts, put an
 installed Ollama model name on one line in
 `<data-root>/profiles/<profile-directory>/rollover-model`. The host sends the
 excerpts to the local Ollama API at `127.0.0.1:11434` and appends the Git and

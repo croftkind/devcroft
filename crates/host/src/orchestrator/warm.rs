@@ -226,7 +226,7 @@ pub(super) mod tests {
             prompt = "follow-up".into();
             restore_after_compact(conn, "c", "next", &mut prompt)?;
             let media = recent_media(conn, "c", "next")?;
-            for text in [handoff.unwrap(), prompt, media.clone()] {
+            for text in [handoff.unwrap().render(""), prompt, media.clone()] {
                 assert!(text.contains(&ids[0].0));
                 assert!(!text.contains(&ids[1].0) && !text.contains(&ids[2].0));
             }
@@ -242,7 +242,9 @@ pub(super) mod tests {
             )?;
             let (_, delivered) =
                 load_session_and_handoff(conn, "c", "pi", Path::new("/tmp"), "next")?;
-            assert_eq!(delivered, Some(saved));
+            let rendered = delivered.unwrap().render("");
+            assert!(rendered.contains("Inspect screenshot"));
+            assert_eq!(rendered.matches(&ids[0].0).count(), 1);
             Ok(())
         })
         .unwrap();
@@ -370,7 +372,7 @@ pub(super) mod tests {
             .unwrap();
         let (native, handoff) = load();
         assert!(native.is_none());
-        assert!(handoff.unwrap().contains("child summary"));
+        assert!(handoff.unwrap().render("").contains("child summary"));
     }
 
     #[test]
@@ -430,7 +432,7 @@ pub(super) fn recent_media(
     let mut stmt=conn.prepare("SELECT ti.content,ti.anchors_json FROM timeline_items ti
         LEFT JOIN work_requests wr ON wr.request_id=json_extract(ti.metadata_json,'$.request_id')
         WHERE ti.conversation_id=?1 AND ti.role IN ('assistant','user') AND ti.kind='message'
-        AND (wr.request_id IS NULL OR (wr.request_id<>?2 AND wr.status NOT IN ('queued','running','uncertain')))
+        AND (wr.request_id IS NULL OR (wr.request_id<>?2 AND NOT wr.cancelled_while_queued AND wr.status NOT IN ('queued','running','uncertain')))
         ORDER BY ti.item_seq DESC LIMIT 64")?;
     use crate::content::media::{MAX_REFERENCES, authorized_records};
     let mut candidates = vec![];

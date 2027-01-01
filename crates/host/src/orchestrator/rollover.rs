@@ -1,5 +1,5 @@
 use super::*;
-use crate::checkouts::git_output;
+
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -47,67 +47,23 @@ fn clipped(text: &str, limit: usize) -> String {
     format!("{}…[truncated]", &text[..text.floor_char_boundary(limit)])
 }
 
-fn timeline_summary(conn: &Connection, id: &str) -> Result<String, HostError> {
-    let goal: String = conn.query_row(
-        "SELECT substr(content,1,1600) FROM timeline_items WHERE conversation_id=?1 AND role='user'
-         ORDER BY item_seq LIMIT 1", [id], |r| r.get(0)
-    ).optional()?.ok_or_else(|| HostError::FailedPrecondition("Start a conversation before rolling over context.".into()))?;
-    let mut stmt = conn.prepare(
-        "SELECT role, substr(content,1,2400) FROM timeline_items WHERE conversation_id=?1
-         AND role IN ('user','assistant') AND kind IN ('message','assistant_message')
-         ORDER BY item_seq DESC LIMIT 40",
-    )?;
-    let items = stmt
-        .query_map([id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let latest = items
-        .iter()
-        .find(|(role, _)| role == "user")
-        .map(|(_, s)| s.as_str())
-        .unwrap_or(&goal)
-        .to_owned();
-    let decisions = items
-        .iter()
-        .filter(|(_, s)| {
-            let lower = s.to_lowercase();
-            [
-                "decided", "agreed", "chose", "instead", "let's", "will use", "approved",
-            ]
-            .iter()
-            .any(|word| lower.contains(word))
-        })
-        .take(4)
-        .cloned()
-        .collect();
-    Ok(format!(
-        "## Goal\n{}\n## Decisions Made (excerpts)\n{}\n## Current State (recent messages)\n{}\n## Open Issues / Next Steps\nLatest request (verify what remains): {}",
-        clipped(&goal, 1600),
-        format_handoff_from_newest(decisions, 1800)
-            .unwrap_or_else(|| "No explicit decisions identified.".into()),
-        format_handoff_from_newest(items, 6400).unwrap_or_default(),
-        clipped(&latest, 1400)
-    ))
-}
-
-fn linked_state(conn: &Connection, session: &str) -> Result<String, HostError> {
+pub(super) fn linked_state(conn: &Connection, session: &str) -> Result<String, HostError> {
     let mut out = String::new();
     let mut stmt = conn.prepare(
-        "WITH RECURSIVE linked(id) AS (
+        "WITH RECURSIVE direct(id) AS (SELECT task_id FROM session_tasks WHERE session_id=?1), linked(id) AS (
             SELECT task_id FROM session_tasks WHERE session_id=?1
             UNION SELECT task_id FROM tasks JOIN linked ON parent_task_id=linked.id
          )
          SELECT 'Task #'||task_number||' ['||status||'] '||title||coalesce(' (subtask of #'||
              (SELECT task_number FROM tasks p WHERE p.task_id=t.parent_task_id)||')','') AS line
-         FROM tasks t WHERE task_id IN linked
-         UNION ALL SELECT 'Artifact '||a.artifact_id||' '||a.title||': '||substr(summary,1,400)
+         FROM tasks t WHERE task_id IN linked AND task_id NOT IN direct AND parent_task_id NOT IN direct
+         UNION ALL SELECT 'Artifact '||a.artifact_id||' '||a.title||' revision '||r.rev
          FROM artifacts a JOIN artifact_revisions r ON a.artifact_id=r.artifact_id AND a.latest_rev=r.rev
-         WHERE a.artifact_id IN (SELECT artifact_id FROM session_artifacts WHERE session_id=?1
+         WHERE a.artifact_id NOT IN (SELECT artifact_id FROM task_artifacts WHERE task_id IN direct) AND a.artifact_id IN (SELECT artifact_id FROM session_artifacts WHERE session_id=?1
              UNION SELECT artifact_id FROM task_artifacts WHERE task_id IN linked)
-         UNION ALL SELECT 'PR '||repo_name||'#'||pr_number||' ['||state||'] '||title||' '||url
-         FROM pull_requests WHERE session_id=?1 OR pull_request_id IN
-           (SELECT pull_request_id FROM task_pull_requests WHERE task_id IN linked)
+         UNION ALL SELECT 'PR '||repo_name||'#'||pr_number||' ['||state||'] '||title||' '||pull_request_id
+         FROM pull_requests WHERE pull_request_id NOT IN (SELECT pull_request_id FROM task_pull_requests WHERE task_id IN direct) AND (session_id=?1 OR pull_request_id IN
+           (SELECT pull_request_id FROM task_pull_requests WHERE task_id IN linked))
          ORDER BY line")?;
     for line in stmt.query_map([session], |r| r.get::<_, String>(0))? {
         out.push_str(&line?);
@@ -117,34 +73,6 @@ fn linked_state(conn: &Connection, session: &str) -> Result<String, HostError> {
         }
     }
     Ok(clipped(&out, 4096))
-}
-
-fn git_state(root: &Path, repos: &[SessionRepoRow]) -> String {
-    let mut out = String::new();
-    for repo in repos.iter().filter(|r| r.checkout_phase == "ready") {
-        let path = root.join(&repo.canonical_rel_path);
-        let git =
-            |args: &[&str]| git_output(&path, args).unwrap_or_else(|_| "[unavailable]".into());
-        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
-        let log = git(&[
-            "log",
-            "-15",
-            "--oneline",
-            &format!("{}..HEAD", repo.base_oid),
-            "--",
-        ]);
-        let stat = git(&["diff", "--no-ext-diff", "--stat=100,60,20", "HEAD", "--"]);
-        let files = git(&["ls-files", "--others", "--exclude-standard"]);
-        out.push_str(&format!(
-            "\n### {} ({branch})\nCommits since {}:\n{}\nDiff against HEAD:\n{}\nUntracked:\n{}\n",
-            repo.repo_name,
-            repo.base_oid,
-            clipped(&log, 1200),
-            clipped(&stat, 1500),
-            clipped(&files, 500)
-        ));
-    }
-    clipped(&out, 8192)
 }
 
 // Only an explicitly configured local model receives timeline excerpts. Never send Git or links.
@@ -200,30 +128,25 @@ impl Orchestrator {
         id: &str,
     ) -> Result<TimelineItem, HostError> {
         let db = self.workspaces.open(ws)?;
-        let (state, repos, links, history, directory) = db.with_conn(|conn| {
+        let (state, mut history, directory) = db.with_conn(|conn| {
             let state = idle_session(conn, ws, id)?;
-            let repos = load_session_repos_conn(conn, &state.0)?;
-            let links = linked_state(conn, &state.0)?;
-            let history = timeline_summary(conn, id)?;
+            let history=handoff::prepare(conn,id,"",false)?.filter(|h|!h.transcript().is_empty()).ok_or_else(|| HostError::FailedPrecondition("Start a conversation before rolling over context.".into()))?;
             let directory: String = conn.query_row(
                 "SELECT directory_name FROM workspace_meta JOIN profile_directories USING(profile_id)",
                 [],
                 |row| row.get(0),
             )?;
-            Ok((state, repos, links, history, directory))
+            Ok((state, history, directory))
         })?;
         // Slow I/O must not hold a database connection or block other conversations.
-        let git = git_state(db.workspace_dir(), &repos);
+        let git = history.git(&db, &self.checkout_io_locks, ws, &[])?;
+        let captured = now_ms();
         let profile = self.workspaces.data_root().join("profiles").join(directory);
-        let (mut summary, model) = match distill(&profile, &history) {
-            Some((summary, model)) => (summary, Some(model)),
-            None => (history, None),
-        };
-        summary.push_str(&db.with_conn(|c| super::warm::recent_media(c, id, ""))?);
-        let handoff = format!(
-            "{summary}\n\n## Linked work (read_artifact for full contents)\n{links}\n## Session checkouts\n{git}"
-        );
-        let handoff = handoff.trim();
+        let result = distill(&profile, &history.transcript());
+        history.interpretation = result.as_ref().map(|(summary, _)| summary.clone());
+        history.model = result.map(|(_, model)| model);
+        let handoff = history.render(&git);
+        let model = &history.model;
         let (item, _) = db.with_tx_post_commit(
             |tx| {
                 if idle_session(tx, ws, id)? != state {
@@ -244,7 +167,8 @@ impl Orchestrator {
                     &json!({
                         "reason": "rollover",
                         "source": if model.is_some() { "ollama" } else { "deterministic" },
-                        "model": model,
+                        "model": model, "interpretation":history.interpretation,
+                        "handoff_state":history.state, "git_captured_at_ms":captured,"bytes":handoff.len(),
                         "handoff": handoff,
                         "chars": handoff.chars().count(),
                     }),
@@ -334,11 +258,75 @@ mod tests {
                 INSERT INTO main.task_pull_requests(task_id,pull_request_id,created_at_ms) VALUES ('t','pr',1);
             ")?;
             let summary = linked_state(tx, "s")?;
-            for expected in ["Task #1 [in_progress]", "Task #2 [done] Tests (subtask of #1)", "Artifact art Plan: updated", "PR api#7 [merged]"] {
+            for expected in ["Artifact art Plan revision 2"] {
                 assert!(summary.contains(expected), "{summary}");
             }
-            assert!(!summary.contains("stale") && !summary.contains("Unrelated"));
+            assert!(!summary.contains("Task #1") && !summary.contains("PR api") && !summary.contains("Unrelated"));
             Ok(())
         }).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn handoff_retention_probe() {
+    for kb in [1, 2, 4, 12] {
+        let (_dir, db) = warm::tests::fixture();
+        let mut seq = 0;
+        let mut add = |role: &str, body: String| {
+            seq += 1;
+            db.execute("INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,content,metadata_json,created_at_ms)
+              VALUES (?1,'c',?2,?3,'message',?4,json_object('request_id','r'),1)",params![format!("i{seq}"),seq,role,body]).unwrap();
+        };
+        add("user", "GOAL export".into());
+        add("user", "CORRECTION use B".into());
+        for i in 0..6 {
+            add("user", format!("Investigate {i}"));
+            add(
+                "assistant",
+                format!("{}RESULT-{i}", "x".repeat(kb * 1024 - 8)),
+            );
+        }
+        db.execute_batch("UPDATE main.native_sessions SET coverage_item_seq=14")
+            .unwrap();
+        let report = |mode: &str, s: String, us: u128| {
+            let results = (0..6)
+                .filter(|i| s.contains(&format!("RESULT-{i}")))
+                .count();
+            eprintln!(
+                "probe {kb} {mode} goal={} correction={} results={results} bytes={} us={us}",
+                s.contains("GOAL"),
+                s.contains("CORRECTION"),
+                s.len()
+            );
+        };
+        for provider in ["other", "pi"] {
+            let start = std::time::Instant::now();
+            let mut s = String::new();
+            for _ in 0..50 {
+                let (candidate, history) =
+                    load_session_and_handoff(&db, "c", provider, Path::new("/tmp"), "next")
+                        .unwrap();
+                assert_eq!(candidate.is_some(), provider == "pi");
+                s = history.unwrap().render("");
+                assert!(s.contains("GOAL") && s.contains("CORRECTION"));
+                assert_eq!(
+                    (0..6)
+                        .filter(|i| s.contains(&format!("RESULT-{i}")))
+                        .count(),
+                    6
+                );
+            }
+            report(provider, s, start.elapsed().as_micros() / 50);
+        }
+        let start = std::time::Instant::now();
+        report(
+            "rollover",
+            handoff::prepare(&db, "c", "", false)
+                .unwrap()
+                .unwrap()
+                .render(""),
+            start.elapsed().as_micros(),
+        );
     }
 }

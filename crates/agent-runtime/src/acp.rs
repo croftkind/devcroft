@@ -802,15 +802,17 @@ async fn send_prompt(
             acp.provider
         );
         req.prompt.clone()
-    } else if !first || session.reused || session.system_prompt_appended {
-        req.prompt.clone()
     } else {
-        req.launch_context
-            .instructions_for_session(!session.reused)
-            .map_or_else(
-                || req.prompt.clone(),
-                |context| format!("{}\n\n{context}", req.prompt),
-            )
+        let fresh = first && !session.reused;
+        let turn = req.launch_context.compose_turn(fresh, &req.prompt);
+        if fresh
+            && !session.system_prompt_appended
+            && let Some(context) = req.launch_context.instructions_for_session(true)
+        {
+            format!("{context}\n\n{turn}")
+        } else {
+            turn
+        }
     };
     let id = acp.next_id;
     acp.next_id += 1;
@@ -997,7 +999,7 @@ fn emit_acp_tool_call_update(update: &Value, events: &mpsc::UnboundedSender<Prov
             let _ = events.send(ProviderEvent::ToolCallFinished {
                 tool_call_id: tool_call_id.to_owned(),
                 status: ToolCallStatus::Failed,
-                exit_code: update["rawOutput"]["exitCode"].as_i64().or(Some(1)),
+                exit_code: update["rawOutput"]["exitCode"].as_i64(),
                 output: extract_acp_tool_output(update),
             });
         }
@@ -1607,5 +1609,25 @@ mod tests {
             extract_acp_tool_target(&json!({"rawInput": {"filePath": "/repo/src/lib.rs"}})),
             "/repo/src/lib.rs"
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn failed_tool_only_has_an_exit_code_with_raw_evidence() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for raw in [None, Some(0), Some(99)] {
+        emit_acp_tool_call_update(
+            &json!({"toolCallId":"sh","status":"failed","rawOutput":{"exitCode":raw}}),
+            &tx,
+        );
+        let ProviderEvent::ToolCallFinished {
+            status, exit_code, ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(status, ToolCallStatus::Failed);
+        assert_eq!(exit_code, raw);
     }
 }

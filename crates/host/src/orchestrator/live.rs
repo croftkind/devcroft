@@ -205,6 +205,7 @@ impl ActiveAttemptRuntime {
                 json!({"request_id":request,"status":"completed","progress":progress});
             if !steps.is_empty() {
                 metadata["steps"] = json!(steps);
+                metadata["observed_exit_codes"] = json!(true);
             }
             let seq: i64 = tx.query_row(
                 "INSERT INTO main.timeline_items(item_id,conversation_id,item_seq,role,kind,
