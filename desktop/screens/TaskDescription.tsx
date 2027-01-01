@@ -13,20 +13,21 @@ export function TaskDescriptionEditor(props: {
   markdown: string;
   busy: boolean;
   autoFocus?: boolean;
+  embedded?: boolean;
   onChange: (markdown: string) => void;
   onPending: (pending: boolean) => void;
 }) {
   const error = signal("");
   return (
-    <View class="gap-1">
-      <View class="h-48 overflow-hidden rounded-lg border border-border bg-dev-field">
-        <RichMarkdownEditor label={props.label} placeholder="Write a description or paste a screenshot…"
+    <View class="min-h-0 shrink gap-1">
+      <View class={props.embedded ? "h-40 min-h-0 shrink" : "h-48 overflow-hidden rounded-lg border border-border bg-dev-field"}>
+        <RichMarkdownEditor label={props.label} placeholder={props.embedded ? "Add details or paste a screenshot…" : "Write a description or paste a screenshot…"}
           autoFocus={props.autoFocus} markdown={props.markdown} editable={!props.busy}
           imagePrefix={prefix} loadImage={(name) => TaskHost.image(props.workspaceId, name)}
           putImage={(data) => TaskHost.putImage(props.workspaceId, data)}
           onChange={(value) => props.onChange(value.replace(/\n$/, ""))} onPastePending={props.onPending} onError={error.set} />
       </View>
-      {!!error() && <Text role="alert" class="text-xs text-dev-error">{error()}</Text>}
+      {!!error() && <Text role="alert" class={`text-xs text-dev-error-label ${props.embedded ? "px-5 pb-3" : ""}`}>{error()}</Text>}
     </View>
   );
 }

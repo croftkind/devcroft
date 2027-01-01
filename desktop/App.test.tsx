@@ -3296,6 +3296,42 @@ test("editing a task keeps linked images inline with the surrounding Markdown", 
   expect(saved).toBe(inline + "x");
 });
 
+test("new task dialog stays centered and keeps the draft when the window shrinks", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1852, height: 900, platform: "macos",
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
+      "devcroft/native": buildNativeMocks(state),
+    },
+  });
+  await app.press("label:Workspace Tasks");
+  await app.waitFor("label:Edit task title");
+  await app.press("label:New Task");
+  await app.waitFor("label:Create task dialog");
+  expect(app.enabled("label:Create task")).toBe(false);
+  await app.keyboard.press("a");
+  expect(app.value("label:New task title")).toBe("a");
+  expect(app.enabled("label:Create task")).toBe(true);
+
+  for (const [width, height] of [[1852, 900], [540, 420]]) {
+    await app.setViewport(width, height);
+    const form = app.layout("label:Create task form")!;
+    expect(form.width).toBeLessThanOrEqual(600);
+    expect(form.x).toBeGreaterThan(0);
+    expect(form.y).toBeGreaterThan(0);
+    expect(Math.abs(form.x * 2 + form.width - width)).toBeLessThan(2);
+    expect(Math.abs(form.y * 2 + form.height - height)).toBeLessThan(2);
+    const description = app.layout("label:New task description")!;
+    const create = app.layout("label:Create task")!;
+    expect(create.y - description.y).toBeGreaterThan(80);
+    expect(create.y + create.height).toBeLessThan(form.y + form.height);
+  }
+  expect(app.value("label:New task title")).toBe("a");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Create task dialog"));
+});
+
 test("manages tasks and subtasks and opens a prelinked session draft", async () => {
   const state = createFixtureState();
   const parent = state.tickets[0];
@@ -3615,7 +3651,7 @@ test("creates a linked task with a description from the session inspector", asyn
   await app.chooseMenuItem("Create linked task");
   await app.type("label:New task title", "Check limits");
   await app.type("label:New task description", "Verify account limits");
-  await app.press("label:Create task");
+  await app.keyboard.press("mod+enter");
   await app.waitUntil(() => !app.shows("label:Create task form"));
   expect(state.calls.find((call) => call.name === "TaskHost.create")?.args.slice(1, 5))
     .toEqual(["ws-1", "Check limits", "Verify account limits", ["session-1"]]);
@@ -13162,7 +13198,7 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Navigation mode: NORMAL");
 
-  // 1. P1: Inline task form must block global chords (Cmd+K, Cmd+Shift+P, Cmd+Shift+/, Cmd+/, Cmd+[/], Cmd+Alt+Left/Right).
+  // 1. P1: Task dialog must block global chords (Cmd+K, Cmd+Shift+P, Cmd+Shift+/, Cmd+/, Cmd+[/], Cmd+Alt+Left/Right).
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Shortcut n: New task");
   await app.keyboard.press("n");
