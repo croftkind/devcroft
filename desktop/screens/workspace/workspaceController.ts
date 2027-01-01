@@ -1205,6 +1205,9 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       Storage.getItem(lastWorkspaceStorageKey).catch(() => null),
     ]);
     if (disposed) return;
+    const providerId = activeSnapshot()?.summary.providerInstanceId;
+    const activeConfig = () => activeProfile()?.providerInstances.find((inst) => inst.providerInstanceId === providerId)?.configJson;
+    const previousConfig = activeConfig();
     batch(() => {
       profiles.set(profs);
       workspaces.set(wsList);
@@ -1216,6 +1219,9 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       ? savedWsId
       : wsList[0]?.workspaceId;
     if (currentId && wsList.some((w) => w.workspaceId === currentId)) {
+      if (providerId && previousConfig !== activeConfig()) {
+        await loadConversationSnapshot(currentId, activeConversationId());
+      }
       await refreshWorkspace(currentId);
     } else if (preferredId) {
       await openWorkspace(preferredId);

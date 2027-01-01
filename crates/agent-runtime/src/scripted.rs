@@ -668,6 +668,7 @@ fn synthesize_mock_usage(
     ProviderUsage {
         plan: Some(plan),
         banked_resets: None,
+        cache_ttl_ms: None,
         windows: Some(vec![
             RateLimitWindow {
                 group: None,

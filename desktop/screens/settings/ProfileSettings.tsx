@@ -45,6 +45,14 @@ import {
   dangerBtnClass,
 } from "./settingsMeta";
 
+const cacheTtlOptions = [
+  { value: "auto", title: "Auto" },
+  { value: "5", title: "5 minutes" },
+  { value: "60", title: "1 hour" },
+  { value: "custom", title: "Custom minutes" },
+  { value: "off", title: "Off" },
+];
+
 export function createProfileSettings(props: SettingsViewProps) {
 
   // --- Profile editor state ---
@@ -127,9 +135,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                 displayName: inst.displayName,
                 defaultModel: inst.defaultModel,
                 defaultEffort: inst.defaultEffort,
-                approvalPolicy: parsedCfg.approvalPolicy,
-                networkAccess: parsedCfg.networkAccess,
-                extraConfig: parsedCfg.extraConfig,
+                ...parsedCfg,
               };
             })
           : [makeInstance("codex")],
@@ -218,6 +224,7 @@ export function createProfileSettings(props: SettingsViewProps) {
             inst.approvalPolicy,
             inst.networkAccess,
             inst.extraConfig,
+            inst.cacheTtl,
           ),
         };
       });
@@ -495,6 +502,7 @@ export function createProfileSettings(props: SettingsViewProps) {
           </SettingRow>
 
           {instances().map((inst, index) => {
+            const cachePreset = typeof inst.cacheTtl === "string" ? inst.cacheTtl : "custom";
             const profileId = selectedProfileId();
             const savedAccount = props.profiles.find((profile) => profile.profileId === profileId)
               ?.providerInstances.find((saved) => saved.providerInstanceId === inst.providerInstanceId);
@@ -534,6 +542,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         defaultModel: firstModel.slug,
                         defaultEffort: firstModel.defaultEffort || firstModel.efforts[0]?.value || "",
                         networkAccess: defaultNetworkAccessForProvider(nextKind),
+                        cacheTtl: "auto",
                       });
                   }}
                   cover={false}
@@ -743,6 +752,39 @@ export function createProfileSettings(props: SettingsViewProps) {
               {!inst.networkAccess && inst.provider === "codex" && (
                 <Text class="text-xs text-muted-foreground">Enable network access for commands that download packages or contact remote services.</Text>
               )}
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="text-xs text-muted-foreground">Cache lifetime</Text>
+                <Select
+                  accessibilityLabel={`Provider cache lifetime ${index + 1}`}
+                  items={cacheTtlOptions}
+                  value={cachePreset}
+                  onChange={({ value }) => {
+                    if (value === "custom") updateInstance(index, { cacheTtl: { minutes: "" } });
+                    else if (value === "auto" || value === "5" || value === "60" || value === "off") {
+                      updateInstance(index, { cacheTtl: value });
+                    }
+                  }}
+                  trigger={(
+                    <View class="min-h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-input bg-dev-field px-2.5">
+                      <Text class="text-xs font-medium text-dev-foreground">
+                        {cacheTtlOptions.find((item) => item.value === cachePreset)?.title}
+                      </Text>
+                      <Icon name="chevron" size={10} color={token("dev-caption")} />
+                    </View>
+                  )}
+                />
+                {typeof inst.cacheTtl === "object" && (
+                  <Input accessibilityLabel={`Provider cache minutes ${index + 1}`}
+                    value={inst.cacheTtl.minutes} placeholder="Minutes"
+                    onChange={({ value }) => updateInstance(index, { cacheTtl: { minutes: value } })}
+                    class={`${inputClass} w-24`} />
+                )}
+              </View>
+              <Text class="text-xs text-muted-foreground">
+                {cachePreset === "off"
+                  ? "Cache warnings, automatic rollover and warm compaction are off for this account."
+                  : "Used for cache warnings, rollover and warm compaction. Auto uses the reported lifetime or a provider default."}
+              </Text>
               {supportsModelDiscovery && !savedInstance && (
                 <Text class="text-xs text-muted-foreground">Save the profile to sign in.</Text>
               )}

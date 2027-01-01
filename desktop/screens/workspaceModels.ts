@@ -671,12 +671,36 @@ export function normalizeApprovalPolicy(raw: unknown): ApprovalPolicyId {
   return "on-request";
 }
 
+export type CacheTtl = "auto" | "off" | "5" | "60" | { minutes: string };
+// The composer schedules expiry with a signed 32-bit millisecond timer.
+const maxCacheMinutes = Math.floor(0x7fffffff / 60_000);
+
+function parseCacheTtl(minutes: unknown): CacheTtl {
+  if (minutes === 0) return "off";
+  if (minutes === 5) return "5";
+  if (minutes === 60) return "60";
+  return typeof minutes === "number" && Number.isInteger(minutes) && minutes > 0 && minutes <= maxCacheMinutes
+    ? { minutes: String(minutes) } : "auto";
+}
+
+function cacheTtlMinutes(ttl: CacheTtl) {
+  if (ttl === "auto") return undefined;
+  if (ttl === "off") return 0;
+  if (typeof ttl === "string") return Number(ttl);
+  const minutes = ttl.minutes.trim();
+  if (!/^\d+$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > maxCacheMinutes) {
+    throw new Error(`Enter a cache lifetime between 1 and ${maxCacheMinutes} whole minutes.`);
+  }
+  return Number(minutes);
+}
+
 export function parseProviderConfigJson(
   provider: string,
   configJson?: string,
 ): {
   approvalPolicy: ApprovalPolicyId;
   networkAccess: boolean;
+  cacheTtl: CacheTtl;
   extraConfig: Record<string, unknown>;
 } {
   let obj: Record<string, unknown> = {};
@@ -699,16 +723,19 @@ export function parseProviderConfigJson(
   const extraConfig = { ...obj };
   delete extraConfig.approval_policy;
   delete extraConfig.network_access;
-  return { approvalPolicy, networkAccess, extraConfig };
+  delete extraConfig.cache_ttl_minutes;
+  return { approvalPolicy, networkAccess, cacheTtl: parseCacheTtl(obj.cache_ttl_minutes), extraConfig };
 }
 
 export function serializeProviderConfigJson(
   approvalPolicy: ApprovalPolicyId,
   networkAccess: boolean,
   extraConfig?: Record<string, unknown>,
+  cacheTtl: CacheTtl = "auto",
 ): string {
   return JSON.stringify({
     ...(extraConfig ?? {}),
+    cache_ttl_minutes: cacheTtlMinutes(cacheTtl),
     approval_policy: approvalPolicy,
     network_access: networkAccess,
   });

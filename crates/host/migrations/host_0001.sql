@@ -300,6 +300,7 @@ CREATE TABLE native_sessions (
     provider_instance_id TEXT NOT NULL,
     cwd TEXT NOT NULL,
     native_ref TEXT NOT NULL,
+    observed_cache_ttl_ms INTEGER,
     coverage_item_seq INTEGER NOT NULL DEFAULT 0,
     last_scope_hash TEXT NOT NULL DEFAULT '',
     last_tasks_hash TEXT NOT NULL DEFAULT '',

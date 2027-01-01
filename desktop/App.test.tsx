@@ -7628,6 +7628,68 @@ test("usage polls all providers in the workspace profile and expands to all prof
   expect(requests).toEqual(["prof-work/"]);
 });
 
+test("provider cache lifetime saves custom minutes and Off independently, and Auto removes the override", async () => {
+  const { app, state } = await openColdSession();
+  await app.waitFor("id:cold-wake");
+  await app.press("label:Settings");
+  await app.press("label:Profiles & Providers");
+  await app.waitFor("label:Provider cache lifetime 1");
+  await app.press("label:Provider cache lifetime 1");
+  await app.press("Off");
+  await app.press("label:Provider cache lifetime 2");
+  await app.press("Custom minutes");
+  await app.press("label:Save Profile");
+  await app.waitFor("Enter a cache lifetime between 1 and 35791 whole minutes.");
+  expect(state.calls.some((call) => call.name === "HostBridge.upsertProfile")).toBe(false);
+  await app.type("label:Provider cache minutes 2", "45");
+  // Simulate the host returning no estimate after disabling the active provider.
+  delete state.conversations["conv-session-1"].coldWake;
+  await app.press("label:Save Profile");
+  const config = (index: number) => JSON.parse(state.profiles[0].providerInstances[index].configJson);
+  await app.waitUntil(() => config(0).cache_ttl_minutes === 0);
+  expect(config(1).cache_ttl_minutes).toBe(45);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:cold-wake"));
+  await app.press("label:Settings");
+  await app.press("label:Profiles & Providers");
+  await app.waitFor("label:Provider cache minutes 2");
+  expect(app.value("label:Provider cache minutes 2")).toBe("45");
+  await app.press("label:Provider cache lifetime 1");
+  await app.press("1 hour");
+  await app.press("label:Provider cache lifetime 2");
+  await app.press("Auto");
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => config(0).cache_ttl_minutes === 60);
+  expect(config(1).cache_ttl_minutes).toBe(undefined);
+});
+
+test("provider cache lifetime preserves other settings at large font size", async () => {
+  const state = createFixtureState();
+  state.profiles[0].providerInstances[0].configJson = JSON.stringify({
+    cache_ttl_minutes: 90, approval_policy: "never", network_access: true, extra: { enabled: true },
+  });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos",
+    modules: {
+      "devcroft/native": buildNativeMocks(state),
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
+    },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.press("label:Profiles & Providers");
+  await app.waitFor("label:Provider cache minutes 1");
+  expect(app.value("label:Provider cache minutes 1")).toBe("90");
+  await app.press("label:Provider cache lifetime 1");
+  await app.press("5 minutes");
+  expect(app.shows("label:Provider cache minutes 1")).toBe(false);
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => state.calls.some((call) => call.name === "HostBridge.upsertProfile"));
+  expect(JSON.parse(state.profiles[0].providerInstances[0].configJson)).toEqual({
+    cache_ttl_minutes: 5, approval_policy: "never", network_access: true, extra: { enabled: true },
+  });
+});
+
 test("cold wake requires a large context and strictly exceeds the provider idle estimate", () => {
   const wake = {
     lastActivityAtMs: 1000, lastContextUsedTokens: 50_000, lastContextCapacityTokens: 200_000,
@@ -7636,17 +7698,18 @@ test("cold wake requires a large context and strictly exceeds the provider idle 
   expect(isColdWake(wake, 301_000)).toBe(false);
   expect(isColdWake(wake, 301_001)).toBe(true);
   expect(isColdWake({ ...wake, cacheTtlMs: 3_600_000 }, 301_001)).toBe(false);
+  expect(isColdWake({ ...wake, cacheTtlMs: 7_200_000 }, 3_601_001)).toBe(false);
   expect(isColdWake({ ...wake, lastContextUsedTokens: 49_999, cacheLikelyExpired: true }, 301_001)).toBe(false);
 });
 
-async function openColdSession(idle = 7_200_000, fail = false, milestone = "") {
+async function openColdSession(idle = 7_200_000, fail = false, milestone = "", cacheTtlMs = 3_600_000) {
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];
   const now = Date.now();
   conversation.warmCompactionMilestone = milestone;
   conversation.coldWake = {
     lastActivityAtMs: now - idle, lastContextUsedTokens: 142_000, lastContextCapacityTokens: 200_000,
-    cacheTtlMs: 3_600_000, cacheLikelyExpired: idle > 3_600_000,
+    cacheTtlMs, cacheLikelyExpired: idle > cacheTtlMs,
   };
   conversation.summary.activeAttemptStatus = conversation.attempts[0].status = "completed";
   conversation.workRequests[0].status = "completed";
@@ -7711,6 +7774,18 @@ test("cold wake handoff rolls over without sending the draft", async () => {
   await app.waitUntil(() => actions().length > 0 && !app.shows("id:cold-wake"));
   expect(app.value("label:Message")).toBe("fix the typo");
   expect(actions()).toEqual(["rollover"]);
+});
+
+test("cold wake automatic rollover waits for both expiry and an hour idle", async () => {
+  const { app } = await openColdSession(600_000, false, "", 300_000);
+  await app.press("label:Settings");
+  await app.press("label:Settings for cluster-platform");
+  await app.waitFor("label:Automatic context rollover");
+  await app.press("label:Automatic context rollover");
+  await app.keyboard.press("escape");
+  await app.waitFor("Cache likely expired · ~142k tokens in context. Resuming may re-bill the full context.");
+  await app.clock!.fastForward(3_000_001);
+  await app.waitFor("Cache likely expired · ~142k tokens in context. Sending will start fresh with a handoff.");
 });
 
 test("cold wake Resume Full Context overrides workspace automation for the current wake", async () => {

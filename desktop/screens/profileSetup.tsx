@@ -1,6 +1,6 @@
 import { signal, type Signal } from "nsh";
 import { type ProfileDto } from "devcroft/native";
-import { defaultNetworkAccessForProvider, defaultProviderConfig, formatMcpArgsText, parseMcpArgsText, type ApprovalPolicyId, type ProviderKindId } from "./workspaceModels";
+import { defaultNetworkAccessForProvider, defaultProviderConfig, formatMcpArgsText, parseMcpArgsText, type ApprovalPolicyId, type CacheTtl, type ProviderKindId } from "./workspaceModels";
 
 export type EditableMcpServer = {
   id: string;
@@ -106,6 +106,7 @@ export type EditableInstance = {
   defaultEffort: string;
   approvalPolicy: ApprovalPolicyId;
   networkAccess: boolean;
+  cacheTtl: CacheTtl;
   extraConfig: Record<string, unknown>;
 };
 
@@ -130,6 +131,7 @@ export function makeInstance(kind: ProviderKindId): EditableInstance {
     defaultEffort,
     approvalPolicy: "on-request",
     networkAccess: defaultNetworkAccessForProvider(kind),
+    cacheTtl: "auto",
     extraConfig: {},
   };
 }

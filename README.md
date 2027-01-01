@@ -142,14 +142,24 @@ marks the handoff, and you can still scroll through earlier messages. Checkouts,
 branches, uncommitted changes and linked work stay in the same Devcroft session.
 
 When a thread has at least 50,000 tokens in context, the composer warns you
-after five minutes idle for Claude or one hour for other providers. These are
-estimates. Actual cache retention and billing depend on the provider. Choose
-**Continue Fresh with Handoff** to roll over while keeping your draft, or
-**Resume Full Context** to dismiss the warning for this period of inactivity.
+when the provider cache has likely expired. Choose **Continue Fresh with Handoff**
+to roll over while keeping your draft, or **Resume Full Context** to dismiss the
+warning for this period of inactivity.
+
+Set **Cache lifetime** for each account in **Profiles & Providers**. **Auto**
+uses the last cache lifetime reported for the current provider session. Claude
+can report five minutes or one hour. Without a reading, Devcroft assumes five
+minutes for Claude and one hour for other providers. You can choose a preset
+or enter a custom number of minutes. This estimate also determines when
+Devcroft can suggest or automatically run warm compaction. It does not change
+the provider’s cache retention or billing.
 
 In **Workspace Settings**, turn on **Automatic context rollover** to roll over
-on send after an hour idle at the same token threshold. It starts off disabled.
-**Resume Full Context** overrides this setting for the current wake.
+on send once the cache has likely expired and the thread has been idle for
+more than an hour, at the same token threshold. It starts off disabled.
+**Resume Full Context** overrides this setting for the current wake. Setting
+**Cache lifetime** to **Off** disables cache warnings, automatic rollover and
+warm compaction for that account. Manual rollover and compaction remain available.
 
 By default the host builds the handoff locally without a model call. It combines
 bounded timeline excerpts with Git status, recent commits, tasks, artifact
