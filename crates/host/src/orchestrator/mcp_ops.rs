@@ -192,6 +192,7 @@ impl Orchestrator {
                 ) = delegation::create_delegated_child_in_tx(
                     tx,
                     delegation::ChildDelegation {
+                        brief_source_ids: &input.brief_source_ids,
                         workspace_id: &ctx.workspace_id,
                         session_id: &session_id,
                         command_id,

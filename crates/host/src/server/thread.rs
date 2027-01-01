@@ -138,6 +138,17 @@ impl ThreadService for ThreadServiceImpl {
             .map_err(Status::from)
     }
 
+    async fn list_brief_sources(
+        &self,
+        request: Request<devcroft_protocol::v1::ListBriefSourcesRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::ListBriefSourcesResponse>, Status> {
+        let orch = self.orchestrator.clone();
+        run_blocking("Child brief", move || {
+            orch.list_brief_sources(request.into_inner())
+        })
+        .await
+    }
+
     async fn delegate_child(
         &self,
         request: Request<DelegateChildRequest>,

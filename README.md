@@ -134,6 +134,23 @@ fresh copies built in parallel took 43–44 s each for the workspace and
 bytes for 519 MiB of workspace files and 2.2 GiB of desktop files between
 the two copies. Actual free-space savings depend on the filesystem.
 
+## Share an assignment with a child thread
+
+By default the child gets your assignment and its own execution scope.
+Use **Choose parent context** in the new child dialog or child draft to preview
+and remove excerpts from the last 40 delivered messages. Select up to four
+messages or individual references. The preview includes any shortening.
+The host checks access again at dispatch and omits an unavailable brief.
+The 6 KiB limit excludes the assignment.
+
+For `delegate_child`, pass `share_context: true` and `brief_source_ids`.
+Use a timeline item ID for text and append `#0` for its first attachment
+reference. Selecting text alone does not share attached files. Independent
+reviews receive none of this context. Child cards keep their short preview.
+Completion metadata and automatic wakes include up to 1.5 KiB of status,
+checks, recorded changes and reported remaining work per child. Use
+`read_child_result` for the full answer and checkpoint diffs.
+
 ## Roll over a long conversation
 
 In an idle main or child thread, enter `/rollover` or choose **Session → Roll Over

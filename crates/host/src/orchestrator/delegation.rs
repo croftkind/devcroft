@@ -93,6 +93,23 @@ pub(super) fn settle_delegation_in_tx(
         child_title.as_str()
     };
 
+    let mut repo_names_by_id: HashMap<String, String> = HashMap::new();
+    let mut rn_stmt = tx.prepare("SELECT workspace_repo_id, repo_name FROM checkout_repos")?;
+    let rn_rows =
+        rn_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for pair in rn_rows {
+        let (id, name) = pair?;
+        repo_names_by_id.insert(id, name);
+    }
+    drop(rn_stmt);
+
+    let structured_result = briefing::result(
+        &delegation_id,
+        conversation_id,
+        outcome,
+        changed_stats,
+        &repo_names_by_id,
+    );
     let mut inbox_upserts = Vec::new();
     match outcome {
         SettlementOutcome::Completed { final_text, .. } => {
@@ -103,17 +120,6 @@ pub(super) fn settle_delegation_in_tx(
                  WHERE delegation_id = ?3",
                 params![summary, now, delegation_id],
             )?;
-
-            let mut repo_names_by_id: HashMap<String, String> = HashMap::new();
-            let mut rn_stmt =
-                tx.prepare("SELECT workspace_repo_id, repo_name FROM checkout_repos")?;
-            let rn_rows =
-                rn_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for pair in rn_rows {
-                let (id, name) = pair?;
-                repo_names_by_id.insert(id, name);
-            }
-            drop(rn_stmt);
 
             let mut total_added = 0_i32;
             let mut total_deleted = 0_i32;
@@ -165,6 +171,7 @@ pub(super) fn settle_delegation_in_tx(
                         "child_conversation_id": conversation_id,
                         "child_request_id": request_id,
                         "child_attempt_id": attempt_id,
+                        "structured_result":structured_result,
                         "child_title": child_title,
                         "summary": summary,
                         "checkpoints": checkpoint_json,
@@ -246,6 +253,7 @@ pub(super) fn settle_delegation_in_tx(
                         "child_conversation_id": conversation_id,
                         "child_request_id": request_id,
                         "child_attempt_id": attempt_id,
+                        "structured_result":structured_result,
                         "child_title": child_title,
                         "status": outcome.status_str(),
                         "error_message": message,
@@ -314,6 +322,7 @@ pub(super) fn settle_delegation_in_tx(
                         "child_conversation_id": conversation_id,
                         "child_request_id": request_id,
                         "child_attempt_id": attempt_id,
+                        "structured_result":structured_result,
                         "child_title": child_title,
                         "status": "cancelled",
                     }),
@@ -459,16 +468,22 @@ pub(super) fn maybe_enqueue_parent_wake_in_tx(
 
     // Gather completed children summary for both the wake prompt and the limit-reached notice.
     let mut child_stmt = tx.prepare(
-        "SELECT d.delegation_id, d.child_conversation_id, c.title, d.result_summary
+        "SELECT d.delegation_id, d.child_conversation_id, c.title,
+                CASE WHEN ?3 THEN d.result_summary ELSE
+                coalesce((SELECT json_extract(t.metadata_json,'$.structured_result') FROM timeline_items t
+                   WHERE t.conversation_id=d.parent_conversation_id AND t.kind='child_completed'
+                     AND json_extract(t.metadata_json,'$.delegation_id')=d.delegation_id
+                   ORDER BY t.item_seq DESC LIMIT 1),d.result_summary) END
          FROM delegations d
          JOIN conversations c ON c.conversation_id = d.child_conversation_id
          WHERE d.session_id = ?1 AND d.batch_id = ?2 AND d.wake_parent = 1
          ORDER BY d.created_at_ms ASC, d.rowid ASC",
     )?;
     let batch_children: Vec<(String, String, String, String)> = child_stmt
-        .query_map(params![session_id, batch_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
+        .query_map(
+            params![session_id, batch_id, next_wake_depth > MAX_AUTO_WAKE_DEPTH],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?
         .collect::<Result<Vec<_>, _>>()?;
     drop(child_stmt);
 
@@ -488,6 +503,10 @@ pub(super) fn maybe_enqueue_parent_wake_in_tx(
         })
         .collect();
 
+    let child_lines = child_lines
+        .into_iter()
+        .map(|line| handoff::authorized_text(tx, parent_conv_id, &line))
+        .collect::<Result<Vec<_>, _>>()?;
     if next_wake_depth > MAX_AUTO_WAKE_DEPTH {
         let notice_body = if child_lines.is_empty() {
             format!(
@@ -639,6 +658,7 @@ pub(super) fn maybe_enqueue_parent_wake_in_tx(
             &json!({
                 "request_id": wake_request_id,
                 "source_kind": "child_completion_wake",
+                "delegation_ids": batch_children.iter().map(|child| &child.0).collect::<Vec<_>>(),
                 "batch_id": batch_id,
                 "wake_depth": next_wake_depth,
             }),
@@ -1070,6 +1090,7 @@ impl Orchestrator {
                 create_delegated_child_in_tx(
                     tx,
                     ChildDelegation {
+                        brief_source_ids: &req.brief_source_ids,
                         workspace_id: &ws_id,
                         session_id: &session_id,
                         command_id: &command_id,
@@ -1144,6 +1165,7 @@ pub(super) fn existing_delegation(
 }
 
 pub(super) struct ChildDelegation<'a> {
+    pub(super) brief_source_ids: &'a [String],
     pub(super) workspace_id: &'a str,
     pub(super) session_id: &'a str,
     pub(super) command_id: &'a str,
@@ -1169,6 +1191,7 @@ pub(super) struct CreatedChild {
 pub(super) fn create_delegated_child_in_tx(
     tx: &rusqlite::Transaction<'_>,
     ChildDelegation {
+        brief_source_ids,
         workspace_id,
         session_id,
         command_id,
@@ -1224,6 +1247,7 @@ pub(super) fn create_delegated_child_in_tx(
         })?
     };
 
+    briefing::compose(tx, &parent_conv_id, brief_source_ids)?;
     let session_repos = load_session_repos_conn(tx, session_id)?;
     let normalized_target_repos = resolve_target_repos(&session_repos, target_repos)?;
     for target_name in &normalized_target_repos {
@@ -1292,6 +1316,7 @@ pub(super) fn create_delegated_child_in_tx(
     let mut metadata = json!({
         "request_id": child_request_id,
         "source_kind": "parent_delegation",
+        "brief_source_ids":brief_source_ids,
         "delegation_id": delegation_id,
         "parent_conversation_id": parent_conv_id,
     });

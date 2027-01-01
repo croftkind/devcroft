@@ -6129,6 +6129,7 @@ for line in sys.stdin:
         "post_request_chunks": [{"text": "UI child finished api changes.", "delay_ms": 5}]
     });
     let child_request = DelegateChildRequest {
+        brief_source_ids: vec![],
         command_id: "cmd-m210-ui-del1".to_owned(),
         workspace_id: ws_id.clone(),
         session_id: session_id.clone(),
@@ -6158,10 +6159,20 @@ for line in sys.stdin:
         .into_inner();
     let replay = client
         .thread_service()
-        .delegate_child(child_request)
+        .delegate_child(child_request.clone())
         .await
         .unwrap()
         .into_inner();
+    let changed = DelegateChildRequest {
+        brief_source_ids: vec!["different".into()],
+        ..child_request
+    };
+    let conflict = client
+        .thread_service()
+        .delegate_child(changed)
+        .await
+        .unwrap_err();
+    assert!(conflict.message().contains("payload changed"));
     assert!(replay.deduplicated);
     assert_eq!(
         replay.delegation.as_ref().unwrap().delegation_id,
@@ -6244,6 +6255,7 @@ for line in sys.stdin:
     let del2 = client
         .thread_service()
         .delegate_child(DelegateChildRequest {
+            brief_source_ids: vec![],
             command_id: "cmd-m210-ui-del2".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),

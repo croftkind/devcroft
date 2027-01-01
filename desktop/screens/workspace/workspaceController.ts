@@ -1662,7 +1662,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
         initialPrompt: promptText,
         child: {
           session: t, returnConversationId: sourceId,
-          title: signal(`Address ${req.reviewTitle}`), targetRepos: signal<string[]>([]),
+          title: signal(`Address ${req.reviewTitle}`), targetRepos: signal<string[]>([]), brief: signal<import("devcroft/native").BriefSourceDto[]>([]),
         },
       });
       return;
@@ -2033,7 +2033,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     try {
       const { conversation } = await ThreadHost.delegateChild({
         commandId, workspaceId, sessionId, prompt: text,
-        title: child.title().trim() || text.slice(0, 48), targetRepos: child.targetRepos(),
+        title: child.title().trim() || text.slice(0, 48), targetRepos: child.targetRepos(), briefSourceIds: child.brief().map(s => s.sourceId),
         providerInstanceId: selection.providerInstanceId, model: selection.model,
         effort: effortToWire(selection.effort), optionsJson,
       });
@@ -2062,7 +2062,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const anchors = draftAnchors()[draftComposerId] ?? [];
     const taskIds = draft.tasks.map((task) => task.taskId);
     const key = JSON.stringify([draft.focus, selection, text, taskIds, serializeAnchors(anchors), optionsJson, continuation()?.spec,
-      child?.title(), child?.targetRepos()]);
+      child?.title(), child?.targetRepos(), child?.brief().map(s => s.sourceId)]);
     let receipt = enqueueReceipts.get(draftComposerId);
     if (receipt?.key !== key) {
       receipt = { key, commandId: nextCommandId(child ? "delegate-child" : "create-session") };

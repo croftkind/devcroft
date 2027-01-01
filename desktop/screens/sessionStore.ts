@@ -12,6 +12,7 @@ export type ChildDraft = {
   returnConversationId: string;
   title: Signal<string>;
   targetRepos: Signal<string[]>;
+  brief: Signal<import("devcroft/native").BriefSourceDto[]>;
 };
 
 export function createSessionStore() {

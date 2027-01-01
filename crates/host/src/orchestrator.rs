@@ -74,6 +74,8 @@ pub(crate) const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DelegateChildInput {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub brief_source_ids: Vec<String>,
     pub prompt: String,
     pub title: Option<String>,
     pub target_repos: Vec<String>,
@@ -1498,6 +1500,7 @@ mod delegation_tests {
 mod recovery;
 use recovery::load_attempt_execution_meta;
 mod admission;
+mod briefing;
 mod delegation;
 mod dispatch;
 mod events;

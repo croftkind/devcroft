@@ -229,6 +229,8 @@ fn tool_schema(name: &str) -> Value {
                         "type": "string",
                         "description": "Clear instruction for the delegated child thread."
                     },
+                    "share_context":{"type":"boolean","description":"Explicitly share only the selected sources. Defaults to false."},
+                    "brief_source_ids":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"Delivered parent item IDs for text, or item_id#0 for its first exact reference. No automatic attachments."},
                     "title": {
                         "type": "string",
                         "description": "Optional concise human-readable title for the child thread."

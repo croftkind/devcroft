@@ -328,6 +328,7 @@ impl LiveProviderSession {
                 {
                     let mut prompt = prompt_with_artifact_anchors(prompt, &anchors);
                     ws.with_conn(|conn| {
+                        briefing::recheck_wake(conn, id, &request, &mut prompt)?;
                         super::warm::restore_after_compact(conn, id, &request, &mut prompt)
                     })?;
                     break Some(SendTurnRequest {
