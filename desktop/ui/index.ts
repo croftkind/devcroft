@@ -28,3 +28,4 @@ export {
   rowPressClass,
   type PopupPlacementHint,
 } from "./motion";
+export { SettingPresets, SettingRow, SettingSwitch } from "./Settings";

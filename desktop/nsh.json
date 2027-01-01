@@ -26,6 +26,8 @@
       },
       "light": {
         "dev-scrim": "#00000066",
+        "dev-preview-light": "#f8f9fb",
+        "dev-preview-dark": "#22252e",
         "dev-inverse": "#ffffff",
         "dev-positive-fill": "#e2f5eb",
         "dev-positive-border": "#96d6b9",
@@ -163,6 +165,8 @@
       },
       "dark": {
         "dev-scrim": "#00000099",
+        "dev-preview-light": "#f8f9fb",
+        "dev-preview-dark": "#22252e",
         "dev-inverse": "#ffffff",
         "dev-positive-fill": "#14271e",
         "dev-positive-border": "#2c5742",
