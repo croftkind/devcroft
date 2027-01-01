@@ -1,8 +1,4 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use devcroft_protocol::v1::{
     TerminalAttachInit, TerminalInput, TerminalResize, terminal_input::Payload as InputPayload,
@@ -24,7 +20,7 @@ use nsh_base::{
     TerminalPalette, TerminalRun, TerminalSize, TerminalStyle, terminal as base_terminal,
 };
 use nsh_core::{Color, platform::Lifecycle, prelude::*};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_stream::{StreamExt, wrappers::UnboundedReceiverStream};
 
 /// Host-local `libghostty-vt` adapter implementing NSH's `TerminalEmulator`.
@@ -500,6 +496,21 @@ fn pixel_dimensions(width: f32, height: f32, ratio: f32) -> (u32, u32) {
     (pixels(width), pixels(height))
 }
 
+// The host resizes the PTY before formatting its snapshot. Its absolute cursor
+// coordinates are only valid on the grid that NSH has actually laid out.
+async fn terminal_attach(
+    terminal_id: String,
+    mut size: watch::Receiver<Option<(u32, u32)>>,
+) -> Option<TerminalAttachInit> {
+    let measured = size.wait_for(Option::is_some).await.ok()?;
+    let (cols, rows) = (*measured)?;
+    Some(TerminalAttachInit {
+        terminal_id,
+        cols,
+        rows,
+    })
+}
+
 /// Native `libghostty-vt` terminal surface backed by a bidirectional gRPC `AttachTerminal` stream.
 #[component(methods = GhosttyTerminalApi)]
 pub fn GhosttyTerminal(
@@ -587,7 +598,7 @@ pub fn GhosttyTerminal(
     let inner_ref = component_ref::<nsh_base::Terminal>();
     let input_tx: Rc<RefCell<Option<mpsc::UnboundedSender<TerminalInput>>>> = Rc::default();
     let stream_task: Rc<RefCell<Option<Spawned<()>>>> = Rc::default();
-    let last_size: Rc<Cell<(u32, u32)>> = Rc::new(Cell::new((80, 24)));
+    let (size_tx, size_rx) = watch::channel(None);
 
     cx.methods(GhosttyTerminalApi {
         inner_ref,
@@ -652,7 +663,6 @@ pub fn GhosttyTerminal(
     {
         let input_tx = Rc::clone(&input_tx);
         let stream_task = Rc::clone(&stream_task);
-        let last_size = Rc::clone(&last_size);
         let escape_state = Rc::clone(&escape_state);
         effect(move || {
             let tid = props.terminal_id.get();
@@ -683,16 +693,9 @@ pub fn GhosttyTerminal(
 
             cx.emit(GhosttyTerminalEvent::StatusChange("connecting".into()));
             let (tx, rx) = mpsc::unbounded_channel();
-            let (cols, rows) = last_size.get();
-            let _ = tx.send(TerminalInput {
-                payload: Some(InputPayload::Attach(TerminalAttachInit {
-                    terminal_id: terminal_id.clone(),
-                    cols,
-                    rows,
-                })),
-            });
             *input_tx.borrow_mut() = Some(tx);
 
+            let size_rx = size_rx.clone();
             let input_tx_task = Rc::clone(&input_tx);
             let spawned = spawn(async move {
                 // Wait for the child ref before opening the stream. The snapshot
@@ -703,6 +706,9 @@ pub fn GhosttyTerminal(
                     }
                     next_frame().await;
                 };
+                let Some(init) = terminal_attach(terminal_id, size_rx).await else {
+                    return;
+                };
                 let open_res = background(async move {
                     let Some((client, generation)) =
                         crate::bridge::connect_existing_async().await?
@@ -710,8 +716,12 @@ pub fn GhosttyTerminal(
                         return Ok(None);
                     };
                     let mut svc = client.terminal_service();
-                    let response = match svc.attach_terminal(UnboundedReceiverStream::new(rx)).await
-                    {
+                    // Keystrokes can already be queued while waiting for layout.
+                    let attach = TerminalInput {
+                        payload: Some(InputPayload::Attach(init)),
+                    };
+                    let input = tokio_stream::once(attach).chain(UnboundedReceiverStream::new(rx));
+                    let response = match svc.attach_terminal(input).await {
                         Ok(response) => response,
                         Err(status) => {
                             if status.code() == tonic::Code::Unavailable {
@@ -840,7 +850,6 @@ pub fn GhosttyTerminal(
 
     let on_data_dispatch = Rc::clone(&dispatch_input);
     let resize_input_tx = Rc::clone(&input_tx);
-    let event_size = Rc::clone(&last_size);
     view()
         .element_ref(&surface)
         .flex_1()
@@ -871,7 +880,10 @@ pub fn GhosttyTerminal(
                 })
                 .on_resize(move |evt: &TerminalEvent| {
                     if let TerminalEvent::Resize(cols, rows) = evt {
-                        event_size.set((*cols, *rows));
+                        // The first layout supplies Attach itself.
+                        if size_tx.send_replace(Some((*cols, *rows))).is_none() {
+                            return;
+                        }
                         if let Some(tx) = resize_input_tx.borrow().as_ref() {
                             let _ = tx.send(TerminalInput {
                                 payload: Some(InputPayload::Resize(TerminalResize {
@@ -888,6 +900,48 @@ pub fn GhosttyTerminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reattach_waits_for_layout_and_restores_the_live_line_after_scrollback() {
+        use futures_util::FutureExt;
+        use libghostty_vt::fmt::{Extras, Format, Formatter};
+
+        let (layout, size) = watch::channel(None);
+        let mut attach = std::pin::pin!(terminal_attach("shell".into(), size.clone()));
+        assert!(attach.as_mut().now_or_never().is_none());
+        layout.send_replace(Some((160, 50)));
+        let init = attach.await.unwrap();
+        assert_eq!((init.cols, init.rows), (160, 50));
+
+        // Mirror the host's resize and VT snapshot on reopening a busy terminal.
+        let mut host = GhosttyVt::new(160, 50).unwrap();
+        for _ in 0..90 {
+            host.vt_write(b"build output\r\n");
+        }
+        host.vt_write(b"building 4s");
+        host.resize(init.cols as u16, init.rows as u16, 8, 16)
+            .unwrap();
+        let mut formatter = Formatter::new(&host).unwrap();
+        formatter
+            .set_format(Format::Vt)
+            .unwrap()
+            .set_extras(Extras::MODES | Extras::CURSOR | Extras::STYLE)
+            .unwrap();
+        let mut desktop =
+            GhosttyEmulator::new(TerminalSize::new(160, 50), 2000, || (8, 16)).unwrap();
+        desktop.feed(&formatter.format_alloc(None).unwrap());
+        assert_eq!(desktop.cursor_position().row, 49);
+        desktop.feed(b" done");
+        assert_eq!(
+            desktop.line(desktop.line_count() - 1).text(),
+            "building 4s done"
+        );
+
+        // Switching tabs on an already mounted surface uses the latest layout.
+        layout.send_replace(Some((120, 36)));
+        let next = terminal_attach("next".into(), size).await.unwrap();
+        assert_eq!((next.cols, next.rows), (120, 36));
+    }
 
     #[test]
     fn reset_clears_scrollback_modes_and_escape_prefix() {
