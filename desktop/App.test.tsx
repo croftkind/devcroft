@@ -13051,7 +13051,7 @@ test("inspector shows five stacked PRs for one checkout and opens an ancestor re
   expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:#3")).toBe(true);
   await app.press(tree + "label:Review PR #3 for part-3");
   await app.waitUntil(() => opened === "pr-3");
-  await app.waitFor("label:Watch PR #3");
+  await app.waitFor("PR #3 Review");
 });
 
 test("inspector nests checkouts by base, moves them after edits and folds each repository independently", async () => {
