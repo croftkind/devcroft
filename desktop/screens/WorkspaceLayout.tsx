@@ -115,11 +115,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const { WorkspaceModals } = createWorkspaceModals(controller, workspaceActions);
 
   const WorkspacePicker = (picker: { placement?: "toolbar" | "sidebar" }) => (
-    <View class={`min-w-0 flex-row items-center gap-1 ${picker.placement === "sidebar" ? "flex-1 justify-between" : "shrink"}`}>
+    <View class={`min-w-0 flex-row items-center gap-1 ${picker.placement === "sidebar" ? "flex-1 justify-between" : "max-w-52 shrink"}`}>
       <WorkspaceSwitcher
         openState={workspaceMenuOpen}
-        inToolbar={picker.placement === "toolbar"}
-        compact={compactHeader()}
+        compact={picker.placement === "toolbar" && compactHeader()}
         general={!workspacePage()}
         workspace={workspacePage() ? activeWorkspace()?.summary ?? null : null}
         workspaces={workspaces()}
@@ -225,7 +224,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const contextTitle = () => showChatTitle() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.();
   const ContextTitle = () => () => !compactHeader() && contextTitle() && (
     <Text role="header" testID={showChatTitle() ? "sticky-chat-title" : "sticky-item-title"}
-      class="mr-3 min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-medium text-dev-body"
+      class="mr-3 min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) font-medium text-dev-body"
       tooltip={<Tooltip><Text class="text-xs text-foreground">{contextTitle()}</Text></Tooltip>}>
       {contextTitle()}
     </Text>
@@ -570,8 +569,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
           style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : titleBarPadding(12) }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-3">
+            {!sidebarOpen() && <WorkspacePicker placement="toolbar" />}
             <ToolbarGroup>
-              {!sidebarOpen() && <WorkspacePicker placement="toolbar" />}
               <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
               {page() === "sessions" && activeWorkspace() && (
                 <ToolbarButton grouped iconOnly accessibilityLabel="New Session" onPress={() => openSessionDraft()}>

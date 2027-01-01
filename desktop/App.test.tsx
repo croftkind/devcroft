@@ -1628,6 +1628,9 @@ test("compact toolbar keeps common actions accessible without the sidebar", asyn
   await app.waitFor("label:Workspace sections");
   const tabs = app.layout("label:Workspace sections")!;
   const add = app.layout("label:New Session")!;
+  const picker = app.layout("label:Workspace")!;
+  const toggle = app.layout("label:Show sidebar")!;
+  expect(toggle.x - picker.x - picker.width).toBeGreaterThanOrEqual(12);
   expect(tabs.x).toBeGreaterThan(add.x + add.width);
   expect(tabs.y).toBeLessThan(add.y + add.height);
   expect(app.shows("id:sidebar-usage")).toBe(false);
@@ -12016,6 +12019,22 @@ test("sidebar settings stays aligned with search across workspace title lengths"
     const picker = app.layout("label:Workspace")!;
     expect(app.layout("label:Settings")!.x).toBe(settings.x);
     expect(picker.x + picker.width).toBeLessThanOrEqual(settings.x);
+
+    await app.press("label:Hide sidebar");
+    await app.waitFor("label:Show sidebar");
+    await app.waitFor("label:Workspace >> text:Work");
+    const dropdown = app.layout("label:Workspace")!;
+    const toggle = app.layout("label:Show sidebar")!;
+    const add = app.layout("label:New Session")!;
+    const tabs = app.layout("label:Workspace sections")!;
+    expect(dropdown.x).toBeGreaterThanOrEqual(76);
+    expect(toggle.x - dropdown.x - dropdown.width).toBeGreaterThanOrEqual(12);
+    expect(add.x + add.width).toBeLessThan(tabs.x);
+    await app.press("label:Workspace");
+    await app.waitFor("label:New Workspace");
+    await app.keyboard.press("escape");
+    await app.press("label:Show sidebar");
+    await app.waitFor("label:Hide sidebar");
   }
 });
 
