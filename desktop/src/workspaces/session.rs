@@ -74,6 +74,7 @@ pub struct SessionRepoDto {
     pub lines_deleted: i32,
     pub updated_at_ms: i64,
     pub local_branches: Vec<String>,
+    pub diff_base_ref: Option<String>,
 }
 
 #[derive(JsObject)]
@@ -248,6 +249,7 @@ impl From<SessionRepo> for SessionRepoDto {
             lines_deleted: repo.lines_deleted,
             updated_at_ms: repo.updated_at_ms,
             local_branches: repo.local_branches,
+            diff_base_ref: (!repo.diff_base_ref.is_empty()).then_some(repo.diff_base_ref),
         }
     }
 }

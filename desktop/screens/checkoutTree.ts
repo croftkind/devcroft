@@ -22,25 +22,6 @@ export type CheckoutGroup = {
   rows: CheckoutRow[];
 };
 
-// A checkout may have a manually selected comparison base. Follow its PR
-// parent only when the chain actually connects back to that base.
-function checkoutParent(
-  branch: string,
-  base: string,
-  byHead: ReadonlyMap<string, TaskPullRequestLinkDto | undefined>,
-): string {
-  const parent = byHead.get(branch)?.baseRef;
-  if (!parent) return base;
-  const seen = new Set([branch]);
-  let current: string | undefined = parent;
-  while (current && !seen.has(current)) {
-    if (current === base) return parent;
-    seen.add(current);
-    current = byHead.get(current)?.baseRef;
-  }
-  return base;
-}
-
 function branchTree(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[], defaultBranch: string) {
   // Branch names can be reused. An open PR supersedes merged history,
   // but multiple open PRs for one head have no unambiguous parent.
@@ -71,7 +52,7 @@ function branchTree(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[], defa
   }
   for (const repo of repos) {
     const base = formatBranchRef(repo.baseRef) || defaultBranch;
-    const branch = checkoutParent(repo.branchName, base, byHead);
+    const branch = repo.diffBaseRef || base;
     const parent = byBranch.get(branch);
     // A checkout of main can compare against origin/main without parenting itself.
     parents.set(repo, parent === repo ? repo.baseRef || base : parent ?? branch);

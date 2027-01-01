@@ -204,12 +204,13 @@ pub(super) fn load_session(
          WHERE tr.session_id = ?1
          ORDER BY wr.repo_name ASC",
     )?;
+    let pull_requests = crate::tasks::session_pull_requests(conn, session_id)?;
     let mut repos = Vec::new();
     let mut rows = repos_stmt.query(params![session_id])?;
     while let Some(row) = rows.next()? {
         let latest_checkpoint_oid: String = row.get(11)?;
         let modified = !latest_checkpoint_oid.is_empty();
-        repos.push(SessionRepo {
+        let mut repo = SessionRepo {
             source_repo_id: row.get(12)?,
             workspace_repo_id: row.get(0)?,
             repo_name: row.get(1)?,
@@ -228,7 +229,17 @@ pub(super) fn load_session(
             updated_at_ms: row.get(10)?,
             local_branches: Vec::new(),
             upstream: String::new(),
-        });
+            diff_base_ref: String::new(),
+        };
+        if let Some(parent) = diff::stack_parent(
+            &pull_requests,
+            &repo.source_repo_id,
+            &repo.branch_name,
+            &repo.base_ref,
+        ) {
+            repo.diff_base_ref.clone_from(&parent.base_ref);
+        }
+        repos.push(repo);
     }
 
     Ok(Session {
@@ -239,7 +250,7 @@ pub(super) fn load_session(
         child_conversations,
         review_conversations,
         repos,
-        pull_requests: crate::tasks::session_pull_requests(conn, session_id)?,
+        pull_requests,
     })
 }
 
@@ -603,6 +614,7 @@ impl WorkspaceManager {
                             updated_at_ms: now_ms(),
                             local_branches: Vec::new(),
                             upstream: String::new(),
+                            diff_base_ref: String::new(),
                         });
                     }
                 }
@@ -671,12 +683,33 @@ impl WorkspaceManager {
                             let stat_result = if !fallback_base_oid.is_empty()
                                 || !base_ref.trim().is_empty()
                             {
-                                let effective_base_oid = resolve_effective_base_oid(
+                                let branch = match &branch_state {
+                                    Some(RepoBranchState::Branch(name)) => name.as_str(),
+                                    Some(RepoBranchState::Detached) => "",
+                                    None => &repo.branch_name,
+                                };
+                                let parent = diff::stack_parent(
+                                    &session.pull_requests,
+                                    &repo.source_repo_id,
+                                    branch,
+                                    &base_ref,
+                                );
+                                repo.diff_base_ref =
+                                    parent.map(|pr| pr.base_ref.clone()).unwrap_or_default();
+                                let effective_base_oid = diff::comparison_oid(
                                     &repo_path,
+                                    "HEAD",
+                                    parent,
                                     &base_ref,
                                     &fallback_base_oid,
                                 );
                                 if effective_base_oid.is_empty() {
+                                    if let Some(pr) = parent {
+                                        repo.lines_added =
+                                            i32::try_from(pr.additions).unwrap_or(i32::MAX);
+                                        repo.lines_deleted =
+                                            i32::try_from(pr.deletions).unwrap_or(i32::MAX);
+                                    }
                                     None
                                 } else {
                                     compute_repo_stat_against_base(&repo_path, &effective_base_oid)

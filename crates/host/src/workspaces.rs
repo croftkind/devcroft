@@ -946,6 +946,6 @@ mod continuation;
 mod sessions;
 use sessions::load_session_summary;
 mod cleanup;
-mod diff;
+pub(crate) mod diff;
 mod storage;
 pub(crate) use storage::measure_dir_bytes;

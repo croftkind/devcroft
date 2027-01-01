@@ -3199,7 +3199,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
       { taskId: "todo", taskNumber: 9, title: "Remaining", status: "todo", description: "Remaining body" },
     ],
     artifacts: [{ artifactId: "plan", title: "Rollout plan", latestRev: 3, relation: "related", mimeType: "text/markdown" }],
-    pullRequests: [{ pullRequestId: "pr-1", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74,
+    pullRequests: [{ pullRequestId: "pr-1", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74, additions: 0, deletions: 0,
       title: "Roll out limits", state: "open", isDraft: false, author: "", baseRef: "", headRef: "", watched: false,
       checksJson: "[]", syncedAtMs: 0, url: "" }],
   };
@@ -13058,8 +13058,8 @@ test("checkout trees share PR ancestors, reuse real checkouts and isolate source
     { ...stackPr(7, "left", "other"), workspaceRepoId: "repo-web" },
   ];
   const groups = checkoutGroups([
-    { ...api, branchName: "left" },
-    { ...api, branchName: "right", workspaceRepoId: "second" },
+    { ...api, diffBaseRef: "shared", branchName: "left" },
+    { ...api, diffBaseRef: "shared", branchName: "right", workspaceRepoId: "second" },
     { ...api, branchName: "first", workspaceRepoId: "third" },
     { ...web, branchName: "left" },
   ], [], prs);
@@ -13126,12 +13126,39 @@ test("inspector shows two merged sibling branches and identifies the checkout", 
   expect(app.count(tree + "label:Diff: api")).toBe(1);
 });
 
+test("branch hover checks out the selected PR or local branch separately", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [{ ...session.repos[0], branchName: "second", localBranches: ["main", "local-work", "second"] }];
+  session.pullRequests = [{ ...stackPr(132, "first", "main"), state: "merged" }];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  const tree = "label:Repository: api >> ";
+  await app.waitFor(tree + "text:local-work");
+  const calls = () => state.calls.filter(({ name }) => name === "WorkspaceHost.checkoutSessionRepos");
+  await app.hover(tree + "text:first");
+  expect(calls().length).toBe(0);
+  await app.press(tree + "label:Check out branch first");
+  await app.waitUntil(() => calls().length === 1);
+  expect(calls()[0].args[3]).toEqual([{
+    workspaceRepoId: "repo-api", branchName: "first", baseRef: "", continueBranch: true, prNumber: 132,
+  }]);
+  await app.hover(tree + "text:local-work");
+  await app.press(tree + "label:Check out branch local-work");
+  await app.waitUntil(() => calls().length === 2);
+  expect(calls()[1].args[3]).toEqual([{
+    workspaceRepoId: "repo-api", branchName: "local-work", baseRef: "", continueBranch: true, sourceSessionId: "session-1",
+  }]);
+});
+
 test("inspector shows five merged stacked PRs for one checkout and opens an ancestor review", async () => {
   const state = createFixtureState();
   const session = state.sessions["session-1"];
-  session.repos = [{ ...session.repos[0], branchName: "part-5", baseRef: "origin/main", localBranches: ["main", "part-5"] }];
+  session.repos = [{ ...session.repos[0], branchName: "part-5", diffBaseRef: "part-4", baseRef: "origin/main", localBranches: ["main", "part-5"] }];
   const prs = [5, 3, 2, 4, 1].map((n) => ({
-    ...stackPr(n, `part-${n}`, n === 1 ? "main" : `part-${n - 1}`), state: "merged",
+    ...stackPr(n, `part-${n}`, n === 1 ? "main" : `part-${n - 1}`), state: "merged", additions: n * 10, deletions: n,
   }));
   session.pullRequests = prs;
   let opened = "";
@@ -13161,7 +13188,13 @@ test("inspector shows five merged stacked PRs for one checkout and opens an ance
   }
   expect(app.shows(tree + "label:Repository card: api >> text:part-5")).toBe(true);
   expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:#3")).toBe(true);
-  await app.press(tree + "label:Review PR #3 for part-3");
+  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:+30")).toBe(true);
+  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:-3")).toBe(true);
+  await app.hover(tree + "label:Review PR #3 for part-3");
+  expect(app.viewStyle(tree + "label:Diff: PR #3")!.effectiveOpacity).toBe(1);
+  expect(app.viewStyle(tree + "label:Check out branch part-3")!.effectiveOpacity).toBe(1);
+  expect(app.viewStyle(tree + "label:Diff: PR #2")!.effectiveOpacity).toBe(0);
+  await app.press(tree + "label:Diff: PR #3");
   await app.waitUntil(() => opened === "pr-3");
   await app.waitFor("PR #3 Review");
 });
@@ -13171,8 +13204,8 @@ test("folding a stack preserves the fork and both checkout branches", () => {
   repo.localBranches = [];
   const prs = Array.from({ length: 5 }, (_, i) => stackPr(i + 1, `step-${i + 1}`, i ? `step-${i}` : "main"));
   const [tree] = checkoutGroups([
-    { ...repo, branchName: "left" },
-    { ...repo, branchName: "right", workspaceRepoId: "other" },
+    { ...repo, diffBaseRef: "step-5", branchName: "left" },
+    { ...repo, diffBaseRef: "step-5", branchName: "right", workspaceRepoId: "other" },
   ], [], [...prs, stackPr(6, "left", "step-5"), stackPr(7, "right", "step-5")]);
   const rows = visibleCheckoutRows(tree.rows, new Set());
   expect(rows.map((row) => [row.label, row.guides])).toEqual([
@@ -13184,7 +13217,7 @@ test("folding a stack preserves the fork and both checkout branches", () => {
 test("long PR stacks keep both ends and the checkout visible and expand in place", async () => {
   const state = createFixtureState();
   const session = state.sessions["session-1"];
-  session.repos = [{ ...session.repos[0], branchName: "part-20", localBranches: ["main", "part-20"] }];
+  session.repos = [{ ...session.repos[0], branchName: "part-20", diffBaseRef: "part-19", localBranches: ["main", "part-20"] }];
   session.pullRequests = Array.from({ length: 20 }, (_, i) =>
     stackPr(i + 1, `part-${i + 1}`, i ? `part-${i}` : "main"));
   const settings = new Map([
@@ -13280,7 +13313,7 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
   const session = state.sessions["session-1"];
   session.repos = [session.repos[0], {
     ...session.repos[0], workspaceRepoId: "checkout-second", repoName: "api-second",
-    branchName: "feature/second", canonicalRelPath: "sessions/session-1/repos/api-second",
+    branchName: "feature/second", diffBaseRef: "devcroft/session-1", canonicalRelPath: "sessions/session-1/repos/api-second",
     writeLockAttemptId: "",
   }];
   session.pullRequests = [
@@ -14515,7 +14548,7 @@ function subtaskLaunchFixture() {
     summary: parent, description: "Enforce account quotas.", comments: [], artifacts: [],
     sessions: [{ ...session.summary, implementation: true }],
     subtasks: [{ taskId: "ticket-8", taskNumber: 8, title: "Add retry banner", status: "todo", description: "Show the retry interval." }],
-    pullRequests: [{ pullRequestId: "pr-74", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74,
+    pullRequests: [{ pullRequestId: "pr-74", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74, additions: 0, deletions: 0,
       title: "Limits", state: "open", isDraft: false, author: "", baseRef: "main", headRef: "feat/limits",
       watched: false, checksJson: "[]", syncedAtMs: 0, url: "" }],
   };

@@ -184,6 +184,30 @@ impl StackedHostHarness {
         }
     }
 
+    async fn pinned_review_base(&self, session_id: &str) -> String {
+        let review = self
+            .orchestrator
+            .start_review(StartReviewRequest {
+                command_id: "cmd-stacked-review".to_owned(),
+                workspace_id: self.ws_id.clone(),
+                session_id: session_id.to_owned(),
+                prompt: "Review part 2".to_owned(),
+                provider_instance_id: self.pi_id.clone(),
+                model: "scripted-1".to_owned(),
+                effort: String::new(),
+                target_repos: vec![self.repo_id.clone()],
+            })
+            .await
+            .unwrap();
+
+        let conv = review.conversation.unwrap();
+        let pinned: Value = serde_json::from_str(&conv.summary.unwrap().pinned_refs_json).unwrap();
+        pinned[&self.repo_id]["base_oid"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     async fn create_checked_out_session(&self, cmd_suffix: &str) -> (String, PathBuf, PathBuf) {
         let session = self
             .orchestrator
@@ -480,28 +504,7 @@ async fn start_review_pins_effective_merge_base_consistent_with_session_diff() {
     assert_eq!(diff.repos[0].base_oid, p1b_oid);
 
     // Independent review must pin the same effective base OID (P1b), NOT stale persisted P1!
-    let review = h
-        .orchestrator
-        .start_review(StartReviewRequest {
-            command_id: "cmd-stacked-review".to_owned(),
-            workspace_id: h.ws_id.clone(),
-            session_id: session_id.clone(),
-            prompt: "Review part 2".to_owned(),
-            provider_instance_id: h.pi_id.clone(),
-            model: "scripted-1".to_owned(),
-            effort: String::new(),
-            target_repos: vec![h.repo_id.clone()],
-        })
-        .await
-        .unwrap();
-
-    let conv = review.conversation.unwrap();
-    let pinned: Value = serde_json::from_str(&conv.summary.unwrap().pinned_refs_json).unwrap();
-    assert_eq!(
-        pinned[&h.repo_id]["base_oid"].as_str(),
-        Some(p1b_oid.as_str()),
-        "review pinned base_oid must match effective merge-base used by sidebar diff"
-    );
+    assert_eq!(h.pinned_review_base(&session_id).await, p1b_oid);
 }
 
 #[tokio::test]
@@ -631,4 +634,98 @@ async fn continued_pr_uses_pull_ref_even_when_origin_branch_points_elsewhere() {
     );
     assert_eq!(repo.branch_name, "feature");
     assert!(repo.upstream.is_empty());
+}
+
+#[tokio::test]
+async fn stacked_pr_diff_includes_dirty_work_and_local_checkout_is_isolated() {
+    let h = StackedHostHarness::new();
+    let (session_id, path, _) = h.create_checked_out_session("stack-pr").await;
+    let main = repo_head_oid(&path).unwrap();
+    run_git(&path, &["config", "commit.gpgsign", "false"]);
+    fs::write(path.join("parent.txt"), "parent\n").unwrap();
+    run_git(&path, &["add", "."]);
+    run_git(&path, &["commit", "-m", "parent"]);
+    let parent = repo_head_oid(&path).unwrap();
+    run_git(&path, &["checkout", "-b", "feat/part-2"]);
+    fs::write(path.join("child.txt"), "one\ntwo\n").unwrap();
+    run_git(&path, &["add", "."]);
+    run_git(&path, &["commit", "-m", "child"]);
+    let child = repo_head_oid(&path).unwrap();
+    fs::write(path.join("dirty.txt"), "dirty\n").unwrap();
+    h.registry.open(&h.ws_id).unwrap().with_tx(|tx| {
+        for (n, base, head, base_oid, head_oid) in [
+            (1, "main", "feat/part-1", &main, &parent),
+            (2, "feat/part-1", "feat/part-2", &parent, &child),
+        ] {
+            tx.execute(
+                "INSERT INTO main.pull_requests (pull_request_id,workspace_repo_id,pr_number,title,author,state,base_ref,head_ref,base_oid,head_oid,session_id,synced_at_ms,additions,deletions)
+                 VALUES (?1,?2,?3,'title','author','merged',?4,?5,?6,?7,?8,1,?3,0)",
+                rusqlite::params![format!("pr-{n}"), h.repo_id, n, base, head, base_oid, head_oid, session_id],
+            )?;
+        }
+        Ok(())
+    }).unwrap();
+    let session = h
+        .workspaces
+        .get_session(&GetSessionRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(session.pull_requests[0].additions, 1);
+    let repo = &session.repos[0];
+    assert_eq!(repo.base_ref, "origin/main");
+    assert_eq!(repo.diff_base_ref, "feat/part-1");
+    assert_eq!(repo.base_oid, parent);
+    assert_eq!(repo.lines_added, 3);
+    let diff = || {
+        h.workspaces
+            .get_session_diff(&GetSessionDiffRequest {
+                workspace_id: h.ws_id.clone(),
+                session_id: session_id.clone(),
+                mode: SessionDiffMode::AgainstBase as i32,
+                workspace_repo_id: h.repo_id.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+            .repos
+            .remove(0)
+    };
+    let changes = diff();
+    assert_eq!(changes.base_ref, "feat/part-1");
+    assert_eq!(changes.lines_added, 3);
+    assert!(changes.unified_patch.contains("dirty.txt"));
+    assert!(!changes.unified_patch.contains("parent.txt"));
+
+    let updated = h
+        .workspaces
+        .checkout_session_repos(CheckoutSessionReposRequest {
+            workspace_id: h.ws_id.clone(),
+            session_id: session_id.clone(),
+            repos: vec![CheckoutRepoSpec {
+                workspace_repo_id: h.repo_id.clone(),
+                branch_name: "feat/part-1".into(),
+                continue_branch: true,
+                source_session_id: session_id.clone(),
+                ..Default::default()
+            }],
+        })
+        .unwrap();
+    assert_eq!(updated.repos.len(), 2);
+    let extra = updated
+        .repos
+        .iter()
+        .find(|r| r.branch_name == "feat/part-1")
+        .unwrap();
+    let copy = h
+        .registry
+        .workspace_dir(&h.ws_id)
+        .unwrap()
+        .join(&extra.canonical_rel_path);
+    assert_eq!(repo_head_oid(&copy).unwrap(), parent);
+    assert!(!copy.join("dirty.txt").exists());
+    assert_eq!(repo_head_oid(&path).unwrap(), child);
+    run_git(&path, &["branch", "-D", "feat/part-1"]);
+    assert_eq!(diff().base_oid, parent);
+    assert_eq!(h.pinned_review_base(&session_id).await, parent);
 }

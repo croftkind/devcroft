@@ -92,6 +92,8 @@ message SessionRepo {
   // The shared mirror. workspace_repo_id identifies the individual session checkout.
   string source_repo_id = 17;
   string upstream = 18;
+  // Effective comparison for this checkout. base_ref remains the configured base.
+  string diff_base_ref = 19;
 }
 
 message Session {

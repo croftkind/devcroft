@@ -524,7 +524,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         session={activeSession()!}
         activeRepos={activeRepos()}
         onProjectionChanged={(sessionId) => loadSession(workspaceId, sessionId)}
-        onCheckoutRepo={async (repoId, branch) => { await checkoutSessionRepo(repoId, activeSession(), branch); }}
+        onCheckoutRepo={async (spec) => { await checkoutSessionRepo(spec); }}
         artifactVersion={artifactVersion()}
         mainSummary={sessionInspectorMainSummary()}
         lockOwner={(attemptId) => lockOwner(attemptId, workspaceId, activeSession()!.summary.sessionId)}

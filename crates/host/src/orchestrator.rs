@@ -40,7 +40,6 @@ use crate::{
         delete_checkpoint_ref, delete_review_ref, finalize_checkpoint_on_disk,
         materialize_review_snapshot, pin_idle_repo_for_review,
         reconcile_orphaned_review_snapshots_in_workspace, remove_review_snapshot_dir,
-        resolve_effective_base_oid, resolve_effective_base_oid_for_target,
     },
     content::{
         MessageAnchor, SessionArtifactRelation, extract_prompt_attachments,

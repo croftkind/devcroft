@@ -2265,15 +2265,14 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     },
   });
 
-  const checkoutSessionRepo = async (repoId: string, session = activeSession(), branchName = "") => {
+  const checkoutSessionRepo = async (spec: CheckoutRepoInputDto, session = activeSession()) => {
     if (!session) return;
     const { workspaceId, sessionId } = session.summary;
     const updated = await WorkspaceHost.checkoutSessionRepos({
       workspaceId,
       sessionId,
-      repos: [{ workspaceRepoId: repoId, baseRef: "", branchName }],
-    }
-    );
+      repos: [spec],
+    });
     if (activeWorkspaceIdRef === workspaceId && activeSession()?.summary.sessionId === sessionId) {
       activeSession.set(updated);
       diffRefreshToken.update((value) => value + 1);

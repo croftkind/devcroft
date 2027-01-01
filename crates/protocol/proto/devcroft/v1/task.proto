@@ -64,6 +64,9 @@ message TaskPullRequestLink {
   int64 synced_at_ms = 13;
   int64 created_at_ms = 14;
   bool is_draft = 15;
+  int64 additions = 16;
+  int64 deletions = 17;
+  string base_oid = 18;
 }
 
 message TaskSessionLink {
