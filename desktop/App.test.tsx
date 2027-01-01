@@ -5797,12 +5797,15 @@ test("the inspector lists children and reviews in creation order under Main and 
     const session = state.sessions["session-1"];
     const instances = state.profiles[0].providerInstances;
     instances.push({ ...instances[0], providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Personal Gemini" });
+    const conversation = state.conversations[session.mainConversationId];
+    conversation.pendingRequests = [];
+    conversation.summary.pendingRequestCount = 0;
+    conversation.summary.activeAttemptStatus = conversation.attempts[0].status = "running";
     const child = {
-      ...state.conversations[session.mainConversationId].summary,
+      ...conversation.summary,
       parentConversationId: session.mainConversationId, conversationId: "child", kind: "session_child",
       providerInstanceId: "pi-agy",
       title: "Investigate and fix inconsistent per-account rate limits across regions",
-      activeAttemptStatus: "running", pendingRequestCount: 0,
     };
     const start = child.createdAtMs;
     session.childConversations = [
@@ -5843,8 +5846,16 @@ test("the inspector lists children and reviews in creation order under Main and 
     expect(app.shows(`${review} >> text:Codex Work`)).toBe(false);
     expect(app.shows(`${fix} >> text:Blocked`)).toBe(true);
     expect(app.layout(`${review} >> text:Audit`)!.width).toBe(app.layout(`${row} >> text:${child.title}`)!.width);
+    const iconOpacity = (thread: string) => Math.round(app.viewStyle(`${thread} >> id:thread-provider-icon`)!.effectiveOpacity * 100);
+    expect(iconOpacity(main)).toBe(100);
+    expect(iconOpacity(row)).toBe(45);
     await app.hover(row);
     await app.waitFor("Personal Gemini · Running");
+    expect(iconOpacity(row)).toBe(100);
+    expect(iconOpacity(main)).toBe(100);
+    expect(iconOpacity(review)).toBe(45);
+    await app.hover(section);
+    expect(iconOpacity(row)).toBe(45);
     await app.press(section);
     await app.waitUntil(() => !app.shows(main));
     expect(app.accessibility(section)?.expanded).toBe(false);
