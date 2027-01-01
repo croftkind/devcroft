@@ -48,6 +48,7 @@ Follow the [NSH Design Guides](https://nsh.dev/docs/design-guides/) and macOS de
 - **Use the semantic spacing scale.** Rely on the standard scale (`2, 4, 8, 12, 16, 24, 32` pt via Tailwind utilities) and avoid arbitrary point literals (`p-[13px]`) except audited physical exceptions (1px hairlines, window chrome insets, raster sizes).
 - **Ownership of space.** Internal padding belongs to the component; gaps between sibling elements belong to the parent container. Tighter spacing indicates tighter grouping.
 - **Stable desktop proportions.** Constrain sidebars and panels with explicit `min-w-*` / `w-*` / `max-w-*` bounds rather than arbitrary percentages so detail panes absorb remaining space cleanly.
+- **Keep the bottom dock inside the center pane.** Mount `NavigationStatusBar` below the center content in `WorkspaceLayout` in both Default and Neovim modes. The sidebar and inspector extend to the bottom of the window. Use the measured center pane width for shortcut and usage overflow, and verify alignment when either side pane is resized or collapsed.
 - **Scaled typography.** Use `Text` and `Input` from `desktop/screens/fontScale.tsx` so typography respects user font-scale presets and navigation focus tracking. Verify changes across font-scale sizes, not only the default size.
 
 ### Motion (`desktop/ui/motion.ts`)

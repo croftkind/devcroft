@@ -553,8 +553,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const floating = () => floatingChatToolbarHeight() > 0 && !stacked();
     return (
       <View class={floating() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0 bg-dev-canvas"}
-        style={floating() ? toolbarBackdrop() : undefined}
-        onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}>
+        style={floating() ? toolbarBackdrop() : undefined}>
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
           style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : titleBarPadding(12) }}>
           <View class="min-w-0 flex-1 flex-row items-center gap-3">
@@ -1066,7 +1065,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                   handleClass={sidebarResizeHandleClass}
                 >
                   <ResizablePanel minSize={180} class="min-h-0 min-w-0 flex-1">
-                    <View class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>
+                    <View onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}
+                      class={`relative min-h-0 min-w-0 flex-1 ${isSessionSelected() && !sessionSurfaceOpen() ? "bg-dev-conversation" : centerPaneSurfaceClass}`}>
                       {focusRingInChatColumn() && <PaneFocusRing pane="center" />}
                       {columnTitleBar() && !sessionSurfaceOpen() && <CenterPaneHeader />}
                       <View class="relative min-h-0 flex-1 flex-row">
@@ -1189,6 +1189,33 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         return null;
                       }}
                       </View>
+                      <NavigationStatusBar
+                        paneWidth={canvasWidth()}
+                        paneShortcuts={paneShortcuts}
+                        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
+                        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
+                        commandOpen={workspaceCommandOpen()}
+                        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
+                        onCloseCommand={() => workspaceCommandOpen.set(false)}
+                        onQuit={() => {
+                          if (sessionSurfaceOpen()) returnToSessionChat();
+                          else if (terminalOpen()) terminalOpen.set(false);
+                          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++controller.prTargetNonce });
+                          else navigate("sessions");
+                        }}
+                        registry={actionRegistry}
+                        settingsOpen={!!settingsPage()}
+                        onPress={() => batch(() => {
+                          settingsSection.set("Keybindings");
+                          navigate("settings");
+                        })}
+                        onPalette={() => toggleHeaderDialog("switcher")}
+                      >
+                        <UsageLimitsPopover paneWidth={canvasWidth()} usage={usage} open={headerDialog() === "usage"}
+                          onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
+                          profiles={profiles()}
+                          onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
+                      </NavigationStatusBar>
                     </View>
                   </ResizablePanel>
                   <ResizablePanel
@@ -1208,32 +1235,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </ResizablePanel>
           </ResizablePanelGroup>
           </View>
-          <NavigationStatusBar
-            paneShortcuts={paneShortcuts}
-            viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
-            onHelp={() => toggleHeaderDialog("keybindingsHelp")}
-            commandOpen={workspaceCommandOpen()}
-            onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
-            onCloseCommand={() => workspaceCommandOpen.set(false)}
-            onQuit={() => {
-              if (sessionSurfaceOpen()) returnToSessionChat();
-              else if (terminalOpen()) terminalOpen.set(false);
-              else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++controller.prTargetNonce });
-              else navigate("sessions");
-            }}
-            registry={actionRegistry}
-            settingsOpen={!!settingsPage()}
-            onPress={() => batch(() => {
-              settingsSection.set("Keybindings");
-              navigate("settings");
-            })}
-            onPalette={() => toggleHeaderDialog("switcher")}
-          >
-            <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
-              onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-              profiles={profiles()}
-              onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
-          </NavigationStatusBar>
         </View>
       )}
 

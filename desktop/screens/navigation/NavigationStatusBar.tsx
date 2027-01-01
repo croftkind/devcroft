@@ -1,6 +1,6 @@
-import { Overlay, Scroll, Text, View, cleanup, keymap, signal, windowSize, type JSX } from "nsh";
+import { Overlay, Scroll, View, cleanup, computed, keymap, signal, type JSX } from "nsh";
 import { Input } from "nsh/base";
-import { scaleFont } from "../fontScale";
+import { Text, scaleFont } from "../fontScale";
 import { Button, Toast } from "../../ui";
 import type { ActionRegistry } from "./actionRegistry";
 import { resolveStatusBarShortcuts, type PaneShortcut } from "./keymapEngine";
@@ -64,6 +64,7 @@ function CommandLine(props: { registry: ActionRegistry; close: () => void; quit:
 }
 
 export function NavigationStatusBar(props: {
+  paneWidth: number;
   registry: ActionRegistry;
   paneShortcuts: () => PaneShortcut[];
   settingsOpen: boolean;
@@ -77,6 +78,7 @@ export function NavigationStatusBar(props: {
   onQuit: () => void;
   onPress: () => void;
 }) {
+  const compact = computed(() => props.paneWidth < scaleFont(720));
   const navigation = () => {
     if (!isNeovimPreset()) {
       return (
@@ -94,7 +96,6 @@ export function NavigationStatusBar(props: {
     const showActionKeys = navigationMode() === "normal" && !props.commandOpen;
     const pending = pendingKeys();
     const shortcuts = resolveStatusBarShortcuts(props.registry, props.settingsOpen, props.paneShortcuts());
-    const compact = windowSize().width < scaleFont(720);
     return (
       <>
         <Button embedded
@@ -117,10 +118,10 @@ export function NavigationStatusBar(props: {
         ) : (
           <Scroll horizontal scrollbar={false} fadingEdgeLength={12} class="min-w-0 flex-1" contentClass="flex-row items-center gap-2">
             {shortcuts.left.map(renderShortcut)}
-            {(compact || (!props.settingsOpen && !!props.viewLabel)) && shortcuts.right.map(renderShortcut)}
+            {(compact() || (!props.settingsOpen && !!props.viewLabel)) && shortcuts.right.map(renderShortcut)}
           </Scroll>
         )}
-        {!compact && !props.settingsOpen && props.viewLabel ? (
+        {!compact() && !props.settingsOpen && props.viewLabel ? (
           <View class="shrink-0 flex-row items-center gap-2">
             <View class="flex-row items-center gap-1.5 border-l border-dev-divider pl-2">
               <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
@@ -133,7 +134,7 @@ export function NavigationStatusBar(props: {
               {renderShortcut({ key: showActionKeys ? "?" : "", label: "Help" })}
             </Button>
           </View>
-        ) : !compact && shortcuts.right.length ? (
+        ) : !compact() && shortcuts.right.length ? (
           <View class="shrink-0 flex-row items-center gap-2 border-l border-dev-outline pl-2">
             {shortcuts.right.map(renderShortcut)}
           </View>
@@ -146,7 +147,7 @@ export function NavigationStatusBar(props: {
     <>
       <View testID="navigation-status-bar"
         class="h-8 shrink-0 flex-row items-center gap-2 border-t border-dev-divider bg-dev-chrome px-2">
-        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2 overflow-hidden">
           {navigation}
         </View>
         {isNeovimPreset() && <View class="h-4 w-px shrink-0 bg-dev-divider" />}

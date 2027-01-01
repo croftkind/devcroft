@@ -45,6 +45,7 @@ function badgeWindow({ windows, badgeDurationMinutes }: ReturnType<typeof usageW
 }
 
 export function UsageLimitsPopover(props: {
+  paneWidth: number;
   usage: UsageStore;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -148,10 +149,11 @@ export function UsageLimitsPopover(props: {
     });
   });
 
+  const minimal = () => props.paneWidth < scaleFont(280);
   const dockBadges = computed(() => {
     const all = badges();
     // Leave half the dock for navigation and keep the row stable as percentages change.
-    const available = windowSize().width / 2 - scaleFont(84); // "Remaining" and padding
+    const available = props.paneWidth / 2 - scaleFont(84); // "Remaining" and padding
     const badgeWidth = scaleFont(72); // icon, 100% and spacing
     if (all.length <= MAX_DOCK_BADGES && all.length * badgeWidth <= available) return all;
     const slots = Math.floor((available - scaleFont(32)) / badgeWidth);
@@ -193,11 +195,13 @@ export function UsageLimitsPopover(props: {
           accessibilityHint={badges().map(badge => badge.hint).join(", ")}
           class="min-h-7 gap-2 rounded-lg px-1 py-0 hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed">
           {!badges().length ? (
-            <Text class="text-xs text-dev-secondary">Usage &amp; Limits</Text>
+            minimal() ? <Icon name="barChart" size={14} /> : <Text class="text-xs text-dev-secondary">Usage &amp; Limits</Text>
           ) : (
             <>
-              <Text class="shrink-0 text-xs text-dev-secondary"
-                tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Remaining</Text>
+              {!minimal() && (
+                <Text class="shrink-0 text-xs text-dev-secondary"
+                  tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Remaining</Text>
+              )}
               <View class="flex-row items-center gap-3">
                 {dockBadges().map(({ instance, percent, hint }) => (
                   <View testID={`usage-badge-${instance.providerInstanceId}`}
@@ -209,7 +213,7 @@ export function UsageLimitsPopover(props: {
                     </Text>
                   </View>
                 ))}
-                {dockBadges().length < badges().length && (
+                {!minimal() && dockBadges().length < badges().length && (
                   <Text class="text-xs font-medium text-dev-secondary">+{badges().length - dockBadges().length}</Text>
                 )}
               </View>
