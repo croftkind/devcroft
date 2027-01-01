@@ -844,11 +844,19 @@ pub(crate) fn load_workspace_conversation_snapshot(
 }
 
 // Idle estimates, not a guarantee of provider cache retention.
-pub(crate) fn cache_ttl_ms(provider: &str) -> i64 {
-    if provider == "claude" {
-        5 * 60_000
-    } else {
-        60 * 60_000
+pub(crate) fn cache_ttl_ms(provider: &str, config: &str, observed: Option<i64>) -> Option<i64> {
+    let minutes = serde_json::from_str::<Value>(config)
+        .ok()
+        .and_then(|config| config["cache_ttl_minutes"].as_i64());
+    let default_minutes = if provider == "claude" { 5 } else { 60 };
+    match minutes {
+        Some(0) => None,
+        Some(n @ 1..=crate::profiles::MAX_CACHE_MINUTES) => Some(n * 60_000),
+        _ => Some(
+            observed
+                .filter(|ttl| *ttl > 0)
+                .unwrap_or(default_minutes * 60_000),
+        ),
     }
 }
 
@@ -861,7 +869,7 @@ fn cold_wake(
     // Rollover clears native sessions but retains historical attempt usage.
     let native = conn
         .query_row(
-            "SELECT n.native_ref, n.cwd, n.updated_at_ms, p.provider
+            "SELECT n.native_ref, n.cwd, n.updated_at_ms, p.provider, p.config_json, n.observed_cache_ttl_ms
          FROM native_sessions n JOIN provider_instances p USING(provider_instance_id)
          WHERE n.conversation_id = ?1 AND n.provider_instance_id = ?2
          ORDER BY n.updated_at_ms DESC, n.rowid DESC LIMIT 1",
@@ -871,15 +879,14 @@ fn cold_wake(
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
+                    cache_ttl_ms(&r.get::<_, String>(3)?, &r.get::<_, String>(4)?, r.get(5)?),
                 ))
             },
         )
         .optional()?;
-    let Some((native_ref, cwd, last_activity_at_ms, provider)) = native else {
+    let Some((native_ref, cwd, last_activity_at_ms, Some(cache_ttl_ms))) = native else {
         return Ok(None);
     };
-    let cache_ttl_ms = cache_ttl_ms(&provider);
     Ok(attempts.iter().rev().find_map(|attempt| {
         if attempt.native_conversation_id != native_ref || attempt.cwd != cwd {
             return None;
@@ -1251,10 +1258,10 @@ mod cold_wake_tests {
     fn tracks_latest_context_for_live_native_session_and_provider_ttl() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("
-            CREATE TABLE native_sessions(conversation_id, provider_instance_id, native_ref, cwd, updated_at_ms);
-            CREATE TABLE provider_instances(provider_instance_id, provider);
-            INSERT INTO provider_instances VALUES ('pi', 'claude');
-            INSERT INTO native_sessions VALUES ('thread', 'pi', 'current', '/repo', 1000);
+            CREATE TABLE native_sessions(conversation_id, provider_instance_id, native_ref, cwd, updated_at_ms, observed_cache_ttl_ms);
+            CREATE TABLE provider_instances(provider_instance_id, provider, config_json);
+            INSERT INTO provider_instances VALUES ('pi', 'claude', '{}');
+            INSERT INTO native_sessions VALUES ('thread', 'pi', 'current', '/repo', 1000, NULL);
         ").unwrap();
         let summary = ConversationSummary {
             conversation_id: "thread".into(),
@@ -1281,8 +1288,34 @@ mod cold_wake_tests {
         assert_eq!(cold.last_activity_at_ms, 1000);
         assert_eq!(cold.last_context_used_tokens, 142000);
         assert_eq!(cold.last_context_capacity_tokens, 200000);
-        conn.execute("UPDATE provider_instances SET provider='codex'", [])
+        conn.execute(
+            "UPDATE native_sessions SET observed_cache_ttl_ms=3600000",
+            [],
+        )
+        .unwrap();
+        assert_eq!(wake(300001).unwrap().cache_ttl_ms, 3_600_000);
+        assert!(!wake(300001).unwrap().cache_likely_expired);
+        let configure = |minutes| {
+            conn.execute(
+                "UPDATE provider_instances SET config_json=json_object('cache_ttl_minutes', ?1)",
+                [minutes],
+            )
             .unwrap();
+        };
+        configure(12);
+        assert_eq!(wake(0).unwrap().cache_ttl_ms, 720_000);
+        assert!(wake(720001).unwrap().cache_likely_expired);
+        configure(0);
+        assert!(wake(9999999).is_none());
+        configure(-1);
+        assert_eq!(wake(0).unwrap().cache_ttl_ms, 3_600_000);
+        conn.execute("UPDATE native_sessions SET observed_cache_ttl_ms=NULL", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE provider_instances SET provider='codex', config_json='{}'",
+            [],
+        )
+        .unwrap();
         assert!(!wake(3600000).unwrap().cache_likely_expired);
         assert!(wake(3600001).unwrap().cache_likely_expired);
         assert!(cold_wake(&conn, &summary, &[], 9999999).unwrap().is_none());

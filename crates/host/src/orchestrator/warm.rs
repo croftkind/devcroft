@@ -19,20 +19,20 @@ fn eligible_turn(
     check: Check,
 ) -> Result<Option<i64>, HostError> {
     let turn = conn.query_row(
-        "SELECT w.created_at_ms, a.completed_at_ms, p.provider, s.session_id
+        "SELECT w.created_at_ms, a.completed_at_ms, p.provider, s.session_id, p.config_json, n.observed_cache_ttl_ms
          FROM attempts a JOIN work_requests w USING(request_id)
          JOIN conversations c USING(conversation_id)
          JOIN sessions s USING(session_id)
          JOIN workspaces ws ON ws.workspace_id = s.workspace_id
          JOIN provider_instances p ON p.provider_instance_id = c.provider_instance_id
+         JOIN native_sessions n ON n.conversation_id = c.conversation_id
+           AND n.provider_instance_id = c.provider_instance_id AND n.cwd = a.cwd
+           AND n.native_ref = a.native_conversation_id AND n.native_ref <> ''
          WHERE c.conversation_id = ?1 AND a.attempt_id = ?2
            AND c.kind = 'session_main' AND s.cleanup_phase = 'active' AND s.cleanup_op IS NULL
            AND w.status = 'completed' AND a.status = 'completed' AND trim(w.prompt) <> '/compact'
            AND p.provider IN ('claude','codex','antigravity','opencode')
            AND w.provider_instance_id = c.provider_instance_id
-           AND EXISTS (SELECT 1 FROM native_sessions n WHERE n.conversation_id = ?1
-             AND n.provider_instance_id = c.provider_instance_id AND n.cwd = a.cwd
-             AND n.native_ref = a.native_conversation_id AND n.native_ref <> '')
            AND a.completed_at_ms IS NOT NULL
            AND json_extract(a.usage_json, '$.context.usedTokens') >=
              max(ws.warm_compaction_tokens, CASE WHEN ?3 THEN 80000 ELSE 60000 END)
@@ -51,13 +51,16 @@ fn eligible_turn(
            AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.session_id = s.session_id
              AND d.status IN ('active','blocked'))",
         params![conversation, attempt, check != Check::Suggest],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?,
+            crate::threads::cache_ttl_ms(&r.get::<_, String>(2)?, &r.get::<_, String>(4)?, r.get(5)?),
+            r.get::<_, String>(3)?))
     ).optional()?;
-    let Some((start, completed, provider, session)) = turn else {
+    let Some((start, completed, Some(ttl), session)) = turn else {
         return Ok(None);
     };
     let age = now.saturating_sub(completed);
-    if !(0..crate::threads::cache_ttl_ms(&provider)).contains(&age)
+    if !(0..ttl).contains(&age)
+        || (check == Check::Schedule && ttl <= IDLE_MS)
         || (check == Check::Enqueue && age < IDLE_MS)
         || crate::db::workspace::has_active_attempts_for_session_conn(conn, &session)?
     {
@@ -153,10 +156,10 @@ pub(super) fn check_idle_turn(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn fixture() -> (tempfile::TempDir, Connection) {
+    pub(in crate::orchestrator) fn fixture() -> (tempfile::TempDir, Connection) {
         let dir = tempfile::tempdir().unwrap();
         drop(HostDb::open(dir.path()).unwrap());
         let conn = crate::db::open_sqlite(&dir.path().join("host.db")).unwrap();
@@ -271,6 +274,44 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn observed_lifetime_and_overrides_gate_suggestions_scheduling_and_enqueue() {
+        let (_dir, db) = fixture();
+        db.execute_batch(
+            "UPDATE workspaces SET idle_compaction=1;
+            UPDATE main.native_sessions SET observed_cache_ttl_ms=3600000;",
+        )
+        .unwrap();
+        let eligible = |check, idle| {
+            eligible_turn(&db, "c", "a", 20 + idle, check)
+                .unwrap()
+                .is_some()
+        };
+        for check in [Check::Suggest, Check::Schedule, Check::Enqueue] {
+            assert!(eligible(check, 600_000));
+            assert!(!eligible(check, 3_600_000));
+        }
+        db.execute_batch(
+            "UPDATE provider_instances SET config_json=json_object('cache_ttl_minutes', 5)",
+        )
+        .unwrap();
+        assert!(!eligible(Check::Suggest, 600_000));
+        assert!(!eligible(Check::Enqueue, 600_000));
+        db.execute_batch(
+            "UPDATE provider_instances SET config_json=json_object('cache_ttl_minutes', 2)",
+        )
+        .unwrap();
+        assert!(eligible(Check::Suggest, 0));
+        assert!(!eligible(Check::Schedule, 0));
+        db.execute_batch(
+            "UPDATE provider_instances SET config_json=json_object('cache_ttl_minutes', 0)",
+        )
+        .unwrap();
+        assert!(!eligible(Check::Suggest, 0));
+        assert!(!eligible(Check::Schedule, 0));
+        assert!(!eligible(Check::Enqueue, IDLE_MS));
     }
 
     #[test]

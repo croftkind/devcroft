@@ -17,14 +17,19 @@ pub struct ProviderUsage {
     pub turn: Option<TurnUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_ms: Option<u64>,
 }
 
 impl ProviderUsage {
     pub fn attempt_details(&self) -> Option<Self> {
-        (self.turn.is_some() || self.context.is_some()).then(|| Self {
-            turn: self.turn.clone(),
-            context: self.context.clone(),
-            ..Self::default()
+        (self.turn.is_some() || self.context.is_some() || self.cache_ttl_ms.is_some()).then(|| {
+            Self {
+                turn: self.turn.clone(),
+                context: self.context.clone(),
+                cache_ttl_ms: self.cache_ttl_ms,
+                ..Self::default()
+            }
         })
     }
 
@@ -49,6 +54,7 @@ impl ProviderUsage {
         }
         self.turn = update.turn.or(self.turn.take());
         self.context = update.context.or(self.context.take());
+        self.cache_ttl_ms = update.cache_ttl_ms.or(self.cache_ttl_ms);
     }
 }
 
@@ -300,6 +306,27 @@ pub(crate) fn claude_input_tokens(usage: &Value) -> Option<u64> {
     )
 }
 
+fn claude_cache_ttl_ms(usage: &Value, model: Option<&Value>) -> Option<u64> {
+    let creation = &usage["cache_creation"];
+    let mut short = creation["ephemeral_5m_input_tokens"].as_u64();
+    let mut long = creation["ephemeral_1h_input_tokens"].as_u64();
+    // modelUsage can be cumulative. Explicit zero writes on this turn take precedence.
+    if short.is_none() && long.is_none() && usage["cache_creation_input_tokens"].as_u64() != Some(0)
+    {
+        let model = model?;
+        short = model["cacheCreationEphemeral5mInputTokens"].as_u64();
+        long = model["cacheCreationEphemeral1hInputTokens"].as_u64();
+    }
+    // With mixed lifetimes, the full context is only warm until the first expiry.
+    if short.unwrap_or_default() > 0 {
+        Some(5 * 60_000)
+    } else if long.unwrap_or_default() > 0 {
+        Some(60 * 60_000)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn claude_turn(result: &Value, last_input: Option<(&str, u64)>) -> ProviderUsage {
     let usage = &result["usage"];
     let input_tokens = claude_input_tokens(usage);
@@ -322,7 +349,7 @@ pub(crate) fn claude_turn(result: &Value, last_input: Option<(&str, u64)>) -> Pr
             result["total_cost_usd"].as_f64()
         },
     };
-    let context = result["modelUsage"].as_object().and_then(|models| {
+    let model = result["modelUsage"].as_object().and_then(|models| {
         let matched_model = last_input.and_then(|(model, _)| {
             models.get(model).or_else(|| {
                 models.iter().find_map(|(name, usage)| {
@@ -342,15 +369,22 @@ pub(crate) fn claude_turn(result: &Value, last_input: Option<(&str, u64)>) -> Pr
                 .then(|| models.values().next())
                 .flatten()
         })?;
+        Some((
+            model,
+            matched_model.and(last_input).map(|(_, tokens)| tokens),
+        ))
+    });
+    let context = model.and_then(|(model, used_tokens)| {
         Some(ContextUsage {
             capacity_tokens: model["contextWindow"].as_u64()?,
-            used_tokens: matched_model.and(last_input).map(|(_, tokens)| tokens),
+            used_tokens,
             estimated: true,
         })
     });
     ProviderUsage {
         turn: (turn != TurnUsage::default()).then_some(turn),
         context,
+        cache_ttl_ms: claude_cache_ttl_ms(usage, model.map(|(model, _)| model)),
         ..Default::default()
     }
 }
@@ -560,6 +594,10 @@ mod tests {
             Some(("claude-haiku-4-5-20251001", 28_816)),
         ));
         assert_eq!(usage.plan.as_deref(), Some("Claude Team"));
+        assert_eq!(
+            usage.attempt_details().unwrap().cache_ttl_ms,
+            Some(3_600_000)
+        );
         let windows = usage.windows.unwrap();
         assert_eq!(windows[0].used_percent, Some(53.0));
         assert_eq!(windows[1].used_percent, Some(64.0));
@@ -576,6 +614,41 @@ mod tests {
         assert_eq!(context.capacity_tokens, 200_000);
         assert!(context.estimated);
         assert_eq!(turn.cost_usd, Some(0.0328658));
+    }
+
+    #[test]
+    fn claude_observes_cache_writes_and_retains_the_last_ttl_on_reads() {
+        use serde_json::json;
+        let mut result = json!({"modelUsage": {
+            "other": {"cacheCreationEphemeral5mInputTokens": 10},
+            "active": {"cacheCreationEphemeral1hInputTokens": 20}
+        }});
+        let turn = |result: &Value| claude_turn(result, Some(("active", 123)));
+        let mut usage = turn(&result);
+        assert_eq!(usage.cache_ttl_ms, Some(3_600_000));
+        assert_eq!(claude_turn(&result, None).cache_ttl_ms, None);
+        assert_eq!(
+            claude_turn(&result, Some(("other", 123))).cache_ttl_ms,
+            Some(300_000)
+        );
+
+        for long in [0, 100] {
+            result["usage"] = json!({"cache_creation": {
+                "ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": long
+            }});
+            usage.merge(turn(&result));
+            assert_eq!(usage.cache_ttl_ms, Some(300_000));
+        }
+        result["usage"] = json!({"cache_read_input_tokens": 123, "cache_creation": {
+            "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0
+        }});
+        let read = turn(&result);
+        assert_eq!(read.cache_ttl_ms, None);
+        usage.merge(read);
+        assert_eq!(
+            serde_json::to_value(usage.attempt_details()).unwrap()["cacheTtlMs"],
+            300_000
+        );
     }
 
     #[test]

@@ -1002,7 +1002,8 @@ fn upsert_native_session_in_tx(
     if let Some(id) = existing {
         tx.execute(
             "UPDATE main.native_sessions
-             SET native_ref = ?1, last_scope_hash = ?2, last_tasks_hash = ?3, updated_at_ms = ?4
+             SET observed_cache_ttl_ms = CASE WHEN native_ref = ?1 THEN observed_cache_ttl_ms END,
+                 native_ref = ?1, last_scope_hash = ?2, last_tasks_hash = ?3, updated_at_ms = ?4
              WHERE native_session_id = ?5",
             params![native_ref, last_scope_hash, last_tasks_hash, now, id],
         )?;

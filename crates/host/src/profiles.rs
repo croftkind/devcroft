@@ -1303,6 +1303,9 @@ struct ValidatedInstance {
     config_json: String,
 }
 
+// The desktop schedules expiry using a signed 32-bit millisecond timer.
+pub(crate) const MAX_CACHE_MINUTES: i64 = i32::MAX as i64 / 60_000;
+
 fn validate_provider_instances(
     inputs: &[ProviderInstanceInput],
 ) -> Result<Vec<ValidatedInstance>, HostError> {
@@ -1345,6 +1348,15 @@ fn validate_provider_instances(
                 return Err(HostError::InvalidArgument(
                     "provider config_json must be a JSON object".to_owned(),
                 ));
+            }
+            if let Some(ttl) = parsed.get("cache_ttl_minutes")
+                && !ttl
+                    .as_i64()
+                    .is_some_and(|n| (0..=MAX_CACHE_MINUTES).contains(&n))
+            {
+                return Err(HostError::InvalidArgument(format!(
+                    "cache_ttl_minutes must be an integer between 0 and {MAX_CACHE_MINUTES}"
+                )));
             }
             parsed.to_string()
         };
@@ -1657,6 +1669,29 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_ttl_override_accepts_off_or_whole_minutes() {
+        let validate = |minutes| {
+            validate_provider_instances(&[ProviderInstanceInput {
+                provider: ProviderKind::Codex as i32,
+                display_name: "Codex".into(),
+                config_json: json!({"cache_ttl_minutes":minutes}).to_string(),
+                ..Default::default()
+            }])
+        };
+        for valid in [json!(0), json!(5), json!(MAX_CACHE_MINUTES)] {
+            assert!(validate(valid).is_ok());
+        }
+        for invalid in [
+            json!(-1),
+            json!(1.5),
+            json!("60"),
+            json!(MAX_CACHE_MINUTES + 1),
+        ] {
+            assert!(validate(invalid).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn acp_model_discovery_preserves_prechecks_and_sign_in_details() {

@@ -2,6 +2,7 @@ import { Storage, signal } from "nsh";
 import type { ConversationSnapshotDto } from "devcroft/native";
 
 export const minimumColdTokens = 50_000;
+// A short cache lifetime can warn sooner, but never shorten the idle minimum for a handoff.
 export const autoIdleMs = 3_600_000;
 
 export function isColdWake(wake: ConversationSnapshotDto["coldWake"], now: number) {
