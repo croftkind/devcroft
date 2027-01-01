@@ -20,7 +20,7 @@ import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane, showToast } from "./navigation/navigationStore";
 import { Text, scaleFont } from "./fontScale";
 import { Editor, type EditorRef } from "nsh/base";
-import { MenuButton, Button, Dialog, Popover } from "../ui";
+import { MenuButton, Button, Dialog, DialogSurface, Popover } from "../ui";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft/native";
 import { ArtifactDiff } from "./ArtifactDiff";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -302,7 +302,6 @@ export function createArtifactView(props: {
         )}
         <Popover placement="bottom" align="end" offset={6} open={actionsOpen()}
           onOpenChange={({ open }) => { actionsOpen.set(open); detailsOpen.set(false); }}
-          popupClass="rounded-lg border border-dev-divider bg-dev-panel p-1 shadow-xl"
           trigger={<Button iconOnly embedded accessibilityLabel="Artifact actions" class="h-[22px] w-[22px] items-center justify-center rounded-md border border-dev-divider bg-dev-row-hover hover:bg-dev-row-hover">
             <Icon name="more" size={13} />
           </Button>}>
@@ -364,14 +363,14 @@ export function createArtifactView(props: {
       </View>}
       {confirmation() && <Dialog accessibilityLabel="Confirm artifact restore" class="absolute inset-0 items-center justify-center"
         onOpenChange={({ open }) => { if (!open && !restoring()) confirmation.set(undefined); }}>
-        <View class="gap-3 rounded-lg border border-dev-divider bg-dev-canvas p-4">
+        <DialogSurface class="gap-3 p-4">
           <Text class="text-sm font-semibold text-dev-foreground">Restore revision {confirmation()?.rev}?</Text>
           <Text class="text-xs text-dev-body">This creates a new revision and keeps all earlier versions.</Text>
           <View class="flex-row justify-end gap-2">
             <Button accessibilityLabel="Cancel" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => confirmation.set(undefined)}><Text>Cancel</Text></Button>
             <Button accessibilityLabel="Restore" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => void restore()}><Text>Restore</Text></Button>
           </View>
-        </View>
+        </DialogSurface>
       </Dialog>}
       {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">{attachError()}</Text>}
       {previewRangeUnavailable() && (
@@ -380,7 +379,7 @@ export function createArtifactView(props: {
       {!!historyError() && (
         <View class="flex-row items-center gap-2 border-b border-dev-outline px-3 py-2">
           <Text role="alert" class="flex-1 text-[12px] text-dev-error-label">Could not load revision history. {historyError()}</Text>
-          <Button accessibilityLabel="Retry history" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => historyRetry.update((n) => n + 1)}>
+          <Button accessibilityLabel="Retry history" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle()} onPress={() => historyRetry.update((n) => n + 1)}>
             <Text class="text-[11px] text-dev-body">Retry history</Text>
           </Button>
         </View>
@@ -393,7 +392,7 @@ export function createArtifactView(props: {
               {bodyError() ? (
                 <>
                   <Text role="alert" class="text-[12px] text-dev-error-label">Could not open revision {rev()}. {bodyError()}</Text>
-                  <Button accessibilityLabel="Retry revision" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle} onPress={() => bodyRetry.update((n) => n + 1)}>
+                  <Button accessibilityLabel="Retry revision" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle()} onPress={() => bodyRetry.update((n) => n + 1)}>
                     <Text class="text-[11px] text-dev-body">Retry revision</Text>
                   </Button>
                 </>

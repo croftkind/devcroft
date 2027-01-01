@@ -1,5 +1,5 @@
 import { token, Scroll, View, cleanup, computed, keymap, signal, windowSize, type InputRef, type ScrollRef } from "nsh";
-import { Button, Dialog } from "../../ui";
+import { Button, Dialog, DialogSurface } from "../../ui";
 import { Input, Text } from "../fontScale";
 import { Icon } from "../workspaceUI";
 import type { ActionCategory, ActionRegistry } from "./actionRegistry";
@@ -213,14 +213,13 @@ export function KeybindingsHelpModal(props: {
       backdropClass="bg-dev-scrim"
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
-      <View
-        class="overflow-hidden rounded-xl border border-dev-outline bg-dev-panel shadow-2xl"
+      <DialogSurface
         style={{
           width: Math.min(720, windowSize().width - 32),
           height: Math.min(600, windowSize().height - top() - 24),
         }}
       >
-        <View class="h-[48px] shrink-0 flex-row items-center justify-between gap-2 border-b border-dev-outline bg-dev-panel px-4">
+        <View class="h-[48px] shrink-0 flex-row items-center justify-between gap-2 border-b border-dev-outline bg-dev-glass-hover px-4">
           <View class="flex-row items-center gap-2">
             <Icon name="command" size={14} color={token("dev-link")} />
             <Text class="text-[13.5px] font-semibold text-dev-foreground">Keyboard Shortcuts</Text>
@@ -248,7 +247,7 @@ export function KeybindingsHelpModal(props: {
           </View>
         </View>
 
-        <View class="h-[40px] shrink-0 flex-row items-center gap-2 border-b border-dev-outline bg-dev-canvas px-3.5">
+        <View class="h-[40px] shrink-0 flex-row items-center gap-2 border-b border-dev-outline bg-dev-glass-hover px-3.5">
           <Icon name="search" size={12} color={token("dev-caption")} />
           <Input
             ref={(node) => { filterRef = node; }}
@@ -287,7 +286,7 @@ export function KeybindingsHelpModal(props: {
                 <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-muted">
                   {section.title}
                 </Text>
-                <View class="overflow-hidden rounded-lg border border-dev-outline bg-dev-canvas">
+                <View class="overflow-hidden rounded-lg border border-dev-outline bg-dev-glass-hover">
                   {section.rows.map((row, idx) => (
                     <View
                       class={`flex-row items-center justify-between gap-3 px-3 py-1.5 ${
@@ -310,7 +309,7 @@ export function KeybindingsHelpModal(props: {
             ))
           )}
         </Scroll>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }

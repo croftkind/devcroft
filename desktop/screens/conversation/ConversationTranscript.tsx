@@ -44,8 +44,11 @@ export function createConversationTranscript(controller: ConversationController)
       >
         {showEmptyState() && props.emptyState}
         <View
-          class={showEmptyState() ? "hidden" : `${chatColumnClass()} gap-2 ${props.sidePane ? "pb-4 pt-1" : "pb-10 pt-3"}`}
-          style={props.toolbarInset && !toolbarAboveNotices() ? { paddingTop: props.toolbarInset + 12 } : undefined}
+          class={showEmptyState() ? "hidden" : `${chatColumnClass()} gap-2 ${props.sidePane ? "pb-4 pt-1" : "pt-3"}`}
+          style={{
+            paddingTop: props.toolbarInset && !toolbarAboveNotices() ? props.toolbarInset + 12 : undefined,
+            paddingBottom: props.sidePane ? undefined : controller.composerInset() + 12,
+          }}
           onLayout={({ bounds: { size: { height } } }) => {
             controller.scheduleVisibilityCheck?.();
             controller.transcriptHeight = height;
@@ -229,21 +232,6 @@ export function createConversationTranscript(controller: ConversationController)
           )))}
         </View>
       </Scroll>
-      {!showEmptyState() && !props.sidePane && (
-        <View class="pointer-events-none -mt-8 h-8 shrink-0"
-          style={{ backgroundImage: `linear-gradient(to top, ${token("dev-conversation")}, transparent)` }} />
-      )}
-
-      {props.toolbarInset && !toolbarAboveNotices() && !showEmptyState() ? (
-        <View
-          class="pointer-events-none absolute left-0 right-0 top-0"
-          style={{
-            height: props.toolbarInset + 12,
-            backgroundImage: `linear-gradient(to bottom, ${token("dev-conversation")} 50%, transparent 100%)`,
-          }}
-        />
-      ) : null}
-
     </>
   );
 

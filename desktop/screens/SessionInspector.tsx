@@ -37,10 +37,8 @@ import {
   inspectorBodyClass,
   sessionSectionClass,
   chromePaneSurfaceClass,
-  isWindowInactive,
   overlayPaneGlassStyle,
-  paneGlassStyle,
-  paneMacosProps,
+  legacyBackdrop,
 } from "./workspaceUI";
 import { getPaneCursor, isPaneFocused, registerPane, setPaneCursor } from "./navigation/paneRegistry";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
@@ -889,9 +887,9 @@ export function SessionInspector(props: {
       ref={(node) => { inspectorContainerRef = node; }}
       focusable
       accessibilityLabel="Session inspector"
-      class={`${props.inactive ? "hidden" : ""} max-w-full ${chromePaneSurfaceClass()} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-20 border-l border-dev-divider shadow-2xl" : "relative min-h-0 flex-1"}`}
-      style={props.overlay ? { ...(!isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: appInspectorWidth.width() } : paneGlassStyle}
-      macos={paneMacosProps}
+      class={`${props.inactive ? "hidden" : ""} max-w-full ${chromePaneSurfaceClass()} ${props.overlay ? "absolute bottom-0 right-0 top-0 z-20 border-l border-dev-divider" : "relative min-h-0 flex-1"}`}
+      style={props.overlay ? { ...overlayPaneGlassStyle(), width: appInspectorWidth.width() } : undefined}
+      macos={legacyBackdrop("sidebar")}
       onFocusIn={() => setActivePane("inspector")}
     >
       <PaneFocusRing pane="inspector" />

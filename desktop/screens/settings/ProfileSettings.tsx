@@ -33,7 +33,7 @@ import {
   serializeProviderConfigJson,
   type ProviderKindId,
 } from "../workspaceModels";
-import { Icon, IconButton, StatusDot, toolbarButtonClass, workspaceSurfaceClass } from "../workspaceUI";
+import { Icon, IconButton, StatusDot, toolbarButtonClass } from "../workspaceUI";
 import { ProviderIcon } from "../BrandIcons";
 import { ProviderUsageSettings } from "../ProviderUsageSettings";
 import {
@@ -341,8 +341,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                 placement="bottom"
                 align="end"
                 offset={4}
-                popupClass={`${workspaceSurfaceClass} min-w-[240px] rounded-xl p-1.5 shadow-xl`}
-                itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-dev-foreground hover:bg-dev-hover"
+                popupMinWidth={240}
                 trigger={(
                   <View class="h-8 flex-row items-center gap-2 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                     <Text class="text-[11.5px] font-medium text-dev-foreground">
@@ -539,8 +538,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                   placement="bottom"
                   align="end"
                   offset={4}
-                  popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
-                  itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-dev-foreground hover:bg-dev-hover"
+                  popupMinWidth={140}
                   trigger={(
                     <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                       <Text class="text-[11.5px] font-medium text-dev-foreground">{providerMeta(inst.provider).label}</Text>
@@ -630,8 +628,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         placement="bottom"
                         align="end"
                         offset={4}
-                        popupClass={`${workspaceSurfaceClass} min-w-[210px] rounded-xl p-1.5 shadow-xl`}
-                        itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
+                        popupMinWidth={210}
                         trigger={(
                           <View class="h-8 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                             <Text class="text-[11px] font-medium text-dev-foreground">
@@ -684,8 +681,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       placement="bottom"
                       align="end"
                       offset={4}
-                      popupClass={`${workspaceSurfaceClass} min-w-[140px] rounded-xl p-1.5 shadow-xl`}
-                      itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
+                      popupMinWidth={140}
                       trigger={(
                         <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                           <Text class="text-[11px] font-medium text-dev-foreground">
@@ -718,8 +714,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                     placement="bottom"
                     align="end"
                     offset={4}
-                    popupClass={`${workspaceSurfaceClass} min-w-[172px] rounded-xl p-1.5 shadow-xl`}
-                    itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
+                    popupMinWidth={172}
                     trigger={(
                       <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                         <Text class="text-[11px] font-medium text-dev-foreground">
@@ -868,8 +863,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       placement="bottom"
                       align="end"
                       offset={4}
-                      popupClass={`${workspaceSurfaceClass} min-w-[110px] rounded-xl p-1.5 shadow-xl`}
-                      itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
+                      popupMinWidth={110}
                       trigger={(
                         <View class="h-7 flex-row items-center gap-1 rounded-md border border-dev-outline bg-dev-panel px-2">
                           <Text class="font-mono text-[11px] text-dev-body">{server.transport()}</Text>

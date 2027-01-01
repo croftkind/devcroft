@@ -5,13 +5,12 @@ import { setActivePane } from "../navigation/navigationStore";
 import { Text } from "../fontScale";
 import { Button, Popover } from "../../ui";
 import { formatRelativeTime } from "../hostUtils";
-import { Icon, IconButton, glassStyle, popoverMacosProps } from "../workspaceUI";
+import { Icon, IconButton } from "../workspaceUI";
 import { parseChecks, checksRollup, checkColors, checkLabels } from "../ReviewChecks";
 import {
   prControlText as controlText,
   prOptionChip as optionChip,
   prOptionHeading as optionHeading,
-  prOptionPopup as optionPopup,
   prOptionRow as optionRow,
   prOptionTrigger as optionTrigger,
   prViews,
@@ -125,7 +124,7 @@ export function createPrDashboard(controller: PrController) {
             <Popover placement="bottom" align="start" offset={6}
               open={listOptions() === "filter"}
               onOpenChange={({ open }) => listOptions.set(open ? "filter" : null)}
-              popupClass={optionPopup} popupStyle={{ ...glassStyle(), width: 256 }} popupMacos={popoverMacosProps}
+              popupWidth={256}
               trigger={
                 <Button embedded accessibilityLabel="Filter pull requests" selected={listOptions() === "filter"} class={optionTrigger}>
                   <Icon name="sliders" size={12} />
@@ -188,7 +187,7 @@ export function createPrDashboard(controller: PrController) {
           <Popover placement="bottom" align="end" offset={6}
             open={listOptions() === "view"}
             onOpenChange={({ open }) => listOptions.set(open ? "view" : null)}
-            popupClass={optionPopup} popupStyle={{ ...glassStyle(), width: 228 }} popupMacos={popoverMacosProps}
+            popupWidth={228}
             trigger={
               <Button embedded accessibilityLabel="View pull requests" selected={listOptions() === "view"} class={optionTrigger}>
                 <Icon name="listView" size={12} />

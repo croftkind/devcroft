@@ -1,8 +1,8 @@
 import { token, Scroll, View, cleanup, computed, effect, keymap, signal, windowSize } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Dialog, Select } from "../ui";
+import { Button, Dialog, DialogSurface, Select } from "../ui";
 import { ContentHost, type DiscoveredPullRequestDto, type PullRequestDto, type WorkspaceDto } from "devcroft/native";
-import { Icon, IconButton, Spinner, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner } from "./workspaceUI";
 import { registerShortcutScope } from "./navigation/navigationStore";
 
 export function AddPullRequestDialog(props: {
@@ -137,8 +137,7 @@ export function AddPullRequestDialog(props: {
       class="absolute inset-0 items-center justify-center"
       onOpenChange={({ open }) => { if (!open) dismiss(); }}
     >
-      <View
-        class="overflow-hidden rounded-2xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl"
+      <DialogSurface
         style={{ width: Math.min(540, windowSize().width - 24), maxHeight: windowSize().height - 24 }}
       >
         {/* Header */}
@@ -194,8 +193,7 @@ export function AddPullRequestDialog(props: {
                 onChange={({ value }) => { if (value != null) selectedRepoId.set(value); }}
                 cover={false}
                 offset={4}
-                popupClass={`${workspaceSurfaceClass} min-w-[220px] rounded-xl p-1.5 shadow-xl`}
-                itemClass="rounded-lg px-2.5 py-1.5 font-mono text-[12px] text-dev-foreground hover:bg-dev-hover"
+                popupMinWidth={220}
                 trigger={(
                   <View class="h-9 flex-row items-center justify-between gap-2 rounded-xl border border-dev-field-outline bg-dev-field px-3">
                     <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[12.5px] text-dev-foreground">
@@ -345,7 +343,7 @@ export function AddPullRequestDialog(props: {
         </Scroll>
 
         {/* Footer */}
-        <View class="flex-row items-center justify-between gap-2 border-t border-dev-outline bg-dev-panel px-4 py-3">
+        <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider bg-dev-glass-hover px-4 py-3">
           <Button embedded
             accessibilityLabel="Configure automatic watch rules"
             disabled={submitting() || !!addingKey()}
@@ -381,7 +379,7 @@ export function AddPullRequestDialog(props: {
             </Button>
           </View>
         </View>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }

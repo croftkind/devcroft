@@ -86,7 +86,7 @@ export function SettingsView(props: SettingsViewProps) {
         class="min-h-0 flex-1"
         contentClass="items-center p-5"
       >
-      <View class="w-full max-w-[840px] gap-4">
+      <View class={`w-full gap-4 ${workspaceSection() || props.section === "Profiles & Providers" ? "max-w-[840px]" : "max-w-[600px]"}`}>
         {workspaceSection() && props.workspace ? (
           <View class="gap-4">
             <View class="flex-row items-center gap-3 pr-8">
@@ -100,10 +100,10 @@ export function SettingsView(props: SettingsViewProps) {
                 </Text>
               </View>
             </View>
-            <Tabs accessibilityLabel="Workspace settings tabs" class="flex-wrap gap-2 rounded-none border-b border-border bg-transparent p-0">
+            <Tabs accessibilityLabel="Workspace settings tabs" class="flex-wrap self-start gap-1 rounded-xl p-1">
               {workspaceSettingsSectionMeta.map(({ id }) => (
                 <Tab accessibilityLabel={id} selected={props.section === id} onPress={() => props.onSectionChange(id)}
-                  class="min-h-8 flex-row gap-1 rounded-none border-b-2 border-transparent px-2 selected:border-dev-link selected:bg-transparent">
+                  class="min-h-7 flex-row gap-1 rounded-lg px-2">
                   <Text class={`text-xs font-medium ${props.section === id ? "text-dev-link" : "text-muted-foreground"}`}>{id}</Text>
                   {id === "Repositories" && <Text class="text-[11px] text-muted-foreground">{props.workspace?.repos.filter((r) => !r.removedAtMs).length}</Text>}
                   {sectionDirty(id) && <View accessibilityLabel={`Unsaved ${id} changes`} class="size-1.5 rounded-full bg-warning" />}

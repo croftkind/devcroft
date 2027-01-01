@@ -8,7 +8,7 @@ import { shortSha } from "../hostUtils";
 import { CheckoutFiles } from "../CheckoutFiles";
 import { setActivePane, showToast } from "../navigation/navigationStore";
 import { isPaneFocused } from "../navigation/paneRegistry";
-import { Icon, IconButton, workspaceSurfaceClass } from "../workspaceUI";
+import { Icon, IconButton } from "../workspaceUI";
 import type { WorkspaceController } from "./workspaceController";
 
 export function createEditorSidebar(controller: WorkspaceController) {
@@ -84,7 +84,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
               open={repoPickerOpen()}
               onOpenChange={({ open }) => repoPickerOpen.set(open)}
               offset={4}
-              popupClass={`${workspaceSurfaceClass} w-[236px] gap-0.5 rounded-xl p-1.5 shadow-2xl`}
+              popupWidth={236}
               trigger={(
                 <View
                   role="button"
@@ -110,7 +110,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
                 return (
                   <MenuItem
                     accessibilityLabel={item.repoName}
-                    class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-dev-hover hover:bg-dev-hover"
+                    class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-dev-glass-focus hover:bg-dev-glass-hover"
                     onSelect={() => chooseRepo(item.workspaceRepoId)}
                   >
                     <Icon name="folder" size={12} color={isSelected ? token("dev-link") : token("dev-caption")} />
@@ -133,7 +133,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
               <View class="my-1 h-px bg-dev-divider" />
               <MenuItem
                 accessibilityLabel="Workspace Root"
-                class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-dev-hover hover:bg-dev-hover"
+                class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-dev-glass-focus hover:bg-dev-glass-hover"
                 onSelect={() => selectWorkspaceRepo("")}
               >
                 <Icon name="layers" size={12} color={currentRepoSelection === "" ? token("dev-link") : token("dev-caption")} />
@@ -148,7 +148,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
               <View class="my-1 h-px bg-dev-divider" />
               <MenuItem
                 accessibilityLabel="Sync all repositories"
-                class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-dev-hover hover:bg-dev-hover"
+                class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 focus:bg-dev-glass-focus hover:bg-dev-glass-hover"
                 onSelect={() => void syncAllRepos()}
               >
                 <Icon name="refresh" size={11} color={token("dev-link")} />
@@ -193,7 +193,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
                   {editorCheckout() && !editorCheckout()?.writeLockAttemptId && <IconButton label="Explorer actions" icon="more" iconSize={12}
                     onPress={() => explorerActions.update((open) => !open)} />}
                   <Menu align="end" open={checkoutPickerOpen()} onOpenChange={({ open }) => checkoutPickerOpen.set(open)}
-                    popupClass={`${workspaceSurfaceClass} w-[260px] gap-1 rounded-xl p-1.5 shadow-2xl`}
+                    popupWidth={260}
                     trigger={<View role="button" accessibilityLabel="Editor checkout" class="h-6 min-w-0 shrink flex-row items-center gap-1 rounded-md px-1 hover:bg-dev-row-hover">
                       <Icon name="branch" size={10} color={token("dev-link")} />
                       <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10px] text-dev-muted">{editorBranch() || "main"}</Text>

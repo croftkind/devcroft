@@ -2,7 +2,7 @@ import { setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { TaskForm } from "./CreateTaskDialog";
 import { View } from "nsh";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, DialogSurface } from "../ui";
 import { Text } from "./fontScale";
 import { Spinner, toolbarButtonClass } from "./workspaceUI";
 import { mutedClass, labelClass } from "./tasks/taskPresentation";
@@ -42,7 +42,7 @@ export function createTasksView(props: TasksViewProps) {
         <Dialog accessibilityLabel="Delete task confirmation" backdropClass="bg-dev-scrim"
           class="absolute inset-0 items-center justify-center" closeOnBackdropPress={false}
           onOpenChange={({ open }) => { if (!open && !busy()) confirmDelete.set(false); }}>
-          <View class="w-[360px] gap-3 rounded-xl border border-dev-outline bg-dev-card p-4">
+          <DialogSurface class="w-[360px] gap-3 p-4">
             <Text class="text-[15px] font-semibold text-dev-foreground">Delete task #{current()!.summary.taskNumber}?</Text>
             <Text class={mutedClass}>This permanently deletes the task and all its subtasks, including their comments and links.</Text>
             {!!mutationError() && <Text role="alert" class="text-[12px] text-dev-error-label">{mutationError()}</Text>}
@@ -52,7 +52,7 @@ export function createTasksView(props: TasksViewProps) {
                 <Text class="text-[12px] font-semibold text-destructive-foreground">Delete task</Text>
               </Button>
             </View>
-          </View>
+          </DialogSurface>
         </Dialog>
       )}
     </View>

@@ -1,7 +1,7 @@
 import { token, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane, registerShortcutScope } from "./navigation/navigationStore";
-import { Button, Menu, MenuItem, Dialog } from "../ui";
+import { Button, Menu, MenuItem, Dialog, DialogSurface } from "../ui";
 import { SidebarSearch } from "./SidebarSearch";
 import { markdownSections } from "./MarkdownPreview";
 import { TextView, Text, Input, scaleFont } from "./fontScale";
@@ -22,7 +22,7 @@ import { suggestWikiSlug, validWikiSlug } from "./wikiLinks";
 
 const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-dev-divider bg-dev-panel px-2 text-[13px] text-dev-foreground placeholder:text-dev-caption focus-visible:border-dev-focus";
 const labelClass = "text-[11px] font-semibold text-dev-muted";
-const dialogClass = "min-h-0 w-[900px] max-w-[94%] gap-3 rounded-xl border border-dev-divider bg-dev-panel p-4 shadow-xl";
+const dialogClass = "min-h-0 w-[900px] max-w-[94%] gap-3 p-4";
 const rootFolders = "folders";
 const rootTags = "tags";
 
@@ -704,7 +704,7 @@ export function createWikiView(props: {
       {props.visible !== false && versions() && !conflict() && !confirming() && (
         <Dialog accessibilityLabel="Wiki history" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open) closeHistory(); }}>
-          <View class={`${dialogClass} h-[520px] max-h-[86%]`}>
+          <DialogSurface class={`${dialogClass} h-[520px] max-h-[86%]`}>
             <View class="flex-row items-center justify-between">
               <Text class="text-[15px] font-semibold text-dev-foreground">History</Text>
               <WikiButton label="Close" onPress={closeHistory} />
@@ -741,14 +741,14 @@ export function createWikiView(props: {
                 </View>
               )}
             </View>
-          </View>
+          </DialogSurface>
         </Dialog>
       )}
 
       {props.visible !== false && confirming() && !conflict() && (
         <Dialog accessibilityLabel="Confirm Wiki change" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open && !locked()) confirming.set(undefined); }}>
-          <View class={`${dialogClass} max-w-[420px]`}>
+          <DialogSurface class={`${dialogClass} max-w-[420px]`}>
             <Text class="text-[15px] font-semibold text-dev-foreground">
               {confirming()!.kind === "delete" ? "Delete Wiki entry?" : "Apply this history change?"}
             </Text>
@@ -760,7 +760,7 @@ export function createWikiView(props: {
               <WikiButton label={confirming()!.kind === "delete" ? "Delete" : "Apply"} disabled={locked()}
                 onPress={() => { const mutation = confirming()!; void perform(() => mutate(mutation, draft()?.base?.contentSha256 ?? "")); }} />
             </View>
-          </View>
+          </DialogSurface>
         </Dialog>
       )}
 
@@ -769,7 +769,7 @@ export function createWikiView(props: {
           backdropClass="bg-dev-scrim" onOpenChange={({ open }) => {
             if (!open && !locked()) { conflict.set(undefined); compare.set(false); }
           }}>
-          <View class={`${dialogClass} ${compare() ? "h-[480px] max-h-[86%]" : "max-w-[500px]"}`}>
+          <DialogSurface class={`${dialogClass} ${compare() ? "h-[480px] max-h-[86%]" : "max-w-[500px]"}`}>
             <Text class="text-[15px] font-semibold text-dev-foreground">Wiki entry changed on disk</Text>
             <Text class="text-[12px] text-dev-muted">{conflict()!.current ? "Compare the disk version with your proposed change." : "The entry was removed on disk."}</Text>
             {compare() && (
@@ -795,7 +795,7 @@ export function createWikiView(props: {
                   void perform(() => mutate(stale.mutation, stale.current?.contentSha256 ?? ""));
                 }} />
             </View>
-          </View>
+          </DialogSurface>
         </Dialog>
       )}
     </View>

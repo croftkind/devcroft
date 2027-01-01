@@ -2,7 +2,7 @@ import { token, Canvas, View, computed, signal, windowSize } from "nsh";
 import { Button, Popover } from "../ui";
 import { Text } from "./fontScale";
 import { formatCompactTokens, type ContextUsage } from "./providerUsage";
-import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
+import { Icon } from "./workspaceUI";
 
 function ContextRing(props: { percent: number; size?: number }) {
   const size = props.size ?? 14;
@@ -85,15 +85,14 @@ export function ComposerStatus(props: {
         placement="top"
         align="end"
         offset={8}
-        popupClass={glassPopupClass}
-        popupStyle={{ ...glassStyle(), width: Math.min(312, windowSize().width - 24) }}
-        popupMacos={popoverMacosProps}
+        flush
+        popupWidth={Math.min(312, windowSize().width - 24)}
         trigger={
           <Button embedded
             testID="composer-context-trigger"
             accessibilityLabel={data.accessibilityLabel}
             selected={open()}
-            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg border border-transparent px-2 hover:bg-dev-glass-hover selected:border-dev-outline selected:bg-dev-glass-selected focus-visible:border-dev-focus"
           >
             <ContextRing percent={data.pct ?? 0} size={14} />
             {!props.ringOnly && <Text class="font-mono text-[11.5px] text-dev-muted">{data.triggerText}</Text>}
@@ -191,7 +190,7 @@ export function ComposerStatus(props: {
                   open.set(false);
                   props.onCompact?.();
                 }}
-                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected"
+                class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-glass-hover selected:border-dev-outline selected:bg-dev-glass-selected"
               >
                 <Icon name="compact" size={12} color={token("dev-secondary")} />
                 <Text class="text-[11.5px] font-medium text-dev-foreground">Compact</Text>

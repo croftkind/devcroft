@@ -14,7 +14,7 @@ import {
   type ListRef,
 } from "nsh";
 import { Text, Input } from "../fontScale";
-import { Button, Dialog } from "../../ui";
+import { Button, Dialog, DialogSurface } from "../../ui";
 import { ContentHost, TaskHost, ThreadHost, WikiHost, type PullRequestDto, type TaskSummaryDto } from "devcroft/native";
 import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import { Icon, type IconName } from "../workspaceUI";
@@ -449,14 +449,13 @@ export function CommandPalette(props: {
       style={{ paddingTop: top() }}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
     >
-      <View
-        class="overflow-hidden rounded-xl corner-squircle border border-border bg-popover shadow-xl"
+      <DialogSurface
         style={{
           width: Math.min(600, windowSize().width - 32),
           height: Math.min(540, windowSize().height - top() - 18),
         }}
       >
-        <View class="h-[46px] shrink-0 flex-row items-center gap-2 border-b border-dev-divider bg-dev-panel px-3">
+        <View class="h-[46px] shrink-0 flex-row items-center gap-2 border-b border-dev-divider bg-dev-glass-hover px-3">
           <Icon name="command" size={14} color={token("dev-link")} />
           <Input
             ref={(node) => { input = node; }}
@@ -479,7 +478,7 @@ export function CommandPalette(props: {
           </Button>
         </View>
 
-        <View class="shrink-0 flex-row items-center gap-1 border-b border-dev-divider bg-dev-chrome px-2.5 py-1.5">
+        <View class="shrink-0 flex-row items-center gap-1 border-b border-dev-divider bg-dev-glass-hover px-2.5 py-1.5">
           {FILTER_CHIPS.map((chip) => {
             const isSelected = () => parsed().mode === chip.mode;
             return (
@@ -487,7 +486,7 @@ export function CommandPalette(props: {
                 accessibilityLabel={`Filter ${chip.label}`}
                 selected={isSelected()}
                 onPress={() => setPrefixMode(chip.prefix)}
-                class="h-6 items-center justify-center rounded-md border border-transparent px-2 hover:bg-dev-row-hover selected:border-dev-focus/50 selected:bg-dev-selected"
+                class="h-6 items-center justify-center rounded-md border border-transparent px-2 hover:bg-dev-row-hover selected:border-dev-focus/50 selected:bg-dev-glass-selected"
               >
                 <Text class={`font-mono text-[10.5px] ${isSelected() ? "font-semibold text-dev-link" : "text-dev-muted"}`}>
                   {chip.label}
@@ -550,11 +549,11 @@ export function CommandPalette(props: {
           )}
         </List>
 
-        <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-dev-divider bg-dev-panel px-3">
+        <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-dev-divider bg-dev-glass-hover px-3">
           <Text class="font-mono text-[10px] text-dev-caption">↑↓ navigate · ↵ run · @ # / &gt; filter</Text>
           <Text class="font-mono text-[10px] text-dev-caption">{footerShortcut()} Command Palette</Text>
         </View>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }

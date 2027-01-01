@@ -5,7 +5,7 @@ import { Menu as DesktopMenu } from "nsh/desktop";
 import type { ConversationSummaryDto, SessionSummaryDto } from "devcroft/native";
 import { Tooltip } from "../ui/Overlay";
 import { colorTransitionClass } from "../ui/motion";
-import { Icon, Spinner, runningColor, glassPopupClass, headerIconButtonClass } from "./workspaceUI";
+import { Icon, Spinner, runningColor, headerIconButtonClass } from "./workspaceUI";
 
 export type SidebarEntry = { id: string; title: string; updatedAtMs: number; session: SessionSummaryDto };
 
@@ -49,8 +49,7 @@ export const sidebarRowTone = (selected: boolean, cursor: boolean) =>
     : selected
       ? `border-transparent bg-dev-row-selected active:bg-dev-row-selected ${colorTransitionClass}`
       : `border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected ${colorTransitionClass}`;
-export const actionMenuClass = `${glassPopupClass} w-[184px] gap-0.5 rounded-[12px] p-1`;
-export const actionMenuItemClass = `min-h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-dev-hover hover:bg-dev-hover active:bg-dev-selected ${colorTransitionClass}`;
+export const actionMenuItemClass = `min-h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-dev-glass-focus hover:bg-dev-glass-hover active:bg-dev-glass-pressed ${colorTransitionClass}`;
 export const windowActionButtonClass = headerIconButtonClass;
 
 export function conversationTitle(conversation: ConversationSummaryDto) {
@@ -231,7 +230,7 @@ export function SidebarConversationRow(props: {
         <View class="pointer-events-none absolute right-[9px] top-1.5 z-10 flex-row items-center gap-0.5 rounded-md bg-dev-panel pl-1 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
           {props.onToggleRead && (
             <Button iconOnly embedded accessibilityLabel={props.unread ? "Mark as read" : "Mark as unread"}
-              onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover">
+              onPress={props.onToggleRead} class="h-5 w-5 items-center justify-center rounded hover:bg-dev-glass-hover">
               <Icon name={props.unread ? "eye" : "mail"} size={12} color={token("dev-link")} />
             </Button>
           )}
@@ -240,7 +239,7 @@ export function SidebarConversationRow(props: {
               accessibilityLabel={`${session().pinned ? "Unpin" : "Pin"} ${props.entry.title}`}
               tooltip={<Tooltip><Text class="text-xs text-foreground">{session().pinned ? "Unpin session" : "Pin session"}</Text></Tooltip>}
               onPress={props.onTogglePin}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover active:bg-dev-row-selected focus-visible:outline-2 focus-visible:outline-ring"
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-glass-hover active:bg-dev-row-selected focus-visible:outline-2 focus-visible:outline-ring"
             >
               <Icon name="pin" size={12} color={token(session().pinned ? "dev-link" : "dev-muted")} />
             </Button>
@@ -249,7 +248,7 @@ export function SidebarConversationRow(props: {
             <Button iconOnly embedded
               accessibilityLabel={`Rename ${props.entry.title}`}
               onPress={props.onRename}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-glass-hover"
             >
               <Icon name="edit" size={11} color={token("dev-muted")} />
             </Button>
@@ -258,7 +257,7 @@ export function SidebarConversationRow(props: {
             <Button iconOnly embedded
               accessibilityLabel={`Archive ${props.entry.title}`}
               onPress={props.onArchive}
-              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
+              class="h-5 w-5 items-center justify-center rounded hover:bg-dev-glass-hover"
             >
               <Icon name="archive" size={11} color={token("dev-muted")} />
             </Button>

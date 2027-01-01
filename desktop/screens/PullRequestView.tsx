@@ -43,16 +43,16 @@ export function createPullRequestView(props: PullRequestViewProps) {
       <Button embedded accessibilityLabel="Back to pull requests" onPress={() => {
         resetReview("");
         focusPane("pr-list");
-      }} class={headerPillButtonClass} style={glassControlStyle}>
+      }} class={headerPillButtonClass} style={glassControlStyle()}>
         <Icon name="arrowLeft" size={12} /><Text class={controlText}>All PRs</Text>
       </Button>
     ) : props.onAddPullRequest && (
-      <Button embedded accessibilityLabel="Add PR" onPress={props.onAddPullRequest} class={headerPillButtonClass} style={glassControlStyle}>
+      <Button embedded accessibilityLabel="Add PR" onPress={props.onAddPullRequest} class={headerPillButtonClass} style={glassControlStyle()}>
         <Icon name="plus" size={12} /><Text class="text-[12px] font-medium text-dev-foreground">Add PR</Text>
       </Button>
     ),
     utilities: () => () => !selectedPrId() && (
-      <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle}
+      <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle()}
         items={[{ id: "sync", label: syncing() ? "Syncing…" : "Sync pull requests" }, { id: "rules", label: "Watch Rules" }]}
         onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
         <Icon name="more" size={15} />

@@ -2,7 +2,7 @@ import { token, View, batch, cleanup, computed, effect, signal } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Select } from "../ui";
 import { ContentHost, type DiscoveredPullRequestDto, type PrWatchRuleDto, type WorkspaceDto } from "devcroft/native";
-import { Icon, IconButton, Spinner, toolbarButtonClass, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, toolbarButtonClass } from "./workspaceUI";
 import type { WatchRuleKind, WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
 
 function ruleMatchesDiscovered(
@@ -555,8 +555,7 @@ export function PrWatchRulesSettings(props: {
                 }}
                 cover={false}
                 offset={4}
-                popupClass={`${workspaceSurfaceClass} min-w-[260px] rounded-xl p-1.5 shadow-xl`}
-                itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-dev-foreground hover:bg-dev-hover"
+                popupMinWidth={260}
                 trigger={(
                   <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-dev-outline bg-dev-panel px-3">
                     <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">
@@ -576,8 +575,7 @@ export function PrWatchRulesSettings(props: {
                 onChange={({ value }) => { if (value != null) newRepoId.set(value); }}
                 cover={false}
                 offset={4}
-                popupClass={`${workspaceSurfaceClass} min-w-[240px] rounded-xl p-1.5 shadow-xl`}
-                itemClass="rounded-lg px-2.5 py-1.5 text-[12px] text-dev-foreground hover:bg-dev-hover"
+                popupMinWidth={240}
                 trigger={(
                   <View class="h-9 flex-row items-center justify-between gap-2 rounded-lg border border-dev-outline bg-dev-panel px-3">
                     <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">

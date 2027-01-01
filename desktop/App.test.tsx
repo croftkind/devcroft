@@ -561,6 +561,7 @@ function buildNativeMocks(state: MockState) {
     "InboxHost.list": async () => ({ items: [], unreadCount: 0, highWaterSeq: 0 }),
     "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
     "InboxHost.subscribe": async () => ({ close: () => {} }),
+    "HostBridge.prefersOpaqueSurfaces": false,
     "HostBridge.connect": async () => {
       record("HostBridge.connect", []);
       return {
@@ -1594,15 +1595,57 @@ test("session controls and composer follow system appearance changes", async () 
   expect(app.spanStyle("text:New Session").color).toBe("#14161aff");
   expect(app.spanStyle("text:Architecture exploration").color).toBe("#3b4252ff");
   expect(app.spanStyle("text:Main").color).toBe("#14161aff");
-  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#ffffffc9");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#f4f6fad4");
   expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#1829411c");
 
   await app.setColorScheme("dark");
   expect(app.spanStyle("text:New Session").color).toBe("#f4f5f8ff");
   expect(app.spanStyle("text:Architecture exploration").color).toBe("#c8ccd6ff");
   expect(app.spanStyle("text:Main").color).toBe("#f4f5f8ff");
-  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#16171d73");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#16171cd4");
   expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#00000040");
+});
+
+test("macOS accessibility preferences override translucent materials", async () => {
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": { ...buildNativeMocks(createFixtureState()), "HostBridge.prefersOpaqueSurfaces": true } },
+  });
+  await app.waitFor("id:conversation-composer");
+  expect(app.viewStyle("id:workspace-sidebar")?.backgroundColor).toBe("#eef0f4ff");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#ffffffff");
+  await app.press("label:Settings");
+  await app.press("label:Appearance");
+  await app.waitFor("Enabled by macOS accessibility settings.");
+});
+
+test("edge-to-edge sidebar, floating composer and opaque appearance stay aligned", async () => {
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("id:conversation-composer");
+  const sidebar = app.layout("id:workspace-sidebar")!;
+  expect([sidebar.x, sidebar.y, sidebar.height]).toEqual([0, 0, 900]);
+  const composer = app.layout("id:conversation-composer")!;
+  const timeline = app.layout("label:Conversation messages")!;
+  expect(timeline.y + timeline.height).toBeGreaterThan(composer.y);
+  expect(composer.y + composer.height).toBeLessThanOrEqual(900);
+
+  await app.press("label:Settings");
+  await app.type("label:Search Settings", "appearance");
+  await app.waitFor("label:Appearance");
+  expect(app.shows("label:Data Directory")).toBe(false);
+  await app.press("label:Clear Settings search");
+  await app.waitFor("label:Data Directory");
+  await app.press("label:Appearance");
+  await app.press("label:Reduce transparency");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Search Settings"));
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#ffffffff");
+  expect(app.viewStyle("id:workspace-sidebar")?.backgroundColor).toBe("#eef0f4ff");
+  await app.setColorScheme("dark");
+  expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#18191eff");
 });
 
 test("connects to host, renders task main with fixed provider pill, approval card, and cancel action", async () => {
@@ -2162,7 +2205,7 @@ test("session diff opens the global editor and returns to the conversation", asy
       if (view === "Diff") {
         await app.waitFor("label:Session diff toolbar");
         const popup = app.layout("id:workspace-frame")!;
-        expect([popup.x, popup.y, width - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([24, 44, 24, 24]);
+        expect([popup.x, popup.y, width - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([0, 0, 0, 0]);
         expect(app.shows("label:Workspace sections")).toBe(false);
         expect(app.layout("label:Against base")!.x).toBeLessThan(width / 2);
         expect(app.layout("label:Uncommitted")!.x).toBeGreaterThan(width / 2 - 12);
@@ -2180,6 +2223,23 @@ test("session diff opens the global editor and returns to the conversation", asy
       expect(current.y).toBe(initial.y + (view === "Chat" ? 0 : 13));
     }
   }
+});
+
+test("the session diff toolbar keeps the mode switch and actions separate at minimum width", async () => {
+  const app = await open("./App.tsx", {
+    width: 540, height: 640, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.keyboard.press("mod+shift+d");
+  await app.waitFor("label:Session diff toolbar");
+  const mode = app.layout("label:Diff mode")!;
+  const editor = app.layout("label:Editor")!;
+  const close = app.layout("label:Close session tools")!;
+  expect(editor.x).toBeGreaterThanOrEqual(mode.x + mode.width);
+  expect(close.x + close.width).toBeLessThanOrEqual(540);
+  await app.press("label:Close session tools");
+  await app.waitFor("label:Conversation messages");
 });
 
 test("opens grouped SessionDiff and switches between Against base, Uncommitted, and Checkpoints", async () => {
@@ -8290,8 +8350,10 @@ test("Phase 3: quick open, code search, editor file tree mutations, external IDE
   expect(state.workspaces[0].summary.idleCompaction).toBe(true);
   expect(state.workspaces[0].summary.warmCompactionTokens).toBe(90_000);
 
-  // 3. Return to task thread, use Cmd+P Quick Open to jump to src/limiter.rs in the global editor.
+  // Wait for the async save and Settings dismissal before sending a main-window shortcut.
+  await app.waitFor("Workspace settings saved.");
   await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Settings window") && !app.shows("label:Settings dialog"));
   await app.waitFor("Add rate limiting");
   await app.keyboard.press("mod+p");
   await app.waitFor("label:Quick open file query");
@@ -10843,7 +10905,7 @@ test("Antigravity composer and settings expose Auto-approve instead of Auto-deny
   expect(approvalBackground()).toBe(null);
   await app.press("label:Turn approval policy");
   await app.waitFor("label:Auto-approve");
-  expect(approvalBackground()).toBe("#dde4f2ff");
+  expect(approvalBackground()).toBe("#285cae21");
   expect(app.shows("Auto-deny")).toBe(false);
   await app.press("label:Auto-approve");
   await app.clock!.runFor(500);
@@ -11862,7 +11924,7 @@ test("workspace and session tools preserve the shared sidebar width across heade
     // Switch across Session sub-tabs (Diff, Editor, Chat)
     await app.keyboard.press("mod+shift+d");
     await app.waitFor("label:Diff changed files");
-    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x + app.layout("id:workspace-frame")!.x + 1);
+    expect(app.layout("label:Resize sidebar")!.x).toBe(expectedHandle.x);
     expect(app.layout("label:Filter changed files")!.y).toBeGreaterThan(app.layout("label:Session diff toolbar")!.y);
     await app.waitFor("label:Search in Files");
 
@@ -12809,6 +12871,7 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.press("label:Artifact actions");
   await app.press("Restore this revision");
   await app.waitFor("label:Confirm artifact restore");
+  await app.waitUntil(() => !app.shows("label:Artifact details"));
   expect(requests.length).toBe(0);
   await app.press("Restore");
   await app.waitFor("v3");

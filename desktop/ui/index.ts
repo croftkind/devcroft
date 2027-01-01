@@ -4,7 +4,7 @@ export { PaneErrorBoundary, type PaneErrorBoundaryProps } from "./ErrorBoundary"
 export { UiGallery } from "./Gallery";
 export { Icon, type IconName } from "./Icon";
 export { Input, type InputProps, type InputSize } from "./Input";
-export { Dialog, Menu, MenuItem, MenuSeparator, Popover, Toast, Tooltip, confirmAlert, type ToastTone, type UiToastProps } from "./Overlay";
+export { Dialog, DialogSurface, Menu, MenuItem, MenuSeparator, Popover, Toast, Tooltip, confirmAlert, type ToastTone, type UiToastProps } from "./Overlay";
 export { Select, type SelectProps } from "./Select";
 export { Badge, ListItem, Separator, Spinner, Surface, type BadgeTone } from "./Surface";
 export { Switch, type SwitchProps } from "./Switch";

@@ -8,12 +8,12 @@ import {
   type RepoClonePhase,
 } from "./hostUtils";
 import { Text, Input } from "./fontScale";
-import { Button, Dialog, Select } from "../ui";
+import { Button, Dialog, DialogSurface, Select } from "../ui";
 import { WorkspaceHost, type ProfileDto, type WorkspaceDto, type WorkspaceSummaryDto } from "devcroft/native";
 import { pickFolder } from "./fileDialogs";
 import { providerMeta } from "./workspaceModels";
 import { registerShortcutScope } from "./navigation/navigationStore";
-import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, StatusDot, WorkspaceMark } from "./workspaceUI";
 
 function isRepositoryLocation(value: string) {
   if (value.startsWith("/")) return /^\/[^\r\n]+$/.test(value);
@@ -162,8 +162,7 @@ export function CreateWorkspaceDialog(props: {
       onOpenChange={({ open }) => { if (!open && !submitting()) props.onClose(); }}
       class="absolute inset-0 items-center justify-center"
     >
-      <View
-        class="overflow-hidden rounded-2xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl"
+      <DialogSurface
         style={{ width: Math.min(540, windowSize().width - 20), maxHeight: windowSize().height - 24 }}
       >
         <View class="h-[52px] shrink-0 flex-row items-center gap-2.5 border-b border-dev-outline px-4">
@@ -237,8 +236,6 @@ export function CreateWorkspaceDialog(props: {
                 onChange={({ value }) => { if (value) profileId.set(value); }}
                 cover={false}
                 offset={4}
-                popupClass={`${workspaceSurfaceClass} rounded-xl p-1.5 shadow-xl`}
-                itemClass="rounded-lg px-2.5 py-2 text-[12px] text-dev-foreground selected:bg-dev-selected focus:bg-dev-selected hover:bg-dev-hover"
                 trigger={(
                   <View class="h-10 flex-row items-center gap-2 rounded-xl border border-dev-outline bg-dev-field px-3 hover:bg-dev-hover">
                     <StatusDot color={token("dev-link")} />
@@ -411,7 +408,7 @@ export function CreateWorkspaceDialog(props: {
           {submitError() ? <Text role="alert" class="text-[12px] text-dev-error">{submitError()}</Text> : null}
         </Scroll>
 
-        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-outline bg-dev-panel px-4">
+        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-divider bg-dev-glass-hover px-4">
           <Text class="font-mono text-[11px] text-dev-caption">
             {submitting() ? "Cloning repositories…" : "⌘↵ to create"}
           </Text>
@@ -436,7 +433,7 @@ export function CreateWorkspaceDialog(props: {
             </Button>
           </View>
         </View>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }

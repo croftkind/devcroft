@@ -7,7 +7,7 @@ import { formatRelativeTime, workspaceAccentColor } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
 import type { NotificationCenter } from "./notificationCenter";
-import { Icon, Spinner, runningColor, glassPopupClass, glassStyle } from "./workspaceUI";
+import { Icon, Spinner, runningColor } from "./workspaceUI";
 
 const RUNNING_PREVIEW = 3;
 
@@ -36,10 +36,10 @@ type RunningRow = {
   session: AgentSessionDto;
 };
 
-const actionClass = "rounded-lg focus-visible:bg-accent";
+const actionClass = "rounded-lg focus-visible:bg-dev-glass-focus";
 const rowClass = "rounded-lg hover:bg-dev-row-hover";
 const statusClass = "size-4 shrink-0 self-start items-center justify-center";
-const rowContentClass = "min-w-0 w-full gap-2 rounded-lg border-0 px-2 py-1.5 focus-visible:bg-accent";
+const rowContentClass = "min-w-0 w-full gap-2 rounded-lg border-0 px-2 py-1.5 focus-visible:bg-dev-glass-focus";
 const detailClass = "text-[11px] font-normal text-muted-foreground";
 const ageClass = "shrink-0 tabular-nums text-[11px] font-normal";
 const hoverActionClass = "pointer-events-none absolute right-1 top-1 z-10 rounded-md bg-accent px-1.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
@@ -529,18 +529,13 @@ export function WorkspaceInbox(props: {
   return (
     <Popover open={props.open} onOpenChange={({ open }) => { props.onOpenChange(open); actionError.set(""); }}
       placement="bottom" align="end" offset={10}
-      popupClass={`${glassPopupClass} bg-popover/80 p-1.5`}
-      popupStyle={{
-        ...glassStyle(),
-        boxShadow: `0 10px 28px ${token("dev-glass-shadow")}`,
-        width: Math.min(420, windowSize().width - 16),
-      }}
+      popupWidth={Math.min(420, windowSize().width - 16)}
       trigger={
         <Button variant="ghost" size="xs"
           accessibilityLabel="Inbox"
           accessibilityHint={summary()}
           selected={props.open}
-          class="rounded-full selected:bg-accent"
+          class="rounded-full hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed"
         >
           <Icon name="inbox" size={13} color={allAttention().length ? token("dev-negative") : token("dev-muted")} />
           {badge() > 0 && <Text class="tabular-nums text-[11px] text-dev-secondary">{badge()}</Text>}
@@ -680,7 +675,7 @@ export function WorkspaceInbox(props: {
               accessibilityLabel="Load older Inbox items"
               disabled={loading() || olderStore().loadingOlder()}
               onPress={() => void olderStore().loadOlder()}
-              class="h-8 items-center justify-center border-t border-dev-divider hover:bg-dev-hover"
+              class="h-8 items-center justify-center border-t border-dev-divider hover:bg-dev-glass-hover"
             >
               <Text class="text-[11px] text-ring">
                 {olderStore().loadingOlder() ? "Loading…" : "Load older items"}

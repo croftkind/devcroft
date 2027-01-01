@@ -1,5 +1,5 @@
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { Menu, MenuItem, Select, Button, Dialog } from "../ui";
+import { Menu, MenuItem, Select, Button, Dialog, DialogSurface } from "../ui";
 import { activityBuckets, sidebarRowBase, sidebarRowTone } from "./SidebarConversationRow";
 import { SidebarSearch } from "./SidebarSearch";
 import { hasBackgroundWork } from "./threadUiHelpers";
@@ -797,7 +797,7 @@ export function createGeneralChatsView(props: {
       <View class="min-h-0 min-w-0 flex-1">
         {props.visible && deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
           backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
-          <View class="w-[380px] gap-3 rounded-xl border border-dev-divider bg-dev-card p-4">
+          <DialogSurface class="w-[380px] gap-3 p-4">
             <Text class="text-sm font-semibold text-dev-body">Permanently delete “{deleting()!.title || "New general chat"}”?</Text>
             <Text class="text-xs text-dev-caption">This removes the entire conversation and cannot be undone.</Text>
             <View class="flex-row justify-end gap-3">
@@ -808,12 +808,12 @@ export function createGeneralChatsView(props: {
                 void deleteChat(id);
               }}><Text class="text-dev-error">Delete permanently</Text></Button>
             </View>
-          </View>
+          </DialogSurface>
         </Dialog>}
         {props.visible && renaming() && (
           <Dialog accessibilityLabel="Rename chat dialog" class="absolute inset-0 items-center justify-center"
             onOpenChange={({ open }) => { if (!open) renaming.set(undefined); }}>
-            <View class="w-[420px] flex-row items-center gap-2 rounded-xl border border-dev-divider bg-dev-card p-4">
+            <DialogSurface class="w-[420px] flex-row items-center gap-2 p-4">
               <Input
                 autoFocus accessibilityLabel="Rename general chat"
                 class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-dev-link/35 bg-dev-panel px-2 text-[13px] text-dev-foreground"
@@ -836,7 +836,7 @@ export function createGeneralChatsView(props: {
               >
                 <Text class="text-[11.5px] text-dev-muted">Cancel</Text>
               </Button>
-            </View>
+            </DialogSurface>
           </Dialog>
         )}
         {activeSnapshot() || composing() ? (

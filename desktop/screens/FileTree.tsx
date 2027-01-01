@@ -1,3 +1,4 @@
+import { Button } from "../ui";
 import { token, View, signal, type ViewRef } from "nsh";
 import { Text } from "./fontScale";
 import type { JSX } from "nsh/jsx-runtime";
@@ -133,9 +134,9 @@ export function FileTree<T>(props: {
         const cursor = () => props.cursorKey?.() === folderKey;
         return (
           <View class="min-w-0 gap-0.5">
-            <View
+            <Button embedded
               ref={(node) => props.onRowRef?.(folderKey, node)}
-              role="button"
+              selected={selected()}
               accessibilityLabel={`${props.folderLabel} ${folder.path}`}
               accessibilityState={{ expanded: open(), selected: selected() }}
               onPress={() => {
@@ -155,7 +156,7 @@ export function FileTree<T>(props: {
               <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                 {folder.name}
               </Text>
-            </View>
+            </Button>
             {() => open() && (
               <View class="ml-2 min-w-0 border-l border-dev-outline pl-0.5">
                 <FileTree

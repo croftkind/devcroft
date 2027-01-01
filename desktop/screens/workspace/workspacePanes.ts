@@ -58,17 +58,20 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
         const key = settingsPage() === "settings" ? settingsSection() : settingsWorkspace()?.summary.workspaceId;
         const index = rows.findIndex((row) => row.key === key);
         const next = rows[Math.max(0, Math.min(rows.length - 1, index + delta))];
+        if (!next) return;
         next.select();
         revealSidebarRow(settingsNavRowRefs, next.key);
       },
       top: () => {
         const first = settingsNavigationRows()[0];
+        if (!first) return;
         first.select();
         revealSidebarRow(settingsNavRowRefs, first.key);
       },
       bottom: () => {
         const rows = settingsNavigationRows();
         const last = rows[rows.length - 1];
+        if (!last) return;
         last.select();
         revealSidebarRow(settingsNavRowRefs, last.key);
       },

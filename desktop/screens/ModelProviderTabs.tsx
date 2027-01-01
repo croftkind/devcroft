@@ -1,5 +1,5 @@
 import { Storage, View, computed, signal } from "nsh";
-import { Button } from "../ui";
+import { Button, Tab, Tabs, Icon } from "../ui";
 import { Menu as DesktopMenu } from "nsh/desktop";
 import { Menu, MenuItem, Tooltip } from "../ui/Overlay";
 import { ProviderIcon } from "./BrandIcons";
@@ -21,7 +21,7 @@ function togglePin(id: string) {
   void Storage.setItem(pinsKey, JSON.stringify(next)).catch(() => {});
 }
 
-const tabClass = "h-5 shrink-0 flex-row items-center justify-center rounded-md hover:bg-dev-hover selected:bg-dev-selected";
+const tabClass = "h-6 shrink-0 flex-row items-center justify-center rounded-md hover:bg-dev-glass-hover selected:bg-dev-glass-selected";
 
 export function ModelProviderTabs(props: {
   providers: string[];
@@ -34,11 +34,11 @@ export function ModelProviderTabs(props: {
   const layout = computed(() => providerTabLayout(props.providers, width(), labelWidth(), pins(), props.filter, props.active));
 
   return (
-    <View class="flex-row items-center gap-0.5 border-b border-dev-divider bg-dev-card px-2 py-[5px]">
-      <Button embedded accessibilityLabel="Filter models: All" selected={!props.filter}
+    <Tabs variant="plain" accessibilityLabel="Filter by provider" class="items-center border-b border-dev-divider bg-dev-glass-hover px-2 py-[5px]">
+      <Tab variant="plain" accessibilityLabel="Filter models: All" selected={!props.filter}
         onPress={() => props.onFilter("")} class={`${tabClass} px-2`}>
         <Text class={`text-[11px] ${props.filter ? "text-dev-muted" : "text-dev-foreground"}`}>All</Text>
-      </Button>
+      </Tab>
       <View class="relative min-w-0 flex-1 flex-row items-center gap-0.5"
         onLayout={({ bounds }) => width.set(bounds.size.width)}>
         {/* Keep measuring the full row even in icon mode so resizing and font changes work both ways. */}
@@ -56,7 +56,7 @@ export function ModelProviderTabs(props: {
           const name = providerMeta(id).name;
           const pinAction = () => pins().includes(id) ? "Unpin" : "Pin";
           return (
-            <Button embedded accessibilityLabel={`Filter models: ${name}`} selected={props.filter === id}
+            <Tab variant="plain" accessibilityLabel={`Filter models: ${name}`} selected={props.filter === id}
               accessibilityHint={`Right-click to ${pinAction().toLowerCase()}`}
               tooltip={<Tooltip delay={0}><Text class="text-xs text-foreground">{name} · Right-click to {pinAction().toLowerCase()}</Text></Tooltip>}
               onContextMenu={({ pagePosition }) => {
@@ -67,14 +67,15 @@ export function ModelProviderTabs(props: {
               style={{ width: layout().compact ? iconWidth : undefined }}>
               <ProviderIcon provider={id} size={12} />
               {!layout().compact && <Text class={`text-[11px] ${props.filter === id ? "text-dev-foreground" : "text-dev-muted"}`}>{name}</Text>}
-            </Button>
+            </Tab>
           );
         })}
         {!!layout().hidden.length && (
           <Menu align="end" trigger={
-            <View role="button" accessibilityLabel="More providers" class={tabClass} style={{ width: moreWidth }}>
-              <Text class="text-[11px] text-dev-muted">+{layout().hidden.length} ▾</Text>
-            </View>
+            <Button embedded accessibilityLabel="More providers" class={tabClass} style={{ width: moreWidth }}>
+              <Text class="text-[11px] text-dev-muted">+{layout().hidden.length}</Text>
+              <Icon name="chevron" size={10} />
+            </Button>
           }>
             {() => layout().hidden.map((id) => (
               <MenuItem accessibilityLabel={`Filter models: ${providerMeta(id).name}`} onSelect={() => props.onFilter(id)}>
@@ -85,6 +86,6 @@ export function ModelProviderTabs(props: {
           </Menu>
         )}
       </View>
-    </View>
+    </Tabs>
   );
 }

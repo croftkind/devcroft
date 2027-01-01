@@ -89,7 +89,7 @@ export const iconButtonPressClass =
   "transition-[background-color,border-color,color,opacity,transform] duration-150 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100";
 
 /** Subtle deeper wash on pressed list/menu rows. */
-export const rowPressClass = "transition-colors duration-150 active:bg-accent/90 motion-reduce:transition-none";
+export const rowPressClass = "transition-colors duration-150 active:bg-dev-glass-pressed motion-reduce:transition-none";
 
 /** Opacity + transform transition for menus, popovers, and select popups. */
 export const popupTransitionClass = "transition-[opacity,transform] duration-150 motion-reduce:transition-none";

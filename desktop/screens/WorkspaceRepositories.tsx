@@ -1,6 +1,6 @@
 import { View, cleanup, computed, resource, signal, token } from "nsh";
 import { WorkspaceHost, type WorkspaceDto, type WorkspaceRepoDto } from "devcroft/native";
-import { Button, Dialog, Icon, IconButton, Spinner, Surface, Tooltip } from "../ui";
+import { Button, Dialog, DialogSurface, Icon, IconButton, Spinner, Surface, Tooltip } from "../ui";
 import { Input, Text } from "./fontScale";
 import { nextCommandId, shortSha } from "./hostUtils";
 import type { WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
@@ -191,7 +191,7 @@ export function WorkspaceRepositories(props: {
       {removing() && (
         <Dialog accessibilityLabel="Remove repository confirmation" closeOnBackdropPress={false}
           onOpenChange={({ open }) => { if (!open && !pending()) removing.set(null); }}>
-          <Surface class="w-[440px] max-w-full gap-4 bg-popover p-6">
+          <DialogSurface class="w-[440px] max-w-full gap-4 p-6">
             <Text class="text-base font-semibold text-foreground">Remove {removing()?.repoName} from {props.workspace.summary.name}?</Text>
             {usage.loading() ? <Text class="text-xs text-muted-foreground">Checking repository usage…</Text>
               : usage.error() ? (
@@ -221,7 +221,7 @@ export function WorkspaceRepositories(props: {
                 </Button>
               )}
             </View>
-          </Surface>
+          </DialogSurface>
         </Dialog>
       )}
     </View>

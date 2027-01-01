@@ -1,6 +1,6 @@
 import { TaskDescriptionEditor } from "./TaskDescription";
 import { View, cleanup, keymap, signal } from "nsh";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, DialogSurface } from "../ui";
 import { Input, Text } from "./fontScale";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { toolbarButtonClass } from "./workspaceUI";
@@ -20,11 +20,11 @@ type TaskFormProps = {
 export function CreateTaskDialog(props: TaskFormProps) {
   return <Dialog accessibilityLabel="Create task dialog" backdropClass="bg-dev-scrim"
     class="absolute inset-0 items-center justify-center" onOpenChange={({ open }) => { if (!open && !props.busy) props.onCancel(); }}>
-    <View class="w-[440px]"><TaskForm {...props} /></View>
+    <DialogSurface class="w-[440px]"><TaskForm {...props} modal /></DialogSurface>
   </Dialog>;
 }
 
-export function TaskForm(props: TaskFormProps) {
+export function TaskForm(props: TaskFormProps & { modal?: boolean }) {
   const pending = signal(false);
   const title = signal("");
   const label = props.subtask ? "Subtask title" : "New task title";
@@ -46,7 +46,7 @@ export function TaskForm(props: TaskFormProps) {
     }),
   }));
   return (
-      <View accessibilityLabel={heading + " form"} class="shrink-0 gap-3 rounded-xl border border-dev-outline bg-dev-card p-4">
+      <View accessibilityLabel={heading + " form"} class={`shrink-0 gap-3 p-4 ${props.modal ? "" : "rounded-xl border border-dev-outline bg-dev-card"}`}>
         <Text class="text-[15px] font-semibold text-dev-foreground">{heading}</Text>
         <Input autoFocus accessibilityLabel={label} placeholder={label} class={`${fieldClass} h-8`}
           onChange={({ value: next }) => title.set(next)} onSubmit={submit} readonly={props.busy} />

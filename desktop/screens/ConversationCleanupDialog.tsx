@@ -1,6 +1,6 @@
 import { token, Scroll, View, cleanup, keymap, resource, signal, windowSize } from "nsh";
 import { Text } from "./fontScale";
-import { Button, Checkbox, Dialog } from "../ui";
+import { Button, Checkbox, Dialog, DialogSurface } from "../ui";
 import { WorkspaceHost, type CleanupArtifactDto, type CleanupDirtyRepoWarningDto } from "devcroft/native";
 import { Icon, IconButton } from "./workspaceUI";
 import { registerShortcutScope } from "./navigation/navigationStore";
@@ -91,8 +91,7 @@ export function ConversationCleanupDialog(props: {
       class="absolute inset-0 items-center justify-center"
       onOpenChange={({ open }) => { if (!open) void cancelAndClose(); }}
     >
-      <View
-        class="overflow-hidden rounded-2xl corner-squircle border border-border bg-card shadow-2xl"
+      <DialogSurface
         style={{ width: Math.min(478, windowSize().width - 24), maxHeight: windowSize().height - 32 }}
       >
         <View class="min-h-[44px] shrink-0 flex-row items-center gap-2 border-b border-border bg-muted px-4 py-2">
@@ -178,7 +177,7 @@ export function ConversationCleanupDialog(props: {
             </Text>
           </Button>
         </View>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }

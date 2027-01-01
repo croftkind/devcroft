@@ -3,6 +3,8 @@ import { Text } from "../screens/fontScale";
 import { Button, IconButton } from "./Button";
 import { Checkbox } from "./Checkbox";
 import { Input } from "./Input";
+import { Menu, MenuItem, Popover, Dialog, DialogSurface } from "./Overlay";
+import { materialStyle } from "./glass";
 import { Select } from "./Select";
 import { Badge, Separator, Spinner, Surface } from "./Surface";
 import { Switch } from "./Switch";
@@ -13,6 +15,7 @@ import { Tab, Tabs, Toggle, ToggleGroup } from "./Tabs";
  * variant, size, and state can be inspected in both Light and Dark appearances.
  */
 export function UiGallery() {
+  const dialog = signal(false);
   const switched = signal(true);
   const checked = signal(true);
   const tab = signal("overview");
@@ -26,6 +29,36 @@ export function UiGallery() {
         <Text class="text-xs font-semibold text-foreground">UI Component Gallery</Text>
         <Text class="text-xs text-muted-foreground">Shared controls built on nsh/base and theme tokens.</Text>
       </View>
+
+      <Text role="header" class="text-xs font-semibold text-foreground">Materials</Text>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Tabs variant="navigation" accessibilityLabel="Preview navigation">
+          <Tab variant="navigation" class="px-3 text-xs font-medium text-muted-foreground selected:text-foreground" selected={tab() === "overview"} onPress={() => tab.set("overview")}><Text>Overview</Text></Tab>
+          <Tab variant="navigation" class="px-3 text-xs font-medium text-muted-foreground selected:text-foreground" selected={tab() === "details"} onPress={() => tab.set("details")}><Text>Details</Text></Tab>
+        </Tabs>
+        <Menu popupWidth={180} trigger={<Button size="sm"><Text>Menu</Text></Button>}>
+          <MenuItem onSelect={() => dialog.set(true)}><Text>Open dialog</Text></MenuItem>
+          <MenuItem disabled><Text>Disabled</Text></MenuItem>
+        </Menu>
+        <Popover popupWidth={210} trigger={<Button size="sm"><Text>Popover</Text></Button>}>
+          <Text class="p-2 text-xs text-popover-foreground">Check the contrast over scrolling text.</Text>
+        </Popover>
+        <Button size="sm" onPress={() => dialog.set(true)}><Text>Dialog</Text></Button>
+      </View>
+      <View class="gap-2 rounded-xl bg-dev-link/10 p-3">
+        <View class="rounded-[22px] p-3" style={materialStyle("composer")}>
+          <Text class="text-sm text-foreground">Composer preview</Text>
+        </View>
+        <View class="self-start rounded-[14px] px-3 py-2" style={materialStyle("toast")}>
+          <Text class="text-xs text-foreground">Notification preview</Text>
+        </View>
+      </View>
+      {dialog() && <Dialog accessibilityLabel="Material preview" onOpenChange={({ open }) => dialog.set(open)}>
+        <DialogSurface class="w-[340px] gap-3 p-4">
+          <Text class="text-sm font-semibold text-foreground">Dialog preview</Text>
+          <Button onPress={() => dialog.set(false)}><Text>Done</Text></Button>
+        </DialogSurface>
+      </Dialog>}
 
       <Separator />
 

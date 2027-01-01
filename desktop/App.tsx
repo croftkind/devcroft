@@ -1,6 +1,6 @@
 import { cleanup, mount, platform, signal } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable, type WindowRef } from "nsh/desktop";
-import "./screens/appearancePreference";
+import { refreshSystemMaterials } from "./screens/appearancePreference";
 import { createInboxStore } from "./screens/inboxStore";
 import { createNotificationCenter } from "./screens/notificationCenter";
 import { WorkspaceLayout } from "./screens/WorkspaceLayout";
@@ -18,6 +18,7 @@ function App() {
   };
 
   if (desktopAvailable) {
+    refreshSystemMaterials();
     Application.setQuitMode("platform");
     cleanup(Application.on("reopen", reopenMainWindow));
   }
@@ -74,6 +75,7 @@ function App() {
       smoothWheel
       restoreBounds
       open={windowOpen()}
+      onFocusChange={({ focused }) => { if (focused) refreshSystemMaterials(); }}
       onOpenChange={({ open }) => {
         windowOpen.set(open);
         if (!open) windowRef = null;

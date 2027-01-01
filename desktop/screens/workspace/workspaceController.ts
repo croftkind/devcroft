@@ -23,14 +23,6 @@ import {
   type ViewRef,
 } from "nsh";
 import { animateLayout } from "../../ui/motion";
-import { bindApplicationMenu } from "./applicationMenu";
-import {
-  appFontPreset,
-  canDecreaseFontScale,
-  canIncreaseFontScale,
-  resetAppFontScale,
-  stepAppFontScale,
-} from "../fontScale";
 import { applyContextUpdate } from "../providerUsage";
 import {
   TURN_END_EVENTS,
@@ -92,13 +84,11 @@ import {
   type ThreadModelSelection,
   type TurnExecutionOptions,
 } from "../workspaceModels";
-import { commandPaletteShortcut, type PaletteGroup } from "../navigation/CommandPalette";
+import { type PaletteGroup } from "../navigation/CommandPalette";
 import {
   activePane,
   beginJumpRestore,
   isGlobalShortcutBlockedByScope,
-  isRecordingShortcut,
-  keybindingsHelpShortcut,
   navigationMode,
   pushJumpLocation,
   setActivePane,
@@ -2664,9 +2654,13 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     return nodes[0]?.key ?? "";
   });
 
+  const settingsSearch = signal("");
+  const matchesSettings = (text: string) => text.toLowerCase().includes(settingsSearch().trim().toLowerCase());
+  const settingsCategories = computed(() => globalSettingsSectionMeta.filter(item => matchesSettings(item.id + " " + item.subtitle)));
+  const settingsWorkspaces = computed(() => workspaces().filter(ws => matchesSettings(ws.name)));
   const settingsNavigationRows = () => [
-    ...globalSettingsSectionMeta.map(({ id }) => ({ key: id, select: () => chooseSettingsSection(id) })),
-    ...workspaces().map(({ workspaceId }) => ({ key: workspaceId, select: () => void selectSettingsWorkspace(workspaceId) })),
+    ...settingsCategories().map(({ id }) => ({ key: id, select: () => chooseSettingsSection(id) })),
+    ...settingsWorkspaces().map(({ workspaceId }) => ({ key: workspaceId, select: () => void selectSettingsWorkspace(workspaceId) })),
   ];
   const chooseSettingsSection = (id: SettingsSectionId) => batch(() => {
     settingsRequest++;
@@ -3194,43 +3188,6 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     return keymap.bind("escape", returnToSessionChat, { when: "notEditing" });
   });
 
-  bindApplicationMenu({
-    isRecordingShortcut: () => isRecordingShortcut(),
-    hasWorkspace: () => !!activeWorkspace(),
-    hasActiveSession: () => workspacePage() && !!activeSession(),
-    sidebarShown: () => sidebarOpen(),
-    canToggleInspector: () => !!rightSidebarToggle(),
-    inspectorShown: () => rightOpen(),
-    terminalShown: () => terminalOpen(),
-    currentPage: () => page(),
-    diffActive: () => sessionDiffOpen(),
-    canZoomIn: () => canIncreaseFontScale(),
-    canZoomOut: () => canDecreaseFontScale(),
-    isDefaultZoom: () => appFontPreset().id === "default",
-    shortcuts: {
-      quickOpen: quickOpenShortcut,
-      codeSearch: codeSearchShortcut,
-      terminal: terminalShortcut,
-      commandPalette: commandPaletteShortcut,
-      keybindingsHelp: keybindingsHelpShortcut,
-    },
-    onNavigate: (next) => navigate(next),
-    onNewSession: () => workspacePage() ? openSessionDraft() : sidebarSlot()?.create?.(),
-    onNewWorkspace: () => createWorkspaceOpen.set(true),
-    onOpenCodeSearch: (mode) => codeSearchMode.set(mode),
-    onToggleSidebar: () => toggleSidebar(),
-    onToggleInspector: () => { rightSidebarToggle()?.(); },
-    onToggleTerminal: () => toggleTerminal(),
-    onToggleDialog: (dialog) => toggleHeaderDialog(dialog),
-    onResetZoom: () => resetAppFontScale(),
-    onStepZoom: (delta) => stepAppFontScale(delta),
-    onToggleSessionDiff: () => { if (activeSession()) tool.set(sessionDiffOpen() ? undefined : "diff"); },
-    onStartReview: () => { if (activeSession()) startReviewDialog.set({}); },
-    canRollover,
-    onRollover: () => void rolloverContext(),
-    onNewChildThread: () => { if (activeSession()) createChildDialog.set({}); },
-  });
-
   const controller = {
     selectedArtifactId, filteredSidebarEntries, repoTreeNodes, repoFileCursorKey, sidebarCursorId,
     sessionDraft, actionBusy, branchChoices, continuation, taskChoices, taskChoiceError, activeProfile,
@@ -3273,6 +3230,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     connectToHost, connecting, showStartupStatus, headerDialogBlur, focusRingInChatColumn,
     keepSessionChat, artifactListError, dataDir, reloadProfilesAndWorkspaces, activateWorkspaceState,
     conversationLoaded, currentGlobalDestination, terminalSelection, selectTerminal,
+    settingsSearch, settingsCategories, settingsWorkspaces,
     settingsNavigationRows, settingsWorkspace, selectSettingsWorkspace, settingsLoadError,
     settingsNavRowRefs, chooseSettingsSection, settingsTarget, resetSettingsTarget, editorScope,
     refreshingRepos, repoPickerOpen, explorerActions, checkoutPickerOpen, editorSourceId, editorOptions,

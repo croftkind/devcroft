@@ -69,7 +69,7 @@ export function createTaskSidebar(controller: TaskController) {
   };
 
   const NewTaskButton = () => (
-    <Button embedded accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle}
+    <Button embedded accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle()}
       onPress={newTask}>
       <Icon name="plus" size={12} color={token("dev-link")} />
       <Text class="text-[12px] font-medium text-dev-foreground">New Task</Text>
