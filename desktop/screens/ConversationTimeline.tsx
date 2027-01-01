@@ -591,6 +591,7 @@ export function TimelineEntry(props: {
   };
 
   if (isUser) {
+    const maxWidthClass = () => props.compact ? "max-w-[90%]" : "max-w-[82%]";
     return (
       <View
         ref={inboxTargetRef(() => props.inboxFocus)}
@@ -600,12 +601,12 @@ export function TimelineEntry(props: {
         class={`w-full items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-dev-link/35 p-1" : ""} ${props.compact ? "py-1.5" : "py-2"}`}
       >
         {anchors().length > 0 && (
-          <View class={props.compact ? "max-w-[90%]" : "max-w-[72%]"}>
+          <View class={maxWidthClass()}>
             <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />
           </View>
         )}
         <If when={hasContent()}>
-          <View testID={`user-bubble-${props.item.itemId}`} class={`${props.compact ? "max-w-[90%]" : "max-w-[72%]"} rounded-[16px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5`} style={{ borderCurve: "continuous" }}>
+          <View testID={`user-bubble-${props.item.itemId}`} class={`${maxWidthClass()} rounded-[16px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5`} style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
               workspaceId={props.workspaceId}

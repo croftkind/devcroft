@@ -3762,7 +3762,7 @@ test("Large Markdown user prompt with wide table does not overlap reply, short p
   const shortBubble = app.layout(shortBubbleSelector)!;
   const reply = app.layout("label:Show progress updates")!;
 
-  expect(bubble.width).toBeGreaterThan(Math.floor(composer.width * 0.72));
+  expect(bubble.width).toBeGreaterThan(Math.floor(composer.width * 0.80));
   expect(bubble.width).toBeLessThanOrEqual(Math.ceil(composer.width * 0.85));
   expect(bubble.height).toBeGreaterThan(130);
   expect(bubble.y + bubble.height).toBeLessThanOrEqual(reply.y);
