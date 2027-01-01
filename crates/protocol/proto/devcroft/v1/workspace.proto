@@ -286,6 +286,14 @@ message DiscardSessionChangesResponse {
   bool reverted = 1;
 }
 
+message SwitchSessionPrBranchRequest {
+  string workspace_id = 1;
+  string session_id = 2;
+  string workspace_repo_id = 3;
+  string pull_request_id = 4;
+  string expected_branch = 5;
+}
+
 message UpdateSessionRepoBaseRequest {
   string workspace_id = 1;
   string session_id = 2;
@@ -384,6 +392,7 @@ service WorkspaceService {
   rpc SetSessionPinned(SetSessionPinnedRequest) returns (SessionSummary);
   rpc RenameSession(RenameSessionRequest) returns (Session);
   rpc CheckoutSessionRepos(CheckoutSessionReposRequest) returns (Session);
+  rpc SwitchSessionPrBranch(SwitchSessionPrBranchRequest) returns (Session);
   rpc UpdateSessionRepoBase(UpdateSessionRepoBaseRequest) returns (Session);
   rpc RetrySessionCheckouts(GetSessionRequest) returns (Session);
   rpc ArchiveSession(CleanupSessionRequest) returns (CleanupSessionResponse);

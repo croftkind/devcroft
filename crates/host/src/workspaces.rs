@@ -944,6 +944,7 @@ mod repositories;
 use repositories::{clone_repository, repository_name, validate_directory_prefix};
 mod continuation;
 mod sessions;
+mod switch_branch;
 use sessions::load_session_summary;
 mod cleanup;
 pub(crate) mod diff;

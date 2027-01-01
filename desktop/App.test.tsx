@@ -3199,7 +3199,7 @@ test("task inspector only shows populated link groups and hides the last unlinke
       { taskId: "todo", taskNumber: 9, title: "Remaining", status: "todo", description: "Remaining body" },
     ],
     artifacts: [{ artifactId: "plan", title: "Rollout plan", latestRev: 3, relation: "related", mimeType: "text/markdown" }],
-    pullRequests: [{ pullRequestId: "pr-1", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74, additions: 0, deletions: 0,
+    pullRequests: [{ pullRequestId: "pr-1", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74,
       title: "Roll out limits", state: "open", isDraft: false, author: "", baseRef: "", headRef: "", watched: false,
       checksJson: "[]", syncedAtMs: 0, url: "" }],
   };
@@ -13123,10 +13123,86 @@ test("inspector shows two merged sibling branches and identifies the checkout", 
   expect(app.shows(tree + "label:Checked out · #133 merged · second")).toBe(true);
   expect(app.layout(tree + "text:first")!.x).toBe(app.layout(tree + "text:second")!.x);
   expect(app.count(tree + "text:second")).toBe(1);
-  expect(app.count(tree + "label:Diff: api")).toBe(1);
+  expect(app.count(tree + "label:Diff: api")).toBe(0);
+  expect(app.shows(tree + "label:Repository card: api >> text:#133")).toBe(true);
+  expect(app.shows(tree + "text:+12")).toBe(false);
+  expect(app.shows(tree + "text:-2")).toBe(false);
+  await app.hover(tree + "label:Repository card: api");
+  for (const action of ["Review", "Terminal", "Editor"]) {
+    expect(app.viewStyle(tree + `label:${action}: PR #133`)!.effectiveOpacity).toBe(1);
+  }
+  await app.press(tree + "label:Terminal: PR #133");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  expect(state.terminals[0].cwd).toBe("/tmp/ws/sessions/session-1/repos/api");
 });
 
-test("branch hover checks out the selected PR or local branch separately", async () => {
+test("PR branch tools switch in place before opening the editor or terminal", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [{ ...session.repos[0], branchName: "second", localBranches: ["main", "first", "second"], writeLockAttemptId: "" }];
+  session.pullRequests = [stackPr(132, "first", "main"), stackPr(133, "second", "main")];
+  const switches: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "WorkspaceHost.switchSessionPrBranch": async (request: import("devcroft/native").WorkspaceSwitchSessionPrBranchInput) => {
+        switches.push([request.workspaceId, request.sessionId, request.workspaceRepoId, request.expectedBranch, request.pullRequestId].join("/"));
+        if (switches.length === 1) throw new Error("Commit or stash changes before switching branches.");
+        session.repos[0].branchName = session.pullRequests.find((pr) => pr.pullRequestId === request.pullRequestId)!.headRef;
+        return clone(session);
+      },
+    } },
+  });
+  const tree = "label:Repository: api >> ";
+  await app.waitFor(tree + "text:first");
+  await app.hover(tree + "text:first");
+  expect(switches.length).toBe(0);
+  await app.press(tree + "label:Terminal: PR #132");
+  await app.waitFor("Commit or stash changes before switching branches.");
+  expect(state.terminals.length).toBe(0);
+  await app.press(tree + "label:Terminal: PR #132");
+  await app.waitFor("label:Workspace terminal tab api-1");
+  expect(state.terminals[0].cwd).toBe("/tmp/ws/sessions/session-1/repos/api");
+  await app.waitFor("label:Workspace terminal checkout >> text:first");
+  await app.press("label:Hide terminal");
+  await app.hover(tree + "text:second");
+  await app.press(tree + "label:Editor: PR #133");
+  await app.waitFor("label:Repository editor");
+  await app.waitFor("label:Select repository >> text:api");
+  expect(switches).toEqual(["ws-1/session-1/repo-api/second/pr-132", "ws-1/session-1/repo-api/second/pr-132", "ws-1/session-1/repo-api/first/pr-133"]);
+  expect(state.calls.some(({name}) => name === "WorkspaceHost.checkoutSessionRepos")).toBe(false);
+});
+
+test("PR branch tools preserve unsaved editor drafts", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos[0].writeLockAttemptId = "";
+  session.pullRequests = [stackPr(132, "first", "main")];
+  const file = state.files["session_repo:session-1:repo-api:src/limiter.rs"];
+  file.readOnly = false;
+  file.lockedByAttemptId = "";
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("label:Repository card: api");
+  await app.keyboard.press("mod+shift+e");
+  await app.waitFor("label:Folder src");
+  await app.press("label:Folder src");
+  await app.press("label:Open file limiter.rs");
+  await app.waitFor("Writable");
+  await app.type("label:Repository code editor: limiter.rs", "// local draft\n");
+  await app.waitFor("Modified");
+  await app.press("label:Back to session");
+  await app.waitFor("label:Review PR #132 for first");
+  await app.hover("label:Review PR #132 for first");
+  await app.press("label:Terminal: PR #132");
+  await app.waitFor("Save or discard your editor drafts before switching branches.");
+  expect(state.terminals.length).toBe(0);
+});
+
+test("branch hover checks out the selected local branch separately", async () => {
   const state = createFixtureState();
   const session = state.sessions["session-1"];
   session.repos = [{ ...session.repos[0], branchName: "second", localBranches: ["main", "local-work", "second"] }];
@@ -13138,17 +13214,10 @@ test("branch hover checks out the selected PR or local branch separately", async
   const tree = "label:Repository: api >> ";
   await app.waitFor(tree + "text:local-work");
   const calls = () => state.calls.filter(({ name }) => name === "WorkspaceHost.checkoutSessionRepos");
-  await app.hover(tree + "text:first");
-  expect(calls().length).toBe(0);
-  await app.press(tree + "label:Check out branch first");
-  await app.waitUntil(() => calls().length === 1);
-  expect(calls()[0].args[3]).toEqual([{
-    workspaceRepoId: "repo-api", branchName: "first", baseRef: "", continueBranch: true, prNumber: 132,
-  }]);
   await app.hover(tree + "text:local-work");
   await app.press(tree + "label:Check out branch local-work");
-  await app.waitUntil(() => calls().length === 2);
-  expect(calls()[1].args[3]).toEqual([{
+  await app.waitUntil(() => calls().length === 1);
+  expect(calls()[0].args[3]).toEqual([{
     workspaceRepoId: "repo-api", branchName: "local-work", baseRef: "", continueBranch: true, sourceSessionId: "session-1",
   }]);
 });
@@ -13188,13 +13257,13 @@ test("inspector shows five merged stacked PRs for one checkout and opens an ance
   }
   expect(app.shows(tree + "label:Repository card: api >> text:part-5")).toBe(true);
   expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:#3")).toBe(true);
-  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:+30")).toBe(true);
-  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:-3")).toBe(true);
+  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:+30")).toBe(false);
+  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:-3")).toBe(false);
   await app.hover(tree + "label:Review PR #3 for part-3");
-  expect(app.viewStyle(tree + "label:Diff: PR #3")!.effectiveOpacity).toBe(1);
-  expect(app.viewStyle(tree + "label:Check out branch part-3")!.effectiveOpacity).toBe(1);
-  expect(app.viewStyle(tree + "label:Diff: PR #2")!.effectiveOpacity).toBe(0);
-  await app.press(tree + "label:Diff: PR #3");
+  expect(app.viewStyle(tree + "label:Review: PR #3")!.effectiveOpacity).toBe(1);
+  expect(app.viewStyle(tree + "label:Terminal: PR #3")!.effectiveOpacity).toBe(1);
+  expect(app.viewStyle(tree + "label:Review: PR #2")!.effectiveOpacity).toBe(0);
+  await app.press(tree + "label:Review: PR #3");
   await app.waitUntil(() => opened === "pr-3");
   await app.waitFor("PR #3 Review");
 });
@@ -13313,12 +13382,11 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
   const session = state.sessions["session-1"];
   session.repos = [session.repos[0], {
     ...session.repos[0], workspaceRepoId: "checkout-second", repoName: "api-second",
-    branchName: "feature/second", diffBaseRef: "devcroft/session-1", canonicalRelPath: "sessions/session-1/repos/api-second",
+    branchName: "feature/second", baseRef: "devcroft/session-1", canonicalRelPath: "sessions/session-1/repos/api-second",
     writeLockAttemptId: "",
   }];
   session.pullRequests = [
     stackPr(23, "devcroft/session-1", "main"),
-    stackPr(24, "feature/second", "devcroft/session-1"),
   ];
   const app = await open("./App.tsx", {
     width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
@@ -13330,9 +13398,8 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
     .toBe(app.layout("label:Repository card: api >> text:devcroft/session-1")!.x);
   expect(app.shows("label:Review PR #23 for devcroft/session-1")).toBe(false);
   expect(app.shows("label:Open Review for PR #23")).toBe(true);
-  expect(app.shows("label:Open Review for PR #24")).toBe(true);
   await app.press("label:Base branch: api-second");
-  await app.press("label:Save base branch: api-second");
+  await app.press("label:Use base branch main for api-second");
   await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.updateSessionRepoBase"));
   expect(state.calls.find((c) => c.name === "WorkspaceHost.updateSessionRepoBase")?.args)
     .toEqual(["ws-1", "session-1", "checkout-second", "main"]);
@@ -14548,7 +14615,7 @@ function subtaskLaunchFixture() {
     summary: parent, description: "Enforce account quotas.", comments: [], artifacts: [],
     sessions: [{ ...session.summary, implementation: true }],
     subtasks: [{ taskId: "ticket-8", taskNumber: 8, title: "Add retry banner", status: "todo", description: "Show the retry interval." }],
-    pullRequests: [{ pullRequestId: "pr-74", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74, additions: 0, deletions: 0,
+    pullRequests: [{ pullRequestId: "pr-74", workspaceRepoId: "repo-api", repoName: "api", prNumber: 74,
       title: "Limits", state: "open", isDraft: false, author: "", baseRef: "main", headRef: "feat/limits",
       watched: false, checksJson: "[]", syncedAtMs: 0, url: "" }],
   };

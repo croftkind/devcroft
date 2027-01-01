@@ -5,7 +5,8 @@ use devcroft_protocol::v1::{
     CleanupSessionRequest, CleanupSessionResponse, CreateSessionRequest,
     DiscardSessionChangesRequest, GetSessionDiffRequest, GetSessionDiffResponse, GetSessionRequest,
     RenameSessionRequest, RepoDiff, Session, SessionDiffMode, SessionLinkedTask, SessionRepo,
-    SessionSummary, SetSessionPinnedRequest, UpdateSessionRepoBaseRequest,
+    SessionSummary, SetSessionPinnedRequest, SwitchSessionPrBranchRequest,
+    UpdateSessionRepoBaseRequest,
 };
 use nsh_core::prelude::*;
 
@@ -352,6 +353,15 @@ pub struct WorkspaceCheckoutSessionReposInput {
 }
 
 #[derive(JsObject)]
+pub struct WorkspaceSwitchSessionPrBranchInput {
+    pub workspace_id: String,
+    pub session_id: String,
+    pub workspace_repo_id: String,
+    pub pull_request_id: String,
+    pub expected_branch: String,
+}
+
+#[derive(JsObject)]
 pub struct WorkspaceUpdateSessionRepoBaseInput {
     pub workspace_id: String,
     pub session_id: String,
@@ -477,6 +487,32 @@ pub(super) async fn checkout_session_repos(
                 workspace_id,
                 session_id,
                 repos,
+            })
+            .await
+    })
+    .await?;
+    SessionDto::try_from(session)
+}
+
+pub(super) async fn switch_session_pr_branch(
+    input: WorkspaceSwitchSessionPrBranchInput,
+) -> Result<SessionDto, String> {
+    let WorkspaceSwitchSessionPrBranchInput {
+        workspace_id,
+        session_id,
+        workspace_repo_id,
+        pull_request_id,
+        expected_branch,
+    } = input;
+    let session = call_host(move |client| async move {
+        client
+            .workspace_service()
+            .switch_session_pr_branch(SwitchSessionPrBranchRequest {
+                workspace_id,
+                session_id,
+                workspace_repo_id,
+                pull_request_id,
+                expected_branch,
             })
             .await
     })

@@ -48,6 +48,7 @@ import {
   TaskHost,
   type SubtaskDto,
   type TaskDetailDto,
+  type TaskPullRequestLinkDto,
   type CheckoutRepoInputDto,
   type AgentSessionDto,
   type ArtifactBodyDto,
@@ -2403,6 +2404,60 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     setActivePane(closingSame ? "center" : "diff-body");
   });
 
+  const openPrBranchTool = async (pr: TaskPullRequestLinkDto, tool: "terminal" | "editor", checkoutId?: string) => {
+    const session = activeSession();
+    if (!session) return;
+    const { workspaceId, sessionId } = session.summary;
+    const source = pr.workspaceRepoId;
+    const ready = session.repos.filter((r) =>
+      (r.sourceRepoId || r.workspaceRepoId) === source && r.checkoutPhase === "ready");
+    const current = ready.find((r) => r.branchName === pr.headRef && (!checkoutId || checkoutId === r.workspaceRepoId));
+    if (current) {
+      selectTool(tool, current.workspaceRepoId);
+      return;
+    }
+
+    // Prefer the checkout containing this local branch, then the primary checkout.
+    const repo = ready.find((r) => r.localBranches?.includes(pr.headRef))
+      ?? ready.find((r) => r.workspaceRepoId === source) ?? ready[0];
+    const stillOpen = () => isSessionOpen(workspaceId, sessionId) && activeSession()?.summary.sessionId === sessionId;
+    let updated: SessionDto | undefined;
+    if (repo) {
+      const workspaceRepoId = repo.workspaceRepoId;
+      if (Object.values(editorStore.buffers()).some((buf) => buf.scope === "session_repo"
+        && buf.workspaceId === workspaceId && buf.sessionId === sessionId && buf.workspaceRepoId === workspaceRepoId
+        && (buf.saving || buf.content !== buf.savedContent))) {
+        throw new Error("Save or discard your editor drafts before switching branches.");
+      }
+      updated = await WorkspaceHost.switchSessionPrBranch({
+        workspaceId, sessionId, workspaceRepoId, pullRequestId: pr.pullRequestId, expectedBranch: repo.branchName,
+      });
+      if (!stillOpen()) return;
+      activeSession.set(updated);
+      diffRefreshToken.update((value) => value + 1);
+      bumpDirtyCheck();
+      terminalSelection.update((selected) => selected?.workspaceId === workspaceId
+        && selected.sessionId === sessionId && selected.repo === repo.repoName
+        ? { ...selected, branch: pr.headRef } : selected);
+      await Promise.all([
+        editorStore.refreshOpenBuffersForSession(workspaceId, sessionId),
+        editorStore.loadFiles("session_repo", workspaceId, sessionId, workspaceRepoId),
+      ]);
+    } else {
+      // A session linked only to a PR may have no checkout yet.
+      updated = await checkoutSessionRepo({
+        workspaceRepoId: source, baseRef: "", branchName: pr.headRef, continueBranch: true, prNumber: pr.prNumber,
+      }, session);
+    }
+    if (!stillOpen()) return;
+    const target = updated?.repos.find((r) => (r.sourceRepoId || r.workspaceRepoId) === source
+      && r.checkoutPhase === "ready" && r.branchName === pr.headRef);
+    if (!target || !activeSession()?.repos.some((r) => r.workspaceRepoId === target.workspaceRepoId && r.branchName === pr.headRef)) {
+      throw new Error(`Could not open ${pr.headRef}. Refresh the session and try again.`);
+    }
+    selectTool(tool, target.workspaceRepoId);
+  };
+
   // --- Shortcuts ---
   const workspaceCommandOpen = signal(false);
   const workspaceMenuOpen = signal(false);
@@ -3303,7 +3358,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     editorBranch, editorSession, editorStore, repoExplorerKey, selectedRepoId, repoDirty,
     selectWorkspaceRepo, rightPaneSlot, showingOrigin, sessionInspectorWorkspaceId, hasSelectedSession,
     activeRepos, loadSession, checkoutSessionRepo, artifactVersion, taskRevision, runSubtask,
-    updateSessionRepoBase, sidebarDocked, backToSession, utilityWidth, hostUpdateVisible,
+    updateSessionRepoBase, openPrBranchTool, sidebarDocked, backToSession, utilityWidth, hostUpdateVisible,
     hostRestartPending, restartHost, hostUpdateDismissed, wikiMounted, wikiScreen, closeSidebarDrawer,
     wikiTarget, wikiDrafts, activeWikiSlug, chatMounted, generalChatTarget, generalConversation,
     workspaceTabs, routedScreen, selectedTaskId, sidebarOverride, startTaskSession, openTaskSession,

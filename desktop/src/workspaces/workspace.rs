@@ -355,6 +355,13 @@ impl WorkspaceHost {
         session::checkout_session_repos(input).await
     }
 
+    /// Switches a session checkout to a linked PR branch in place.
+    pub async fn switch_session_pr_branch(
+        input: WorkspaceSwitchSessionPrBranchInput,
+    ) -> Result<SessionDto, String> {
+        session::switch_session_pr_branch(input).await
+    }
+
     /// Updates the tracked base branch/ref for a checked-out session repository.
     pub async fn update_session_repo_base(
         input: WorkspaceUpdateSessionRepoBaseInput,

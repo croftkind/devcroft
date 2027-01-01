@@ -729,3 +729,83 @@ async fn stacked_pr_diff_includes_dirty_work_and_local_checkout_is_isolated() {
     assert_eq!(diff().base_oid, parent);
     assert_eq!(h.pinned_review_base(&session_id).await, parent);
 }
+
+#[tokio::test]
+async fn pr_switch_reuses_clean_checkout_and_preserves_local_commits() {
+    let h = StackedHostHarness::new();
+    let (session_id, path, _) = h.create_checked_out_session("pr-switch").await;
+    run_git(&path, &["config", "commit.gpgsign", "false"]);
+    let original = repo_head_oid(&path).unwrap();
+    run_git(&path, &["checkout", "-b", "review"]);
+    run_git(&path, &["commit", "--allow-empty", "-m", "review"]);
+    let published = repo_head_oid(&path).unwrap();
+    run_git(&path, &["push", "origin", "HEAD:refs/pull/76/head"]);
+    run_git(&path, &["commit", "--allow-empty", "-m", "unpublished"]);
+    let local = repo_head_oid(&path).unwrap();
+    run_git(&path, &["switch", "feat/part-1"]);
+    let db = h.registry.open(&h.ws_id).unwrap();
+    db.with_tx(|tx| {
+        tx.execute(
+            "INSERT INTO main.pull_requests (pull_request_id,workspace_repo_id,pr_number,title,author,state,base_ref,head_ref,base_oid,head_oid,session_id,synced_at_ms)
+             VALUES ('pr-76',?1,76,'title','author','open','main','review',?2,?3,?4,1)",
+            rusqlite::params![h.repo_id, original, published, session_id],
+        )?;
+        Ok(())
+    }).unwrap();
+    let request = devcroft_protocol::v1::SwitchSessionPrBranchRequest {
+        workspace_id: h.ws_id.clone(),
+        session_id: session_id.clone(),
+        workspace_repo_id: h.repo_id.clone(),
+        pull_request_id: "pr-76".into(),
+        expected_branch: "feat/part-1".into(),
+    };
+    let switch = || h.workspaces.switch_session_pr_branch(&request);
+    fs::write(path.join("draft"), "draft").unwrap();
+    assert!(
+        switch()
+            .unwrap_err()
+            .to_string()
+            .contains("Commit or stash")
+    );
+    assert_eq!(fs::read_to_string(path.join("draft")).unwrap(), "draft");
+    fs::remove_file(path.join("draft")).unwrap();
+    run_git(&path, &["switch", "-c", "other"]);
+    assert!(
+        switch()
+            .unwrap_err()
+            .to_string()
+            .contains("Checkout changed")
+    );
+    run_git(&path, &["switch", "feat/part-1"]);
+    let owner: String = db
+        .with_conn(|conn| {
+            Ok(conn.query_row("SELECT attempt_id FROM attempts LIMIT 1", [], |r| r.get(0))?)
+        })
+        .unwrap();
+    let lock = |owner: Option<&str>| {
+        db.with_tx(|tx| {
+            tx.execute(
+                "UPDATE main.session_repos SET write_lock_attempt_id = ?1 WHERE session_id = ?2",
+                rusqlite::params![owner, session_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    };
+    lock(Some(&owner));
+    assert!(switch().unwrap_err().to_string().contains("agent"));
+    lock(None);
+    assert_eq!(repo_head_oid(&path).unwrap(), original);
+    let updated = switch().unwrap();
+    assert_eq!(updated.repos.len(), 1);
+    assert_eq!(updated.repos[0].workspace_repo_id, h.repo_id);
+    assert_eq!(updated.repos[0].branch_name, "review");
+    assert_eq!(repo_head_oid(&path).unwrap(), local);
+
+    // Missing local branch: use the PR head even when origin/review differs.
+    run_git(&path, &["branch", "-m", "preserved"]);
+    run_git(&path, &["switch", "feat/part-1"]);
+    run_git(&path, &["push", "origin", "HEAD:refs/heads/review"]);
+    assert_eq!(switch().unwrap().repos[0].branch_name, "review");
+    assert_eq!(repo_head_oid(&path).unwrap(), published);
+}

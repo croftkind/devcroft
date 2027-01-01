@@ -12,6 +12,7 @@ import {
   type CheckoutRepoInputDto,
   type TaskSummaryDto,
   type TaskDetailDto,
+  type TaskPullRequestLinkDto,
   type SubtaskDto,
   type ArtifactSummaryDto,
   type ConversationSummaryDto,
@@ -128,12 +129,46 @@ function CheckoutGuides(props: { row: CheckoutRow; indent: number }) {
   );
 }
 
+type BranchTool = "terminal" | "editor";
+
+function PrActions(props: {
+  pr: TaskPullRequestLinkDto;
+  disabled: boolean;
+  onReview: () => void;
+  onTool: (tool: BranchTool) => void;
+  current?: boolean;
+}) {
+  const hint = (label: string) => props.current ? label : `Switch to ${props.pr.headRef} and open ${label}`;
+  return (
+    <View class="flex-row items-center gap-0.5">
+      <Button embedded accessibilityLabel={`Review: PR #${props.pr.prNumber}`}
+        tooltip={repoActionTooltip(`Review PR #${props.pr.prNumber} in Devcroft`)}
+        onPress={props.onReview} class={repoActionButton}>
+        <Icon name="branch" size={13} />
+      </Button>
+      <Button embedded accessibilityLabel={`Terminal: PR #${props.pr.prNumber}`}
+        accessibilityHint={hint("Terminal")} tooltip={repoActionTooltip(hint("Terminal"))}
+        disabled={props.disabled} onPress={() => props.onTool("terminal")} class={repoActionButton}>
+        <Icon name="terminal" size={13} />
+      </Button>
+      <Button embedded accessibilityLabel={`Editor: PR #${props.pr.prNumber}`}
+        accessibilityHint={hint("Editor")} tooltip={repoActionTooltip(hint("Editor"))}
+        disabled={props.disabled} onPress={() => props.onTool("editor")} class={repoActionButton}>
+        <Icon name="fileCode" size={13} />
+      </Button>
+    </View>
+  );
+}
+
 function CheckoutCard(props: {
   owner?: LockOwner;
   instances: readonly ProviderInstanceDto[];
   repo: SessionRepoDto;
   branch: string;
   pr?: CheckoutRow["pr"];
+  onReview: () => void;
+  onPrTool: (tool: BranchTool) => void;
+  busy: boolean;
   editable: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
@@ -285,8 +320,9 @@ function CheckoutCard(props: {
           <Text class={`${mono} font-medium line-clamp-1 text-dev-foreground`} style={{ textOverflow: "ellipsis-middle" }}>{props.branch}</Text>
         </View>
         <View class="shrink-0 flex-row items-center gap-1 group-hover:min-w-20 group-focus-within:min-w-20 group-hover:opacity-0 group-focus-within:opacity-0">
-          {props.repo.linesAdded > 0 && <Text class={`${mono} text-dev-positive`}>+{props.repo.linesAdded}</Text>}
-          {props.repo.linesDeleted > 0 && <Text class={`${mono} text-dev-negative`}>-{props.repo.linesDeleted}</Text>}
+          {props.pr && <Text class={`${mono} ${merged() ? "text-dev-violet" : "text-dev-muted"}`}>#{props.pr.prNumber}</Text>}
+          {!props.pr && props.repo.linesAdded > 0 && <Text class={`${mono} text-dev-positive`}>+{props.repo.linesAdded}</Text>}
+          {!props.pr && props.repo.linesDeleted > 0 && <Text class={`${mono} text-dev-negative`}>-{props.repo.linesDeleted}</Text>}
         </View>
       </View>
 
@@ -360,41 +396,48 @@ function CheckoutCard(props: {
       )}
 
       <View class={`${repoActions} top-1.5`}>
-        {props.editable && !failed() && props.onUpdateBase && (
-          <Button embedded
-            accessibilityLabel={`Base branch: ${props.repo.repoName}`}
-            accessibilityHint={`Change diff and PR base from ${baseLabel()}`}
-            tooltip={repoActionTooltip(`Change base (${baseLabel()})`)}
-            onPress={openBaseEditor}
-            class={repoActionButton}
-          >
-            <Icon name="branch" size={13} />
-          </Button>
+        {props.pr ? (
+          <PrActions pr={props.pr} current disabled={!props.editable || failed() || props.busy}
+            onReview={props.onReview} onTool={props.onPrTool} />
+        ) : (
+          <View class="flex-row items-center gap-0.5">
+            {props.editable && !failed() && props.onUpdateBase && (
+              <Button embedded
+                accessibilityLabel={`Base branch: ${props.repo.repoName}`}
+                accessibilityHint={`Change diff and PR base from ${baseLabel()}`}
+                tooltip={repoActionTooltip(`Change base (${baseLabel()})`)}
+                onPress={openBaseEditor}
+                class={repoActionButton}
+              >
+                <Icon name="branch" size={13} />
+              </Button>
+            )}
+            <Button embedded
+              accessibilityLabel={`Diff: ${props.repo.repoName}`}
+              tooltip={repoActionTooltip("Diff")}
+              onPress={() => props.onOpenDiff(props.repo)}
+              class={repoActionButton}
+            >
+              <Icon name="code" size={13} />
+            </Button>
+            <Button embedded
+              accessibilityLabel={`Editor: ${props.repo.repoName}`}
+              tooltip={repoActionTooltip("Editor")}
+              onPress={() => props.onOpenEditor(props.repo)}
+              class={repoActionButton}
+            >
+              <Icon name="fileCode" size={13} />
+            </Button>
+            <Button embedded
+              accessibilityLabel={`Terminal: ${props.repo.repoName}`}
+              tooltip={repoActionTooltip("Terminal")}
+              onPress={() => props.onTerminal(props.repo)}
+              class={repoActionButton}
+            >
+              <Icon name="terminal" size={13} />
+            </Button>
+          </View>
         )}
-        <Button embedded
-          accessibilityLabel={`Diff: ${props.repo.repoName}`}
-          tooltip={repoActionTooltip("Diff")}
-          onPress={() => props.onOpenDiff(props.repo)}
-          class={repoActionButton}
-        >
-          <Icon name="code" size={13} />
-        </Button>
-        <Button embedded
-          accessibilityLabel={`Editor: ${props.repo.repoName}`}
-          tooltip={repoActionTooltip("Editor")}
-          onPress={() => props.onOpenEditor(props.repo)}
-          class={repoActionButton}
-        >
-          <Icon name="fileCode" size={13} />
-        </Button>
-        <Button embedded
-          accessibilityLabel={`Terminal: ${props.repo.repoName}`}
-          tooltip={repoActionTooltip("Terminal")}
-          onPress={() => props.onTerminal(props.repo)}
-          class={repoActionButton}
-        >
-          <Icon name="terminal" size={13} />
-        </Button>
       </View>
     </View>
   );
@@ -495,6 +538,7 @@ export function SessionInspector(props: {
   artifactVersion: number;
   onCheckoutRepo: (spec: CheckoutRepoInputDto) => Promise<void>;
   onOpenPullRequest?: (pullRequestId: string) => void;
+  onOpenPrBranchTool: (pr: TaskPullRequestLinkDto, tool: BranchTool, checkoutId?: string) => Promise<void>;
   onOpenRepoDiff: (repo: SessionRepoDto) => void;
   onRepoTerminal: (repo: SessionRepoDto) => void;
   onOpenRepoEditor: (repo: SessionRepoDto) => void;
@@ -604,24 +648,25 @@ export function SessionInspector(props: {
   });
 
   const canContinue = (id: string) => editable() && props.activeRepos.some((repo) => repo.workspaceRepoId === id);
-  const checkout = async (repoId: string, branch = "", existing?: CheckoutRow) => {
+  const runCheckout = async (action: () => Promise<void>) => {
     if (checkoutBusy()) return;
     checkoutBusy.set(true);
     checkoutError.set("");
     try {
-      await props.onCheckoutRepo({
-        workspaceRepoId: repoId, baseRef: "", branchName: branch,
-        ...(existing?.pr ? { continueBranch: true, prNumber: existing.pr.prNumber }
-          : existing?.local ? { continueBranch: true, sourceSessionId: sessionId() } : {}),
-      });
+      await action();
       additionalRepo.set("");
     } catch (error) {
-      checkoutError.set(String(error));
+      checkoutError.set(error instanceof Error ? error.message : String(error));
     } finally {
       checkoutBusy.set(false);
     }
   };
 
+  const checkout = (repoId: string, branch = "", local = false) => runCheckout(() =>
+    props.onCheckoutRepo({
+      workspaceRepoId: repoId, baseRef: "", branchName: branch,
+      ...(local ? { continueBranch: true, sourceSessionId: sessionId() } : {}),
+    }));
 
   const collapsed = signal(new Set<SessionInspectorSection>());
   const toggleSection = (section: SessionInspectorSection) => collapsed.update((previous) => {
@@ -772,13 +817,13 @@ export function SessionInspector(props: {
           if (!open) continue;
           for (const row of group.rows) {
             const { repo, pr } = row;
-            if (repo) list.push({ id: row.id, activate: () => props.onOpenRepoDiff(repo) });
+            if (pr) list.push({ id: row.id, activate: () => props.onOpenPullRequest?.(pr.pullRequestId) });
+            else if (repo) list.push({ id: row.id, activate: () => props.onOpenRepoDiff(repo) });
             else if (row.foldedCount) list.push({
               id: row.id, isOpen: toggledRows().has(row.id), activate: () => toggleRow(row.id),
             });
-            else if (pr) list.push({ id: row.id, activate: () => props.onOpenPullRequest?.(pr.pullRequestId) });
             else if (row.local && canContinue(group.id)) list.push({
-              id: row.id, activate: () => void checkout(group.id, row.label, row),
+              id: row.id, activate: () => void checkout(group.id, row.label, true),
             });
           }
         }
@@ -947,7 +992,9 @@ export function SessionInspector(props: {
               const merged = () => pr().state.toLowerCase() === "merged";
               const expanded = () => toggledRows().has(row().id);
               const review = () => props.onOpenPullRequest?.(pr().pullRequestId);
-              const continueBranch = () => void checkout(group().id, row().label, row());
+              const continueBranch = () => void checkout(group().id, row().label, true);
+              const openTool = (tool: BranchTool) => void runCheckout(() =>
+                props.onOpenPrBranchTool(pr(), tool, row().repo?.workspaceRepoId));
               return (
                 <View class="min-w-0 flex-row pl-5">
                   <CheckoutGuides row={row()} indent={indent()} />
@@ -956,6 +1003,9 @@ export function SessionInspector(props: {
                       repo={repo()}
                       branch={row().label}
                       pr={row().pr}
+                      onReview={review}
+                      onPrTool={openTool}
+                      busy={checkoutBusy()}
                       owner={repo().writeLockAttemptId ? props.lockOwner(repo().writeLockAttemptId) : undefined}
                       instances={props.instances}
                       editable={editable()}
@@ -998,25 +1048,19 @@ export function SessionInspector(props: {
                             : <View class="h-2 w-2 rounded-full border border-dev-muted" />}
                         </View>
                         <Text class={`${mono} min-w-0 flex-1 line-clamp-1 text-dev-caption`} style={{ textOverflow: "ellipsis-middle" }}>{row().label}</Text>
-                        <View class="shrink-0 flex-row items-center gap-1 group-hover:min-w-11 group-focus-within:min-w-11 group-hover:opacity-0 group-focus-within:opacity-0">
+                        <View class="shrink-0 flex-row items-center gap-1 group-hover:min-w-16 group-focus-within:min-w-16 group-hover:opacity-0 group-focus-within:opacity-0">
                           {row().pr ? (
                             <Text class={`${mono} ${merged() ? "text-dev-violet" : "text-dev-muted"}`}>#{pr().prNumber}</Text>
                           ) : <Text class={`${mono} text-dev-muted`}>local</Text>}
-                          {!!row().pr?.additions && <Text class={`${mono} text-dev-positive`}>+{pr().additions}</Text>}
-                          {!!row().pr?.deletions && <Text class={`${mono} text-dev-negative`}>-{pr().deletions}</Text>}
                         </View>
                       </Button>
                       <View class={`${repoActions} top-0.5`}>
-                        {row().pr && (
-                          <Button embedded accessibilityLabel={`Diff: PR #${pr().prNumber}`}
-                            tooltip={repoActionTooltip(`PR diff against ${pr().baseRef}`)}
-                            onPress={review} class={repoActionButton}>
-                            <Icon name="code" size={13} />
-                          </Button>
-                        )}
-                        {canContinue(group().id) && (
+                        {row().pr ? (
+                          <PrActions pr={pr()} disabled={checkoutBusy() || !canContinue(group().id)}
+                            onReview={review} onTool={openTool} />
+                        ) : (
                           <Button embedded accessibilityLabel={`Check out branch ${row().label}`} disabled={checkoutBusy()}
-                            tooltip={repoActionTooltip(row().pr ? `Check out PR #${pr().prNumber} separately` : "Check out local branch separately")}
+                            tooltip={repoActionTooltip("Check out local branch separately")}
                             onPress={continueBranch} class={repoActionButton}>
                             <Icon name="plus" size={13} />
                           </Button>
