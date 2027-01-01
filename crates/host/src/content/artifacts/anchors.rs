@@ -2,6 +2,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::read_artifact;
+use crate::content::{media, storage};
 use crate::{db::WorkspaceDb, error::HostError};
 
 const MAX_ANCHORS: usize = 8;
@@ -26,6 +27,21 @@ pub(crate) enum MessageAnchor {
         line_end: i32,
         #[serde(default)]
         quote: String,
+    },
+    Media {
+        media_id: String,
+        name: String,
+        mime_type: String,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+        #[serde(default)]
+        size_bytes: u64,
+    },
+    LegacyAttachment {
+        request_id: String,
+        anchor_index: u32,
     },
     FileAttachment {
         path: String,
@@ -53,20 +69,19 @@ pub(crate) enum ArtifactSelection {
 }
 
 pub(crate) fn parse_message_anchors(raw: &str) -> Result<Vec<MessageAnchor>, HostError> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(Vec::new());
-    }
     if raw.len() > MAX_JSON_BYTES {
         return Err(HostError::InvalidArgument(
             "Message anchors are too large".to_owned(),
         ));
     }
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
     let anchors: Vec<MessageAnchor> = serde_json::from_str(raw)
         .map_err(|error| HostError::InvalidArgument(format!("Invalid message anchors: {error}")))?;
     if anchors.len() > MAX_ANCHORS {
         return Err(HostError::InvalidArgument(format!(
-            "A message can attach up to {MAX_ANCHORS} artifact selections"
+            "A message can attach up to {MAX_ANCHORS} attachments"
         )));
     }
     for anchor in &anchors {
@@ -124,6 +139,17 @@ pub(crate) fn parse_message_anchors(raw: &str) -> Result<Vec<MessageAnchor>, Hos
                     ));
                 }
             }
+            MessageAnchor::LegacyAttachment {
+                request_id,
+                anchor_index,
+            } => {
+                if request_id.is_empty() || *anchor_index as usize >= MAX_ANCHORS {
+                    return Err(HostError::InvalidArgument(
+                        "Invalid legacy attachment locator".into(),
+                    ));
+                }
+            }
+            MessageAnchor::Media { media_id, .. } => media::check_id(media_id)?,
             MessageAnchor::FileAttachment {
                 path,
                 name,
@@ -191,24 +217,16 @@ pub(crate) fn validate_artifact_anchor(
             }
             Ok(())
         }
-        MessageAnchor::FileAttachment { path, .. } => {
-            if !std::path::Path::new(path.trim()).is_file() {
-                return Err(HostError::NotFound(format!(
-                    "Attached file '{}' does not exist",
-                    path.trim()
-                )));
-            }
-            Ok(())
-        }
+        MessageAnchor::LegacyAttachment { .. } => Err(HostError::InvalidArgument(
+            "Unresolved legacy attachment".into(),
+        )),
+        // Files were checked on the staging descriptor before taking the writer.
+        // Media IDs were resolved by StagedAttachments::persist in this transaction.
+        MessageAnchor::FileAttachment { .. } | MessageAnchor::Media { .. } => Ok(()),
     }
 }
 
 pub(crate) const MAX_FILE_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
-/// Reserve 256 KiB from Antigravity's 4 MiB ACP frame limit for JSON-RPC framing,
-/// launch instructions, and JSON string escaping overhead.
-pub(crate) const MAX_ANTIGRAVITY_PROMPT_PAYLOAD_BYTES: u64 =
-    (devcroft_agent_runtime::ANTIGRAVITY_MAX_ACP_FRAME_BYTES - 256 * 1024) as u64;
-
 fn is_image_attachment(path: &str, mime_type: &str) -> bool {
     let lower_mime = mime_type.trim().to_ascii_lowercase();
     if lower_mime.starts_with("image/") {
@@ -220,147 +238,131 @@ fn is_image_attachment(path: &str, mime_type: &str) -> bool {
         || lower_path.ends_with(".jpeg")
         || lower_path.ends_with(".gif")
         || lower_path.ends_with(".webp")
+        || [
+            ".bmp", ".heic", ".heif", ".avif", ".ico", ".tif", ".tiff", ".svg", ".jxl",
+        ]
+        .iter()
+        .any(|ext| lower_path.ends_with(ext))
 }
 
 /// RAII guard for newly copied attachment files. If the enclosing enqueue fails or is
 /// deduplicated, dropping without `commit()` deletes all staged copies.
 pub(crate) struct StagedAttachments {
-    created_paths: Vec<std::path::PathBuf>,
-    committed: bool,
+    files: Vec<storage::PendingFile>,
+    media: Vec<media::StagedMedia>,
 }
 
 impl StagedAttachments {
-    pub(crate) fn commit(mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for StagedAttachments {
-    fn drop(&mut self) {
-        if !self.committed {
-            for path in &self.created_paths {
-                let _ = std::fs::remove_file(path);
+    /// Install only after the conversation exists. Replace all client-supplied
+    /// image metadata with the immutable record belonging to this conversation.
+    pub(crate) fn persist(
+        &self,
+        conn: &Connection,
+        conversation: &str,
+        anchors: &mut [MessageAnchor],
+    ) -> Result<String, HostError> {
+        for image in &self.media {
+            image.insert(conn, conversation, None)?;
+        }
+        let media_ids: Vec<String> = anchors
+            .iter()
+            .filter_map(|anchor| match anchor {
+                MessageAnchor::Media { media_id, .. } => Some(media_id.clone()),
+                _ => None,
+            })
+            .collect();
+        if !media_ids.is_empty() {
+            let refs: Vec<&str> = media_ids.iter().map(String::as_str).collect();
+            let mut records = media::user_records(conn, conversation, &refs)?.into_iter();
+            for anchor in anchors.iter_mut() {
+                if matches!(anchor, MessageAnchor::Media { .. }) {
+                    let record = records.next().expect("user_records length matches input");
+                    *anchor = media::user_anchor(&record);
+                }
             }
         }
+        let json = serde_json::to_string(anchors)?;
+        if json.len() > MAX_JSON_BYTES {
+            return Err(HostError::InvalidArgument(
+                "Message anchors are too large".into(),
+            ));
+        }
+        Ok(json)
     }
-}
 
-/// Validates that attached files fit within provider-specific transport limits before enqueue.
-pub(crate) fn validate_provider_attachments(
-    driver: devcroft_agent_runtime::ProviderDriver,
-    prompt: &str,
-    anchors: &[MessageAnchor],
-) -> Result<(), HostError> {
-    if !matches!(
-        driver,
-        devcroft_agent_runtime::ProviderDriver::Antigravity
-            | devcroft_agent_runtime::ProviderDriver::OpenCode
-    ) {
-        return Ok(());
-    }
-    let has_files = anchors
-        .iter()
-        .any(|a| matches!(a, MessageAnchor::FileAttachment { .. }));
-    if !has_files {
-        return Ok(());
-    }
-    let prompt_attachments: Vec<devcroft_agent_runtime::PromptAttachment> = anchors
-        .iter()
-        .filter_map(|anchor| match anchor {
-            MessageAnchor::FileAttachment {
-                path,
-                name,
-                mime_type,
-            } => Some(devcroft_agent_runtime::PromptAttachment {
-                path: std::path::PathBuf::from(path.trim()),
-                name: name.trim().to_owned(),
-                mime_type: mime_type.trim().to_owned(),
-            }),
-            _ => None,
-        })
-        .collect();
-    // Measure exact JSON-serialized size of the text block (including prompt, inlined UTF-8
-    // text attachments, and JSON string escaping such as `\n` -> `\\n`).
-    let formatted_text = devcroft_agent_runtime::format_non_image_attachments_for_prompt(
-        prompt,
-        &prompt_attachments,
-    );
-    let text_block_bytes = serde_json::to_vec(&serde_json::json!({
-        "type": "text",
-        "text": formatted_text,
-    }))
-    .map(|v| v.len() as u64)
-    .unwrap_or(formatted_text.len() as u64);
-
-    let mut estimated_bytes = text_block_bytes;
-    for anchor in anchors {
-        let MessageAnchor::FileAttachment {
-            path, mime_type, ..
-        } = anchor
-        else {
-            continue;
-        };
-        if is_image_attachment(path, mime_type) {
-            let file_len = std::fs::metadata(path.trim()).map(|m| m.len()).unwrap_or(0);
-            let b64_len = file_len.div_ceil(3).saturating_mul(4);
-            estimated_bytes = estimated_bytes.saturating_add(b64_len).saturating_add(128);
+    pub(crate) fn commit(mut self) {
+        for image in self.media.drain(..) {
+            image.commit()
+        }
+        for file in self.files {
+            file.commit();
         }
     }
-    if estimated_bytes > MAX_ANTIGRAVITY_PROMPT_PAYLOAD_BYTES {
-        return Err(HostError::InvalidArgument(format!(
-            "Attached files exceed Antigravity's 4 MiB ACP request limit (encoded payload ~{:.1} MiB); attach smaller images or use Codex/Claude",
-            estimated_bytes as f64 / (1024.0 * 1024.0)
-        )));
-    }
-    Ok(())
 }
 
-/// Copies any `FileAttachment` anchors into `storage_dir` so queued/retried turns remain
-/// self-contained even if the original file is moved, modified, or deleted after enqueue.
-/// Returns a [`StagedAttachments`] guard that cleans up all copied files unless `.commit()` is called.
+/// Resolve reuse locators against the original user request before staging. A caller
+/// cannot supply either the path or the metadata of a previously saved file.
 pub(crate) fn materialize_file_attachments(
-    storage_dir: &std::path::Path,
+    ws: &WorkspaceDb,
+    conversation: &str,
     anchors: &mut [MessageAnchor],
 ) -> Result<StagedAttachments, HostError> {
+    use devcroft_agent_runtime::image_codec;
+    use devcroft_protocol::v1::get_legacy_attachment_image_request::Container;
+    use std::io::Read;
+    let storage_dir = std::path::Path::new("attachments");
     let mut staged = StagedAttachments {
-        created_paths: Vec::new(),
-        committed: false,
+        media: vec![],
+        files: vec![],
     };
-    let has_files = anchors
-        .iter()
-        .any(|a| matches!(a, MessageAnchor::FileAttachment { .. }));
-    if !has_files {
-        return Ok(staged);
-    }
-    std::fs::create_dir_all(storage_dir).map_err(|err| {
-        HostError::Internal(anyhow::anyhow!(
-            "create attachment storage dir {}: {err}",
-            storage_dir.display()
-        ))
-    })?;
-    let canonical_storage = storage_dir
-        .canonicalize()
-        .unwrap_or_else(|_| storage_dir.to_path_buf());
-
     for anchor in anchors.iter_mut() {
-        let MessageAnchor::FileAttachment { path, name, .. } = anchor else {
-            continue;
+        let data = match anchor {
+            MessageAnchor::LegacyAttachment {
+                request_id,
+                anchor_index,
+            } => {
+                let (name, mime_type, data) = media::legacy_file(
+                    ws,
+                    conversation,
+                    Container::WorkRequestId(request_id.clone()),
+                    *anchor_index,
+                    MAX_FILE_ATTACHMENT_BYTES as usize,
+                )?;
+                *anchor = MessageAnchor::FileAttachment {
+                    path: String::new(),
+                    name,
+                    mime_type,
+                };
+                data
+            }
+            MessageAnchor::FileAttachment { path, .. } => {
+                let file = storage::local_file(std::path::Path::new(path.trim()))?;
+                let mut data = Vec::new();
+                file.take(MAX_FILE_ATTACHMENT_BYTES + 1)
+                    .read_to_end(&mut data)?;
+                data
+            }
+            _ => continue,
         };
-        let src = std::path::Path::new(path.trim());
-        let meta = std::fs::metadata(src).map_err(|_| {
-            HostError::NotFound(format!("Attached file '{}' does not exist", path.trim()))
-        })?;
-        if !meta.is_file() {
-            return Err(HostError::InvalidArgument(format!(
-                "Attached path '{}' must be a regular file",
-                path.trim()
-            )));
+        let MessageAnchor::FileAttachment {
+            path,
+            name,
+            mime_type,
+        } = anchor
+        else {
+            unreachable!()
+        };
+        if is_image_attachment(path, mime_type)
+            || is_image_attachment(name, mime_type)
+            || image_codec::looks_like_image(&data)
+        {
+            let image = media::StagedMedia::stage(ws, &data, name, "")?;
+            *anchor = media::user_anchor(&image.record);
+            staged.media.push(image);
+            continue;
         }
-        if meta.len() > MAX_FILE_ATTACHMENT_BYTES {
-            return Err(HostError::InvalidArgument(format!(
-                "Attached file '{}' exceeds the 25 MiB limit",
-                name.trim()
-            )));
+        if data.len() as u64 > MAX_FILE_ATTACHMENT_BYTES {
+            return Err(HostError::InvalidArgument("File exceeds 25 MiB".into()));
         }
         let safe_name: String = name
             .trim()
@@ -379,45 +381,89 @@ pub(crate) fn materialize_file_attachments(
         } else {
             safe_name
         };
-        let dest = canonical_storage.join(format!("{}-{safe_name}", uuid::Uuid::new_v4()));
-        std::fs::copy(src, &dest).map_err(|err| {
-            HostError::Internal(anyhow::anyhow!(
-                "copy attachment '{}' to {}: {err}",
-                src.display(),
-                dest.display()
-            ))
-        })?;
-        staged.created_paths.push(dest.clone());
-        *path = dest.to_string_lossy().into_owned();
+        let dest = format!("{}-{safe_name}", uuid::Uuid::new_v4());
+        let dir = storage::directory(ws, storage_dir, true)?;
+        *path = storage::absolute(ws, storage_dir)?
+            .join(&dest)
+            .to_string_lossy()
+            .into_owned();
+        staged
+            .files
+            .push(storage::PendingFile::write(dir, dest, &data)?);
     }
     Ok(staged)
 }
 
 pub(crate) fn extract_prompt_attachments(
+    ws: &WorkspaceDb,
+    conversation: &str,
     anchors_json: &str,
-) -> Vec<devcroft_agent_runtime::PromptAttachment> {
-    let Ok(anchors) = parse_message_anchors(anchors_json) else {
-        return Vec::new();
-    };
-    anchors
-        .into_iter()
+) -> Result<Vec<devcroft_agent_runtime::PromptAttachment>, HostError> {
+    use devcroft_agent_runtime::image_codec;
+
+    let anchors = parse_message_anchors(anchors_json)?;
+    let media_ids: Vec<String> = anchors
+        .iter()
         .filter_map(|anchor| match anchor {
+            MessageAnchor::Media { media_id, .. } => Some(media_id.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut media_records = if media_ids.is_empty() {
+        Vec::new().into_iter()
+    } else {
+        let refs: Vec<&str> = media_ids.iter().map(String::as_str).collect();
+        ws.with_conn(|conn| media::user_records(conn, conversation, &refs))?
+            .into_iter()
+    };
+
+    let mut out = Vec::new();
+    for anchor in anchors {
+        let (path, name, mime_type, bytes) = match anchor {
+            MessageAnchor::Media { .. } => {
+                let record = media_records
+                    .next()
+                    .expect("user_records length matches input");
+                let (path, bytes) = media::original(ws, &record)?;
+                (path, record.filename, record.mime_type, bytes)
+            }
             MessageAnchor::FileAttachment {
                 path,
                 name,
-                mime_type,
-            } => Some(devcroft_agent_runtime::PromptAttachment {
-                path: std::path::PathBuf::from(path),
-                name,
-                mime_type,
-            }),
-            _ => None,
-        })
-        .collect()
+                mut mime_type,
+            } => {
+                let bytes = media::read_attachment(
+                    ws,
+                    std::path::Path::new(&path),
+                    MAX_FILE_ATTACHMENT_BYTES as usize,
+                )?;
+                if is_image_attachment(&path, &mime_type)
+                    || is_image_attachment(&name, &mime_type)
+                    || image_codec::looks_like_image(&bytes)
+                {
+                    let decoded = image_codec::decode(&bytes).map_err(|err| {
+                        HostError::InvalidArgument(format!(
+                            "Invalid legacy image attachment '{name}': {err}"
+                        ))
+                    })?;
+                    mime_type = decoded.mime.to_owned();
+                }
+                (path.into(), name, mime_type, bytes)
+            }
+            _ => continue,
+        };
+        out.push(devcroft_agent_runtime::PromptAttachment::new(
+            path, name, mime_type, bytes,
+        ));
+    }
+    Ok(out)
 }
 
 pub(crate) fn prompt_with_artifact_anchors(mut prompt: String, anchors_json: &str) -> String {
     if anchors_json != "[]" && !anchors_json.is_empty() {
+        if prompt.trim().is_empty() {
+            prompt.push_str("Please inspect the attached screenshot(s).");
+        }
         prompt.push_str(
             "\n\nContext selections attached by the user (quoted data from exact revisions, PR diff lines, or attached local files/images):\n",
         );
@@ -431,150 +477,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn materialize_file_attachments_copies_into_owned_storage_and_survives_source_deletion() {
-        let temp = tempfile::tempdir().unwrap();
-        let src = temp.path().join("ephemeral-shot.png");
-        std::fs::write(&src, b"png-bytes").unwrap();
-        let storage = temp.path().join("owned-attachments");
-
-        let mut anchors = parse_message_anchors(
-            &serde_json::json!([{
-                "kind": "file_attachment",
-                "path": src.to_string_lossy(),
-                "name": "ephemeral-shot.png",
-                "mime_type": "image/png"
-            }])
-            .to_string(),
-        )
-        .unwrap();
-
-        let staged = materialize_file_attachments(&storage, &mut anchors).unwrap();
-        staged.commit();
-        std::fs::remove_file(&src).unwrap();
-
-        let serialized = serde_json::to_string(&anchors).unwrap();
-        let extracted = extract_prompt_attachments(&serialized);
-        assert_eq!(extracted.len(), 1);
-        assert!(
-            extracted[0]
-                .path
-                .starts_with(storage.canonicalize().unwrap())
-        );
-        assert_eq!(std::fs::read(&extracted[0].path).unwrap(), b"png-bytes");
-
-        // Re-materializing an existing snapshot creates an independent copy, and dropping
-        // without commit removes the staged copy.
-        let first_path = extracted[0].path.clone();
-        let uncommitted = materialize_file_attachments(&storage, &mut anchors).unwrap();
-        let second = extract_prompt_attachments(&serde_json::to_string(&anchors).unwrap());
-        assert_ne!(second[0].path, first_path);
-        assert!(second[0].path.exists());
-        drop(uncommitted);
-        assert!(!second[0].path.exists());
-        assert!(first_path.exists());
-    }
-
-    #[test]
-    fn validate_provider_attachments_enforces_antigravity_acp_limit() {
-        let temp = tempfile::tempdir().unwrap();
-        let large_png = temp.path().join("large.png");
-        std::fs::write(&large_png, vec![0u8; 4 * 1024 * 1024]).unwrap();
-        let medium_png = temp.path().join("medium.png");
-        std::fs::write(&medium_png, vec![0u8; 2 * 1024 * 1024]).unwrap();
-
-        let single_large = parse_message_anchors(
-            &serde_json::json!([{
-                "kind": "file_attachment",
-                "path": large_png.to_string_lossy(),
-                "name": "large.png",
-                "mime_type": "image/png"
-            }])
-            .to_string(),
-        )
-        .unwrap();
-        assert!(
-            validate_provider_attachments(
-                devcroft_agent_runtime::ProviderDriver::Antigravity,
-                "check image",
-                &single_large,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_provider_attachments(
-                devcroft_agent_runtime::ProviderDriver::Codex,
-                "check image",
-                &single_large,
-            )
-            .is_ok()
-        );
-
-        let two_medium = parse_message_anchors(
-            &serde_json::json!([
-                {
-                    "kind": "file_attachment",
-                    "path": medium_png.to_string_lossy(),
-                    "name": "m1.png",
-                    "mime_type": "image/png"
-                },
-                {
-                    "kind": "file_attachment",
-                    "path": medium_png.to_string_lossy(),
-                    "name": "m2.png",
-                    "mime_type": "image/png"
-                }
-            ])
-            .to_string(),
-        )
-        .unwrap();
-        assert!(
-            validate_provider_attachments(
-                devcroft_agent_runtime::ProviderDriver::Antigravity,
-                "check both",
-                &two_medium,
-            )
-            .is_err()
-        );
-
-        assert!(
-            validate_provider_attachments(
-                devcroft_agent_runtime::ProviderDriver::Antigravity,
-                "check one",
-                &two_medium[..1],
-            )
-            .is_ok()
-        );
-
-        // JSON escaping expansion: a ~2.4 MiB image + seven 64 KiB newline files exceeds 4 MiB
-        // once serialized to JSON even though raw byte sizes sum to < 3.7 MiB.
-        let img = temp.path().join("combo.png");
-        std::fs::write(&img, vec![0u8; 2_516_582]).unwrap();
-        let nl_file = temp.path().join("newlines.txt");
-        std::fs::write(&nl_file, "\n".repeat(65_536)).unwrap();
-        let mut combo_json = vec![serde_json::json!({
-            "kind": "file_attachment",
-            "path": img.to_string_lossy(),
-            "name": "combo.png",
-            "mime_type": "image/png"
-        })];
-        for i in 0..7 {
-            combo_json.push(serde_json::json!({
-                "kind": "file_attachment",
-                "path": nl_file.to_string_lossy(),
-                "name": format!("nl-{i}.txt"),
-                "mime_type": "text/plain"
-            }));
-        }
-        let combo_anchors =
-            parse_message_anchors(&serde_json::Value::Array(combo_json).to_string()).unwrap();
-        assert!(
-            validate_provider_attachments(
-                devcroft_agent_runtime::ProviderDriver::Antigravity,
-                "check json escaping",
-                &combo_anchors,
-            )
-            .is_err()
-        );
+    fn ordinary_files_are_staged_and_rolled_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(crate::db::HostDb::open(dir.path()).unwrap());
+        let ws = WorkspaceDb::new(host, "w".into(), dir.path().join("w"));
+        let source = dir.path().join("readme.txt");
+        std::fs::write(&source, b"notes").unwrap();
+        let mut anchors = [MessageAnchor::FileAttachment {
+            path: source.display().to_string(),
+            name: "readme.txt".into(),
+            mime_type: "text/plain".into(),
+        }];
+        let staged = materialize_file_attachments(&ws, "c", &mut anchors).unwrap();
+        let MessageAnchor::FileAttachment { path, .. } = &anchors[0] else {
+            panic!()
+        };
+        assert_eq!(std::fs::read(path).unwrap(), b"notes");
+        drop(staged);
+        assert!(!std::path::Path::new(path).exists());
+        assert!(source.is_file());
     }
 
     #[test]
@@ -591,5 +512,47 @@ mod tests {
         .to_string();
         let anchors = parse_message_anchors(&raw).unwrap();
         assert_eq!(anchors.len(), 1);
+    }
+
+    #[test]
+    fn legacy_file_attachments_validate_images_and_preserve_text_files() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(crate::db::HostDb::open(dir.path()).unwrap());
+        let ws = WorkspaceDb::new(host, "w".into(), dir.path().join("w"));
+        let att_dir = ws.workspace_dir().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let canonical_att_dir =
+            storage::absolute(&ws, std::path::Path::new("attachments")).unwrap();
+
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+        let valid_misnamed = canonical_att_dir.join("legacy-blob.bin");
+        std::fs::write(&valid_misnamed, &png).unwrap();
+        let corrupt_img = canonical_att_dir.join("broken.png");
+        std::fs::write(&corrupt_img, b"\x89PNG\r\n\x1a\ncorrupt").unwrap();
+        let plain_txt = canonical_att_dir.join("notes.txt");
+        std::fs::write(&plain_txt, b"plain text").unwrap();
+
+        // Misclassified valid PNG is sniffed, decoded, and assigned image/png.
+        let ok_json = serde_json::json!([
+            { "kind": "file_attachment", "path": valid_misnamed, "name": "legacy-blob.bin", "mime_type": "application/octet-stream" },
+            { "kind": "file_attachment", "path": plain_txt, "name": "notes.txt", "mime_type": "text/plain" },
+        ])
+        .to_string();
+        let extracted = extract_prompt_attachments(&ws, "c", &ok_json).unwrap();
+        assert_eq!(extracted.len(), 2);
+        assert_eq!(extracted[0].mime_type, "image/png");
+        assert!(extracted[0].is_image());
+        assert_eq!(extracted[1].mime_type, "text/plain");
+        assert!(!extracted[1].is_image());
+
+        // Corrupt legacy image fails admission clearly.
+        let bad_json = serde_json::json!([
+            { "kind": "file_attachment", "path": corrupt_img, "name": "broken.png", "mime_type": "image/png" }
+        ])
+        .to_string();
+        let err = extract_prompt_attachments(&ws, "c", &bad_json).unwrap_err();
+        assert!(err.to_string().contains("Invalid legacy image attachment"));
     }
 }

@@ -8,12 +8,16 @@ import { applyContextUpdate } from "../providerUsage";
 import {
   TURN_END_EVENTS,
   CONVERSATION_LIFECYCLE_EVENTS,
+  enqueueWithReceipt,
   createStreamingBuffers,
+  enqueueScopeKey,
+  getOrCreateEnqueueReceipt,
   listenHostEvents,
   parseEventPayload,
   routeStreamEvent,
   createEventCursor,
   payloadString,
+  getConversationSnapshot,
 } from "../conversationStream";
 import {
   ContentHost,
@@ -28,7 +32,7 @@ import {
   type PullRequestDto,
   type WorkspaceDto,
 } from "devcroft/native";
-import { maxArtifactAnchors, truncateAnchorQuote, type MessageAnchor, type PrDiffAnchor } from "../artifactAnchors";
+import { maxArtifactAnchors, serializeAnchors, truncateAnchorQuote, type MessageAnchor, type PrDiffAnchor } from "../artifactAnchors";
 import { nextCommandId } from "../hostUtils";
 import type { PrFileLineRange } from "../prDiffLines";
 import type { ThreadModelSelection } from "../workspaceModels";
@@ -70,6 +74,58 @@ export type PullRequestViewProps = {
 };
 
 export type PrController = ReturnType<typeof createPrController>;
+
+// PR chat drafts and anchors persist across PR navigation and tab switches until
+// explicit discard or successful submission.
+const prDraftsByKey = signal<Record<string, string>>({});
+const prDraftAnchorsByKey = signal<Record<string, MessageAnchor[]>>({});
+
+function prConvDraftKey(wsId: string, convId?: string, prId?: string) {
+  if (!wsId) return "";
+  if (convId) return JSON.stringify([wsId, "conv", convId]);
+  if (prId) return JSON.stringify([wsId, "pr", prId]);
+  return "";
+}
+
+function setPrDraftForKey(key: string, text: string) {
+  if (!key) return;
+  prDraftsByKey.update((prev) => {
+    const next = { ...prev };
+    if (text) next[key] = text;
+    else delete next[key];
+    return next;
+  });
+}
+
+function setPrAnchorsForKey(key: string, anchors: MessageAnchor[]) {
+  if (!key) return;
+  prDraftAnchorsByKey.update((prev) => {
+    const next = { ...prev };
+    if (anchors.length > 0) next[key] = anchors;
+    else delete next[key];
+    return next;
+  });
+}
+
+function migratePrDraftToConversation(wsId: string, prId: string, convId: string) {
+  const from = prConvDraftKey(wsId, undefined, prId);
+  const to = prConvDraftKey(wsId, convId);
+  if (!from || !to) return;
+  const pendingText = prDraftsByKey()[from];
+  const pendingAnchors = prDraftAnchorsByKey()[from];
+  if (!pendingText && !pendingAnchors?.length) return;
+  batch(() => {
+    if (pendingText) {
+      if (!prDraftsByKey()[to]) setPrDraftForKey(to, pendingText);
+      setPrDraftForKey(from, "");
+    }
+    if (pendingAnchors?.length) {
+      const existing = prDraftAnchorsByKey()[to] ?? [];
+      setPrAnchorsForKey(to, [...existing, ...pendingAnchors]);
+      setPrAnchorsForKey(from, []);
+    }
+  });
+}
 
 export function createPrController(props: PullRequestViewProps) {
   const {
@@ -142,8 +198,36 @@ export function createPrController(props: PullRequestViewProps) {
 
   // PR review conversation state (right pane)
   const convSnapshot = signal<ConversationSnapshotDto | null>(null);
-  const convDraft = signal("");
-  const convDraftAnchors = signal<MessageAnchor[]>([]);
+  const convDraftKey = computed(() =>
+    prConvDraftKey(
+      props.workspace.summary.workspaceId,
+      convSnapshot()?.summary.conversationId,
+      selectedPrId(),
+    ),
+  );
+  const convDraft = computed(() => {
+    const key = convDraftKey();
+    return key ? (prDraftsByKey()[key] ?? "") : "";
+  });
+  const convDraftAnchors = computed(() => {
+    const key = convDraftKey();
+    return key ? (prDraftAnchorsByKey()[key] ?? []) : [];
+  });
+  const setConvDraft = (text: string) => setPrDraftForKey(convDraftKey(), text);
+  const setConvDraftAnchors = (anchors: MessageAnchor[]) => setPrAnchorsForKey(convDraftKey(), anchors);
+  const updateConvDraftAnchors = (fn: (prev: MessageAnchor[]) => MessageAnchor[]) => {
+    const key = convDraftKey();
+    if (!key) return;
+    setPrAnchorsForKey(key, fn(prDraftAnchorsByKey()[key] ?? []));
+  };
+  const restoreConvDraft = (text: string, anchors: MessageAnchor[]) => {
+    const key = convDraftKey();
+    if (!key) return;
+    batch(() => {
+      setPrDraftForKey(key, text);
+      setPrAnchorsForKey(key, anchors);
+    });
+  };
   const composerFocusRequest = signal(0);
   const convStream = createStreamingBuffers();
   const convActionBusy = signal(false);
@@ -398,7 +482,7 @@ export function createPrController(props: PullRequestViewProps) {
     convRefreshTimer = setTimeout(() => {
       convRefreshTimer = undefined;
       if (disposed || gen !== convGen || selectedPrId() !== prId) return;
-      void ThreadHost.getConversation({
+      void getConversationSnapshot({
         workspaceId: wsId,
         profileId: "",
         conversationId: convId,
@@ -496,7 +580,7 @@ export function createPrController(props: PullRequestViewProps) {
       const existing = existingList.find((c) => c.pullRequestId === pr.pullRequestId);
       let snap: ConversationSnapshotDto | null = null;
       if (existing) {
-        snap = await ThreadHost.getConversation({
+        snap = await getConversationSnapshot({
           workspaceId: wsId,
           profileId: "",
           conversationId: existing.conversationId,
@@ -520,6 +604,7 @@ export function createPrController(props: PullRequestViewProps) {
       }
       if (disposed || gen !== convGen) return null;
       if (snap) {
+        migratePrDraftToConversation(wsId, pr.pullRequestId, snap.summary.conversationId);
         batch(() => {
           convSnapshot.set(snap);
           convSelection.set(defaultSelection(props.instances, snap!.summary.providerInstanceId));
@@ -647,8 +732,6 @@ export function createPrController(props: PullRequestViewProps) {
       mergingPr.set(false);
       rerunningChecks.set(false);
       convSnapshot.set(null);
-      convDraft.set("");
-      convDraftAnchors.set([]);
       composerFocusRequest.set(0);
       convActionBusy.set(false);
       convActionError.set("");
@@ -822,7 +905,7 @@ export function createPrController(props: PullRequestViewProps) {
       quote,
     };
     batch(() => {
-      convDraftAnchors.update((prev) => {
+      updateConvDraftAnchors((prev) => {
         const duplicate = prev.some(
           (existing) =>
             existing.kind === "pr_diff"
@@ -1218,7 +1301,7 @@ export function createPrController(props: PullRequestViewProps) {
     const wsId = workspaceId();
     const pr = selectedPr();
     const trimmed = text.trim();
-    if (!wsId || !pr || !trimmed || convActionBusy()) return;
+    if (!wsId || !pr || (!trimmed && !convDraftAnchors().length) || convActionBusy()) return;
     const scope = reviewScope;
     convActionBusy.set(true);
     convActionError.set("");
@@ -1231,10 +1314,17 @@ export function createPrController(props: PullRequestViewProps) {
       const sel = convSelection();
       const piId = sel.providerInstanceId || snap.summary.providerInstanceId || props.instances[0]?.providerInstanceId || "";
       const inst = props.instances.find((item) => item.providerInstanceId === piId);
-      const anchors = sendAnchors ? convDraftAnchors() : [];
-      const anchorsJson = anchors.length > 0 ? JSON.stringify(anchors) : "[]";
-      await ThreadHost.enqueueWork({
+      const id = snap.summary.conversationId;
+      const draftKey = prConvDraftKey(wsId, id);
+      const anchors = sendAnchors ? (prDraftAnchorsByKey()[draftKey] ?? []) : [];
+      const anchorsJson = anchors.length > 0 ? serializeAnchors(anchors) : "[]";
+      const scopeKey = enqueueScopeKey(wsId, "", id);
+      const payloadKey = JSON.stringify([piId, sel, trimmed, anchorsJson]);
+      const receipt = getOrCreateEnqueueReceipt(scopeKey, payloadKey, () => ({
         commandId: nextCommandId("pr-enqueue"),
+      }));
+      await enqueueWithReceipt(scopeKey, {
+        commandId: receipt.commandId,
         workspaceId: wsId,
         profileId: "",
         conversationId: snap.summary.conversationId,
@@ -1246,17 +1336,19 @@ export function createPrController(props: PullRequestViewProps) {
         targetRepos: [],
         anchorsJson,
         expectedRevision: 0,
-      }
-      );
+      });
       recordModelUse(inst, sel);
-      if (!selectionIsCurrent(scope)) return;
       if (sendAnchors) {
         batch(() => {
-          if (convDraft().trim() === trimmed) convDraft.set("");
-          convDraftAnchors.update((items) => items.filter((anchor) => !anchors.includes(anchor)));
+          if ((prDraftsByKey()[draftKey] ?? "").trim() === trimmed) setPrDraftForKey(draftKey, "");
+          setPrAnchorsForKey(
+            draftKey,
+            (prDraftAnchorsByKey()[draftKey] ?? []).filter((anchor) => !anchors.includes(anchor)),
+          );
         });
       }
-      const updated = await ThreadHost.getConversation({
+      if (!selectionIsCurrent(scope)) return;
+      const updated = await getConversationSnapshot({
         workspaceId: wsId,
         profileId: "",
         conversationId: snap.summary.conversationId,
@@ -1316,7 +1408,8 @@ export function createPrController(props: PullRequestViewProps) {
     stateFilter, authorFilter, ciFilter, includeMerged, statusOptions, statusCounts, checkOptions,
     authors, ownAuthorNames, groupBy, sortBy, listError, listScrolled, loadingList, listLoaded,
     groupedPrs, collapsedGroups, prRowRefs, selectPreview, convSnapshot, submitPrMessage, convActionBusy,
-    selectionIsCurrent, convSelection, convDraft, convDraftAnchors, composerFocusRequest, openDiffAnchor,
+    selectionIsCurrent, convSelection, convDraft, convDraftAnchors, setConvDraft, setConvDraftAnchors,
+    updateConvDraftAnchors, restoreConvDraft, composerFocusRequest, openDiffAnchor,
     convStream, loadOrCreatePrConversation, resetReview, chatDocked, setChatOpen, search,
     get fileNavContainerRef() { return fileNavContainerRef; },
     set fileNavContainerRef(value: ViewRef | undefined) { fileNavContainerRef = value; },

@@ -53,7 +53,9 @@ impl TurnTrace {
         if self.steps.is_empty() {
             return String::new();
         }
-        serde_json::to_string(&self.steps).unwrap_or_default()
+        let mut sanitized = self.steps.clone();
+        sanitized.iter_mut().for_each(sanitize_step);
+        serde_json::to_string(&sanitized).unwrap_or_default()
     }
 
     fn close_open_narrative(&mut self, now: i64) {
@@ -131,6 +133,8 @@ impl TurnTrace {
         target: String,
         now: i64,
     ) {
+        let title = redact_image(title);
+        let target = redact_image(target);
         self.close_open_narrative(now);
         if let Some(TurnStep::ToolCall {
             kind: k,
@@ -180,13 +184,13 @@ impl TurnTrace {
             matches!(step, TurnStep::ToolCall { tool_call_id: id, .. } if id == tool_call_id)
         }) {
             if let Some(t) = title.filter(|s| !s.is_empty()) {
-                *cur_title = t;
+                *cur_title = redact_image(t);
             }
             if let Some(t) = target.filter(|s| !s.is_empty()) {
-                *cur_target = t;
+                *cur_target = redact_image(t);
             }
             if let Some(d) = detail.filter(|s| !s.is_empty()) {
-                *output = truncate_chars(&d, MAX_TOOL_OUTPUT_CHARS);
+                *output = truncate_chars(&redact_image(d), MAX_TOOL_OUTPUT_CHARS);
             }
         }
     }
@@ -214,7 +218,7 @@ impl TurnTrace {
                 *cur_exit = exit_code;
             }
             if !output.is_empty() {
-                *cur_output = truncate_chars(&output, MAX_TOOL_OUTPUT_CHARS);
+                *cur_output = truncate_chars(&redact_image(output), MAX_TOOL_OUTPUT_CHARS);
             }
         }
     }
@@ -224,6 +228,7 @@ impl TurnTrace {
     /// reply body is not repeated inside the collapsed work trace.
     pub fn finalize_for_settlement(&mut self, final_text: &str, now: i64) -> Vec<TurnStep> {
         for step in &mut self.steps {
+            sanitize_step(step);
             match step {
                 TurnStep::Thought {
                     completed_at_ms, ..
@@ -231,9 +236,7 @@ impl TurnTrace {
                 | TurnStep::Commentary {
                     completed_at_ms, ..
                 } => {
-                    if completed_at_ms.is_none() {
-                        *completed_at_ms = Some(now);
-                    }
+                    completed_at_ms.get_or_insert(now);
                 }
                 TurnStep::ToolCall {
                     status,
@@ -250,7 +253,8 @@ impl TurnTrace {
             }
         }
 
-        let trimmed_final = final_text.trim();
+        let clean_final = redact_image(final_text.to_owned());
+        let trimmed_final = clean_final.trim();
         if !trimmed_final.is_empty()
             && let Some(TurnStep::Commentary { text, .. }) = self.steps.last_mut()
         {
@@ -289,6 +293,54 @@ fn append_bounded(target: &mut String, delta: &str, max_chars: usize) {
     }
 }
 
+pub(super) use devcroft_agent_runtime::redaction::text as redact_image;
+
+// Reserve the generated namespace at ingress. A provider can send the exact
+// public ID of an earlier request as a new native ID in the same attempt.
+pub(crate) fn provider_id(id: &str) -> String {
+    if id.starts_with("opaque-") {
+        opaque_id(id)
+    } else {
+        stored_id(id)
+    }
+}
+
+fn opaque_id(id: &str) -> String {
+    format!("opaque-{}", crate::content::sha256_hex(id.as_bytes()))
+}
+
+// Snapshots may also include legacy rows. Scrub those without re-keying
+// identifiers that have already been made public.
+pub(crate) fn stored_id(id: &str) -> String {
+    let clean = redact_image(id.to_owned());
+    if clean == id { clean } else { opaque_id(id) }
+}
+
+// Resume requires the exact provider token. Never substitute a digest for it.
+pub(crate) fn safe_native_ref(id: &str) -> bool {
+    redact_image(id.to_owned()) == id
+}
+
+fn sanitize_step(step: &mut TurnStep) {
+    match step {
+        TurnStep::Thought { text, .. } | TurnStep::Commentary { text, .. } => {
+            *text = redact_image(std::mem::take(text));
+        }
+        TurnStep::ToolCall {
+            tool_call_id,
+            title,
+            target,
+            output,
+            ..
+        } => {
+            *tool_call_id = stored_id(tool_call_id);
+            *title = redact_image(std::mem::take(title));
+            *target = redact_image(std::mem::take(target));
+            *output = redact_image(std::mem::take(output));
+        }
+    }
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -299,6 +351,66 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_bearing_tool_ids_are_stable_and_distinct() {
+        let mut trace = TurnTrace::new();
+        let ids = [
+            r"data:image\/png;base64,SECRET1",
+            r"data:image\/png;base64,SECRET2",
+        ];
+        for id in ids {
+            trace.tool_started(
+                id.into(),
+                ToolCallKind::Read,
+                "read".into(),
+                String::new(),
+                10,
+            );
+        }
+        trace.tool_updated(ids[1], Some("updated".into()), None, None);
+        trace.tool_finished(ids[0], ToolCallStatus::Completed, None, "done".into(), 11);
+        let snapshot = trace.snapshot_json();
+        assert!(!snapshot.contains("SECRET"));
+        let steps: Vec<TurnStep> = serde_json::from_str(&snapshot).unwrap();
+        let settled = trace.finalize_for_settlement("", 12);
+        assert_ne!(provider_id(ids[0]), provider_id(ids[1]));
+        for items in [steps, settled] {
+            assert!(
+                matches!(&items[0], TurnStep::ToolCall { tool_call_id, output, .. }
+                if tool_call_id == &provider_id(ids[0]) && output == "done")
+            );
+            assert!(
+                matches!(&items[1], TurnStep::ToolCall { tool_call_id, title, .. }
+                if tool_call_id == &provider_id(ids[1]) && title == "updated")
+            );
+        }
+    }
+
+    #[test]
+    fn never_retains_image_payloads() {
+        let mut trace = TurnTrace::new();
+        trace.tool_started(
+            "a".into(),
+            ToolCallKind::Read,
+            "attach_screenshot".into(),
+            r#"{"content_base64":"SECRET"}"#.into(),
+            10,
+        );
+        trace.tool_finished(
+            "a",
+            ToolCallStatus::Completed,
+            None,
+            r#"{"type":"image","data":"SECRET"}"#.into(),
+            11,
+        );
+        assert!(!trace.snapshot_json().contains("SECRET"));
+        assert!(
+            !serde_json::to_string(&trace.finalize_for_settlement("", 12))
+                .unwrap()
+                .contains("SECRET")
+        );
+    }
 
     #[test]
     fn interleaves_commentary_and_tools_and_strips_final_answer() {

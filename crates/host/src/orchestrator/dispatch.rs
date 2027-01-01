@@ -20,7 +20,7 @@ impl Orchestrator {
 
     fn dispatch_blocking(
         self: &Arc<Self>,
-        dispatch: PreparedDispatch,
+        mut dispatch: PreparedDispatch,
         mcp_started: anyhow::Result<std::net::SocketAddr>,
     ) -> Option<(PreparedDispatch, SettlementOutcome)> {
         let (stopped_tx, _) = watch::channel(false);
@@ -35,6 +35,7 @@ impl Orchestrator {
             cancel_grace_ms: dispatch.cancel_grace_ms,
             handle: Mutex::new(None),
             process_pid: Mutex::new(None),
+            request_ids: Default::default(),
             live_trace: Mutex::new(trace::TurnTrace::new()),
             delivered_scope_hashes: Mutex::new((String::new(), String::new())),
             cancel_requested: AtomicBool::new(false),
@@ -138,7 +139,16 @@ impl Orchestrator {
             .unwrap_or_default();
         let mut refresh = None;
         let mut next_scope_hashes = (prev_scope_hash.clone(), prev_tasks_hash.clone());
+        let scratch_dir = dispatch
+            .session_id
+            .as_ref()
+            .map(|id| dispatch.workspace_dir.join("sessions").join(id))
+            .unwrap_or_else(|| dispatch.workspace_dir.clone())
+            .join(".devcroft-scratch")
+            .join(&dispatch.conversation_id);
         let input = LaunchContextInput {
+            execution_cwd: Some(dispatch.cwd.clone()),
+            scratch_dir: Some(scratch_dir.clone()),
             conversation_kind: db_kind_to_context(&dispatch.conversation_kind),
             profile_instructions_md: dispatch.profile_instructions_md.clone(),
             profile_skills_dir: dispatch.profile_skills_dir.clone(),
@@ -177,8 +187,10 @@ impl Orchestrator {
                         context.session_fallback_scope =
                             combine_scope_and_tasks(&exec_scope, linked_tasks.as_deref());
                     }
-                    refresh = delta;
-                    next_scope_hashes = (scope_hash, tasks_hash);
+                    if dispatch.prompt.trim() != "/compact" {
+                        refresh = delta;
+                        next_scope_hashes = (scope_hash, tasks_hash);
+                    }
                     context
                 },
             )
@@ -186,6 +198,7 @@ impl Orchestrator {
             LaunchContextMaterializer::materialize(&input)
         })
         .and_then(|mut context| {
+            crate::content::storage::execution_root(&ws_db, &scratch_dir, true)?;
             if let Some(home) = &dispatch.account.managed_home {
                 #[cfg(target_os = "macos")]
                 crate::profiles::configure_agent_gh(&dispatch.account, &mut context.env_vars)?;
@@ -332,6 +345,8 @@ impl Orchestrator {
         }
 
         let mcp_lease = match self.mcp.register_attempt(McpAttemptContext {
+            execution_cwd: dispatch.cwd.clone(),
+            scratch_dir,
             provider: dispatch.driver.as_str().into(),
             workspace_id: dispatch.workspace_id.clone(),
             profile_id: if dispatch.workspace_id.is_empty() {
@@ -466,7 +481,7 @@ impl Orchestrator {
             model: non_empty(&dispatch.model).map(str::to_owned),
             effort: non_empty(&dispatch.effort).map(str::to_owned),
             prompt: dispatch.prompt.clone(),
-            attachments: dispatch.attachments.clone(),
+            attachments: std::mem::take(&mut dispatch.attachments),
             launch_context,
             resume_session: dispatch.resume_session.clone(),
             mcp_servers: Vec::new(),

@@ -1,11 +1,11 @@
-import { InboxTargetView, type InboxFocus, type AddressReviewRequest, RETRYABLE_REQUEST_STATUSES } from "../ConversationTimeline";
+import { queuedEdits } from "./queuedEdits";
+import { InboxTargetView, type InboxFocus, type AddressReviewRequest, isRetryableRequest } from "../ConversationTimeline";
 import { createAutocomplete, type Suggestion } from "../../ui/Autocomplete";
-import { Buffer } from "buffer";
 import { batch, cleanup, computed, effect, signal, token, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { pickFiles } from "../fileDialogs";
 import type { JSX } from "nsh/jsx-runtime";
 import {
-  HostBridge,
+  HostBridge, type DraftFileDto,
   type ArtifactPublicationDto,
   type ArtifactSummaryDto,
   type ConversationSnapshotDto,
@@ -15,7 +15,7 @@ import {
   type TimelineItemDto,
   type WorkRequestDto,
 } from "devcroft/native";
-import { parseMessageAnchors, type MessageAnchor } from "../artifactAnchors";
+import { duplicateAnchor, isVisual, maxArtifactAnchors, type MessageAnchor } from "../artifactAnchors";
 import { formatDurationCompact, parseUsage } from "../providerUsage";
 import { parseTurnSteps, type TurnStep } from "../conversationStream";
 import {
@@ -44,6 +44,7 @@ export type WorkspaceConversationProps = {
   unreadAttemptId?: string;
   onResultSeen?: (attemptId: string) => void;
   snapshot?: ConversationSnapshotDto;
+  draftIdentity?: string;
   draftKind?: "general" | "session_child";
   inboxFocus?: InboxFocus;
   workspaceId: string;
@@ -65,6 +66,7 @@ export type WorkspaceConversationProps = {
   artifacts?: ArtifactSummaryDto[];
   onLoadMentionFiles?: (query?: string) => Promise<{ files: string[]; truncated: boolean }>;
   onAddDraftAnchor?: (anchor: MessageAnchor) => void;
+  onRestoreDraft?: (text: string, anchors: MessageAnchor[]) => void;
   onClearDraft?: () => void;
   onOpenProviderLogin?: () => void;
   draft: string;
@@ -92,7 +94,7 @@ export type WorkspaceConversationProps = {
   onSelectionChange: (selection: ThreadModelSelection) => void;
   onStopBackgroundWork: (ownerAttemptId: string) => void;
   onCancelAttempt: (attemptId: string) => void;
-  onCancelQueuedWork?: (requestId: string) => void;
+  onCancelQueuedWork?: (requestId: string, priorAttempts?: number) => Promise<boolean | undefined>;
   onRetryRequest: (requestId: string) => void;
   onResolveUncertain: (attemptId: string, resolution: string) => void;
   onAnswerRequest: (requestId: string, decision: string, answerJson: string) => void;
@@ -420,7 +422,14 @@ export function createConversationController(props: WorkspaceConversationProps) 
   const latestRetryableRequest = computed(() => {
     const requests = props.snapshot?.workRequests ?? [];
     const latest = requests[requests.length - 1];
-    return latest && RETRYABLE_REQUEST_STATUSES.has(latest.status) ? latest : undefined;
+    if (!latest || !isRetryableRequest(latest)) return undefined;
+    if (latest.retryable === true) return latest;
+    if (latest.status === "cancelled" && latest.sourceKind === "user") {
+      const previouslyAdmitted = !!latest.ownerAttemptId ||
+        !!props.snapshot?.attempts.some(a => a.requestId === latest.requestId);
+      if (!previouslyAdmitted) return undefined;
+    }
+    return latest;
   });
   const failedRepos = computed(() =>
     (props.sessionRepos ?? []).filter((repo) => repo.checkoutPhase === "failed"),
@@ -511,7 +520,10 @@ export function createConversationController(props: WorkspaceConversationProps) 
   const mentionFilesLoadedFor = signal("");
   const mentionFilesTruncated = signal(false);
   const mentionQueryFetched = signal<Record<string, boolean>>({});
-  const attachError = signal("");
+  const identity = () => JSON.stringify([props.workspaceId, conversationId(), props.draftIdentity]);
+  const attachmentIssue = signal<{ draft: string; message: string }>();
+  const attachError = computed(() => attachmentIssue()?.draft === identity() ? attachmentIssue()!.message : "");
+  const reportAttachmentIssue = (message: string) => attachmentIssue.set(message ? { draft: identity(), message } : undefined);
 
   type AutocompleteTrigger = {
     kind: "slash" | "file" | "artifact";
@@ -550,11 +562,6 @@ export function createConversationController(props: WorkspaceConversationProps) 
   };
 
   const activeTrigger = computed(() => detectAutocompleteTrigger(props.draft));
-
-  effect(() => {
-    void props.snapshot?.summary.conversationId;
-    attachError.set("");
-  });
 
   effect(() => {
     const trig = activeTrigger();
@@ -602,113 +609,70 @@ export function createConversationController(props: WorkspaceConversationProps) 
     }
   });
 
-  const guessMimeType = (filePath: string): string => {
-    const lower = filePath.toLowerCase();
-    if (lower.endsWith(".png")) return "image/png";
-    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-    if (lower.endsWith(".gif")) return "image/gif";
-    if (lower.endsWith(".webp")) return "image/webp";
-    if (lower.endsWith(".svg")) return "image/svg+xml";
-    if (lower.endsWith(".pdf")) return "application/pdf";
-    return "application/octet-stream";
-  };
-
-  const attachLocalPaths = (paths: string[]) => {
-    if (!props.onAddDraftAnchor) return;
-    attachError.set("");
-    for (const rawPath of paths) {
-      const trimmed = rawPath.trim();
-      if (!trimmed) continue;
-      const name = trimmed.split("/").pop() || trimmed;
-      props.onAddDraftAnchor({
-        kind: "file_attachment",
-        path: trimmed,
-        name,
-        mime_type: guessMimeType(trimmed),
-      });
-    }
-  };
-
-  const attachFiles = async () => {
-    if (!props.onAddDraftAnchor) return;
-    const originConvId = props.snapshot?.summary.conversationId;
-    const originWorkspaceId = props.workspaceId;
-    attachError.set("");
-    try {
-      const picked = await pickFiles("Attach Files or Images");
-      if (
-        props.snapshot?.summary.conversationId !== originConvId
-        || props.workspaceId !== originWorkspaceId
-      ) {
-        return;
-      }
-      if (picked && picked.length > 0) {
-        attachLocalPaths(picked);
-      }
-    } catch (err) {
-      if (
-        props.snapshot?.summary.conversationId === originConvId
-        && props.workspaceId === originWorkspaceId
-      ) {
-        attachError.set(err instanceof Error ? err.message : String(err));
-      }
-    }
-  };
-
   const pendingPastes = signal(0);
+  const edits = queuedEdits(props, () => input?.focus());
+  const editing = edits.editing;
   let mounted = true;
   cleanup(() => { mounted = false; });
-
-  const pasteFiles = async (files: File[]) => {
-    const images = files.filter(file => file.type.startsWith("image/"));
-    if (!props.onAddDraftAnchor || !images.length) return;
-    const conversation = props.snapshot?.summary.conversationId;
-    const workspace = props.workspaceId;
-    const current = () => mounted && conversation === props.snapshot?.summary.conversationId
-      && workspace === props.workspaceId;
-    pendingPastes.set(pendingPastes() + 1);
-    attachError.set("");
+  const ingest = async (load: () => Promise<Array<DraftFileDto & { selectedPath?: string }>>) => {
+    if (!props.onAddDraftAnchor || editing()) return;
+    const origin = identity();
+    const current = () => mounted && origin === identity();
+    batch(() => { pendingPastes.update(n => n + 1); reportAttachmentIssue(""); });
     try {
-      for (const file of images) {
-        const data = Buffer.from(await file.arrayBuffer()).toString("base64");
-        const path = await HostBridge.savePastedImage({ mime: file.type, data });
-        if (!current()) return;
-        attachLocalPaths([path]);
-      }
-    } catch (error) {
-      if (current()) attachError.set(error instanceof Error ? error.message : String(error));
-    } finally {
-      pendingPastes.set(pendingPastes() - 1);
-    }
-  };
-
-  const pasteImage = async () => {
-    if (!props.onAddDraftAnchor) return;
-    const originConvId = props.snapshot?.summary.conversationId;
-    const originWorkspaceId = props.workspaceId;
-    attachError.set("");
-    try {
-      const path = await HostBridge.pasteClipboardImage();
-      if (
-        props.snapshot?.summary.conversationId !== originConvId
-        || props.workspaceId !== originWorkspaceId
-      ) {
-        return;
-      }
-      if (path) {
-        attachLocalPaths([path]);
-      } else {
-        attachError.set("Clipboard does not contain an image.");
-      }
+      const files = await load();
+      if (!current()) return;
+      batch(() => {
+        const draft = [...props.draftAnchors];
+        for (const file of files) {
+          const anchor: MessageAnchor = { kind: "file_attachment", path: file.path, name: file.name,
+            mime_type: file.mimeType, width: file.width, height: file.height, thumbnailDataUrl: file.thumbnailDataUrl,
+            selectedPath: file.selectedPath };
+          if (duplicateAnchor(draft, anchor)) continue;
+          if (draft.length >= maxArtifactAnchors) { reportAttachmentIssue("A message can have up to eight attachments."); break; }
+          props.onAddDraftAnchor?.(anchor);
+          draft.push(anchor);
+        }
+      });
     } catch (err) {
-      if (
-        props.snapshot?.summary.conversationId === originConvId
-        && props.workspaceId === originWorkspaceId
-      ) {
-        attachError.set(err instanceof Error ? err.message : String(err));
-      }
+      if (current()) reportAttachmentIssue(String(err));
+    } finally {
+      if (mounted) pendingPastes.update(n => n - 1);
     }
   };
+  const prepareFiles = async (paths: string[]) => {
+    if (paths.length > maxArtifactAnchors) throw new Error("Select up to eight files.");
+    const result = [];
+    for (const raw of paths) {
+      if (!raw.startsWith("/") && !/^file:\/\/\/[^?#]*$/.test(raw)) throw new Error("Select local files only.");
+      const path = raw.startsWith("/") ? raw : decodeURIComponent(raw.slice(7));
+      if (path.startsWith("//") || path.includes("\0")) throw new Error("Invalid file URL.");
+      result.push({ ...await HostBridge.prepareDraftFile(path), selectedPath: path });
+    }
+    return result;
+  };
+  const attachFiles = () => ingest(async () => prepareFiles(await pickFiles("Attach Files or Images")));
+  const dropFiles = (uris: string[]) => ingest(() => prepareFiles(uris));
+  const captureScreenshot = () => ingest(async () => {
+    const file = await HostBridge.captureScreenshot();
+    return file ? [file] : [];
+  });
+  const pasteFiles = (files: File[], uris: string[], tooLarge: boolean) => ingest(async () => {
+    if (tooLarge) throw new Error("Images must be 12 MiB or smaller.");
+    if (uris.length) return prepareFiles(uris);
+    if (files.length > maxArtifactAnchors) throw new Error("Paste up to eight images.");
+    const results = [];
+    for (const file of files) {
+      if (!file.type.startsWith("image/")) continue;
+      results.push(await HostBridge.savePastedImage({ mime: file.type, data: new Uint8Array(await file.arrayBuffer()) }));
+    }
+    return results;
+  });
+  const pasteImage = () => ingest(async () => {
+    const file = await HostBridge.pasteClipboardImage();
+    if (!file) throw new Error("Clipboard does not contain an image.");
+    return [file];
+  });
 
   const canCompact = () =>
     !!props.snapshot?.attempts.length && !props.actionBusy && !isSwitchingProvider() &&
@@ -836,16 +800,16 @@ export function createConversationController(props: WorkspaceConversationProps) 
 
   const submit = (text: string) => {
     const trimmed = text.trim();
-    if (props.actionBusy || pendingPastes()) return;
+    if (editing() || props.actionBusy || pendingPastes()) return;
     if (trimmed && runSlashCommand(trimmed)) return;
     if (!trimmed && props.draftAnchors.length === 0) return;
-    const effectiveText = trimmed || "Please inspect the attached file(s).";
+    const effectiveText = trimmed || (props.draftAnchors.some(isVisual) ? "" : "Please inspect the attached file(s).");
     followingLatest = true;
     props.onSubmit(effectiveText);
     timeline?.scrollToEnd({ animated: false });
   };
   const sendDisabled = () =>
-    props.actionBusy || pendingPastes() > 0 || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
+    editing() || props.actionBusy || pendingPastes() > 0 || (!props.draft.trim() && props.draftAnchors.length === 0) || !props.selection.providerInstanceId;
 
   const composerPlaceholder = () => {
     if (activeAttempt()) return "Queue a follow-up message…";
@@ -864,15 +828,17 @@ export function createConversationController(props: WorkspaceConversationProps) 
     return "Ask anything. @ files, $ artifacts, [[wiki]], / commands";
   };
 
-  const editQueuedRequest = (req: WorkRequestDto) => {
-    if (!props.onCancelQueuedWork) return;
-    const anchors = parseMessageAnchors(req.anchorsJson);
-    props.onDraft(req.prompt);
-    for (const anchor of anchors) {
-      props.onAddDraftAnchor?.(anchor);
+  const editQueuedRequest = async (req: WorkRequestDto) => {
+    if (edits.pending() || pendingPastes()) return;
+    if (edits.occupied()) {
+      reportAttachmentIssue("Send or clear your current draft before editing a queued message.");
+      return;
     }
-    props.onCancelQueuedWork(req.requestId);
-    input?.focus();
+    const origin = identity();
+    reportAttachmentIssue("");
+    if (await edits.begin(req) === false && mounted && origin === identity()) {
+      reportAttachmentIssue("The queued message could not be cancelled. Your draft is unchanged.");
+    }
   };
 
   const jumpToLatest = () => {
@@ -1044,8 +1010,8 @@ export function createConversationController(props: WorkspaceConversationProps) 
     attemptById, requestById, focusedTimelineId, providerDisplayName, activeAttempt,
     latestRetryableRequest, showLiveResponse, activeProviderName, activeRunMeta, activeRunStatus,
     effectiveLiveSteps, now, focusedRequestId, jumpToLatest, attachError, queuedRequests,
-    editQueuedRequest, stopLabel, backgroundOwner, canCompact, autocomplete, composerPlaceholder,
-    composerFocused, pasteFiles, submit, insertMenuOpen, insertComposerToken, attachFiles,
+    edits, editQueuedRequest, stopLabel, backgroundOwner, canCompact, autocomplete, composerPlaceholder,
+    composerFocused, pasteFiles, dropFiles, captureScreenshot, editing, submit, insertMenuOpen, insertComposerToken, attachFiles,
     approvalMenuOpen, currentApprovalOption, approvalScopeLabel, activeApprovalOptions,
     resolvedExecutionOptions, isNetworkLockedOn, isSwitchingProvider, isPrReview, composerContext,
     modelPickerOpen, sendDisabled, paneId,

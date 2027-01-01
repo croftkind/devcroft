@@ -11,6 +11,7 @@ publish = false
 doctest = false
 
 [dependencies]
+devcroft-agent-runtime = { path = "../crates/agent-runtime" }
 devcroft-checklist = { path = "../crates/checklist" }
 base64 = "0.23"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -48,4 +49,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.image]
 opt-level = 3

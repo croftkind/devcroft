@@ -62,9 +62,9 @@ pub(super) fn tool_schema(name: &str) -> Value {
                 properties["artifact_id"] = string;
                 properties["expected_rev"] = json!({"type": "integer", "minimum": 1});
                 required.extend(["artifact_id", "expected_rev"]);
-                "Revise an artifact produced by this session. Send the complete body and asset manifest. Use the returned chat_markdown for screenshots in replies."
+                "Revise an artifact produced by this session. Send the complete body and asset manifest. Use attach_screenshot for chat screenshots."
             } else {
-                "Create a Markdown, HTML or image artifact in this session. To share a screenshot, include a PNG, JPEG, GIF or WebP asset (up to 2 MiB) and paste its returned chat_markdown into your reply."
+                "Create a Markdown, HTML or image artifact in this session. Reserve artifacts for durable, versioned deliverables. Use attach_screenshot for chat screenshots."
             };
             (description, properties, json!(required))
         }
@@ -363,13 +363,24 @@ fn revision_json(response: GetArtifactResponse, include_body: bool) -> Value {
             if matches!(asset.mime_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
                 value["chat_markdown"] = json!(format!(
                     "![{}](devcroft:artifact/{}/{}/{})",
-                    asset.logical_path.rsplit('/').next().unwrap_or_default(),
+                    super::media::escape(asset.logical_path.rsplit('/').next().unwrap_or_default()),
                     artifact.artifact_id, revision.rev, asset.logical_path
                 ));
             }
             value
         }).collect::<Vec<_>>(),
     });
+    if matches!(
+        artifact.mime_type.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        entry["chat_markdown"] = json!(format!(
+            "![{}](devcroft:artifact/{}/{})",
+            super::media::escape(&revision.title),
+            artifact.artifact_id,
+            revision.rev
+        ));
+    }
     if include_body && artifact.mime_type.starts_with("image/") {
         entry["content_base64"] = json!(STANDARD.encode(revision.content));
     } else if include_body {

@@ -645,11 +645,10 @@ fn evaluate_can_use_tool(
             title,
             detail,
             options,
-            metadata_json: json!({
+            metadata_json: crate::redaction::metadata(json!({
                 "tool_name": tool_name,
                 "input": input,
-            })
-            .to_string(),
+            })),
         };
         return ToolPermissionAction::AskUser(pending, event);
     }
@@ -672,10 +671,8 @@ fn evaluate_can_use_tool(
         .filter(|s| !s.is_empty())
         .or_else(|| input["command"].as_str())
         .or_else(|| input["file_path"].as_str())
-        .unwrap_or_default()
-        .chars()
-        .take(500)
-        .collect();
+        .map(|s| crate::redaction::bounded(s, 500))
+        .unwrap_or_default();
 
     let pending = PendingRequest {
         request_id: request_id.to_owned(),
@@ -689,36 +686,12 @@ fn evaluate_can_use_tool(
         title,
         detail,
         options: vec!["Allow".to_owned(), "Deny".to_owned()],
-        metadata_json: json!({
+        metadata_json: crate::redaction::metadata(json!({
             "tool_name": tool_name,
             "input": input,
-        })
-        .to_string(),
+        })),
     };
     ToolPermissionAction::AskUser(pending, event)
-}
-
-fn user_content(req: &DispatchTurnRequest, prompt_text: &str) -> Value {
-    let enriched_text =
-        crate::format_non_image_attachments_for_prompt(prompt_text, &req.attachments);
-    if req.attachments.iter().any(|a| a.is_image()) {
-        let mut blocks = vec![json!({ "type": "text", "text": enriched_text })];
-        for att in req.attachments.iter().filter(|a| a.is_image()) {
-            if let Ok(data) = att.read_base64() {
-                blocks.push(json!({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": att.effective_image_mime(),
-                        "data": data,
-                    }
-                }));
-            }
-        }
-        Value::Array(blocks)
-    } else {
-        Value::String(enriched_text)
-    }
 }
 
 #[derive(Default)]
@@ -929,18 +902,11 @@ async fn run_turn(
         };
 
         // 3. Send user turn message (with native base64 image blocks & inlined text attachments).
-        let content_value = user_content(&req,&prompt_text);
-        stream
-            .send(&json!({
-                "type": "user",
-                "message": {
-                    "role": "user",
-                    "content": content_value,
-                },
-                "session_id": resumed_session_id.as_deref().unwrap_or(""),
-                "parent_tool_use_id": Value::Null,
-            }))
-            .await?;
+        let frame = image_frame(json!({
+            "type":"user","message":{"role":"user","content":null},
+            "session_id":resumed_session_id.as_deref().unwrap_or(""),"parent_tool_use_id":null
+        }), &prompt_text, &req.attachments).await?;
+        stream.send(&frame).await?;
 
         // 4. Event loop until terminal `result` or cancellation.
         loop {
@@ -1139,22 +1105,20 @@ fn describe_claude_tool_use(name: &str, input: &Value) -> (String, String) {
                 .or_else(|| input["query"].as_str())
                 .or_else(|| input["url"].as_str())
                 .or_else(|| input["path"].as_str())
+                .map(|s| crate::redaction::bounded(s, 240))
                 .unwrap_or_default()
-                .chars()
-                .take(240)
-                .collect::<String>()
         });
     let title = input["description"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
-        .map(|s| s.chars().take(160).collect::<String>())
+        .map(|s| crate::redaction::bounded(s, 160))
         .unwrap_or_else(|| name.to_owned());
     (title, target)
 }
 
 fn extract_tool_result_text(content: &Value) -> String {
     if let Some(s) = content.as_str() {
-        return s.chars().take(4000).collect();
+        return crate::redaction::bounded(s, 4000);
     }
     if let Some(arr) = content.as_array() {
         let joined: String = arr
@@ -1162,7 +1126,7 @@ fn extract_tool_result_text(content: &Value) -> String {
             .filter_map(|item| item["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        return joined.chars().take(4000).collect();
+        return crate::redaction::bounded(&joined, 4000);
     }
     String::new()
 }

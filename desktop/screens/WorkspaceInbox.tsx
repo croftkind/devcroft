@@ -1,3 +1,4 @@
+import { getConversationSnapshot } from "./conversationStream";
 import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { activityBuckets } from "./SidebarConversationRow";
 import { Text } from "./fontScale";
@@ -121,7 +122,7 @@ export function WorkspaceInbox(props: {
 
   const requestKinds = signal(new Map<string, string>());
   const requestSnapshot = (item: InboxItemDto) =>
-    ThreadHost.getConversation({
+    getConversationSnapshot({
       workspaceId: item.workspaceId,
       profileId: "",
       conversationId: item.conversationId,

@@ -1,8 +1,7 @@
-import { token, View, signal } from "nsh";
+import { token, View } from "nsh";
 import { Text } from "./fontScale";
-import { Button, Tooltip } from "../ui";
-import { formatPrDiffRange, type FileAttachmentAnchor, type MessageAnchor } from "./artifactAnchors";
-import { ImagePreview } from "./ImagePreview";
+import { Button } from "../ui";
+import { formatPrDiffRange, isVisual, type MessageAnchor } from "./artifactAnchors";
 import { Icon, IconButton } from "./workspaceUI";
 
 export function ArtifactAttachmentChips(props: {
@@ -10,10 +9,10 @@ export function ArtifactAttachmentChips(props: {
   onOpen: (anchor: MessageAnchor) => void;
   onRemove?: (anchor: MessageAnchor) => void;
 }) {
-  const preview = signal<FileAttachmentAnchor>();
   return (
     <View class="flex-row flex-wrap gap-1.5">
       {props.anchors.map((anchor) => {
+        if (anchor.kind === "media") return null;
         if (anchor.kind === "pr_diff") {
           const baseName = anchor.file_path.split("/").pop() || anchor.file_path;
           const rangeLabel = formatPrDiffRange(anchor);
@@ -38,24 +37,14 @@ export function ArtifactAttachmentChips(props: {
           );
         }
         if (anchor.kind === "file_attachment") {
-          const isImage = (anchor.mime_type ?? "").startsWith("image/")
-            || /\.(png|jpe?g|gif|webp|bmp|svg|heic)$/i.test(anchor.name);
-          const isClipboardImage = isImage && /^clipboard-/i.test(anchor.name);
-          const displayName = isClipboardImage ? "Clipboard image" : anchor.name;
+          if (isVisual(anchor)) return null;
           return (
-            <View class="max-w-full flex-row items-center rounded-md border border-dev-positive/35 bg-dev-panel">
-              <Button embedded
-                accessibilityLabel={`Attached ${isImage ? "image" : "file"} ${anchor.name}`}
-                tooltip={isClipboardImage ? (
-                  <Tooltip delay={250} class="rounded-md border border-dev-outline bg-dev-card px-2 py-1">
-                    <Text class="font-mono text-(length:--text-meta) text-dev-body">{anchor.name}</Text>
-                  </Tooltip>
-                ) : undefined}
-                class="min-w-0 max-w-[260px] shrink flex-row items-center gap-1.5 px-2 py-0.5 hover:bg-dev-positive/16"
-                onPress={() => isImage ? preview.set(anchor) : props.onOpen(anchor)}
-              >
-                <Icon name={isImage ? "eye" : "file"} size={11} color={token("dev-positive")} />
-                <Text class={`min-w-0 shrink line-clamp-1 text-dev-positive ${isClipboardImage ? "text-(length:--text-meta) font-medium" : "font-mono text-(length:--text-meta)"}`}>{displayName}</Text>
+            <View class="max-w-full flex-row items-center rounded-md border border-dev-divider bg-dev-panel">
+              <Button embedded accessibilityLabel={`Attached file ${anchor.name}`}
+                class="min-w-0 shrink flex-row items-center gap-2 px-2 py-1 hover:bg-dev-row-hover"
+                onPress={() => props.onOpen(anchor)}>
+                <Icon name="file" size={11} color={token("dev-muted")} />
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-body">{anchor.name}</Text>
               </Button>
               {props.onRemove && (
                 <IconButton label={`Remove attachment ${anchor.name}`} icon="close" iconSize={11} class="h-[18px] w-[18px] shrink-0" onPress={() => props.onRemove?.(anchor)} />
@@ -80,7 +69,6 @@ export function ArtifactAttachmentChips(props: {
           </View>
         );
       })}
-      {preview() && <ImagePreview src={preview()!.path} alt={preview()!.name} onClose={() => preview.set(undefined)} />}
     </View>
   );
 }

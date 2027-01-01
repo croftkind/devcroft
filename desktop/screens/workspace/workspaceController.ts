@@ -29,10 +29,14 @@ import { animateLayout } from "../../ui/motion";
 import { applyContextUpdate } from "../providerUsage";
 import {
   TURN_END_EVENTS,
+  enqueueWithReceipt,
   createConversationActions,
+  enqueueScopeKey,
+  getOrCreateEnqueueReceipt,
   parseEventPayload,
   routeStreamEvent,
   payloadString,
+  getConversationSnapshot,
 } from "../conversationStream";
 import { Window as DesktopWindow, isAvailable as desktopAvailable, titleBar, windowState } from "nsh/desktop";
 import {
@@ -61,7 +65,7 @@ import {
   type WorkspaceSummaryDto,
 } from "devcroft/native";
 import { artifactFormat, type ArtifactLocation } from "../ArtifactView";
-import { maxArtifactAnchors, type ArtifactAnchor, type MessageAnchor } from "../artifactAnchors";
+import { maxArtifactAnchors, serializeAnchors, type ArtifactAnchor, type MessageAnchor } from "../artifactAnchors";
 import { createGeneralChatsView } from "../GeneralChatsView";
 import { createEditorStore, repoKeyFor } from "../editorStore";
 import { buildFileTree, createFolderExpansion, flattenFileTree } from "../FileTree";
@@ -736,7 +740,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const myWsGen = workspaceGen;
     const myConvGen = ++convGen;
     try {
-      const latest = loaded ?? await ThreadHost.getConversation({
+      const latest = loaded ?? await getConversationSnapshot({
         workspaceId: wsId,
         profileId: "",
         conversationId,
@@ -777,7 +781,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const before = current.items[0]?.itemSeq;
     if (!before || before <= 1) return;
     const generation = workspaceGen;
-    const earlier = await ThreadHost.getConversation({
+    const earlier = await getConversationSnapshot({
       workspaceId: wsId,
       profileId: "",
       conversationId,
@@ -1449,7 +1453,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     if (!conversationId) throw new Error(unavailable);
 
     if (!workspaceId) {
-      const snapshot = await ThreadHost.getConversation({
+      const snapshot = await getConversationSnapshot({
         workspaceId: "",
         profileId: "",
         conversationId,
@@ -1473,7 +1477,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const [workspace, session, snapshot, main] = await Promise.all([
       WorkspaceHost.get(workspaceId),
       sessionId ? WorkspaceHost.getSession({ workspaceId, sessionId }) : Promise.resolve(null),
-      ThreadHost.getConversation({
+      getConversationSnapshot({
         workspaceId,
         profileId: "",
         conversationId,
@@ -1624,7 +1628,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     if (findings === undefined) {
       if (req.reviewConversationId) {
         try {
-          const reviewSnap = await ThreadHost.getConversation({
+          const reviewSnap = await getConversationSnapshot({
             workspaceId: wsId,
             profileId: "",
             conversationId: req.reviewConversationId,
@@ -1788,7 +1792,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
         const existing = untracked(activeSnapshot);
         const snapshot = await (existing?.summary.conversationId === conversationId
           ? existing
-          : ThreadHost.getConversation({
+          : getConversationSnapshot({
             workspaceId,
             profileId: "",
             conversationId,
@@ -1940,6 +1944,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     branch?: CheckoutRepoInputDto,
   ) => {
     const workspaceId = activeWorkspaceIdRef;
+    const initialDraft = drafts()[draftComposerId];
     actionBusy.set(true);
     actionError.set("");
     try {
@@ -1954,7 +1959,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
         model: selection.model,
         effort: effortToWire(selection.effort),
         optionsJson: serializeTurnExecutionOptions(options),
-        anchorsJson: JSON.stringify(anchors),
+        anchorsJson: serializeAnchors(anchors),
       }
       );
       recordModelUse(inst, selection);
@@ -1965,10 +1970,20 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       }
       rememberModel(workspaceId, selection);
       if (disposed || activeWorkspaceIdRef !== workspaceId) return;
-      if (stillSelected()) {
-        const conversationId = session.mainConversationId;
-        workspaceRefreshGen += 1;
-        batch(() => {
+      const conversationId = session.mainConversationId;
+      const openCreated = stillSelected();
+      batch(() => {
+        // Move only edits made since submission, even if the user switched tabs.
+        if (sessionDraft() && enqueueReceipts.get(draftComposerId)?.commandId === commandId) {
+          const current = drafts()[draftComposerId];
+          const remaining = (draftAnchors()[draftComposerId] ?? []).filter(anchor => !anchors.includes(anchor));
+          drafts.update(all => ({ ...all, [draftComposerId]: "", [conversationId]: current === initialDraft ? "" : current }));
+          draftAnchors.update(all => ({ ...all, [draftComposerId]: [], [conversationId]: remaining }));
+          enqueueReceipts.delete(draftComposerId);
+          sessionDraft.set(null);
+        }
+        if (openCreated) {
+          workspaceRefreshGen += 1;
           activeWorkspace.update((workspace) => workspace && ({
             ...workspace,
             sessions: [session.summary, ...workspace.sessions.filter((entry) =>
@@ -1983,12 +1998,9 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
           sessionDraft.set(null);
           artifactChatDraft.set(null);
           page.set("sessions");
-        });
-        await loadConversationSnapshot(workspaceId, conversationId);
-      } else if (sessionDraft() && enqueueReceipts.get(draftComposerId)?.commandId === commandId) {
-        // The user switched tabs while sending. Retire only the submitted draft.
-        sessionDraft.set(null);
-      }
+        }
+      });
+      if (openCreated) await loadConversationSnapshot(workspaceId, conversationId);
       void refreshWorkspace(workspaceId);
     } catch (error) {
       const message = String(error);
@@ -2043,7 +2055,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const optionsJson = serializeTurnExecutionOptions(options);
     const anchors = draftAnchors()[draftComposerId] ?? [];
     const taskIds = draft.tasks.map((task) => task.taskId);
-    const key = JSON.stringify([draft.focus, selection, text, taskIds, anchors, optionsJson, continuation()?.spec,
+    const key = JSON.stringify([draft.focus, selection, text, taskIds, serializeAnchors(anchors), optionsJson, continuation()?.spec,
       child?.title(), child?.targetRepos()]);
     let receipt = enqueueReceipts.get(draftComposerId);
     if (receipt?.key !== key) {
@@ -2105,7 +2117,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const execOpts = executionOptionsByConv()[convId] ?? defaultExecutionOptionsForInstance(inst);
     const optionsJson = serializeTurnExecutionOptions(execOpts);
     const anchors = text === "/compact" ? [] : draftAnchors()[convId] ?? [];
-    const anchorsJson = JSON.stringify(anchors);
+    const anchorsJson = serializeAnchors(anchors);
     const initialDraft = drafts()[convId];
     if (automatic) {
       await ThreadHost.rolloverConversationContext({ workspaceId: wsId, conversationId: convId });
@@ -2114,13 +2126,12 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       await loadConversationSnapshot(wsId, convId);
       if (!isConversationStillSelected(wsId, convId)) return;
     }
-    const key = JSON.stringify([wsId, providerId, sel.model, effort, optionsJson, text, anchorsJson]);
-    let receipt = enqueueReceipts.get(convId);
-    if (receipt?.key !== key) {
-      receipt = { key, commandId: nextCommandId("enqueue") };
-      enqueueReceipts.set(convId, receipt);
-    }
-    await ThreadHost.enqueueWork({
+    const scopeKey = enqueueScopeKey(wsId, "", convId);
+    const payloadKey = JSON.stringify([wsId, providerId, sel.model, effort, optionsJson, text, anchorsJson]);
+    const receipt = getOrCreateEnqueueReceipt(scopeKey, payloadKey, () => ({
+      commandId: nextCommandId("enqueue"),
+    }));
+    await enqueueWithReceipt(scopeKey, {
       commandId: receipt.commandId,
       workspaceId: wsId,
       profileId: "",
@@ -2133,11 +2144,9 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       targetRepos: [],
       anchorsJson,
       expectedRevision: 0,
-    }
-    );
+    });
     recordModelUse(inst, sel);
     rememberModel(wsId, sel);
-    enqueueReceipts.delete(convId);
     if (disposed) return;
     batch(() => {
       if (text === "/compact") return;

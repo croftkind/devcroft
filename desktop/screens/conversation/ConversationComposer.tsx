@@ -1,6 +1,7 @@
 import { PopupRow, ToolbarButton, Button as ActionButton, Button, Popover, Tooltip } from "../../ui";
 import { Scroll, View, token, windowSize } from "nsh";
 import { Text, Input } from "../fontScale";
+import { UserMediaStrip } from "../UserMediaStrip";
 import { ArtifactAttachmentChips } from "../ArtifactAttachmentChips";
 import { parseMessageAnchors } from "../artifactAnchors";
 import { ComposerStatus } from "../ComposerStatus";
@@ -57,6 +58,19 @@ export function createConversationComposer(controller: ConversationController) {
         {props.actionError || attachError() ? (
           <Text role="alert" class="text-xs text-dev-error">{props.actionError || attachError()}</Text>
         ) : null}
+        {controller.edits.uncertain() && (
+          <Button accessibilityLabel="Check queued message" onPress={() => void controller.edits.check()}>
+            <Text>Check whether the queued message was cancelled</Text>
+          </Button>
+        )}
+        {controller.edits.recoverable() && (
+          <View class="flex-row items-center gap-2">
+            <Text class="text-xs text-dev-muted">{controller.edits.occupied()
+              ? "Send or clear your draft to restore the queued message." : "Queued message saved for editing."}</Text>
+            <Button accessibilityLabel="Restore queued message" disabled={controller.edits.occupied()}
+              onPress={controller.edits.restore}><Text>Restore</Text></Button>
+          </View>
+        )}
         {queuedRequests().length > 0 && (
           <View
             testID="queued-messages-tray"
@@ -114,7 +128,7 @@ export function createConversationComposer(controller: ConversationController) {
                         <Button embedded
                           accessibilityLabel="Edit queued message"
                           tooltip="Move back to composer"
-                          disabled={props.actionBusy}
+                          disabled={props.actionBusy || controller.edits.pending()}
                           onPress={() => editQueuedRequest(req)}
                           class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-dev-link/16 disabled:opacity-45"
                         >
@@ -198,11 +212,14 @@ export function createConversationComposer(controller: ConversationController) {
         <Autocomplete embedded={props.sidePane} />
         <View
           testID="conversation-composer"
+          onFileDrop={({ uris }) => { void controller.dropFiles(uris); }}
           class={`gap-0.5 px-3.5 pb-2 pt-2.5 ${props.sidePane
             ? "rounded-(--radius-popup) corner-squircle border border-dev-divider bg-dev-row"
             : "rounded-(--radius-dialog) corner-squircle"}`}
           style={props.sidePane ? { borderCurve: "continuous" } : materialStyle("composer")}
         >
+          <UserMediaStrip anchors={props.draftAnchors} workspaceId={props.workspaceId}
+            conversationId={props.snapshot?.summary.conversationId ?? ""} onRemove={props.onRemoveArtifactAnchor} />
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
               anchors={props.draftAnchors}
@@ -219,8 +236,9 @@ export function createConversationComposer(controller: ConversationController) {
             value={props.draft}
             onFocus={() => composerFocused.set(true)}
             onBlur={() => composerFocused.set(false)}
-            onChange={(event) => props.onDraft(event.value)}
-            onPaste={({ files }) => { void pasteFiles(files); }}
+            onChange={(event) => controller.edits.changeText(event.value)}
+            pasteMaxSize={12 * 1024 * 1024}
+            onPaste={({ files, uris, tooLarge }) => { void pasteFiles(files, uris, tooLarge.length > 0); }}
             onSubmit={(event) => controller.autocomplete.visible() ? controller.autocomplete.accept() : submit(event.text)}
             multiline
             submitBehavior="submit"
@@ -272,6 +290,13 @@ export function createConversationComposer(controller: ConversationController) {
                     >
                       <Icon name="clip" size={14} color={token("dev-muted")} />
                       <Text class="flex-1 text-(length:--text-ui) text-dev-body">Upload files or images</Text>
+                    </PopupRow>
+                  )}
+                  {props.onAddDraftAnchor && (
+                    <PopupRow accessibilityLabel="Capture screenshot" class="min-h-9"
+                      onPress={() => { insertMenuOpen.set(false); void controller.captureScreenshot(); }}>
+                      <Icon name="eye" size={14} color={token("dev-muted")} />
+                      <Text class="flex-1 text-(length:--text-ui) text-dev-body">Capture screenshot</Text>
                     </PopupRow>
                   )}
                   <PopupRow

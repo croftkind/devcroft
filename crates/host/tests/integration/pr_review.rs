@@ -518,7 +518,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             conversation_id: pr_conv_id.clone(),
-            provider_instance_id: pi_id,
+            provider_instance_id: pi_id.clone(),
             model: "scripted-1".to_owned(),
             effort: String::new(),
             options_json: json!({
@@ -559,6 +559,15 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
+    super::support::assert_screenshot_followup(
+        &orchestrator,
+        &threads,
+        &ws_id,
+        &pr_conv_id,
+        &pi_id,
+    )
+    .await;
+
     // 4. MCP pr_review tools: read_pr_diff, draft_pr_comment (never auto-posts), materialize_pr_checkout.
     let addr = mcp.start().await.unwrap();
     let lease = mcp
@@ -571,6 +580,7 @@ async fn pr_review_discovery_polling_checkout_mcp_drafting_and_submitting_reconc
             conversation_kind: "pr_review".into(),
             session_id: None,
             attempt_id: "att-pr-mcp".into(),
+            ..Default::default()
         })
         .unwrap();
 

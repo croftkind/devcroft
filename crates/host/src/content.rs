@@ -26,12 +26,13 @@ use crate::{
 };
 
 mod artifacts;
+pub(crate) mod media;
+pub(crate) mod storage;
 pub(crate) use artifacts::{
     MessageAnchor, SessionArtifactRelation, cleanup_artifacts, delete_artifacts_in_tx,
     extract_prompt_attachments, link_session_artifact_in_tx, materialize_file_attachments,
     parse_message_anchors, prepare_artifact_assets, prompt_with_artifact_anchors,
     receive_artifact_upload, remove_deleted_artifact_storage, validate_artifact_anchor,
-    validate_provider_attachments,
 };
 
 /// Optional test hooks allowing deterministic concurrency tests of `SaveFile`.

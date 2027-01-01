@@ -67,6 +67,10 @@ impl WorkspaceDb {
         &self.workspace_id
     }
 
+    pub(crate) fn data_root(&self) -> &Path {
+        self.host.path().parent().expect("host.db data root")
+    }
+
     pub fn workspace_dir(&self) -> &Path {
         &self.workspace_dir
     }

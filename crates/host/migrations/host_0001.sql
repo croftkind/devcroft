@@ -445,7 +445,8 @@ CREATE TABLE work_requests (
     )),
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
-    owner_attempt_id TEXT REFERENCES attempts(attempt_id) ON DELETE SET NULL
+    owner_attempt_id TEXT REFERENCES attempts(attempt_id) ON DELETE SET NULL,
+    cancelled_while_queued INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE attempts (

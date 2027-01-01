@@ -54,12 +54,22 @@ impl HostDb {
         if !tx.table_exists(None, "workspaces")? {
             tx.execute_batch(SCHEMA)?;
         }
+        tx.execute_batch(include_str!("../../migrations/conversation_media.sql"))?;
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='pinned')",
             [],
             |r| r.get::<_, bool>(0),
         )? {
             tx.execute_batch("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('work_requests') WHERE name='cancelled_while_queued')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(
+                "ALTER TABLE work_requests ADD COLUMN cancelled_while_queued INTEGER NOT NULL DEFAULT 0;",
+            )?;
         }
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('workspaces') WHERE name='idle_compaction')",

@@ -65,6 +65,8 @@ pub struct WorkRequestDto {
     pub status: String,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub cancelled_while_queued: bool,
+    pub retryable: bool,
 }
 
 #[derive(JsObject)]
@@ -405,6 +407,8 @@ impl From<WorkRequestRecord> for WorkRequestDto {
             status: work_request_status_str(req.status),
             created_at_ms: req.created_at_ms,
             updated_at_ms: req.updated_at_ms,
+            cancelled_while_queued: req.cancelled_while_queued,
+            retryable: req.retryable,
         }
     }
 }

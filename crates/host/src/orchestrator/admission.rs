@@ -1,4 +1,5 @@
 use super::*;
+use crate::content::storage::execution_root;
 
 /// Core atomic admission function executed under `session_layout_lock` (for session conversations) and
 /// `checkout_io_locks` (for all repos being locked). Captures pre-dispatch `before` checkpoints
@@ -16,9 +17,37 @@ pub(super) fn admit_conversation_locked(
     events: &EventBus,
 ) -> Result<Option<PreparedDispatch>, HostError> {
     // 1. Inspect conversation + oldest queued work_request + session repo state.
-    let candidate = ws_db.with_conn(|conn| load_admission_candidate(conn, conversation_id))?;
-    let Some(candidate) = candidate else {
-        return Ok(None);
+    let candidate = loop {
+        let Some((mut candidate, anchors)) =
+            ws_db.with_conn(|conn| load_admission_candidate(conn, conversation_id))?
+        else {
+            return Ok(None);
+        };
+        if let Some(attachments) = resolve_queued(
+            ws_db,
+            events,
+            conversation_id,
+            &candidate.request_id,
+            &anchors,
+        )? {
+            candidate.attachments = attachments;
+            if candidate.conversation_kind == "session_review" {
+                let ids = crate::content::media::review_references(&candidate.prompt);
+                if !ids.is_empty() {
+                    candidate.review_media_json = Some(serde_json::to_string(&ids)?);
+                }
+            }
+            candidate.prompt = prompt_with_artifact_anchors(candidate.prompt, &anchors);
+            ws_db.with_conn(|conn| {
+                super::warm::restore_after_compact(
+                    conn,
+                    conversation_id,
+                    &candidate.request_id,
+                    &mut candidate.prompt,
+                )
+            })?;
+            break candidate;
+        }
     };
 
     let instance = profile
@@ -51,7 +80,7 @@ pub(super) fn admit_conversation_locked(
         None => None,
     };
     let admitted = match candidate.session_id.as_deref() {
-        None => admission.admit_standalone(data_root, profile),
+        None => admission.admit_standalone(profile),
         Some(id) if candidate.conversation_kind == "session_review" => admission.admit_review(id),
         Some(id) => admission.admit_session(id),
     }?;
@@ -131,11 +160,7 @@ struct Admitted {
 }
 
 impl Admission<'_> {
-    fn admit_standalone(
-        &self,
-        data_root: &Path,
-        profile: &Profile,
-    ) -> Result<Option<Admitted>, HostError> {
+    fn admit_standalone(&self, profile: &Profile) -> Result<Option<Admitted>, HostError> {
         let Self {
             workspace_id,
             ws_db,
@@ -168,11 +193,8 @@ impl Admission<'_> {
                     .unwrap_or_else(|| pr.repo_name.clone());
                 Ok((pr, repo_name))
             })?;
-            let checkout_dir = crate::pull_requests::ensure_empty_pr_checkout_dir(
-                ws_dir,
-                &repo_name,
-                pr.pr_number,
-            )?;
+            let checkout_dir =
+                crate::pull_requests::pr_checkout_dir(ws_dir, &repo_name, pr.pr_number);
             let instructions = format!(
                 "You are reviewing GitHub Pull Request #{num} in `{repo}`: \"{title}\" by @{author}.\n\
                  - Pull Request ID: `{pr_id}`\n\
@@ -194,16 +216,9 @@ impl Admission<'_> {
             );
             (checkout_dir, Some(instructions))
         } else {
-            let dir = data_root.join("general-scratch").join(&profile.profile_id);
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&dir)?;
-            (dir, None)
+            (ws_dir.join(&profile.profile_id), None)
         };
-        let canonical_cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-
+        let canonical_cwd = execution_root(ws_db, &cwd, true)?;
         self.commit(canonical_cwd, None, pr_instructions, Vec::new(), &[], None)
     }
 
@@ -275,13 +290,15 @@ impl Admission<'_> {
                 return Ok(None);
             }
             let snapshot_dir = ws_dir.join(&snapshot_rel_path);
+            execution_root(ws_db, &snapshot_dir, true).map_err(|err| {
+                HostError::FailedPrecondition(format!("Invalid review snapshot directory: {err}"))
+            })?;
             materialize_review_snapshot(&snapshot_dir, &specs).map_err(|err| {
                 HostError::FailedPrecondition(format!(
                     "failed to materialize disposable review snapshot: {err:#}"
                 ))
             })?;
-            let canonical_snapshot_dir =
-                std::fs::canonicalize(&snapshot_dir).unwrap_or(snapshot_dir.clone());
+            let canonical_snapshot_dir = execution_root(ws_db, &snapshot_dir, false)?;
 
             let result = self.commit(
                 canonical_snapshot_dir.clone(),
@@ -425,7 +442,7 @@ impl Admission<'_> {
                 return Ok(None);
             }
             let repos_root = ws_dir.join(&session_rel_path).join("repos");
-            let cwd = std::fs::canonicalize(&repos_root)?;
+            let cwd = execution_root(ws_db, &repos_root, false)?;
             let read_only_sibling_repos = all_repo_names
                 .into_iter()
                 .filter(|name| !locked_repo_names.contains(name))
@@ -588,6 +605,9 @@ impl Admission<'_> {
                      WHERE request_id = ?2",
                     params![now, candidate.request_id],
                 )?;
+                if let Some(ids) = &candidate.review_media_json {
+                    crate::content::media::share_review(tx, conversation_id, ids)?;
+                }
                 promote_admitted_user_item_in_tx(tx, conversation_id, &candidate.request_id, now)?;
 
                 tx.execute(
@@ -676,10 +696,51 @@ impl Admission<'_> {
     }
 }
 
+/// Shared by new turns, restart/retry scheduling, uncertainty resolution and live
+/// follow-ups. Verify immutable files before acquiring the SQLite writer.
+pub(super) fn resolve_queued(
+    ws: &WorkspaceDb,
+    events: &EventBus,
+    id: &str,
+    request: &str,
+    anchors: &str,
+) -> Result<Option<Vec<devcroft_agent_runtime::PromptAttachment>>, HostError> {
+    match extract_prompt_attachments(ws, id, anchors) {
+        Ok(files) => Ok(Some(files)),
+        Err(err) => {
+            let event = ws.with_tx(|tx| {
+                let now = now_ms();
+                let count = tx.execute(
+                    "UPDATE main.work_requests SET status='failed',updated_at_ms=?2
+                     WHERE request_id=?1 AND status='queued'",
+                    params![request, now],
+                )?;
+                if count == 0 {
+                    return Ok(None);
+                }
+                let item = append_system_timeline_item_in_tx(
+                    tx,
+                    id,
+                    "attachment_error",
+                    &format!("Cannot send attachments: {err}"),
+                    None,
+                    &json!({"request_id":request}),
+                    now,
+                )?;
+                Ok(Some(item.event))
+            })?;
+            if let Some(event) = event {
+                events.publish_workspace(ws.workspace_id(), event)
+            }
+            Ok(None)
+        }
+    }
+}
+
 pub(super) fn load_admission_candidate(
     conn: &Connection,
     conversation_id: &str,
-) -> Result<Option<AdmissionCandidate>, HostError> {
+) -> Result<Option<(AdmissionCandidate, String)>, HostError> {
     let busy: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM work_requests
@@ -721,7 +782,7 @@ pub(super) fn load_admission_candidate(
         |row| {
             let target_json: String = row.get(8)?;
             let anchors_json: String = row.get(10)?;
-            Ok(AdmissionCandidate {
+            Ok((AdmissionCandidate {
                 conversation_kind: row.get(0)?,
                 session_id: row.get(1)?,
                 pull_request_id: row.get(2)?,
@@ -731,9 +792,10 @@ pub(super) fn load_admission_candidate(
                 effort: row.get(6)?,
                 options_json: row.get(7)?,
                 target_repos: serde_json::from_str(&target_json).unwrap_or_default(),
-                prompt: prompt_with_artifact_anchors(row.get(9)?, &anchors_json),
-                attachments: extract_prompt_attachments(&anchors_json),
-            })
+                prompt: row.get(9)?,
+                review_media_json: None,
+                attachments: vec![],
+            },anchors_json))
         },
     )
     .optional()

@@ -3,6 +3,7 @@ use nsh_core::prelude::*;
 use super::{
     artifacts::{self, *},
     files::{self, *},
+    media::{self, *},
     pull_requests::{self, *},
 };
 
@@ -12,6 +13,19 @@ pub struct ContentHost;
 
 #[module]
 impl ContentHost {
+    /// Fetch a scoped chat thumbnail or original.
+    pub async fn get_conversation_media(
+        input: ConversationMediaInput,
+    ) -> Result<MediaImageDto, String> {
+        media::get(input).await
+    }
+    /// Fetch a historical attachment by its owning message.
+    pub async fn get_legacy_attachment_image(
+        input: LegacyImageInput,
+    ) -> Result<MediaImageDto, String> {
+        media::legacy(input).await
+    }
+
     /// Lists pull requests in a workspace with optional filters.
     pub async fn list_pull_requests(
         input: ContentListPullRequestsInput,

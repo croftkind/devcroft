@@ -1,6 +1,10 @@
 use super::schema::{is_tool_allowed, requires_attempt, tools_for_conversation_kind};
 use super::*;
 
+pub(super) enum McpToolResult {
+    Json(Value),
+    Image(Value),
+}
 pub(super) struct RecentCall {
     attempt: String,
     id: String,
@@ -214,7 +218,9 @@ impl McpServer {
                     );
                 }
 
-                let tool_call_id = extract_tool_call_id(&params, &arguments, &id);
+                let tool_call_id = crate::orchestrator::trace::provider_id(&extract_tool_call_id(
+                    &params, &arguments, &id,
+                ));
                 let workspaces = Arc::clone(&self.workspaces);
                 let content = Arc::clone(&self.content);
                 let wiki = Arc::clone(&self.wiki);
@@ -238,6 +244,7 @@ impl McpServer {
                             | "report_progress"
                             | "report_blocker"
                             | "acquire_repo_write_lock"
+                            | "attach_screenshot"
                             | "create_artifact"
                             | "update_artifact"
                             | "restore_artifact_revision"
@@ -279,7 +286,7 @@ impl McpServer {
                 });
                 let replay = cached.is_some();
                 let call_res = if let Some(result) = cached {
-                    Ok(result)
+                    Ok(result.map(McpToolResult::Json))
                 } else if matches!(
                     tool_name,
                     pull_requests::READ_DIFF
@@ -303,7 +310,7 @@ impl McpServer {
                         &arguments,
                     )
                     .await;
-                    Ok(res)
+                    Ok(res.map(McpToolResult::Json))
                 } else if tool_name == "start_review" {
                     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
                     #[cfg(any(test, feature = "dev-seed"))]
@@ -326,9 +333,19 @@ impl McpServer {
                                 .await
                         }
                     };
-                    Ok(res)
+                    Ok(res.map(McpToolResult::Json))
                 } else {
+                    let rpc_id = id.clone();
+                    let permit = if matches!(tool_name, "attach_screenshot" | "read_media") {
+                        Some(crate::content::media::IMAGE_JOBS.acquire().await.unwrap())
+                    } else {
+                        None
+                    };
                     tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        if tool_name_owned == "read_media" {
+                            return media::read(&content, &ctx, &arguments, &rpc_id);
+                        }
                         #[cfg(any(test, feature = "dev-seed"))]
                         if let Some(hook) = hook {
                             hook(&ctx.attempt_id, &tool_name_owned);
@@ -344,13 +361,14 @@ impl McpServer {
                             &arguments,
                             &tool_call_id,
                         )
+                        .map(McpToolResult::Json)
                     })
                     .await
                 };
 
                 if !replay
                     && let Some((attempt, id, fingerprint)) = key
-                    && let Ok(Ok(value)) = &call_res
+                    && let Ok(Ok(McpToolResult::Json(value))) = &call_res
                     && value.to_string().len() <= 128 * 1024
                 {
                     let mut state = self.state.lock().expect("MCP state");
@@ -368,7 +386,10 @@ impl McpServer {
                 drop(guard);
 
                 let tool_result = match call_res {
-                    Ok(Ok(value)) => {
+                    Ok(Ok(McpToolResult::Image(response))) => {
+                        return jsonrpc_http_response(200, Some(token.to_owned()), response);
+                    }
+                    Ok(Ok(McpToolResult::Json(value))) => {
                         let text = serde_json::to_string_pretty(&value)
                             .unwrap_or_else(|_| value.to_string());
                         json!({

@@ -3,16 +3,16 @@ use super::*;
 pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
     macro_rules! tools {
         (write_task, $($tool:literal),* $(,)?) => { &[
-            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE,
+            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE, "attach_screenshot", "read_media",
             "list_tasks", "get_task", "create_task", "update_task", "add_task_comment", "update_task_comment",
             "link_session_task", "unlink_session_task", "link_task_artifact", "unlink_task_artifact",
             "link_task_pull_request", "unlink_task_pull_request", $($tool),*
         ] };
         (review_task, $($tool:literal),* $(,)?) => { &[
-            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE,
+            wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE, "attach_screenshot", "read_media",
             "list_tasks", "get_task", "add_task_comment", $($tool),*
         ] };
-        () => { &[wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE] };
+        () => { &[wiki::SEARCH, wiki::READ, wiki::UPSERT, wiki::DELETE, "attach_screenshot", "read_media"] };
     }
     match conversation_kind {
         "session_main" => tools![
@@ -84,7 +84,9 @@ pub(super) fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool 
 pub(super) fn requires_attempt(name: &str) -> bool {
     matches!(
         name,
-        "create_artifact"
+        "attach_screenshot"
+            | "read_media"
+            | "create_artifact"
             | "update_artifact"
             | "restore_artifact_revision"
             | wiki::UPSERT
@@ -122,6 +124,7 @@ fn tool_schema(name: &str) -> Value {
         return schema;
     }
     match name {
+        "attach_screenshot" | "read_media" => media::schema(name),
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => wiki::tool_schema(name),
         pull_requests::READ_DIFF
         | pull_requests::READ_COMMENTS

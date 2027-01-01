@@ -86,7 +86,7 @@ struct ClaudeSession {
 
 fn task_event(msg: &Value) -> Option<ProviderEvent> {
     let task_id = msg["task_id"].as_str()?.to_owned();
-    let field = |name: &str| msg[name].as_str().unwrap_or_default().to_owned();
+    let field = |name: &str| crate::redaction::bounded(msg[name].as_str().unwrap_or_default(), 500);
     Some(match msg["subtype"].as_str()? {
         "task_started" if msg["is_backgrounded"] != false => ProviderEvent::BackgroundTaskStarted {
             task_id,
@@ -95,11 +95,11 @@ fn task_event(msg: &Value) -> Option<ProviderEvent> {
         },
         "task_updated" | "task_progress" => ProviderEvent::BackgroundTaskUpdated {
             task_id,
-            detail: if msg["patch"].is_object() {
-                msg["patch"].to_string()
-            } else {
-                field("description")
-            },
+            detail: ["description", "status", "summary", "progress"]
+                .into_iter()
+                .find_map(|key| msg["patch"][key].as_str())
+                .map(|value| crate::redaction::bounded(value, 500))
+                .unwrap_or_else(|| field("description")),
         },
         "task_notification" => ProviderEvent::BackgroundTaskCompleted {
             task_id,
@@ -150,6 +150,7 @@ impl ClaudeSession {
         let mut output = ClaudeOutput::default();
         let mut cancelled = None;
         let mut first = self.resume.is_none();
+        let mut deferred_scope = String::new();
         let mut sid = self.resume.clone().unwrap_or_default();
         // Keep the first unsolicited frame here and leave following frames in the
         // bounded pipe. Never enter permission evaluation before admission.
@@ -198,11 +199,19 @@ impl ClaudeSession {
                         held.take().unwrap()
                     }
                     Some(Send(mut turn)) => {
-                        let refresh = turn.turn_scope_refresh_md.take().unwrap_or_default();
+                        let compact = turn.prompt.trim() == "/compact";
+                        if let Some(scope) = turn
+                            .turn_scope_refresh_md
+                            .take()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            deferred_scope = scope;
+                        }
                         ensure!(
                             !active && waiting.is_none() && held.is_none(),
                             "overlapping Claude turn"
                         );
+                        ensure!(!compact || !first, "No resumable Claude session to compact");
                         ensure!(
                             !first
                                 || self.resume.is_some()
@@ -211,12 +220,12 @@ impl ClaudeSession {
                                     .launch_context
                                     .env_vars
                                     .contains_key("DEVCROFT_SESSION_ROOT")
-                                || !refresh.trim().is_empty(),
+                                || !deferred_scope.trim().is_empty(),
                             "missing current execution scope"
                         );
                         let request_id = std::mem::take(&mut turn.request_id);
                         let req = self.start.dispatch(turn);
-                        let handoff = if first {
+                        let handoff = if first && !compact {
                             req.launch_context
                                 .conversation_handoff
                                 .as_deref()
@@ -225,8 +234,7 @@ impl ClaudeSession {
                         } else {
                             ""
                         };
-                        first = false;
-                        let refresh = refresh.trim();
+                        let refresh = if compact { "" } else { deferred_scope.trim() };
                         let mut parts = Vec::new();
                         if !handoff.is_empty() {
                             parts.push(handoff.to_owned());
@@ -236,10 +244,21 @@ impl ClaudeSession {
                                 "## Updated Session Execution Scope (Current Turn)\n{refresh}"
                             ));
                         }
-                        parts.push(req.prompt.clone());
+                        if compact {
+                            ensure!(
+                                req.attachments.is_empty(),
+                                "Cannot compact with attachments"
+                            );
+                            parts.push("/compact".into());
+                        } else {
+                            first = false;
+                            deferred_scope.clear();
+                            parts.push(req.prompt.clone());
+                        }
                         let prompt = parts.join("\n\n");
                         let uuid = Uuid::new_v4().to_string();
-                        self.stream.send(&json!({"type":"user","uuid":uuid,"session_id":sid,"parent_tool_use_id":null,"message":{"role":"user","content":user_content(&req,&prompt)}})).await?;
+                        let frame=image_frame(json!({"type":"user","uuid":uuid,"session_id":sid,"parent_tool_use_id":null,"message":{"role":"user","content":null}}),&prompt,&req.attachments).await?;
+                        self.stream.send(&frame).await?;
                         waiting = Some((uuid, request_id));
                         continue;
                     }

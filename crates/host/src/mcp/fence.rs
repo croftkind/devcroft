@@ -463,6 +463,7 @@ impl McpServer {
                         conversation_kind,
                         session_id,
                         attempt_id: active_attempt_id,
+                        ..Default::default()
                     },
                     attempt_scoped: false,
                 })

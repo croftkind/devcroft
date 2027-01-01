@@ -45,7 +45,7 @@ use crate::{
     content::{
         MessageAnchor, SessionArtifactRelation, extract_prompt_attachments,
         link_session_artifact_in_tx, materialize_file_attachments, parse_message_anchors,
-        prompt_with_artifact_anchors, validate_artifact_anchor, validate_provider_attachments,
+        prompt_with_artifact_anchors, validate_artifact_anchor,
     },
     db::{
         AttemptCheckpointRow, EventBus, HostDb, SessionRepoRow, WorkspaceDb, WorkspaceRegistry,
@@ -140,6 +140,8 @@ pub(crate) struct ActiveAttemptRuntime {
     pub(crate) cancel_grace_ms: u64,
     pub(crate) handle: Mutex<Option<Box<dyn ProviderTurnHandle>>>,
     pub(crate) process_pid: Mutex<Option<(u32, i64)>>,
+    // Only the live provider needs the original IDs to correlate approval answers.
+    request_ids: Mutex<HashMap<String, String>>,
     pub(crate) live_trace: Mutex<trace::TurnTrace>,
     pub(crate) delivered_scope_hashes: Mutex<(String, String)>,
     pub(crate) cancel_requested: AtomicBool,
@@ -210,9 +212,19 @@ impl ActiveAttemptRuntime {
                 self.attempt_id
             )));
         };
+        let original = self
+            .request_ids
+            .lock()
+            .expect("request_ids lock")
+            .get(native_request_id)
+            .cloned();
         handle
-            .answer_request(native_request_id, decision, answer_json)
-            .map_err(|err| HostError::FailedPrecondition(format!("{err:#}")))
+            .answer_request(
+                original.as_deref().unwrap_or(native_request_id),
+                decision,
+                answer_json,
+            )
+            .map_err(|err| HostError::FailedPrecondition(trace::redact_image(format!("{err:#}"))))
     }
 
     pub(crate) fn try_claim_settlement(&self) -> bool {
@@ -393,6 +405,7 @@ pub struct OrchestratorTestHooks {
     pub simulate_crash_before_pid_persist: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     pub force_kill_wait_ms: Option<u64>,
     pub resolve_wait_ms: Option<u64>,
+    pub claude_binary: Option<PathBuf>,
 }
 
 pub struct Orchestrator {
@@ -709,6 +722,7 @@ pub(crate) fn promote_admitted_user_item_in_tx(
 }
 
 struct AdmissionCandidate {
+    review_media_json: Option<String>,
     conversation_kind: String,
     session_id: Option<String>,
     pull_request_id: Option<String>,
@@ -751,7 +765,7 @@ fn load_session_and_handoff(
          WHERE conversation_id = ?1 AND provider_instance_id = ?2
          ORDER BY updated_at_ms ASC, rowid ASC",
     )?;
-    let candidates: Vec<NativeSessionRecord> = stmt
+    let mut candidates: Vec<NativeSessionRecord> = stmt
         .query_map(params![conversation_id, provider_instance_id], |row| {
             Ok(NativeSessionRecord {
                 native_session_id: row.get(0)?,
@@ -764,6 +778,8 @@ fn load_session_and_handoff(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
+
+    candidates.retain(|session| trace::safe_native_ref(&session.native_ref));
 
     // Exclude BOTH the current request's own prompt item (user message or child_completion_wake)
     // AND any later still-queued prompt items so neither native-session coverage checks nor
@@ -832,6 +848,12 @@ fn load_session_and_handoff(
     let handoff = match (checkpoint, handoff) {
         (Some(saved), Some(recent)) => Some(format!("{saved}\n\nSince checkpoint:\n{recent}")),
         (saved, recent) => saved.or(recent),
+    };
+    let media = warm::recent_media(conn, conversation_id, current_request_id)?;
+    let handoff = if media.is_empty() {
+        handoff
+    } else {
+        Some(format!("{}{media}", handoff.unwrap_or_default()))
     };
     Ok((matched, handoff))
 }

@@ -1,8 +1,8 @@
+import { duplicateAnchor, maxArtifactAnchors } from "../artifactAnchors";
 import { token, View, computed } from "nsh";
 import { Text } from "../fontScale";
-import { createConversationActions } from "../conversationStream";
+import { createConversationActions, getConversationSnapshot } from "../conversationStream";
 import { Button } from "../../ui";
-import { ThreadHost } from "devcroft/native";
 import { shortSha } from "../hostUtils";
 import { WorkspaceConversation } from "../WorkspaceConversation";
 import { Icon } from "../workspaceUI";
@@ -17,6 +17,7 @@ export function createPrReviewChat(controller: PrController) {
   const {
     selectedPr, convSnapshot, submitPrMessage, convActionBusy, props, workspaceId, selectionIsCurrent,
     convActionError, diff, unresolvedThreads, convSelection, convDraft, convDraftAnchors,
+    setConvDraft, setConvDraftAnchors, updateConvDraftAnchors, restoreConvDraft,
     composerFocusRequest, openDiffAnchor, convStream, loadOrCreatePrConversation,
   } = controller;
 
@@ -47,12 +48,12 @@ export function createPrReviewChat(controller: PrController) {
     const scope = controller.reviewScope;
 
     const convActions = createConversationActions({
-      scope: () => ({ workspaceId: workspaceId(), profileId: "" }),
+      scope: () => ({ workspaceId: workspaceId(), profileId: "", conversationId: convSnapshot()?.summary.conversationId }),
       prefix: "pr",
       onAfter: async () => {
         const active = convSnapshot();
         if (!active) return;
-        const updated = await ThreadHost.getConversation({
+        const updated = await getConversationSnapshot({
           workspaceId: workspaceId(),
           profileId: "",
           conversationId: active.summary.conversationId,
@@ -104,12 +105,17 @@ export function createPrReviewChat(controller: PrController) {
             )}
             instances={[...props.instances]}
             selection={convSelection()}
+            draftIdentity={convSnapshot()!.summary.conversationId}
+            onRestoreDraft={(text, anchors) => restoreConvDraft(text, anchors)}
+            onAddDraftAnchor={anchor => updateConvDraftAnchors(list =>
+              list.length >= maxArtifactAnchors || duplicateAnchor(list, anchor) ? list : [...list, anchor])}
+            onClearDraft={() => setConvDraftAnchors([])}
             draft={convDraft()}
             draftAnchors={convDraftAnchors()}
             composerFocusRequest={composerFocusRequest()}
             onOpenArtifactAnchor={openDiffAnchor}
             onRemoveArtifactAnchor={(anchor) =>
-              convDraftAnchors.update((prev) => prev.filter((item) => item !== anchor))
+              updateConvDraftAnchors((prev) => prev.filter((item) => item !== anchor))
             }
             onOpenArtifact={(artifact) => props.onOpenArtifactRevision?.(artifact.artifactId, artifact.rev)}
             onOpenArtifactRevision={(id, rev) => props.onOpenArtifactRevision?.(id, rev)}
@@ -117,7 +123,7 @@ export function createPrReviewChat(controller: PrController) {
             onLoadEarlier={async () => {
               const firstSeq = convSnapshot()!.items[0]?.itemSeq ?? 0;
               if (!firstSeq) return;
-              const earlier = await ThreadHost.getConversation({
+              const earlier = await getConversationSnapshot({
                 workspaceId: workspaceId(),
                 profileId: "",
                 conversationId: convSnapshot()!.summary.conversationId,
@@ -131,13 +137,13 @@ export function createPrReviewChat(controller: PrController) {
             liveSteps={convStream.stepsFor(convSnapshot()!.summary.conversationId)}
             actionBusy={convActionBusy()}
             actionError={convActionError()}
-            onDraft={(text) => convDraft.set(text)}
+            onDraft={(text) => setConvDraft(text)}
             onSubmit={(text) => void submitPrMessage(text)}
             onCompact={() => void submitPrMessage("/compact", false)}
             onSelectionChange={(selection) => convSelection.set(selection)}
             onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
-            onCancelQueuedWork={(requestId) => void convActions.cancelQueuedWork(requestId)}
+            onCancelQueuedWork={(requestId, priorAttempts) => convActions.cancelQueuedWork(requestId, priorAttempts)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
             onResolveUncertain={(attemptId, resolution) => void convActions.resolveUncertain(attemptId, resolution)}
             onAnswerRequest={(requestId, decision, answerJson) => void convActions.answerRequest(requestId, decision, answerJson)}

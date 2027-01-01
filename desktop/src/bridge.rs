@@ -6,6 +6,7 @@ mod env;
 mod files;
 mod host;
 mod inbox;
+mod media;
 mod pull_requests;
 mod terminal;
 mod thread;

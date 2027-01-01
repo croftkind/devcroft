@@ -180,6 +180,86 @@ mod tests {
     }
 
     #[test]
+    fn media_survives_reopen_switch_and_compact_without_disclosing_queued_images() {
+        use crate::content::media::{StagedMedia, user_anchor};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let (dir, db) = fixture();
+        let reopen = || {
+            WorkspaceDb::new(
+                Arc::new(HostDb::open(dir.path()).unwrap()),
+                "w".into(),
+                dir.path().join("w"),
+            )
+        };
+        let ws = reopen();
+        db.execute_batch("INSERT INTO main.work_requests(request_id,command_id,conversation_id,provider_instance_id,model,prompt,status,created_at_ms,updated_at_ms)
+            VALUES ('next','cmd2','c','pi','m','','queued',30,30), ('later','cmd3','c','pi','m','','queued',40,40);
+            UPDATE main.work_requests SET prompt='/compact' WHERE request_id='r';").unwrap();
+        let png=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+        let mut ids = vec![];
+        for (index, request) in ["r", "next", "later"].iter().enumerate() {
+            let image = StagedMedia::stage(&ws, &png, "shot.png", "").unwrap();
+            image.insert(&db, "c", None).unwrap();
+            let anchors = serde_json::to_string(&[user_anchor(&image.record)]).unwrap();
+            db.execute(
+                "UPDATE main.work_requests SET anchors_json=?2 WHERE request_id=?1",
+                params![request, anchors],
+            )
+            .unwrap();
+            db.execute("INSERT INTO main.timeline_items(item_id, conversation_id, item_seq, role, kind, content, anchors_json, metadata_json, created_at_ms)
+                VALUES (?1,'c',?2,'user','message','',?3,json_object('request_id',?1),10)",params![request,index as i64 + 1,anchors]).unwrap();
+            ids.push((image.record.media_id.clone(), anchors));
+            image.commit();
+        }
+        drop(ws);
+        drop(db);
+        let ws = reopen();
+        ws.with_conn(|conn| {
+            let (_, handoff) =
+                load_session_and_handoff(conn, "c", "other-provider", Path::new("/tmp"), "next")?;
+            let mut prompt = String::from("/compact");
+            restore_after_compact(conn, "c", "next", &mut prompt)?;
+            assert_eq!(prompt, "/compact");
+            prompt = "follow-up".into();
+            restore_after_compact(conn, "c", "next", &mut prompt)?;
+            for text in [handoff.unwrap(), prompt, recent_media(conn, "c", "next")?] {
+                assert!(text.contains(&ids[0].0));
+                assert!(!text.contains(&ids[1].0) && !text.contains(&ids[2].0));
+            }
+            Ok(())
+        })
+        .unwrap();
+        let image = extract_prompt_attachments(&ws, "c", &ids[1].1)
+            .unwrap()
+            .remove(0);
+        std::fs::remove_file(&image.path).unwrap();
+        assert_eq!(image.bytes(), png);
+        let bus = EventBus::new();
+        assert!(
+            super::super::admission::resolve_queued(&ws, &bus, "c", "next", &ids[1].1)
+                .unwrap()
+                .is_none()
+        );
+        ws.with_conn(|conn| {
+            let status: String = conn.query_row(
+                "SELECT status FROM work_requests WHERE request_id='next'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(status, "failed");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            super::super::admission::resolve_queued(&ws, &bus, "c", "later", &ids[2].1)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
     fn idle_requires_opt_in_and_rechecks_at_enqueue() {
         let (_dir, db) = fixture();
         let ready = || check_idle_turn(&db, "c", "a", 20 + IDLE_MS).is_ok();
@@ -263,4 +343,92 @@ mod tests {
             .unwrap();
         assert_eq!(label(), "");
     }
+}
+
+/// Native /compact must remain a literal command. Restore IDs on the next
+/// normal turn and after distillation, using only already delivered messages.
+pub(super) fn restore_after_compact(
+    conn: &Connection,
+    conversation: &str,
+    request: &str,
+    prompt: &mut String,
+) -> Result<(), HostError> {
+    if prompt.trim() == "/compact" {
+        return Ok(());
+    }
+    let compacted = conn.query_row(
+        "SELECT trim(prompt)='/compact' FROM work_requests
+         WHERE conversation_id=?1 AND status='completed' ORDER BY updated_at_ms DESC,rowid DESC LIMIT 1",
+        [conversation], |row| row.get::<_,bool>(0),
+    ).optional()?.unwrap_or(false);
+    if compacted {
+        prompt.push_str(&recent_media(conn, conversation, request)?);
+    }
+    Ok(())
+}
+
+pub(super) fn recent_media(
+    conn: &Connection,
+    id: &str,
+    current: &str,
+) -> Result<String, HostError> {
+    let mut stmt=conn.prepare("SELECT ti.content,ti.anchors_json FROM timeline_items ti
+        LEFT JOIN work_requests wr ON wr.request_id=json_extract(ti.metadata_json,'$.request_id')
+        WHERE ti.conversation_id=?1 AND ti.role IN ('assistant','user') AND ti.kind='message'
+        AND (wr.request_id IS NULL OR (wr.request_id<>?2 AND wr.status NOT IN ('queued','running','uncertain')))
+        ORDER BY ti.item_seq DESC LIMIT 64")?;
+    use crate::content::media::{MAX_REFERENCES, authorized_records};
+    let mut candidates = vec![];
+    let mut seen = HashSet::new();
+    for row in stmt.query_map(params![id, current], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (text, anchors) = row?;
+        let ids = parse_message_anchors(&anchors)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|a| match a {
+                MessageAnchor::Media { media_id, .. } => Some(media_id),
+                _ => None,
+            })
+            .chain(crate::content::media::references(&text).map(str::to_owned));
+        for media in ids {
+            if !seen.insert(media.clone()) {
+                continue;
+            }
+            candidates.push(media);
+            if candidates.len() == MAX_REFERENCES {
+                break;
+            }
+        }
+        if candidates.len() == MAX_REFERENCES {
+            break;
+        }
+    }
+    let ids = candidates.iter().map(String::as_str).collect::<Vec<_>>();
+    let lines = authorized_records(conn, id, &ids)?
+        .into_iter()
+        .take(12)
+        .map(|record| {
+            let caption = if record.alt_text.is_empty() {
+                record.filename
+            } else {
+                record.alt_text
+            };
+            format!(
+                "- devcroft:media/{} {}",
+                record.media_id,
+                caption
+                    .replace(['\n', '\r'], " ")
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(if lines.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n## Recent images (read_media)\n{}", lines.join("\n"))
+    })
 }
