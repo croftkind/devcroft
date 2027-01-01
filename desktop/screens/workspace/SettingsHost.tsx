@@ -259,8 +259,7 @@ export function createSettingsHost(controller: WorkspaceController) {
     <Dialog
       accessibilityLabel="Settings dialog"
       backdropClass="bg-dev-scrim"
-      class="absolute inset-x-0 top-0 items-center justify-center"
-      style={{ bottom: navigationPreset() === "neovim" ? 24 : 0 }}
+      class="absolute inset-x-0 top-0 bottom-8 items-center justify-center"
       closeOnEscape={navigationPreset() !== "neovim"}
       onOpenChange={({ open }) => { if (!open) settingsPage.set(undefined); }}
     >

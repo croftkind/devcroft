@@ -1633,10 +1633,8 @@ test("compact toolbar keeps common actions accessible without the sidebar", asyn
   expect(toggle.x - picker.x - picker.width).toBeGreaterThanOrEqual(12);
   expect(tabs.x).toBeGreaterThan(add.x + add.width);
   expect(tabs.y).toBeLessThan(add.y + add.height);
-  expect(app.shows("id:sidebar-usage")).toBe(false);
   const more = "label:More toolbar actions";
-  await app.press(more);
-  await app.press("Usage & Limits");
+  await app.press("id:navigation-status-bar >> label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover");
   await app.keyboard.press("escape");
   await app.press(more);
@@ -1692,11 +1690,12 @@ test("edge-to-edge sidebar, floating composer and opaque appearance stay aligned
   });
   await app.waitFor("id:conversation-composer");
   const sidebar = app.layout("id:workspace-sidebar")!;
-  expect([sidebar.x, sidebar.y, sidebar.height]).toEqual([0, 0, 900]);
+  const dock = app.layout("id:navigation-status-bar")!;
+  expect([sidebar.x, sidebar.y, sidebar.height]).toEqual([0, 0, dock.y]);
   const composer = app.layout("id:conversation-composer")!;
   const timeline = app.layout("label:Conversation messages")!;
   expect(timeline.y + timeline.height).toBeGreaterThan(composer.y);
-  expect(composer.y + composer.height).toBeLessThanOrEqual(900);
+  expect(composer.y + composer.height).toBeLessThanOrEqual(dock.y);
 
   await app.press("label:Settings");
   await app.type("label:Search Settings", "appearance");
@@ -3891,7 +3890,7 @@ test("opens the terminal as a dialog like diff view from the repository editor a
   const dialogLayout = app.layout(panel)!;
   expect(dialogLayout.y).toBe(44);
   expect(dialogLayout.width).toBe(1440 - 2 * 24);
-  expect(dialogLayout.height).toBe(900 - 44 - 24);
+  expect(dialogLayout.y + dialogLayout.height).toBe(app.layout("id:navigation-status-bar")!.y);
   expect(app.shows("label:Workspace Terminal")).toBe(true);
   expect(app.shows("label:Resize terminal")).toBe(false);
 
@@ -5464,9 +5463,9 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   await app.waitFor("id:usage-limits-popover");
   const usage = app.layout("id:usage-limits-popover")!;
   expect(inbox.width).toBe(408); // 420pt popover with 6pt insets.
-  const footer = app.layout("id:sidebar-usage")!;
+  const footer = app.layout("id:navigation-status-bar")!;
   expect(usage.y + usage.height).toBeLessThanOrEqual(footer.y);
-  expect(usage.x).toBeLessThan(footer.x + footer.width);
+  expect(usage.x + usage.width).toBeGreaterThan(footer.width - 32);
   expect(footer.y).toBeGreaterThan(inbox.y + inbox.height);
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+shift+o");
@@ -7095,7 +7094,7 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
 });
 
-test("sidebar usage chips share one compact row and open the same limits popover", async () => {
+test("usage stays at the right of the dock when the sidebar collapses and refreshes automatically", async () => {
   const state = createFixtureState();
   const instances = state.profiles[0].providerInstances;
   instances[1] = { ...instances[0], providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude" };
@@ -7114,19 +7113,26 @@ test("sidebar usage chips share one compact row and open the same limits popover
     } },
   });
   for (const selector of chips) await app.waitFor(`${selector} >> text:100%`);
-  const footer = app.layout("id:sidebar-usage")!;
-  expect(footer.height).toBeGreaterThanOrEqual(40);
-  expect(footer.height).toBeLessThanOrEqual(44);
-  expect(app.viewStyle("id:sidebar-usage")?.borderWidths?.[0]).toBe(1);
-  const refresh = app.layout("label:Refresh workspace usage")!;
+  const dock = app.layout("id:navigation-status-bar")!;
+  expect([dock.x, dock.y, dock.width, dock.height]).toEqual([0, 768, 1440, 32]);
+  expect(app.viewStyle("id:navigation-status-bar")?.borderWidths?.[0]).toBe(1);
+  expect(app.shows("label:Refresh workspace usage")).toBe(false);
+  const usage = app.layout("label:Usage & Limits")!;
+  expect(usage.x + usage.width).toBe(dock.width - 8);
   for (const selector of chips) {
     const chip = app.layout(selector)!;
     expect(chip.height).toBeGreaterThanOrEqual(24);
-    expect(chip.x + chip.width).toBeLessThanOrEqual(refresh.x);
-    expect(Math.abs(chip.y + chip.height / 2 - refresh.y - refresh.height / 2)).toBeLessThanOrEqual(1);
+    expect(chip.x + chip.width).toBeLessThanOrEqual(usage.x + usage.width);
+    expect(Math.abs(chip.y + chip.height / 2 - dock.y - dock.height / 2)).toBeLessThanOrEqual(1);
   }
+  await app.press("label:Hide sidebar");
+  await app.waitFor("label:Show sidebar");
+  expect(app.layout("label:Usage & Limits")).toEqual(usage);
+  await app.press("label:Open Command Palette");
+  await app.waitFor("label:Search Command Palette");
+  await app.keyboard.press("escape");
   used = [0, 80, 90];
-  await app.press("label:Refresh workspace usage");
+  await app.wait(60_000);
   await app.waitFor("id:usage-badge-pi-claude >> text:20%");
   await app.waitFor("id:usage-badge-pi-agy >> text:10%");
   const fills = chips.map(selector => app.viewStyle(selector)?.backgroundColor);
@@ -7135,11 +7141,11 @@ test("sidebar usage chips share one compact row and open the same limits popover
   await app.waitFor("id:usage-limits-popover");
 });
 
-test("sidebar shows each workspace account, refreshes together and clears old profiles", async () => {
+test("usage dock shows each workspace account, handles overflow and clears old profiles", async () => {
   const state = createFixtureState();
   const work = state.profiles[0];
   const codex = work.providerInstances[0];
-  work.providerInstances.push(
+  work.providerInstances.unshift(
     { ...codex, providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude Work" },
     { ...codex, providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Gemini Work", defaultModel: "gemini-4-neon" },
   );
@@ -7160,8 +7166,7 @@ test("sidebar shows each workspace account, refreshes together and clears old pr
   const app = await open("./App.tsx", {
     width: 1440, height: 800, platform: "macos", clock: { time: now },
     modules: {
-      "nsh": { "Storage.getItem": async (key: string) =>
-        key === "devcroft.ui.sidebarWidth" ? "200" : key === "devcroft.ui.fontScale" ? "xlarge" : null },
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
       "devcroft/native": {
         ...buildNativeMocks(state),
         "HostBridge.getUsageSummary": async ({ profileId, providerInstanceId }: import("devcroft/native").AppGetUsageSummaryInput) => {
@@ -7178,20 +7183,28 @@ test("sidebar shows each workspace account, refreshes together and clears old pr
   await app.waitFor("id:usage-badge-pi-agy >> text:24%");
   await app.waitFor("id:usage-badge-pi-scripted-1 >> text:—");
   expect(app.shows("id:usage-badge-pi-personal")).toBe(false);
-  const footer = app.layout("id:sidebar-usage")!;
-  const refresh = app.layout("label:Refresh workspace usage")!;
-  expect(footer.width).toBe(200);
+  const footer = app.layout("id:navigation-status-bar")!;
   for (const { providerInstanceId } of work.providerInstances) {
     const badge = app.layout(`id:usage-badge-${providerInstanceId}`)!;
     expect(badge.width).toBeGreaterThan(14);
-    expect(badge.x + badge.width).toBeLessThanOrEqual(refresh.x);
+    expect(badge.x + badge.width).toBeLessThanOrEqual(footer.width);
     expect(badge.y + badge.height).toBeLessThanOrEqual(footer.y + footer.height);
   }
+  await app.setViewport(390, 800);
+  await app.waitFor("label:Usage & Limits >> text:+3");
+  expect(app.shows("id:usage-badge-pi-codex-1 >> text:63%")).toBe(true);
+  const usage = app.layout("label:Usage & Limits")!;
+  const palette = app.layout("label:Open Command Palette")!;
+  expect(palette.x + palette.width).toBeLessThanOrEqual(usage.x);
+  expect(usage.x + usage.width).toBe(382);
   requests.length = 0;
   used = 50;
-  await app.press("label:Refresh workspace usage");
+  await app.press("label:Usage & Limits");
+  await app.waitFor("id:usage-limits-popover >> text:50%");
+  expect(requests.sort()).toEqual(["personal/", "prof-work/"]);
+  await app.keyboard.press("escape");
+  await app.setViewport(1440, 800);
   await app.waitFor("id:usage-badge-pi-claude >> text:50%");
-  expect(requests).toEqual(["prof-work/"]);
   await app.wait(5100);
   await app.waitFor("id:usage-badge-pi-claude >> text:—");
   expect(app.shows("id:usage-badge-pi-agy >> text:24%")).toBe(true);
@@ -8905,7 +8918,7 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
 
   // 1. Default preset: zero modal chrome, Cmd+F sidebar search, Space / ':' do not intercept.
   expect(app.shows("label:Navigation mode: NORMAL")).toBe(false);
-  expect(app.shows("id:navigation-status-bar")).toBe(false);
+  expect(app.shows("id:navigation-status-bar >> label:Usage & Limits")).toBe(true);
   expect(app.shows("label:Command Palette")).toBe(false);
   await app.keyboard.press("mod+f");
   await app.type("label:Filter sessions", "rate");
@@ -8945,9 +8958,9 @@ test("Navigation Phase 1: dual presets, Keybindings settings, Neovim status bar,
   await app.press("label:Keybinding preset: Neovim");
   await app.waitFor("label:Navigation mode: NORMAL");
   const statusBar = app.layout("id:navigation-status-bar")!;
-  expect(statusBar.x).toBeGreaterThan(0);
-  expect(statusBar.width).toBeLessThan(1280);
-  expect(statusBar.height).toBe(24);
+  expect([statusBar.x, statusBar.width, statusBar.height]).toEqual([0, 1280, 32]);
+  expect(app.shows("id:navigation-status-bar >> label:Usage & Limits")).toBe(true);
+  expect(app.shows("label:Open Command Palette")).toBe(false);
   expect(statusBar.y + statusBar.height).toBe(820);
   expect(app.layout("label:Navigation mode: NORMAL")!.y).toBeGreaterThan(statusBar.y);
   expect(storageMap.get("devcroft.nav.preset")).toBe("neovim");
@@ -9412,10 +9425,10 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   const help = app.layout("label:Open keyboard shortcuts")!;
   expect(app.shows("label:Shortcut :: Cmd")).toBe(true);
   expect(app.shows("label:Shortcut ?: Help")).toBe(true);
-  expect(statusBar.x).toBeGreaterThan(0);
-  expect(statusBar.x + statusBar.width).toBeLessThanOrEqual(app.layout("label:Session inspector")!.x);
-  expect(help.x + help.width).toBeGreaterThan(statusBar.x + statusBar.width - 20);
-  expect(help.x + help.width).toBeLessThanOrEqual(statusBar.x + statusBar.width);
+  const dockUsage = app.layout("id:navigation-status-bar >> label:Usage & Limits")!;
+  expect([statusBar.x, statusBar.width]).toEqual([0, 1600]);
+  expect(help.x + help.width).toBeLessThanOrEqual(dockUsage.x);
+  expect(dockUsage.x + dockUsage.width).toBe(statusBar.width - 8);
   expect(app.layout("label:Shortcut s: Search")!.x).toBeLessThan(help.x);
   expect(app.shows("label:Shortcut i: Insert")).toBe(false);
   await app.keyboard.press("shift+r");
@@ -9883,6 +9896,12 @@ test("Navigation Phase 2 follow-up regressions: blocker approval guard, Alt/modi
   const narrowStatusBar = narrowApp.layout("id:navigation-status-bar")!;
   expect(narrowStatusBar.width).toBe(720);
   expect(narrowStatusBar.y + narrowStatusBar.height).toBe(800);
+  await narrowApp.setViewport(390, 800);
+  const compactUsage = narrowApp.layout("id:navigation-status-bar >> label:Usage & Limits")!;
+  const mode = narrowApp.layout("label:Navigation mode: NORMAL")!;
+  expect(mode.x + mode.width).toBeLessThan(compactUsage.x);
+  expect(compactUsage.x + compactUsage.width).toBe(382);
+  await narrowApp.setViewport(720, 800);
   await narrowApp.keyboard.press("m");
   await narrowApp.waitFor("label:Inbox notifications");
   await narrowApp.keyboard.press("escape");
@@ -12949,7 +12968,7 @@ test("redesigned UI keyboard navigation: Global Cmd+1..2, Editor file tree, Task
   await app.waitFor("label:Workspace Terminal");
   await app.waitFor("label:Workspace terminal checkout");
   const terminalLayout = app.layout("label:Workspace Terminal")!;
-  expect(terminalLayout.y + terminalLayout.height).toBe(900 - 24);
+  expect(terminalLayout.y + terminalLayout.height).toBe(app.layout("id:navigation-status-bar")!.y);
   await app.keyboard.press("mod+shift+b");
   await app.waitFor("devcroft/session-1");
   await app.press("label:Workspace terminal repository");
@@ -13181,7 +13200,8 @@ test("terminal dialog restores tabs across full-row session navigation and dialo
   await app.keyboard.press("mod+/");
   await app.waitFor("label:Workspace terminal tab api-1");
   const popup = app.layout("label:Workspace Terminal")!;
-  expect([popup.x, popup.y, 1440 - popup.x - popup.width, 900 - popup.y - popup.height]).toEqual([24, 44, 24, 24]);
+  expect([popup.x, popup.y, 1440 - popup.x - popup.width]).toEqual([24, 44, 24]);
+  expect(popup.y + popup.height).toBe(app.layout("id:navigation-status-bar")!.y);
   expect(app.shows("label:Maximize terminal")).toBe(false);
   expect(app.shows("label:Restore terminal")).toBe(false);
   const hide = app.layout("label:Hide terminal")!;
