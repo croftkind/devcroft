@@ -1509,6 +1509,7 @@ mod mcp_ops;
 mod queue;
 mod rollover;
 mod settlement;
+mod summary;
 pub(crate) mod warm;
 use delegation::{
     inherit_child_policy_options, is_delegated_parent_attempt_active, latest_main_defaults,

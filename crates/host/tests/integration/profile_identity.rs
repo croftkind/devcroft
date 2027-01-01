@@ -190,6 +190,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
                 default_effort: "high".into(),
                 config_json: "{}".into(),
             }],
+            handoff_model: None,
             mcp_servers_json: String::new(),
         })
         .unwrap();
@@ -216,6 +217,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
                 default_effort: "high".into(),
                 config_json: "{}".into(),
             }],
+            handoff_model: None,
             mcp_servers_json: String::new(),
         })
         .unwrap();
@@ -427,6 +429,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
                 default_effort: "high".into(),
                 config_json: "{}".into(),
             }],
+            handoff_model: None,
             mcp_servers_json: String::new(),
         })
         .unwrap();
@@ -485,6 +488,7 @@ async fn end_to_end_work_and_personal_git_ssh_github_isolation() {
             default_effort: "high".into(),
             config_json: "{}".into(),
         }],
+        handoff_model: None,
         mcp_servers_json: String::new(),
     };
     assert!(

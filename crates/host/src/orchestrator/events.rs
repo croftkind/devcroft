@@ -49,6 +49,8 @@ fn append_handoff_in_tx(
             "bytes": handoff.len(),
             "source": if delivery.model.is_some() {"ollama"}else{"deterministic"},
             "model":delivery.model,"git_captured_at_ms":delivery.captured_at_ms,
+            "requested_model":delivery.omitted_model,
+            "fallback_reason":delivery.omitted_model.as_ref().map(|_|handoff::MODEL_OMITTED),
             "omissions":delivery.omissions,
         }),
         now,

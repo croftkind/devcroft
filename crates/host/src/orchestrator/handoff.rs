@@ -19,7 +19,7 @@ pub(super) fn clip(s: &str, limit: usize) -> String {
     )
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, PartialEq)]
 struct Excerpt {
     item_id: String,
     seq: i64,
@@ -27,7 +27,7 @@ struct Excerpt {
     text: String,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, PartialEq)]
 pub(super) struct State {
     version: u8,
     conversation_id: String,
@@ -45,6 +45,7 @@ pub(super) struct State {
 #[derive(Default)]
 pub(super) struct Prepared {
     pub state: State,
+    pub evidence: summary::Evidence,
     pub interpretation: Option<String>,
     pub model: Option<String>,
     pub repos: Vec<SessionRepoRow>,
@@ -256,6 +257,15 @@ pub(super) fn prepare(
         }
         out.state.previous_checkpoint_id = Some(item);
     }
+    let collect_model_input = current.is_empty()
+        && db
+            .query_row(
+                "SELECT handoff_model<>'' FROM workspace_meta JOIN profiles USING(profile_id)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
     let state = &mut out.state;
     state.version = 1;
     state.conversation_id = id.into();
@@ -304,6 +314,18 @@ pub(super) fn prepare(
     state
         .omissions
         .retain(|k, _| matches!(k.as_str(), "dialogue" | "user turns"));
+    // Only explicit rollovers prepare an optional model input. Preserve retained
+    // sources and select new material before the renderer clips dialogue.
+    if collect_model_input {
+        for e in state
+            .goal
+            .iter()
+            .chain(&state.user_turns)
+            .chain(&state.dialogue)
+        {
+            summary::include(&mut out.evidence, &e.item_id, &e.role, e.seq, &e.text);
+        }
+    }
     for role in ["user", "assistant"] {
         let sql = format!(
             "SELECT ti.item_id,ti.item_seq,ti.content,ti.attempt_id,json_extract(ti.metadata_json,'$.steps'),json_extract(ti.metadata_json,'$.observed_exit_codes') {ELIGIBLE} AND ti.item_seq>?3 AND ti.role=?4 ORDER BY ti.item_seq"
@@ -323,6 +345,9 @@ pub(super) fn prepare(
                 role: role.into(),
                 text: authorized_text(db, id, &clip(&text, 2560))?,
             };
+            if collect_model_input {
+                summary::include(&mut out.evidence, &e.item_id, role, e.seq, &text)
+            }
             state.covered_seq = state.covered_seq.max(e.seq);
             if role == "user" {
                 if state.goal.is_none() {
@@ -500,7 +525,19 @@ pub(super) fn prepare(
             |r| r.get(0),
         )?;
     }
-    if state.covered_seq > boundary {
+    // A model selection only explains the checkpoint it cited.
+    if out.model.is_some()
+        && (state.covered_seq > boundary
+            || db
+                .query_row(
+                    "SELECT handoff_model FROM profiles JOIN workspace_meta USING(profile_id)",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .as_ref()
+                != out.model.as_ref())
+    {
         out.model = None;
         out.interpretation = None;
     }
@@ -520,6 +557,8 @@ fn git_prefix(text: &str, limit: usize) -> String {
         prefix.rsplit_once('\n').map_or(prefix, |(head, _)| head)
     )
 }
+
+pub(super) const MODEL_OMITTED: &str = "Model selection omitted by handoff byte limit";
 
 impl Prepared {
     pub fn transcript(&self) -> String {
@@ -603,6 +642,7 @@ impl Prepared {
         Ok(git_prefix(&out, 8192))
     }
 
+    #[cfg(test)]
     pub fn render(&self, git: &str) -> String {
         self.delivery(git).text
     }
@@ -615,7 +655,8 @@ impl Prepared {
         }
         let mut omissions = s.omissions.clone();
         let line = |e: &Excerpt| format!("[{} {} {}] {}", e.role, e.seq, e.item_id, e.text);
-        let mut work = s.attempts.clone();
+        let mut work = Vec::new();
+        let mut rendered_model = None;
         if let Some(legacy) = &self.legacy {
             work.push(format!("Legacy historical excerpt (unverified): {legacy}"))
         }
@@ -641,7 +682,12 @@ impl Prepared {
                 3,
                 s.blockers.values().cloned().collect(),
             ),
-            ("Verification", 4, work),
+            ("Verification", 4, s.attempts.clone()),
+            (
+                "Historical interpretation",
+                if self.legacy.is_some() { 2 } else { 0 },
+                work,
+            ),
             ("References", 2, s.references.clone()),
             ("Recent dialogue", 6, s.dialogue.iter().map(line).collect()),
             (
@@ -688,12 +734,22 @@ impl Prepared {
                 };
                 if entry.len() < available {
                     budget -= entry.len() + 1;
+                    if name == "Historical interpretation"
+                        && i + 1 == entries.len()
+                        && self.interpretation.is_some()
+                    {
+                        rendered_model = self.model.clone();
+                    }
                     kept.push(entry.clone());
                 } else if available > 192 && name == "Session checkouts" {
                     let t = git_prefix(entry, available - 1);
                     budget -= t.len() + 1;
                     kept.push(t);
-                } else if available > 192 && (goal || name == "Recent dialogue") {
+                } else if available > 192
+                    && (goal
+                        || name == "Recent dialogue"
+                        || (name == "Historical interpretation" && self.legacy.is_some() && i == 0))
+                {
                     let t = clip(entry, available - 1);
                     budget -= t.len() + 1;
                     kept.push(t);
@@ -716,7 +772,8 @@ impl Prepared {
         assert!(result.len() <= FRAME_LIMIT);
         Delivery {
             text: result,
-            model: self.model.clone(),
+            omitted_model: self.model.clone().filter(|_| rendered_model.is_none()),
+            model: rendered_model,
             omissions,
             captured_at_ms: (!git.is_empty()).then(now_ms),
         }
@@ -726,6 +783,7 @@ impl Prepared {
 #[derive(Debug, Clone)]
 pub(super) struct Delivery {
     pub text: String,
+    pub omitted_model: Option<String>,
     pub model: Option<String>,
     pub omissions: BTreeMap<String, usize>,
     pub captured_at_ms: Option<i64>,
@@ -875,6 +933,11 @@ mod tests {
         p.state.blockers.insert("b".into(), "b".repeat(3071));
         p.state.references = vec!["r".repeat(2047)];
         p.state.dialogue.push(user(5, "d".repeat(6143)));
+        p.model = Some("test".into());
+        p.interpretation = Some("z".repeat(2100));
+        let full = p.delivery(&"f".repeat(8192));
+        assert!(full.model.is_none() && full.omitted_model.as_deref() == Some("test"));
+        assert!(!full.text.contains("Model interpretation only"));
         let frame = p.render(&format!(
             "### repo\n# branch.head main\n{}orphan-tail",
             "file\n".repeat(2000)

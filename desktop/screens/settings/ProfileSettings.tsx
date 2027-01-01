@@ -76,6 +76,8 @@ export function createProfileSettings(props: SettingsViewProps) {
   const gitSigningFormat = signal("");
   const gitSigningKey = signal("");
   const skillsDir = signal("");
+  const localSummary = signal(false);
+  const handoffModel = signal("");
   const instructionsMd = signal("");
   const mcpServers = signal<EditableMcpServer[]>([]);
   const instances = signal<EditableInstance[]>([makeInstance("codex")]);
@@ -102,6 +104,8 @@ export function createProfileSettings(props: SettingsViewProps) {
         gitSigningKey.set("");
         skillsDir.set("");
         instructionsMd.set("");
+        localSummary.set(false);
+        handoffModel.set("");
         mcpServers.set([]);
         instances.set([makeInstance("codex")]);
       });
@@ -123,6 +127,8 @@ export function createProfileSettings(props: SettingsViewProps) {
       gitSigningKey.set(found.gitSigningKey ?? "");
       skillsDir.set(found.skillsDir);
       instructionsMd.set(found.instructionsMd);
+      localSummary.set(!!found.handoffModel);
+      handoffModel.set(found.handoffModel ?? "");
       mcpServers.set(parseMcpServersJson(found.mcpServersJson));
       instances.set(
         found.providerInstances.length > 0
@@ -228,7 +234,9 @@ export function createProfileSettings(props: SettingsViewProps) {
           ),
         };
       });
+      if (localSummary() && !handoffModel().trim()) throw new Error("Enter an installed local Ollama model.");
       const saved = await HostBridge.upsertProfile({
+        handoffModel: localSummary() ? handoffModel().trim() : "",
         profileId: selectedProfileId() === "__new__" ? "" : selectedProfileId(),
         name: profileName().trim(),
         ghConfigDir: githubMode() === "custom" ? ghConfigDir().trim() : "",
@@ -794,6 +802,24 @@ export function createProfileSettings(props: SettingsViewProps) {
         </View>
         </>}
         {profileGroup() === "Instructions" && <>
+          <View class="min-w-0 gap-2">
+            <SettingRow title="Handoff Summarizer" description="Runs only on rollover. Switching providers never starts a summary.">
+              <Select accessibilityLabel="Handoff Summarizer"
+                items={[{ value: "off", title: "Deterministic" }, { value: "local", title: "Local Ollama" }]}
+                value={localSummary() ? "local" : "off"}
+                onChange={({ value }) => localSummary.set(value === "local")}
+                trigger={<View class="h-8 flex-row items-center gap-2 rounded-md border border-dev-outline bg-dev-panel px-2">
+                  <Text class="text-xs text-dev-foreground">{localSummary() ? "Local Ollama" : "Deterministic"}</Text>
+                  <Icon name="chevron" size={10} />
+                </View>} />
+            </SettingRow>
+            {localSummary() && <Input accessibilityLabel="Local Ollama model" autoCorrect={false} autoCapitalize="none" value={handoffModel()}
+              onChange={({ value }) => handoffModel.set(value)} placeholder="Installed local model name" class={monoInputClass} />}
+            <Text class="text-xs text-dev-caption">{localSummary()
+              ? "Sends bounded excerpts to Ollama at 127.0.0.1:11434. Uses local compute and falls back after 25 seconds or on error. Use an offline server with a local model."
+              : "Builds evidence locally without a model call."}</Text>
+            <Text class="text-xs text-dev-caption">Configured provider and outgoing session are unavailable. Current adapters cannot isolate tools, MCP and filesystem access. Remote calls could incur charges.</Text>
+          </View>
           <View class="min-w-0 gap-1.5">
             <Text class={labelClass}>Skills Directory</Text>
             <Input
