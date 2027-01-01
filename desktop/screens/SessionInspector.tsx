@@ -486,7 +486,7 @@ export function SessionInspector(props: {
   const checkedOutRepos = computed(() =>
     props.session.repos.filter((repo) => repo.checkoutPhase === "ready" || repo.checkoutPhase === "failed"),
   );
-  const groups = computed(() => checkoutGroups(checkedOutRepos(), props.activeRepos));
+  const groups = computed(() => checkoutGroups(checkedOutRepos(), props.activeRepos, props.session.pullRequests));
   const sessionId = computed(() => props.session.summary.sessionId);
   const foldedRepos = linkedSignal(() => {
     sessionId();
@@ -745,8 +745,9 @@ export function SessionInspector(props: {
           });
           if (!open) continue;
           for (const row of group.rows) {
-            const repo = row.repo;
+            const { repo, pr } = row;
             if (repo) list.push({ id: row.id, activate: () => props.onOpenRepoDiff(repo) });
+            else if (pr) list.push({ id: row.id, activate: () => props.onOpenPullRequest?.(pr.pullRequestId) });
           }
         }
       }
@@ -908,6 +909,7 @@ export function SessionInspector(props: {
           <Each of={group().rows} key={(row) => row.id}>
             {(row) => {
               const repo = () => row().repo!;
+              const pr = () => row().pr!;
               return (
                 <View class="min-w-0 flex-row pl-5">
                   <CheckoutGuides row={row()} indent={indent()} />
@@ -925,6 +927,18 @@ export function SessionInspector(props: {
                       onOpenEditor={props.onOpenRepoEditor}
                       onUpdateBase={props.onUpdateRepoBase}
                     />
+                  ) : row().pr ? (
+                    <Button embedded
+                      ref={bindRowRef(row().id)}
+                      accessibilityLabel={`Review PR #${pr().prNumber} for ${row().label}`}
+                      tooltip={repoActionTooltip(`${row().label} · #${pr().prNumber} ${pr().title}`)}
+                      class={`${rowFocus} h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md border pr-2 ${isRowCursor(row().id) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
+                      onPress={() => props.onOpenPullRequest?.(pr().pullRequestId)}
+                    >
+                      <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
+                      <Text class={`${mono} min-w-0 flex-1 line-clamp-1 text-dev-caption`} style={{ textOverflow: "ellipsis-middle" }}>{row().label}</Text>
+                      <Text class={`${mono} shrink-0 text-dev-muted`}>#{pr().prNumber}</Text>
+                    </Button>
                   ) : (
                     <View class="h-8 min-w-0 flex-1 flex-row items-center gap-1.5 pr-2">
                       <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
