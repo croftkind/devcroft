@@ -13883,6 +13883,10 @@ test("artifact previews: HTML review mode, Markdown images/Mermaid, image refere
   await app.press("label:Workspace Artifacts");
   await app.waitFor("label:Artifact viewer");
 
+  expect(app.shows("label:HTML Prototype >> id:file-icon-html")).toBe(true);
+  expect(app.shows("label:Markdown Notes >> id:file-icon-markdown")).toBe(true);
+  expect(app.shows("label:Design review >> id:file-icon-image")).toBe(true);
+
   // 1. HTML opens in Interact and switches modes without reloading the document.
   await app.waitFor("Use the prototype");
   await app.press("Annotate");
