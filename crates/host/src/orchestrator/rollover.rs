@@ -477,5 +477,21 @@ fn handoff_retention_probe() {
         let rendered = prepared.render("");
         assert!(rendered.contains("Model interpretation only") && rendered.contains("CORRECTION"));
         report("fake-selection", rendered, start.elapsed().as_micros());
+        db.execute_batch("INSERT INTO main.work_requests(request_id,command_id,conversation_id,provider_instance_id,model,prompt,status,created_at_ms,updated_at_ms)
+            VALUES ('next','cmd2','c','pi','m','continue','running',21,21);
+            INSERT INTO main.attempts(attempt_id,request_id,attempt_no,status,cwd,created_at_ms)
+            VALUES ('b','next',1,'running','/tmp',21);").unwrap();
+        let ctx = McpAttemptContext {
+            workspace_id: "w".into(),
+            session_id: Some("s".into()),
+            conversation_id: "c".into(),
+            conversation_kind: "session_main".into(),
+            attempt_id: "b".into(),
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let found = history::search(&db, &ctx, &json!({"query":"CORRECTION"})).unwrap();
+        assert_eq!(found["matches"][0]["item_id"], "i2");
+        report("recovery", found.to_string(), start.elapsed().as_micros());
     }
 }

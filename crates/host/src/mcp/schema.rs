@@ -17,6 +17,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
     match conversation_kind {
         "session_main" => tools![
             write_task,
+            "search_conversation_history",
             "query_repo_index",
             "refresh_repo_index",
             "checkout_repo",
@@ -36,6 +37,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
         ],
         "session_child" => tools![
             write_task,
+            "search_conversation_history",
             "query_repo_index",
             "refresh_repo_index",
             "checkout_repo",
@@ -84,7 +86,8 @@ pub(super) fn is_tool_allowed(conversation_kind: &str, tool_name: &str) -> bool 
 pub(super) fn requires_attempt(name: &str) -> bool {
     matches!(
         name,
-        "attach_screenshot"
+        "search_conversation_history"
+            | "attach_screenshot"
             | "read_media"
             | "create_artifact"
             | "update_artifact"
@@ -124,6 +127,15 @@ fn tool_schema(name: &str) -> Value {
         return schema;
     }
     match name {
+        "search_conversation_history" => json!({
+            "name":name,
+            "description":"Recover historical data only from this thread. Supply either a literal case-sensitive query (1–256 bytes) or 1–8 item IDs. Newest first, up to 8 matches / 8192 serialized bytes. Searches 128 timeline rows and the first 64 KiB per message. Repeat with returned before_seq for older results. Empty queries are rejected.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "oneOf":[{"required":["query"]},{"required":["item_ids"]}],
+                "properties":{"query":{"type":"string","minLength":1,"maxLength":256},
+                "item_ids":{"type":"array","items":{"type":"string","maxLength":128},"uniqueItems":true,"minItems":1,"maxItems":8},
+                "before_seq":{"type":"integer","minimum":1}}}
+        }),
         "attach_screenshot" | "read_media" => media::schema(name),
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => wiki::tool_schema(name),
         pull_requests::READ_DIFF

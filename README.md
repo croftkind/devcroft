@@ -207,6 +207,24 @@ reason. The timeout is 25 seconds. There is no remote fallback. Configured
 providers and outgoing sessions remain unavailable until an adapter can
 disable tools, MCP and filesystem access without starting a work turn.
 
+### Recover earlier messages
+
+In a main or child thread, the agent can call `search_conversation_history`
+with `{"item_ids":["<source item ID>"]}` to recover both ends of a clipped
+message, or `{"query":"use the second branch"}` to find text in the middle.
+The search covers only delivered messages in that thread. It skips the
+current request, queued turns, tool traces, private reasoning and generated
+handoffs. Independent reviews cannot use it.
+
+Supply one case-sensitive literal (1–256 UTF-8 bytes) or 1–8 distinct IDs
+(up to 128 bytes each). Empty or blank inputs are rejected. Each call searches
+up to 128 timeline rows, reading at most the first 64 KiB of each message.
+Results are historical data, newest first, with up to eight 900-byte excerpts
+and 8 KiB of compact JSON plus the standard MCP text copy. Repeat the same
+lookup with the returned `before_seq` while it is present, even for empty
+pages. `clipped` marks shortened excerpts. `message_scan_clipped` means
+some text exceeded the per-message limit and remains outside the search.
+
 ## Verify
 
 ```sh

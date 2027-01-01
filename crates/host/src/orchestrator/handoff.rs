@@ -40,6 +40,8 @@ pub(super) struct State {
     blockers: BTreeMap<String, String>,
     references: Vec<String>,
     omissions: BTreeMap<String, usize>,
+    #[serde(default)]
+    omitted_item_ids: Vec<String>,
 }
 
 #[derive(Default)]
@@ -52,6 +54,7 @@ pub(super) struct Prepared {
     pub changes: Vec<(String, String, String, String)>,
     legacy: Option<String>,
     fallback: bool,
+    searchable: bool,
 }
 
 impl State {
@@ -73,12 +76,20 @@ impl State {
             v.drain(..count);
             count
         }
+        let ids = self
+            .user_turns
+            .iter()
+            .map(|e| e.item_id.clone())
+            .collect::<Vec<_>>();
         for (category, count) in [
             ("dialogue", trim(&mut self.dialogue, 0, &mut bytes)),
             ("verification", trim(&mut self.attempts, 0, &mut bytes)),
             ("references", trim(&mut self.references, 0, &mut bytes)),
             ("user turns", trim(&mut self.user_turns, 1, &mut bytes)),
         ] {
+            if category == "user turns" && count > 0 {
+                self.omitted_item_ids = ids[..count].iter().rev().take(2).cloned().collect();
+            }
             if count > 0 {
                 *self.omissions.entry(category.into()).or_default() += count
             }
@@ -171,7 +182,7 @@ pub(super) fn exact_reference(
                 params![artifact_id, rev],
                 |r| r.get::<_, bool>(0),
             )?;
-            exists.then(|| format!("artifact {artifact_id} revision {rev} {}", json!(selection)))
+            exists.then(|| format!("artifact {artifact_id} revision {rev} {selection}"))
         }
         MessageAnchor::PrDiff {
             pull_request_id,
@@ -218,6 +229,7 @@ pub(super) fn prepare(
     }
     let mut out = Prepared {
         fallback,
+        searchable: matches!(kind.as_str(), "session_main" | "session_child"),
         ..Default::default()
     };
     let prior=db.query_row("SELECT item_id,metadata_json FROM timeline_items WHERE conversation_id=?1 AND kind='context_checkpoint' ORDER BY item_seq DESC LIMIT 1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
@@ -712,6 +724,7 @@ impl Prepared {
             free -= grant;
             sections.push((name, entries, grant, need));
         }
+        let mut omitted_sources = Vec::new();
         for (name, entries, grant, need) in sections {
             if entries.is_empty() {
                 continue;
@@ -754,6 +767,16 @@ impl Prepared {
                     budget -= t.len() + 1;
                     kept.push(t);
                 } else {
+                    if omitted_sources.len() < 2 {
+                        let source = match name {
+                            "Goal and user turns" => s.goal.iter().chain(&s.user_turns).nth(i),
+                            "Recent dialogue" => s.dialogue.get(i),
+                            _ => None,
+                        };
+                        if let Some(source) = source {
+                            omitted_sources.push(&source.item_id);
+                        }
+                    }
                     omitted_newer = name != "Blockers and incomplete work";
                     *omissions.entry(name.into()).or_default() += 1;
                 }
@@ -767,6 +790,18 @@ impl Prepared {
         }
         if !omissions.is_empty() {
             body.push_str(&format!("\nOmitted by byte budget: {}", json!(omissions)))
+        }
+        if self.searchable && (!omissions.is_empty() || body.contains(CUT)) {
+            body.push_str(
+                "\nRecover omitted evidence with search_conversation_history by item_ids or query.",
+            );
+            for id in omitted_sources
+                .into_iter()
+                .chain(&s.omitted_item_ids)
+                .take(2)
+            {
+                body.push_str(&format!(" {id}"))
+            }
         }
         let result = frame_history(&body);
         assert!(result.len() <= FRAME_LIMIT);
@@ -933,11 +968,14 @@ mod tests {
         p.state.blockers.insert("b".into(), "b".repeat(3071));
         p.state.references = vec!["r".repeat(2047)];
         p.state.dialogue.push(user(5, "d".repeat(6143)));
+        p.searchable = true;
         p.model = Some("test".into());
         p.interpretation = Some("z".repeat(2100));
         let full = p.delivery(&"f".repeat(8192));
         assert!(full.model.is_none() && full.omitted_model.as_deref() == Some("test"));
         assert!(!full.text.contains("Model interpretation only"));
+        assert!(p.state.omitted_item_ids.is_empty());
+        assert!(full.text.contains("by item_ids or query. i3 i2"));
         let frame = p.render(&format!(
             "### repo\n# branch.head main\n{}orphan-tail",
             "file\n".repeat(2000)

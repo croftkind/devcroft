@@ -265,6 +265,9 @@ fn execute_mcp_tool(
     // same call ID for a different tool or different arguments produces `command_conflict`.
     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
     match tool_name {
+        "search_conversation_history" => {
+            require_orchestrator(orchestrator)?.search_history(ctx, args)
+        }
         "attach_screenshot" => media::attach(content, ctx, args, tool_call_id),
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
             wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
