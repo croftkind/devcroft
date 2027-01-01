@@ -2894,7 +2894,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.waitFor("label:Enlarge Release chart");
   await app.press("label:Enlarge Release chart");
   await app.waitFor("label:Image preview Release chart");
-  expect(app.layout("label:Image preview Release chart")!.width).toBeGreaterThan(680);
+  expect(app.viewStyle("id:image-preview-frame")!.backgroundColor ?? null).toBe(null);
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Close image preview"));
   await app.keyboard.press("enter");
@@ -14172,6 +14172,51 @@ const mediaFixture = {
   width: 1200, height: 600, name: "screenshot.png", mime_type: "image/png", size_bytes: 1024,
 };
 
+test("Image preview fits the original, zooms and pans within the window", async () => {
+  const state = createFixtureState();
+  const item = state.conversations["conv-session-1"].items[0];
+  item.anchorsJson = JSON.stringify([{ ...mediaFixture, width: 348, height: 604 }]);
+  const app = await open("./App.tsx", {
+    width: 1280, height: 900, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.getConversationMedia": async () => ({
+        src: `data:image/png;base64,${artifactPixel}`, filename: "screenshot.png", width: 348, height: 604,
+      }),
+    } },
+  });
+  await app.waitFor("label:Attached image screenshot.png");
+  await app.press("label:Attached image screenshot.png");
+  await app.waitFor("348×604");
+  const frame = () => app.layout("id:image-preview-frame")!;
+  const image = () => app.layout("id:image-preview-content")!;
+  expect(frame().width).toBe(348);
+  expect(frame().height).toBe(604);
+  expect(frame().x).toBe(466);
+  await app.press("label:Zoom in");
+  expect(frame().width).toBe(435);
+  await app.press("label:Zoom out");
+  expect(frame().width).toBe(348);
+  await app.wheel("id:image-preview-frame", { y: -200 });
+  expect(image().height).toBeGreaterThan(900);
+  expect(frame().height).toBeLessThan(900);
+  const beforeDrag = image().y;
+  await app.drag("id:image-preview-frame", { y: 40 });
+  expect(image().y).toBeGreaterThan(beforeDrag);
+  await app.press("label:Reset zoom");
+  expect(frame().height).toBe(604);
+  await app.setViewport(960, 540);
+  expect(frame().height).toBeLessThan(540);
+  expect(Math.abs(frame().width / frame().height - 348 / 604)).toBeLessThan(0.01);
+  expect(image().height).toBe(frame().height);
+  await app.wheel("id:image-preview-frame", { y: 5000 });
+  expect(Math.round(image().height)).toBe(60);
+  await app.wheel("id:image-preview-frame", { y: -5000 });
+  expect(image().height).toBe(604 * 8);
+  await app.press("label:Close image preview");
+  await app.waitUntil(() => !app.shows("id:image-preview-frame"));
+});
+
 test("Conversation images use scoped thumbnails, legacy locators and on-demand originals", async () => {
   const state = createFixtureState();
   const conv = state.conversations["conv-session-1"];
@@ -14207,6 +14252,7 @@ test("Conversation images use scoped thumbnails, legacy locators and on-demand o
   await app.press("label:Enlarge Agent capture");
   await app.waitFor("label:Copy Image");
   await app.waitFor("1200×600");
+  expect(app.layout("id:image-preview-frame")!.width).toBe(1200);
   expect(requests.filter(r => !r.maxEdgePx).length).toBe(1);
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("label:Close image preview"));

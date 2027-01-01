@@ -22,6 +22,7 @@ import rightSvg from "../assets/icons/ui/right.svg";
 import barChartSvg from "../assets/icons/ui/bar-chart.svg";
 import imageSvg from "../assets/icons/ui/image.svg";
 import fileCodeSvg from "../assets/icons/ui/file-code.svg";
+import minusSvg from "../assets/icons/ui/minus.svg";
 import plusSvg from "../assets/icons/ui/plus.svg";
 import layersSvg from "../assets/icons/ui/layers.svg";
 import branchSvg from "../assets/icons/ui/branch.svg";
@@ -88,6 +89,7 @@ const ICON_ASSETS = {
   barChart: barChartSvg,
   image: imageSvg,
   fileCode: fileCodeSvg,
+  minus: minusSvg,
   plus: plusSvg,
   layers: layersSvg,
   branch: branchSvg,
