@@ -1,6 +1,6 @@
 import { formatBranchRef, taskStateToLabel, taskStatusColors } from "./hostUtils";
 import { token, Scroll, View, computed, effect, untracked, keymap, linkedSignal, signal, type ScrollRef, type ViewRef } from "nsh";
-import { checkoutGroups, type CheckoutGroup, type CheckoutRow } from "./checkoutTree";
+import { checkoutGroups, visibleCheckoutRows, type CheckoutGroup, type CheckoutRow } from "./checkoutTree";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
 import { Collapsible } from "nsh/base";
@@ -105,17 +105,20 @@ function CheckoutGuides(props: { row: CheckoutRow; indent: number }) {
     <View accessibilityElementsHidden class="flex-row">
       {props.row.guides.map((continues, index) => (
         <View class="shrink-0" style={{ width: props.indent }}>
-          {index === props.row.guides.length - 1 ? (
+          {!props.row.straight && index === props.row.guides.length - 1 ? (
             <View class="relative left-2 flex-1">
-              <View class="h-4 border-b border-l border-dev-muted/50" style={{ width: Math.max(1, props.indent - 8) }} />
+              <View class={`${props.row.repo ? "h-4" : "h-3"} border-b border-l border-dev-muted/50`} style={{ width: Math.max(1, props.indent - 8) }} />
               {continues && <View class="flex-1 border-l border-dev-muted/50" />}
             </View>
           ) : continues ? <View class="relative left-2 flex-1 border-l border-dev-muted/50" /> : null}
         </View>
       ))}
+      {props.row.straight && (
+        <View class={`absolute left-full ml-2 top-0 border-l border-dev-muted/50 ${props.row.repo ? "h-2" : "h-1.5"}`} />
+      )}
       {props.row.hasChildren && (
-        <View testID={props.row.guides.length === 0 ? "checkout-root-guide" : undefined}
-          class="absolute left-full ml-2 top-6 bottom-0 border-l border-dev-muted/50" />
+        <View testID={!props.row.straight && props.row.guides.length === 0 ? "checkout-root-guide" : undefined}
+          class={`absolute left-full ml-2 bottom-0 border-l border-dev-muted/50 ${props.row.repo ? "top-6" : "h-1.5"}`} />
       )}
     </View>
   );
@@ -486,13 +489,16 @@ export function SessionInspector(props: {
   const checkedOutRepos = computed(() =>
     props.session.repos.filter((repo) => repo.checkoutPhase === "ready" || repo.checkoutPhase === "failed"),
   );
-  const groups = computed(() => checkoutGroups(checkedOutRepos(), props.activeRepos, props.session.pullRequests));
+  const trees = computed(() => checkoutGroups(checkedOutRepos(), props.activeRepos, props.session.pullRequests));
   const sessionId = computed(() => props.session.summary.sessionId);
-  const foldedRepos = linkedSignal(() => {
+  const toggledRows = linkedSignal(() => {
     sessionId();
     return new Set<string>();
   });
-  const toggleRepo = (id: string) => foldedRepos.update((previous) => {
+  const groups = computed(() => trees().map((tree) => ({
+    ...tree, rows: visibleCheckoutRows(tree.rows, toggledRows()),
+  })));
+  const toggleRow = (id: string) => toggledRows.update((previous) => {
     const next = new Set(previous);
     if (!next.delete(id)) next.add(id);
     return next;
@@ -737,16 +743,19 @@ export function SessionInspector(props: {
       });
       if (reposOpen()) {
         for (const group of groups()) {
-          const open = !foldedRepos().has(group.id);
+          const open = !toggledRows().has(`source:${group.id}`);
           list.push({
             id: `source:${group.id}`,
             isOpen: open,
-            activate: () => toggleRepo(group.id),
+            activate: () => toggleRow(`source:${group.id}`),
           });
           if (!open) continue;
           for (const row of group.rows) {
             const { repo, pr } = row;
             if (repo) list.push({ id: row.id, activate: () => props.onOpenRepoDiff(repo) });
+            else if (row.foldedCount) list.push({
+              id: row.id, isOpen: toggledRows().has(row.id), activate: () => toggleRow(row.id),
+            });
             else if (pr) list.push({ id: row.id, activate: () => props.onOpenPullRequest?.(pr.pullRequestId) });
           }
         }
@@ -874,6 +883,12 @@ export function SessionInspector(props: {
     });
   });
 
+  function pressDisclosure(id: string) {
+    setActivePane("inspector");
+    setCursorByIndex(navItems().findIndex((item) => item.id === id));
+    toggleRow(id);
+  }
+
   function RepositoryGroup(item: { value: CheckoutGroup }) {
     const group = () => item.value;
     // Keep room for branch names and actions when a stack is several levels deep.
@@ -882,7 +897,7 @@ export function SessionInspector(props: {
       return Math.min(16, 64 / depth);
     });
     const headerId = () => `source:${group().id}`;
-    const open = () => !foldedRepos().has(group().id);
+    const open = () => !toggledRows().has(headerId());
     return (
       <View accessibilityLabel={`Repository: ${group().name}`}>
         <Button embedded
@@ -890,11 +905,7 @@ export function SessionInspector(props: {
           accessibilityLabel={`Checkouts: ${group().name}`}
           accessibilityState={{ expanded: open() }}
           class={`${rowFocus} h-7 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor(headerId()) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
-          onPress={() => {
-            setActivePane("inspector");
-            setCursorByIndex(navItems().findIndex((item) => item.id === headerId()));
-            toggleRepo(group().id);
-          }}
+          onPress={() => pressDisclosure(headerId())}
         >
           <Icon name={open() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
           <View testID="repository-folder" class="shrink-0">
@@ -910,6 +921,7 @@ export function SessionInspector(props: {
             {(row) => {
               const repo = () => row().repo!;
               const pr = () => row().pr!;
+              const expanded = () => toggledRows().has(row().id);
               return (
                 <View class="min-w-0 flex-row pl-5">
                   <CheckoutGuides row={row()} indent={indent()} />
@@ -927,12 +939,27 @@ export function SessionInspector(props: {
                       onOpenEditor={props.onOpenRepoEditor}
                       onUpdateBase={props.onUpdateRepoBase}
                     />
+                  ) : row().foldedCount ? (
+                    <Button embedded
+                      ref={bindRowRef(row().id)}
+                      accessibilityLabel={`Stacked PRs: ${row().label}`}
+                      accessibilityState={{ expanded: expanded() }}
+                      class={`h-6 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md ${isRowCursor(row().id) ? "bg-dev-cursor-fill" : ""}`}
+                      onPress={() => pressDisclosure(row().id)}
+                    >
+                      <View class="w-4 items-center">
+                        <Icon name={expanded() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
+                      </View>
+                      <Text class="text-(length:--text-meta) text-dev-caption">
+                        {expanded() ? `Hide ${row().foldedCount} PRs` : `Show ${row().label}`}
+                      </Text>
+                    </Button>
                   ) : row().pr ? (
                     <Button embedded
                       ref={bindRowRef(row().id)}
                       accessibilityLabel={`Review PR #${pr().prNumber} for ${row().label}`}
                       tooltip={repoActionTooltip(`${row().label} · #${pr().prNumber} ${pr().title}`)}
-                      class={`${rowFocus} h-8 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md border pr-2 ${isRowCursor(row().id) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
+                      class={`h-6 min-w-0 flex-1 flex-row items-center gap-1.5 rounded-md pr-2 ${isRowCursor(row().id) ? "bg-dev-cursor-fill" : ""}`}
                       onPress={() => props.onOpenPullRequest?.(pr().pullRequestId)}
                     >
                       <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
@@ -940,7 +967,7 @@ export function SessionInspector(props: {
                       <Text class={`${mono} shrink-0 text-dev-muted`}>#{pr().prNumber}</Text>
                     </Button>
                   ) : (
-                    <View class="h-8 min-w-0 flex-1 flex-row items-center gap-1.5 pr-2">
+                    <View class="h-6 min-w-0 flex-1 flex-row items-center gap-1.5 pr-2">
                       <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
                       <Text class={`${mono} min-w-0 flex-1 line-clamp-1 text-dev-muted`} style={{ textOverflow: "ellipsis-middle" }}>{row().label}</Text>
                     </View>

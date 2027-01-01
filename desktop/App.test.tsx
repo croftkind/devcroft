@@ -1,5 +1,5 @@
 import { mentionParts, mentionSource, remainingAttachments } from "./screens/conversation/mentions";
-import { checkoutGroups } from "./screens/checkoutTree";
+import { checkoutGroups, visibleCheckoutRows } from "./screens/checkoutTree";
 import { materialMode } from "./ui/materialPolicy";
 import { createEventCursor } from "./screens/conversationStream";
 import { fileLinkPath, resolveFileLink } from "./screens/fileLinks";
@@ -12998,8 +12998,8 @@ test("checkout trees share PR ancestors, reuse real checkouts and isolate source
   ], [], prs);
   expect(groups[0].count).toBe(3);
   expect(groups[0].rows.map((row) => [row.label, row.pr?.prNumber ?? 0, row.guides])).toEqual([
-    ["main", 0, []], ["first", 0, [false]], ["shared", 2, [false, false]],
-    ["left", 0, [false, false, true]], ["right", 0, [false, false, false]],
+    ["main", 0, []], ["first", 0, [false]], ["shared", 2, [false]],
+    ["left", 0, [false, true]], ["right", 0, [false, false]],
   ]);
   expect(groups[0].rows[1].repo?.workspaceRepoId).toBe("third");
   expect(groups[1].rows.map((row) => row.label)).toEqual(["main", "left"]);
@@ -13042,7 +13042,8 @@ test("inspector shows five stacked PRs for one checkout and opens an ancestor re
   let previous = app.layout(tree + "text:main")!;
   for (let n = 1; n <= 5; n++) {
     const branch = app.layout(tree + `text:part-${n}`)!;
-    expect(branch.x).toBeGreaterThan(previous.x);
+    expect(branch.x).toBe(previous.x);
+    if (n < 5) expect(branch.y - previous.y).toBe(24);
     expect(branch.y).toBeGreaterThan(previous.y);
     expect(branch.clipped).toBe(false);
     previous = branch;
@@ -13052,6 +13053,59 @@ test("inspector shows five stacked PRs for one checkout and opens an ancestor re
   await app.press(tree + "label:Review PR #3 for part-3");
   await app.waitUntil(() => opened === "pr-3");
   await app.waitFor("PR #3 Review");
+});
+
+test("folding a stack preserves the fork and both checkout branches", () => {
+  const [repo] = createFixtureState().sessions["session-1"].repos;
+  const prs = Array.from({ length: 5 }, (_, i) => stackPr(i + 1, `step-${i + 1}`, i ? `step-${i}` : "main"));
+  const [tree] = checkoutGroups([
+    { ...repo, branchName: "left" },
+    { ...repo, branchName: "right", workspaceRepoId: "other" },
+  ], [], [...prs, stackPr(6, "left", "step-5"), stackPr(7, "right", "step-5")]);
+  const rows = visibleCheckoutRows(tree.rows, new Set());
+  expect(rows.map((row) => [row.label, row.guides])).toEqual([
+    ["main", []], ["step-1", []], ["3 more PRs", []], ["step-5", []], ["left", [true]], ["right", [false]],
+  ]);
+});
+
+test("long PR stacks keep both ends and the checkout visible and expand in place", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [{ ...session.repos[0], branchName: "part-20" }];
+  session.pullRequests = Array.from({ length: 20 }, (_, i) =>
+    stackPr(i + 1, `part-${i + 1}`, i ? `part-${i}` : "main"));
+  const settings = new Map([
+    ["devcroft.nav.preset", "neovim"], ["devcroft.ui.fontScale", "xlarge"], ["devcroft.ui.sessionInspectorWidth", "255"],
+  ]);
+  const app = await open("./App.tsx", {
+    width: 1600, height: 1000, platform: "macos", clock: { time: Date.now() },
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => settings.get(key) ?? null },
+      "devcroft/native": buildNativeMocks(state),
+    },
+  });
+  const tree = "label:Repository: api >> ";
+  const disclosure = tree + "label:Stacked PRs: 17 more PRs";
+  const middle = tree + "label:Review PR #10 for part-10";
+  const checkout = tree + "text:part-20";
+  await app.waitFor(disclosure);
+  expect(app.shows(tree + "text:part-1")).toBe(true);
+  expect(app.shows(tree + "text:part-19")).toBe(true);
+  expect(app.shows(middle)).toBe(false);
+  const base = app.layout(tree + "text:main")!;
+  const tip = app.layout(checkout)!;
+  expect(tip.x).toBe(base.x);
+  expect(tip.y - base.y).toBeLessThan(110);
+  await app.press(disclosure);
+  await app.waitFor(middle);
+  expect(app.accessibility(disclosure)?.expanded).toBe(true);
+  expect(app.layout(tree + "text:part-10")!.x).toBe(base.x);
+  expect(app.layout(checkout)!.x).toBe(base.x);
+  await app.keyboard.press("h");
+  await app.waitUntil(() => !app.shows(middle));
+  expect(app.layout(checkout)!.y).toBe(tip.y);
+  await app.keyboard.press("l");
+  await app.waitFor(middle);
 });
 
 test("inspector nests checkouts by base, moves them after edits and folds each repository independently", async () => {
