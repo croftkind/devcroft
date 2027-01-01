@@ -1,5 +1,5 @@
 import { formatBranchRef, taskStateToLabel, taskStatusColors } from "./hostUtils";
-import { token, Scroll, View, computed, effect, untracked, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, untracked, keymap, linkedSignal, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
 import { Collapsible } from "nsh/base";
@@ -32,7 +32,6 @@ import {
   Icon,
   IconButton,
   Spinner,
-  runningColor,
   StatusDot,
   inspectorBodyClass,
   sessionSectionClass,
@@ -372,84 +371,106 @@ function RepoCard(props: {
   );
 }
 
+function foldedThreadSummary(threads: readonly ConversationSummaryDto[]) {
+  let running = 0;
+  let blocked = 0;
+  let approvals = 0;
+  let failed = 0;
+  let uncertain = 0;
+  for (const thread of threads) {
+    const { tone } = threadStatusMeta(thread);
+    if (thread.activeAttemptStatus === "uncertain") uncertain++;
+    else if (tone === "red") failed++;
+    else if (thread.blocked) blocked++;
+    else if (tone === "amber") approvals++;
+    else if (tone === "running" || hasBackgroundWork(thread)) running++;
+  }
+  return [
+    blocked && `${blocked} blocked`,
+    approvals && `${approvals} awaiting approval`,
+    failed && `${failed} failed`,
+    uncertain && `${uncertain} uncertain`,
+    running && `${running} running`,
+  ].filter(Boolean).join(" · ");
+}
+
 function ThreadRow(props: {
-  id: string;
   title: string;
   accessibilityLabel: string;
   summary?: ConversationSummaryDto | null;
   selected: boolean;
-  cursor?: boolean;
-  rowRef?: (node: ViewRef | undefined) => void;
-  clipRef?: () => ViewRef | undefined;
-  provider?: { name: string; color: string } | null;
-  isReview?: boolean;
-  reviewSubtitle?: string;
-  reviewStale?: boolean;
+  cursor: boolean;
+  rowRef: (node: ViewRef | undefined) => void;
+  provider?: string;
+  reviewRepos?: readonly SessionRepoDto[];
+  foldedSummary?: string;
   onPress: () => void;
 }) {
-  const status = () => threadStatusMeta(props.summary);
+  const status = computed(() => threadStatusMeta(props.summary));
   const queued = () => props.summary?.queuedCount ?? 0;
-  const approvals = () => props.summary?.pendingRequestCount ?? 0;
-  const needsApproval = () => approvals() > 0;
-  const isRunning = () => status().tone === "running";
+  const pills = computed(() => props.reviewRepos
+    ? buildReviewRepoPills(props.summary?.pinnedRefsJson, props.reviewRepos)
+    : []);
+  const stale = () => pills().some((pill) => pill.stale);
+  const activity = computed(() => [
+    status().tone === "amber" && (props.summary?.blocked ? "Blocked" : "Approval"),
+    hasBackgroundWork(props.summary) && "Background",
+    queued() && `${queued()} queued`,
+  ].filter(Boolean).join(" · "));
+  const detail = () => [
+    props.provider, status().label, queued() && `${queued()} queued`,
+    hasBackgroundWork(props.summary) && status().label !== "Background" && "Background",
+    props.foldedSummary, ...pills().map(reviewPillText),
+  ].filter(Boolean).join(" · ");
 
   return (
     <Button embedded
       ref={props.rowRef}
       accessibilityLabel={props.accessibilityLabel}
+      accessibilityHint={detail()}
+      tooltip={
+        <Tooltip class="max-w-80 gap-0.5">
+          <Text class="text-xs font-medium text-dev-foreground">{props.title}</Text>
+          <Text class="text-xs text-dev-caption">{detail()}</Text>
+        </Tooltip>
+      }
       selected={props.selected}
       onPress={props.onPress}
-      class={`min-w-0 gap-0.5 rounded-lg border px-2 py-1 focus-visible:border-dev-focus ${
+      class={`min-h-7 min-w-0 flex-1 justify-center gap-0.5 rounded-md border px-1 py-1 focus-visible:border-dev-focus ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
-          : needsApproval()
-            ? "border-dev-caution/35 bg-dev-card hover:bg-dev-caution/16"
-            : "border-transparent bg-dev-row hover:bg-dev-row-hover selected:bg-dev-row-selected"
+          : "border-transparent hover:bg-dev-glass-hover selected:bg-dev-row-selected"
       }`}
     >
-      <View class="min-w-0 flex-row items-center gap-2">
-        {needsApproval() ? (
-          <Spinner size={11} color={token("dev-caution")} label="Waiting for approval" />
-        ) : isRunning() ? (
-          <Spinner size={11} color={runningColor()} label="Thread running" />
-        ) : status().tone === "done" ? (
-          <Icon name="check" size={11} color={token("dev-positive")} />
-        ) : props.isReview ? (
-          <Icon name="shield" size={11} color={props.reviewStale ? token("dev-caution") : token("dev-violet")} />
-        ) : (
-          <StatusDot color={status().dotColor} />
-        )}
-        <Text class={`min-w-0 flex-1 line-clamp-1 text-xs ${props.selected || needsApproval() ? "font-medium text-dev-foreground" : "text-dev-body"}`}>
-          {props.title}
-        </Text>
-      </View>
-
-      <View class="ml-[18px] flex-row items-center gap-1.5">
-        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-          {props.provider && (
-            <>
-              <StatusDot color={props.provider.color} />
-              <Text class="font-mono text-(length:--text-meta) text-dev-caption">{props.provider.name}</Text>
-            </>
-          )}
-          {!!props.reviewSubtitle && (
-            <Text class={`min-w-0 shrink line-clamp-1 ${mono} ${props.reviewStale ? "text-dev-caution" : "text-dev-subtle"}`}>
-              {props.reviewSubtitle}
-            </Text>
-          )}
-          {hasBackgroundWork(props.summary) && (
-            <Text class={`${mono} text-dev-link`}>Background</Text>
-          )}
-          {queued() > 0 && (
-            <Text class={`${mono} text-dev-caution`}>{queued()} queued</Text>
+      <View class="min-w-0 flex-row items-center gap-1.5">
+        <View class="w-3 shrink-0 items-center justify-center">
+          {status().tone === "running" ? (
+            <Spinner size={12} color={status().dotColor} label="Thread running" />
+          ) : status().tone === "done" ? (
+            <Icon name="check" size={12} color={status().dotColor} />
+          ) : status().tone === "red" || status().tone === "amber" ? (
+            <Icon name="alert" size={12} color={status().dotColor} />
+          ) : (
+            <StatusDot color={status().dotColor} />
           )}
         </View>
-        {needsApproval() && (
-          <Text class="shrink-0 rounded border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5 text-(length:--text-meta) font-medium text-dev-caution">
-            Approval
-          </Text>
+        <Text class={`min-w-0 flex-1 line-clamp-1 text-xs ${props.selected ? "font-medium text-dev-foreground" : "text-dev-body"}`}>
+          {props.title}
+        </Text>
+        {props.reviewRepos && (
+          <Icon name="shield" size={12} color={stale() ? token("dev-caution") : token("dev-subtle")} />
         )}
+        {activity() ? (
+          <Text class={`max-w-24 shrink line-clamp-1 text-(length:--text-meta) ${status().tone === "amber" || queued() ? "text-dev-caution" : "text-dev-link"}`}>
+            {activity()}
+          </Text>
+        ) : props.provider ? (
+          <Text class="max-w-20 shrink line-clamp-1 text-(length:--text-meta) text-dev-caption">{props.provider}</Text>
+        ) : null}
       </View>
+      {!!props.foldedSummary && (
+        <Text class="ml-4 text-(length:--text-meta) text-dev-caption">{props.foldedSummary}</Text>
+      )}
     </Button>
   );
 }
@@ -684,7 +705,20 @@ export function SessionInspector(props: {
     }
     return items;
   });
-  const totalThreads = () => 1 + props.session.childConversations.length + props.session.reviewConversations.length;
+  const branches = computed(() => [...props.session.childConversations, ...props.session.reviewConversations]);
+  const mainRowId = () => `thread:${props.session.mainConversationId}`;
+  // Reveal the new selection after a jump from a coordination card or the quick switcher.
+  const mainExpanded = linkedSignal(() => {
+    props.activeConversationId;
+    return true;
+  });
+  const visibleBranches = computed(() => mainExpanded() ? branches() : []);
+  const foldedSummary = computed(() => mainExpanded() ? "" : foldedThreadSummary(branches()));
+  const toggleMain = () => {
+    setActivePane("inspector");
+    setCursorByIndex(navItems().findIndex((item) => item.id === mainRowId()));
+    mainExpanded.update((open) => !open);
+  };
 
   type InspectorNavItem = {
     id: string;
@@ -705,25 +739,16 @@ export function SessionInspector(props: {
     });
     if (threadsOpen()) {
       list.push({
-        id: `thread:${props.session.mainConversationId}`,
+        id: mainRowId(),
         section: "threads",
         isOpen: true,
         activate: () => props.onSelectConversation(props.session.mainConversationId),
       });
-      for (const child of props.session.childConversations) {
+      for (const thread of visibleBranches()) {
         list.push({
-          id: `thread:${child.conversationId}`,
+          id: `thread:${thread.conversationId}`,
           section: "threads",
-          isOpen: true,
-          activate: () => props.onSelectConversation(child.conversationId),
-        });
-      }
-      for (const review of props.session.reviewConversations) {
-        list.push({
-          id: `thread:${review.conversationId}`,
-          section: "threads",
-          isOpen: true,
-          activate: () => props.onSelectConversation(review.conversationId),
+          activate: () => props.onSelectConversation(thread.conversationId),
         });
       }
     }
@@ -864,6 +889,10 @@ export function SessionInspector(props: {
       collapse: () => {
         const item = currentItem();
         if (!item) return false;
+        if (item.id === mainRowId() && visibleBranches().length) {
+          mainExpanded.set(false);
+          return true;
+        }
         if (item.isHeader && item.isOpen) {
           toggleSection(item.section);
           return true;
@@ -873,6 +902,10 @@ export function SessionInspector(props: {
       expand: () => {
         const item = currentItem();
         if (!item) return false;
+        if (item.id === mainRowId() && !mainExpanded()) {
+          mainExpanded.set(true);
+          return true;
+        }
         if (item.isHeader && !item.isOpen) {
           toggleSection(item.section);
           return true;
@@ -910,61 +943,57 @@ export function SessionInspector(props: {
           open={threadsOpen()}
           class={sessionSectionClass}
           content={
-            <View class="gap-0.5 py-1">
-              <ThreadRow
-                id={props.session.mainConversationId}
-                title="Main"
-                accessibilityLabel="Inspector thread: Main Thread"
-                summary={props.mainSummary}
-                selected={props.activeConversationId === props.session.mainConversationId}
-                cursor={isRowCursor(`thread:${props.session.mainConversationId}`)}
-                rowRef={bindRowRef(`thread:${props.session.mainConversationId}`)}
-                clipRef={() => inspectorContainerRef}
-                provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)}
-                onPress={() => props.onSelectConversation(props.session.mainConversationId)}
-              />
-
-              {props.session.childConversations.map((child) => {
-                const title = child.title || "Child Thread";
-                return (
-                  <ThreadRow
-                    id={child.conversationId}
-                    title={title}
-                    accessibilityLabel={`Inspector thread: ${title}`}
-                    summary={child}
-                    selected={props.activeConversationId === child.conversationId}
-                    cursor={isRowCursor(`thread:${child.conversationId}`)}
-                    rowRef={bindRowRef(`thread:${child.conversationId}`)}
-                    clipRef={() => inspectorContainerRef}
-                    provider={providerBadgeLabel(child.providerInstanceId, props.instances)}
-                    onPress={() => props.onSelectConversation(child.conversationId)}
-                  />
-                );
-              })}
-
-              {props.session.reviewConversations.map((review) => {
-                const title = review.title || "Independent Review";
-                const pills = buildReviewRepoPills(review.pinnedRefsJson, props.session.repos, true);
-                const stale = pills.some((pill) => pill.stale);
-                const subtitle = pills.map(reviewPillText).join(" · ");
-                return (
-                  <ThreadRow
-                    id={review.conversationId}
-                    title={title}
-                    accessibilityLabel={`Inspector review: ${title}`}
-                    summary={review}
-                    selected={props.activeConversationId === review.conversationId}
-                    cursor={isRowCursor(`thread:${review.conversationId}`)}
-                    rowRef={bindRowRef(`thread:${review.conversationId}`)}
-                    clipRef={() => inspectorContainerRef}
-                    provider={providerBadgeLabel(review.providerInstanceId, props.instances)}
-                    isReview
-                    reviewSubtitle={subtitle}
-                    reviewStale={stale}
-                    onPress={() => props.onSelectConversation(review.conversationId)}
-                  />
-                );
-              })}
+            <View class="py-1">
+              <View class="flex-row items-center">
+                {branches().length > 0 && (
+                  <Button embedded iconOnly
+                    accessibilityLabel={mainExpanded() ? "Collapse Main threads" : "Expand Main threads"}
+                    accessibilityState={{ expanded: mainExpanded() }}
+                    class="h-6 w-5 shrink-0 items-center justify-center rounded hover:bg-dev-glass-hover"
+                    onPress={toggleMain}
+                  >
+                    <Icon name={mainExpanded() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
+                  </Button>
+                )}
+                <ThreadRow
+                  title="Main"
+                  accessibilityLabel="Inspector thread: Main Thread"
+                  summary={props.mainSummary}
+                  selected={props.activeConversationId === props.session.mainConversationId}
+                  cursor={isRowCursor(mainRowId())}
+                  rowRef={bindRowRef(mainRowId())}
+                  provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)?.name}
+                  foldedSummary={foldedSummary()}
+                  onPress={() => props.onSelectConversation(props.session.mainConversationId)}
+                />
+              </View>
+              <Each of={visibleBranches()} key={(thread) => thread.conversationId}>
+                {(thread) => {
+                  const review = () => thread().kind === "session_review";
+                  const title = () => thread().title || (review() ? "Independent Review" : "Child Thread");
+                  const rowId = () => `thread:${thread().conversationId}`;
+                  const last = () => thread().conversationId === visibleBranches().at(-1)?.conversationId;
+                  return (
+                    <View class="flex-row">
+                      <View accessibilityElementsHidden class="ml-8 w-2 shrink-0">
+                        <View class="flex-1 border-b border-l border-dev-divider" />
+                        <View class={`flex-1 ${last() ? "" : "border-l border-dev-divider"}`} />
+                      </View>
+                      <ThreadRow
+                        title={title()}
+                        accessibilityLabel={`Inspector ${review() ? "review" : "thread"}: ${title()}`}
+                        summary={thread()}
+                        selected={props.activeConversationId === thread().conversationId}
+                        cursor={isRowCursor(rowId())}
+                        rowRef={bindRowRef(rowId())}
+                        provider={providerBadgeLabel(thread().providerInstanceId, props.instances)?.name}
+                        reviewRepos={review() ? props.session.repos : undefined}
+                        onPress={() => props.onSelectConversation(thread().conversationId)}
+                      />
+                    </View>
+                  );
+                }}
+              </Each>
             </View>
           }
         >
@@ -980,7 +1009,7 @@ export function SessionInspector(props: {
               <Text class="shrink line-clamp-1 text-(length:--text-meta) font-semibold tracking-[0.6px] text-dev-caption">
                 Threads
               </Text>
-              <Text class={`${mono} shrink-0 text-dev-placeholder`}>{totalThreads()}</Text>
+              <Text class={`${mono} shrink-0 text-dev-placeholder`}>{1 + branches().length}</Text>
             </Button>
             {editable() && props.onNewChild && (
               <Button embedded

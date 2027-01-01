@@ -5787,6 +5787,63 @@ test("session sidebar keeps viewed results Active until uncommitted changes clea
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
 });
 
+test("inspector folds child and review threads together and skips hidden rows in keyboard navigation", async () => {
+  for (const scale of ["default", "xlarge"]) {
+    const state = createFixtureState();
+    const session = state.sessions["session-1"];
+    const child = {
+      ...state.conversations[session.mainConversationId].summary,
+      parentConversationId: session.mainConversationId, conversationId: "child", kind: "session_child",
+      title: "Investigate and fix inconsistent per-account rate limits across regions",
+      activeAttemptStatus: "running", pendingRequestCount: 0,
+    };
+    session.childConversations = [child];
+    session.reviewConversations = [{
+      ...child, conversationId: "review", title: "Audit", kind: "session_review", blocked: true,
+    }];
+    const settings = new Map([
+      ["devcroft.nav.preset", "neovim"], ["devcroft.ui.fontScale", scale], ["devcroft.ui.sessionInspectorWidth", "255"],
+    ]);
+    const app = await open("./App.tsx", {
+      width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+      modules: {
+        "nsh": { "Storage.getItem": async (key: string) => settings.get(key) ?? null },
+        "devcroft/native": buildNativeMocks(state),
+      },
+    });
+    const main = "label:Inspector thread: Main Thread";
+    const row = `label:Inspector thread: ${child.title}`;
+    const review = "label:Inspector review: Audit";
+    await app.waitFor(row);
+    expect(app.accessibility("label:Collapse Main threads")?.expanded).toBe(true);
+    expect(app.layout(row)!.x).toBeGreaterThan(app.layout(main)!.x);
+    expect(app.layout(review)!.x).toBe(app.layout(row)!.x);
+    expect(Math.abs(app.layout(row)!.height - app.layout(review)!.height)).toBeLessThanOrEqual(1);
+    expect(app.layout(row)!.clipped).toBe(false);
+    await app.press("label:Collapse Main threads");
+    await app.waitFor("1 blocked · 1 running");
+    expect(app.accessibility("label:Expand Main threads")?.expanded).toBe(false);
+    expect(app.shows(row)).toBe(false);
+    expect(app.shows(review)).toBe(false);
+    expect(app.shows(main)).toBe(true);
+    expect(app.shows("label:Diff: api")).toBe(true);
+
+    await app.keyboard.press("j");
+    await app.keyboard.press("h");
+    await app.waitUntil(() => !app.shows("label:Diff: api"));
+    await app.keyboard.press("k");
+    await app.keyboard.press("l");
+    await app.waitFor(review);
+    expect(app.shows(row)).toBe(true);
+    expect(app.shows("1 blocked · 1 running")).toBe(false);
+    await app.keyboard.press("h");
+    await app.waitFor("label:Expand Main threads");
+    await app.press("label:Expand Main threads");
+    await app.waitFor(row);
+    expect(app.shows("label:Diff: api")).toBe(false);
+  }
+});
+
 test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination cards, pinned headers, and Right Inspector", async () => {
   const state = createFixtureState();
   const now = Date.now();
@@ -6110,8 +6167,11 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
 
   // 5. Clicking Jump to child thread opens pinned session_child header with Write lock + Queued pills.
+  await app.press("label:Collapse Main threads");
   await app.press("label:Jump to child thread: api limiter");
   await app.waitFor("label:Pinned child thread header");
+  await app.waitFor("label:Inspector thread: api limiter");
+  expect(app.accessibility("label:Inspector thread: api limiter")?.selected).toBe(true);
   expect(app.shows("Write lock: api")).toBe(true);
   expect(app.shows("Queued for web")).toBe(true);
 
@@ -9321,6 +9381,7 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("ctrl+o");
   await app.waitUntil(() => !app.shows("label:Session diff"));
 
+  expect(app.shows("label:Collapse Main threads")).toBe(false);
   // Ctrl-l moves to the inspector. Move down past the thread list to the repositories heading.
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("j");
@@ -9861,9 +9922,9 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
     };
   }
 
-  // Seed 18 overflow child threads in session-1 so bottom Inspector items start offscreen.
+  // Seed 30 overflow child threads in session-1 so bottom Inspector items start offscreen.
   const mainConv = state.conversations["conv-session-1"];
-  for (let i = 1; i <= 18; i++) {
+  for (let i = 1; i <= 30; i++) {
     const cid = `conv-child-overflow-${i}`;
     const childSummary = {
       ...mainConv.summary,
@@ -9962,7 +10023,7 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
 
   // --- Finding 3 (P2): Offscreen Inspector rows scroll into view on G/k, render cursor highlight, and activate ---
   const inspectorRect = app.layout("label:Session inspector");
-  const beforeThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
+  const beforeThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 30");
   expect(inspectorRect).toBeDefined();
   expect(beforeThreadRect?.clipped).toBe(true);
 
@@ -9974,14 +10035,14 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.keyboard.press("k"); // api
   await app.keyboard.press("k"); // Repositories header
   await app.keyboard.press("k"); // Last child thread
-  const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 18");
+  const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 30");
   expect(lastThreadRect).toBeDefined();
   expect(lastThreadRect!.clipped).toBe(false);
   expect(lastThreadRect!.y).toBeGreaterThanOrEqual(inspectorRect!.y);
   expect(lastThreadRect!.y + lastThreadRect!.height).toBeLessThanOrEqual(inspectorRect!.y + inspectorRect!.height);
-  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 18")?.backgroundColor).toBe("#e6efffff");
+  expect(app.viewStyle("label:Inspector thread: Inspector overflow thread 30")?.backgroundColor).toBe("#e6efffff");
   await app.keyboard.press("enter");
-  await app.waitFor("Child body 18");
+  await app.waitFor("Child body 30");
 
   // --- Finding 3 (P2): Offscreen Sidebar rows scroll into view on G and activate ---
   const beforeChatRect = app.layout("label:Overflow chat 35");
