@@ -3,6 +3,7 @@ import { Text, Input } from "../fontScale";
 import { Choice, MenuButton, Button } from "../../ui";
 import { ContentHost, type ConversationSnapshotDto, type SessionDto } from "devcroft/native";
 import { maxArtifactAnchors } from "../artifactAnchors";
+import type { ChildDraft } from "../sessionStore";
 import { WorkspaceConversation } from "../WorkspaceConversation";
 import { Icon, toolbarButtonClass } from "../workspaceUI";
 import { type WorkspaceController, draftComposerId } from "./workspaceController";
@@ -20,6 +21,34 @@ export function createSessionConversation(controller: WorkspaceController) {
     startReviewDialog, addressReview, createChildDialog, renameTarget, renameBusy, renameValue,
     submitRename, renameError, openRenameSession, openTask, sessionColumns, sessionSurfaceOpen,
   } = controller;
+
+  const DraftChildHeader = (props: { child: ChildDraft }) => {
+    const { session, returnConversationId, title, targetRepos } = props.child;
+    return (
+      <View accessibilityLabel="New child thread draft" class="flex-row flex-wrap items-center gap-2 border-b border-dev-divider px-4 py-2">
+        <Icon name="chip" size={13} />
+        <Text class="text-xs font-medium text-dev-secondary">New child in</Text>
+        <Text class="max-w-48 line-clamp-1 text-xs font-semibold text-dev-foreground">{session.summary.title}</Text>
+        <Input accessibilityLabel="Child thread title" placeholder="Child thread title" value={title()}
+          readonly={actionBusy()} onChange={({ value }) => title.set(value)}
+          class="h-8 min-w-40 flex-1 rounded-md border border-dev-field-outline bg-dev-field px-2 text-xs text-dev-foreground focus:border-dev-focus" />
+        <MenuButton accessibilityLabel="Child write locks" class={toolbarButtonClass} disabled={actionBusy()}
+          items={controller.activeRepos().map(({ repoName }) => ({
+            id: repoName, label: repoName, checked: targetRepos().includes(repoName),
+          }))}
+          onSelect={({ id }) => targetRepos.update((repos) =>
+            repos.includes(id) ? repos.filter((name) => name !== id) : [...repos, id])}>
+          <Icon name="lock" size={11} />
+          <Text class="text-xs text-dev-secondary">{targetRepos().length ? `Write locks (${targetRepos().length})` : "Locks on demand"}</Text>
+          <Icon name="chevron" size={10} />
+        </MenuButton>
+        <Button embedded class={toolbarButtonClass} accessibilityLabel="Cancel child draft" disabled={actionBusy()}
+          onPress={() => controller.openTaskSession(session.summary.sessionId, returnConversationId)}>
+          <Text class="text-xs text-dev-secondary">Cancel</Text>
+        </Button>
+      </View>
+    );
+  };
 
   const DraftTaskPicker = () => (
     <View class="flex-row flex-wrap items-center gap-1.5 border-b border-dev-divider px-4 py-2">
@@ -80,6 +109,7 @@ export function createSessionConversation(controller: WorkspaceController) {
     focusRingInColumn?: boolean;
   }) => {
     const convId = () => props.snapshot?.summary.conversationId ?? draftComposerId;
+    const childDraft = () => !props.snapshot ? sessionDraft()?.child : undefined;
     const profileInstances = () => activeProfile()?.providerInstances ?? [];
     const showTimelineTitle = () => !!props.session && !!props.snapshot && !props.sidePane;
     return (
@@ -88,6 +118,7 @@ export function createSessionConversation(controller: WorkspaceController) {
         unreadAttemptId={unreadAttempt(convId())}
         onResultSeen={(attemptId) => onResultSeen(convId(), attemptId)}
         snapshot={props.snapshot}
+        draftKind={childDraft() ? "session_child" : undefined}
         composerFocusRequest={!props.snapshot ? sessionDraft()?.focus : undefined}
         inboxFocus={inboxFocus()?.item.conversationId === convId() ? inboxFocus() : undefined}
         workspaceId={props.workspaceId}
@@ -109,15 +140,16 @@ export function createSessionConversation(controller: WorkspaceController) {
           : undefined}
         instances={profileInstances()}
         selection={props.snapshot ? currentSelectionForConversation(props.snapshot) : draftModelSelection()}
-        executionOptions={executionOptionsByConv()[convId()] ?? (convId() === draftComposerId ? newSessionOptions(draftModelSelection()) : undefined)}
+        executionOptions={executionOptionsByConv()[convId()] ?? (convId() === draftComposerId ? newSessionOptions(draftModelSelection(), childDraft()) : undefined)}
         onExecutionOptionsChange={(next) =>
           executionOptionsByConv.update((current) => ({ ...current, [convId()]: next }))}
         artifacts={workspaceArtifacts()?.entries ?? []}
         onLoadMentionFiles={async (query = "") => {
           const ws = activeWorkspace();
           if (!ws) return { files: [], truncated: false };
-          const sessionId = props.snapshot?.summary.sessionId || "";
-          const checkedOut = new Set(props.session?.repos.filter((repo) => repo.checkoutPhase === "ready").map((repo) => repo.workspaceRepoId));
+          const session = props.session ?? childDraft()?.session;
+          const sessionId = session?.summary.sessionId ?? "";
+          const checkedOut = new Set(session?.repos.filter((repo) => repo.checkoutPhase === "ready").map((repo) => repo.workspaceRepoId));
           const trimmedQuery = query.trim();
           const activeRepos = ws.repos.filter((r) => !r.removedAtMs);
           const perRepo = await Promise.all(
@@ -179,7 +211,7 @@ export function createSessionConversation(controller: WorkspaceController) {
             providerLogin.set({ profileId: profile.profileId, instance });
           });
         }}
-        onAddDraftAnchor={(anchor) => {
+        onAddDraftAnchor={childDraft() ? undefined : (anchor) => {
           const cid = convId();
           if (!cid) return;
           draftAnchors.update((prev) => {
@@ -300,6 +332,6 @@ export function createSessionConversation(controller: WorkspaceController) {
   );
 
   return {
-    ConversationSurface, DraftTaskPicker,
+    ConversationSurface, DraftTaskPicker, DraftChildHeader,
   };
 }

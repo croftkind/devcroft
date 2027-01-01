@@ -42,7 +42,8 @@ import { formatEffortLabel } from "./workspaceModels";
 import { Icon, StatusDot } from "./workspaceUI";
 
 const threadCardClass = "gap-1.5 rounded-(--radius-row) corner-squircle border border-dev-event-outline bg-dev-event px-3 py-2.5";
-const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover focus-visible:border-dev-focus";
+const threadCardActionBase = "h-5 shrink-0 items-center justify-center rounded-md border px-2 focus-visible:border-dev-focus";
+const threadCardActionClass = `${threadCardActionBase} border-dev-outline bg-dev-card hover:bg-dev-hover`;
 export const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
 
@@ -93,9 +94,9 @@ export function AddressReviewActions(props: {
       <Button embedded
         accessibilityLabel={`Address findings in Main${suffix()}`}
         onPress={() => props.onAddress("main")}
-        class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16 focus-visible:border-dev-focus"
+        class={`${threadCardActionBase} border-dev-violet/35 bg-dev-violet/10 hover:bg-dev-violet/16`}
       >
-        <Text class="text-(length:--text-meta) font-medium text-dev-violet">Address in Main</Text>
+        <Text class="text-xs font-medium text-dev-violet">Address in Main</Text>
       </Button>
       <Button embedded
         accessibilityLabel={`Address findings in Child${suffix()}`}

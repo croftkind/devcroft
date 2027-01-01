@@ -5,7 +5,7 @@ import { bindWorkspacePanes } from "./workspacePanes";
 import { resolveFileLink } from "../fileLinks";
 import { activityBuckets, type SidebarEntry, sidebarSessionStatus, hasLiveCheckout } from "../SidebarConversationRow";
 import { createWorkspaceNavigation, globalDestinations, type Page } from "../workspaceNavigation";
-import { createSessionStore, type SessionDraftTask } from "../sessionStore";
+import { createSessionStore, type ChildDraft, type SessionDraftTask } from "../sessionStore";
 import { createUsageStore } from "../usageStore";
 import { createWorkspaceStore } from "../workspaceStore";
 import {
@@ -1382,6 +1382,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     convGen += 1;
     batch(() => {
       inboxFocus.set(undefined);
+      if (sessionDraft()) actionError.set("");
       sessionDraft.set(null);
       selectedEntryId.set(entry.id);
       sidebarCursorId.set(entry.id);
@@ -1617,6 +1618,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     const wsId = ws.summary.workspaceId;
     const sessionId = t.summary.sessionId;
     const mainId = t.mainConversationId;
+    const sourceId = activeConversationId();
 
     let findings = req.fullFindings;
     if (findings === undefined) {
@@ -1645,7 +1647,14 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
 
     const promptText = buildAddressReviewPrompt(req.reviewTitle, req.pills, findings);
     if (req.target === "child") {
-      createChildDialog.set({ session: t, title: `Address ${req.reviewTitle}`, prompt: promptText });
+      if (activeConversationId() !== sourceId) return;
+      openSessionDraft({
+        initialPrompt: promptText,
+        child: {
+          session: t, returnConversationId: sourceId,
+          title: signal(`Address ${req.reviewTitle}`), targetRepos: signal<string[]>([]),
+        },
+      });
       return;
     }
 
@@ -1853,17 +1862,24 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
   type BranchChoice = { label: string; spec: CheckoutRepoInputDto };
   const branchChoices = signal<BranchChoice[]>([]);
   const continuation = signal<BranchChoice | undefined>(undefined);
-  const openSessionDraft = (task?: SessionDraftTask, initialPrompt?: string, detail?: TaskDetailDto, startTaskId?: string) => {
+  const openSessionDraft = ({ task, initialPrompt, detail, startTaskId, child }: {
+    task?: SessionDraftTask; initialPrompt?: string; detail?: TaskDetailDto; startTaskId?: string; child?: ChildDraft;
+  } = {}) => {
     const workspace = activeWorkspace();
     if (!workspace || actionBusy()) return;
     const workspaceId = workspace.summary.workspaceId;
+    const mainId = child?.session.mainConversationId;
+    const snapshot = activeSnapshot();
+    const selection = mainId && snapshot?.summary.conversationId === mainId
+      ? currentSelectionForConversation(snapshot)
+      : (mainId && modelSelections()[mainId]) || defaultSessionSelection(workspace);
     const focus = ++draftFocus;
     inboxNavigationGen += 1;
     sessionGen += 1;
     convGen += 1;
     enqueueReceipts.delete(draftComposerId);
     batch(() => {
-      sessionDraft.set({ focus, tasks: task ? [task] : [], startTaskId });
+      sessionDraft.set({ focus, tasks: task ? [task] : [], startTaskId, child });
       continuation.set(undefined);
       branchChoices.set((detail?.pullRequests ?? []).filter((pr) => !!pr.headRef).map((pr) => ({
         label: `${pr.repoName} · ${pr.headRef} (PR #${pr.prNumber})`,
@@ -1881,7 +1897,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       toolInitialRepoId.set(undefined);
       drafts.update((all) => ({ ...all, [draftComposerId]: initialPrompt ?? "" }));
       draftAnchors.update((all) => ({ ...all, [draftComposerId]: [] }));
-      modelSelections.update((all) => ({ ...all, [draftComposerId]: defaultSessionSelection(workspace) }));
+      modelSelections.update((all) => ({ ...all, [draftComposerId]: selection }));
       executionOptionsByConv.update((all) => {
         const next = { ...all };
         delete next[draftComposerId];
@@ -1892,6 +1908,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       actionError.set("");
       page.set("sessions");
     });
+    if (child) return;
     for (const link of detail?.sessions ?? []) {
       void WorkspaceHost.getSession({ workspaceId, sessionId: link.sessionId }).then((session) => {
         if (disposed || sessionDraft()?.focus !== focus || !sessionDraft()?.tasks.some((t) => t.taskId === task?.taskId)) return;
@@ -1981,31 +1998,65 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     }
   };
 
-  const newSessionOptions = (selection: ThreadModelSelection): TurnExecutionOptions => {
+  const newSessionOptions = (selection: ThreadModelSelection, child?: ChildDraft): TurnExecutionOptions => {
     const instance = activeProfile()?.providerInstances.find((item) => item.providerInstanceId === selection.providerInstanceId);
-    return { ...defaultExecutionOptionsForInstance(instance), approvalPolicy: "never" };
+    const defaults = defaultExecutionOptionsForInstance(instance);
+    return child ? defaults : { ...defaults, approvalPolicy: "never" };
+  };
+
+  const sendFirstChildMessage = async (
+    commandId: string, child: ChildDraft, text: string, selection: ThreadModelSelection, optionsJson: string,
+  ) => {
+    const workspaceId = activeWorkspaceIdRef;
+    const sessionId = child.session.summary.sessionId;
+    const instance = activeProfile()?.providerInstances.find((inst) => inst.providerInstanceId === selection.providerInstanceId);
+    actionBusy.set(true);
+    actionError.set("");
+    try {
+      const { conversation } = await ThreadHost.delegateChild({
+        commandId, workspaceId, sessionId, prompt: text,
+        title: child.title().trim() || text.slice(0, 48), targetRepos: child.targetRepos(),
+        providerInstanceId: selection.providerInstanceId, model: selection.model,
+        effort: effortToWire(selection.effort), optionsJson,
+      });
+      if (!conversation) throw new Error("Host did not return the created child conversation.");
+      recordModelUse(instance, selection);
+      if (disposed || activeWorkspaceIdRef !== workspaceId) return;
+      if (sessionDraft()?.child === child) {
+        if (page() === "sessions") openTaskSession(sessionId, conversation.summary.conversationId);
+        else sessionDraft.set(null);
+      }
+      void refreshWorkspace(workspaceId);
+    } catch (error) {
+      if (!disposed && sessionDraft()?.child === child) actionError.set(String(error));
+    } finally {
+      if (!disposed) actionBusy.set(false);
+    }
   };
 
   const sendFirstSessionMessage = (text: string) => {
     const draft = sessionDraft();
     const selection = draftModelSelection();
     if (!draft || actionBusy() || !selection.providerInstanceId) return;
-    const options = executionOptionsByConv()[draftComposerId] ?? newSessionOptions(selection);
+    const child = draft.child;
+    const options = executionOptionsByConv()[draftComposerId] ?? newSessionOptions(selection, child);
     const optionsJson = serializeTurnExecutionOptions(options);
     const anchors = draftAnchors()[draftComposerId] ?? [];
     const taskIds = draft.tasks.map((task) => task.taskId);
-    const key = JSON.stringify([draft.focus, selection, text, taskIds, anchors, optionsJson, continuation()?.spec]);
+    const key = JSON.stringify([draft.focus, selection, text, taskIds, anchors, optionsJson, continuation()?.spec,
+      child?.title(), child?.targetRepos()]);
     let receipt = enqueueReceipts.get(draftComposerId);
     if (receipt?.key !== key) {
-      receipt = { key, commandId: nextCommandId("create-session") };
+      receipt = { key, commandId: nextCommandId(child ? "delegate-child" : "create-session") };
       enqueueReceipts.set(draftComposerId, receipt);
     }
+    if (child) return sendFirstChildMessage(receipt.commandId, child, text, selection, optionsJson);
     return createSessionFromPrompt(receipt.commandId, text, selection, taskIds, anchors, options,
       () => sessionDraft()?.focus === draft.focus && page() === "sessions", draft.startTaskId, continuation()?.spec);
   };
 
   const startTaskSession = (task: SessionDraftTask, prompt: string) => {
-    openSessionDraft(task, prompt, undefined, task.taskId);
+    openSessionDraft({ task, initialPrompt: prompt, startTaskId: task.taskId });
   };
 
   const sendArtifactSession = (draft: ArtifactChatDraft) => {

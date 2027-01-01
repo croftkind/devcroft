@@ -44,7 +44,7 @@ export type WorkspaceConversationProps = {
   unreadAttemptId?: string;
   onResultSeen?: (attemptId: string) => void;
   snapshot?: ConversationSnapshotDto;
-  draftKind?: "general";
+  draftKind?: "general" | "session_child";
   inboxFocus?: InboxFocus;
   workspaceId: string;
   sidePane?: boolean;
@@ -857,6 +857,7 @@ export function createConversationController(props: WorkspaceConversationProps) 
       return `Follow up on ${props.snapshot?.summary.title || "Independent Review"}...`;
     }
     if (isSessionChild()) {
+      if (!props.snapshot) return "Describe the work for this child thread…";
       return `Steer "${props.snapshot?.summary.title || "Child thread"}"...`;
     }
     if (props.toolPane) return "Ask your agent about this diff or request edits…";

@@ -1,5 +1,5 @@
 import { autoIdleMs, autoRollover, isColdWake, minimumColdTokens } from "./coldWake";
-import { cleanup, computed, effect, signal } from "nsh";
+import { cleanup, computed, effect, signal, type Signal } from "nsh";
 import { createStreamingBuffers } from "./conversationStream";
 import type { TaskSummaryDto, ConversationSnapshotDto, ConversationSummaryDto, SessionDto } from "devcroft/native";
 import type { MessageAnchor } from "./artifactAnchors";
@@ -7,9 +7,15 @@ import type { DiffModeOption } from "./SessionDiff";
 import type { ThreadModelSelection, TurnExecutionOptions } from "./workspaceModels";
 
 export type SessionDraftTask = Pick<TaskSummaryDto, "taskId" | "taskNumber" | "title" | "status">;
+export type ChildDraft = {
+  session: SessionDto;
+  returnConversationId: string;
+  title: Signal<string>;
+  targetRepos: Signal<string[]>;
+};
 
 export function createSessionStore() {
-  const sessionDraft = signal<{ focus: number; tasks: SessionDraftTask[]; startTaskId?: string } | null>(null);
+  const sessionDraft = signal<{ focus: number; tasks: SessionDraftTask[]; startTaskId?: string; child?: ChildDraft } | null>(null);
   const selectedTaskId = signal("");
   const taskRevision = signal(0);
 
