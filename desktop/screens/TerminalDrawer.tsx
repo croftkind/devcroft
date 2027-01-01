@@ -96,13 +96,13 @@ export function TerminalDrawer(props: {
   const { checkouts, fetching, failed } = checkoutOptions(() => props.workspace, () => props.open);
   const branches = computed(() => checkouts().filter((r) => (r.sourceRepoId || r.workspaceRepoId) === repo()?.workspaceRepoId));
   const canonical = () => repo()?.defaultBranch || "Canonical";
-  const heading = "px-1.5 py-1 text-[10px] font-medium tracking-[0.7px] text-muted-foreground";
-  const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-full px-2 hover:bg-dev-row-hover active:bg-dev-row-selected focus-visible:outline-2 focus-visible:outline-ring";
+  const heading = "px-1.5 py-1 text-(length:--text-meta) font-medium tracking-[0.7px] text-muted-foreground";
+  const triggerClass = "h-7 min-w-0 flex-row items-center gap-1 rounded-full px-2 hover:bg-dev-glass-hover active:bg-dev-glass-pressed aria-expanded:bg-dev-glass-selected focus-visible:outline-2 focus-visible:outline-ring";
   const selectorClass = `${triggerClass} max-w-[30%]`;
   const actionClass = "rounded-full bg-dev-divider hover:bg-dev-foreground/10 active:bg-dev-foreground/15";
-  const option = (active: boolean) => `min-h-7 flex-row items-center gap-1.5 rounded-lg px-1.5 py-1 hover:bg-dev-hover focus:bg-dev-hover ${active ? "bg-dev-selected" : ""}`;
-  const label = "min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-foreground";
-  const hint = "font-mono text-[10px] text-muted-foreground";
+  const option = (active: boolean) => active ? "bg-dev-glass-selected" : "";
+  const label = "min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-foreground";
+  const hint = "font-mono text-(length:--text-meta) text-muted-foreground";
   const terminals = signal<TerminalInfoDto[]>([]);
   const activeId = signal<string>("");
   const activeTabs = new Map<string, string>();
@@ -343,7 +343,7 @@ export function TerminalDrawer(props: {
             onOpenChange={({ open }) => menu.set(open ? "repo" : null)}
             trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class={selectorClass}>
               <Icon name={globalShell() ? "terminal" : "folder"} size={14} color={token("dev-secondary")} />
-              <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">{repoName() || (globalShell() ? "Global Shell" : "Workspace Root")}</Text>
+              <Text class="min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-medium text-dev-foreground">{repoName() || (globalShell() ? "Global Shell" : "Workspace Root")}</Text>
               <View class={menu() === "repo" ? "rotate-180" : ""}><Icon name="chevron" size={10} /></View>
             </View>}>
             {props.repos.length > 0 && <Text class={heading}>REPOSITORIES</Text>}
@@ -364,13 +364,13 @@ export function TerminalDrawer(props: {
             {workspaceId() && (
               <MenuItem class={option(!repo() && !globalShell())} onSelect={() => choose("")}>
                 <StatusDot color={token("success")} />
-                <Text class="flex-1 text-[12px] text-foreground">Workspace Root</Text>
+                <Text class="flex-1 text-xs text-foreground">Workspace Root</Text>
                 <Text class={hint}>repos/</Text>
               </MenuItem>
             )}
             <MenuItem class={option(globalShell())} onSelect={() => choose(null)}>
               <Icon name="terminal" size={11} />
-              <Text class="flex-1 text-[12px] text-foreground">Global Shell</Text>
+              <Text class="flex-1 text-xs text-foreground">Global Shell</Text>
               <Text class={hint}>~</Text>
             </MenuItem>
           </Menu>
@@ -379,7 +379,7 @@ export function TerminalDrawer(props: {
               onOpenChange={({ open }) => menu.set(open ? "branch" : null)}
               trigger={<View role="button" accessibilityLabel="Workspace terminal checkout" class={selectorClass}>
                 <Icon name="branch" size={14} color={token("dev-secondary")} />
-                <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-medium text-dev-foreground">
+                <Text class="min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-medium text-dev-foreground">
                   {terminalTarget().sessionId ? selected()?.branch : canonical()}
                 </Text>
                 <View class={menu() === "branch" ? "rotate-180" : ""}><Icon name="chevron" size={10} /></View>
@@ -401,15 +401,15 @@ export function TerminalDrawer(props: {
                     onSelect={() => choose(r.repoName, r.session.summary.sessionId, branch, r.sourceRepoId)}>
                     <Icon name="branch" size={11} color={token("terminal-blue")} />
                     <View class="min-w-0 flex-1 gap-1 py-0.5">
-                      <Text class="line-clamp-1 font-mono text-[11.5px] text-foreground">{branch}</Text>
-                      <Text class="line-clamp-1 text-[10.5px] text-muted-foreground">{r.session.summary.title}</Text>
+                      <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-foreground">{branch}</Text>
+                      <Text class="line-clamp-1 text-(length:--text-meta) text-muted-foreground">{r.session.summary.title}</Text>
                     </View>
                     {!!r.writeLockAttemptId && <Icon name="lock" size={11} color={token("warning")} />}
                     {active && <Icon name="check" size={11} color={token("terminal-green")} />}
                   </MenuItem>
                 );
               })}
-              {(failed() || !branches().length) && <Text class="px-2 py-1 text-[11px] text-dev-caption">
+              {(failed() || !branches().length) && <Text class="px-2 py-1 text-xs text-dev-caption">
                 {fetching() ? "Loading checkouts…" : failed() ? "Some checkouts could not be loaded." : "No session checkouts"}
               </Text>}
             </Menu>
@@ -422,21 +422,21 @@ export function TerminalDrawer(props: {
                 <View role="button" tooltip={<Tooltip><Text class="text-xs text-foreground">{activeTerminal()?.cwd}</Text></Tooltip>}
                   accessibilityLabel={`Workspace terminal tab ${activeTerminal()?.label || activeId()}`}
                   class={triggerClass}>
-                  <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-terminal-muted">{displayPath()}</Text>
+                  <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-terminal-muted">{displayPath()}</Text>
                   <Icon name="chevron" size={10} color={token("terminal-muted")} />
                 </View>
               }>
               {() => terminals().map((term) => (
-                <MenuItem class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-selected" onSelect={() => selectTab(term.terminalId)}>
+                <MenuItem onSelect={() => selectTab(term.terminalId)}>
                   <Icon name={term.terminalId === activeId() ? "check" : "terminal"} size={11} />
-                  <Text class="text-[11px] text-foreground">{term.label || term.terminalId}</Text>
+                  <Text class="text-xs text-foreground">{term.label || term.terminalId}</Text>
                 </MenuItem>
               ))}
-              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-dev-selected" disabled={loading()} onSelect={() => void openNewTab()}>
-                <Text class="text-[11px] text-foreground">New workspace terminal tab</Text>
+              <MenuItem disabled={loading()} onSelect={() => void openNewTab()}>
+                <Text class="text-xs text-foreground">New workspace terminal tab</Text>
               </MenuItem>
-              <MenuItem class="h-7 justify-center rounded px-2 hover:bg-dev-selected" disabled={!activeTerminal()} onSelect={() => void closeTab(activeId())}>
-                <Text class="text-[11px] text-foreground">Close current tab</Text>
+              <MenuItem disabled={!activeTerminal()} onSelect={() => void closeTab(activeId())}>
+                <Text class="text-xs text-foreground">Close current tab</Text>
               </MenuItem>
             </Menu>
           </View>
@@ -449,7 +449,7 @@ export function TerminalDrawer(props: {
 
         {error() ? (
           <View class="shrink-0 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5">
-            <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
+            <Text role="alert" class="text-xs text-dev-error-label">{error()}</Text>
           </View>
         ) : null}
 
@@ -499,7 +499,7 @@ export function TerminalDrawer(props: {
                   onPress={() => void openNewTab()}
                   class="h-7 items-center justify-center rounded-md border border-border bg-dev-card px-3 hover:bg-dev-hover"
                 >
-                  <Text class="text-[11.5px] text-dev-foreground">Open Shell</Text>
+                  <Text class="text-xs text-dev-foreground">Open Shell</Text>
                 </Button>
               )}
             </View>

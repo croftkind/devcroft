@@ -54,8 +54,8 @@ export function ModelPickerRow(props: {
       >
         <ProviderIcon provider={inst.provider} size={14} />
         <View class={`min-w-0 flex-1 ${props.stacked ? "flex-row items-center gap-2" : ""}`}>
-          <Text class={`min-w-0 shrink line-clamp-1 text-[12.5px] font-medium ${props.current ? "text-dev-foreground" : "text-dev-secondary"}`}>{model.label}</Text>
-          <Text class="min-w-0 shrink line-clamp-1 text-[10.5px] text-dev-subtle">{name}{context ? ` · ${context}` : ""}</Text>
+          <Text class={`min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-medium ${props.current ? "text-dev-foreground" : "text-dev-secondary"}`}>{model.label}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 text-(length:--text-meta) text-dev-subtle">{name}{context ? ` · ${context}` : ""}</Text>
         </View>
         {props.current && <Icon name="check" size={12} color={token("dev-positive")} />}
       </Button>
@@ -79,7 +79,7 @@ export function ModelPickerRow(props: {
               class={`h-7 shrink-0 items-center justify-center px-1 ${buttonClass} ${active() ? "bg-dev-positive/15" : selected() ? "bg-dev-glass-hover" : ""} ${props.preview === option.label ? "outline-2 outline-dev-focus" : ""}`}
               style={{ width: width() }}
             >
-              <Text class={`text-[11.5px] ${active() ? "font-semibold text-dev-positive" : selected() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
+              <Text class={`text-xs ${active() ? "font-semibold text-dev-positive" : selected() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                 {option.label === "Medium" ? "Med" : option.label}
               </Text>
             </Button>

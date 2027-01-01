@@ -81,13 +81,13 @@ export function createSharedEditor(props: {
     <View accessibilityLabel="Write lock warning"
       class="shrink-0 flex-row items-center gap-2 border-b border-dev-caution/35 bg-dev-caution/10 px-3 py-1.5">
       <Icon name="lock" size={12} color={token("dev-caution")} />
-      <Text class="min-w-0 flex-1 text-[11px] text-dev-caution">
+      <Text class="min-w-0 flex-1 text-xs text-dev-caution">
         Read-only — {owner()?.title || "An agent"} holds the write lock on {activeRepo()!.repoName}.
       </Text>
       {owner() && (
         <Button embedded accessibilityLabel="Open lock owner thread" onPress={() => props.onOpenThread(owner()!.conversationId)}
           class="h-6 shrink-0 justify-center rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2 hover:bg-dev-caution/20">
-          <Text class="text-[11px] text-dev-caution">Open thread</Text>
+          <Text class="text-xs text-dev-caution">Open thread</Text>
         </Button>
       )}
     </View>
@@ -163,7 +163,7 @@ export function createSharedEditor(props: {
             class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-dev-caution/35 bg-dev-caution/10 px-3 py-1.5"
           >
             <Icon name="alert" size={12} color={token("dev-caution")} />
-            <Text class="min-w-0 flex-1 text-[11px] text-dev-caution">
+            <Text class="min-w-0 flex-1 text-xs text-dev-caution">
               File changed on disk while you have unsaved edits.
             </Text>
             <Button embedded
@@ -171,7 +171,7 @@ export function createSharedEditor(props: {
               onPress={() => props.store.toggleCompare(activeBufferKey())}
               class="h-6 items-center justify-center rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2"
             >
-              <Text class="text-[10.5px] font-medium text-dev-caution">
+              <Text class="text-(length:--text-meta) font-medium text-dev-caution">
                 {activeBuffer()!.compareOpen ? "Hide Compare" : "Compare"}
               </Text>
             </Button>
@@ -180,21 +180,21 @@ export function createSharedEditor(props: {
               onPress={() => props.store.reloadFromDisk(activeBufferKey())}
               class="h-6 items-center justify-center rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2"
             >
-              <Text class="text-[10.5px] font-medium text-dev-positive">Reload from disk</Text>
+              <Text class="text-(length:--text-meta) font-medium text-dev-positive">Reload from disk</Text>
             </Button>
             <Button embedded
               accessibilityLabel="Keep repository draft"
               onPress={() => props.store.keepDraft(activeBufferKey())}
               class="h-6 items-center justify-center rounded-md border border-dev-link/35 bg-dev-card px-2"
             >
-              <Text class="text-[10.5px] font-medium text-dev-body">Keep draft</Text>
+              <Text class="text-(length:--text-meta) font-medium text-dev-body">Keep draft</Text>
             </Button>
           </View>
         )}
 
         {() => (activeBuffer()?.error ? (
           <View class="shrink-0 border-b border-dev-negative/35 bg-dev-negative/10 px-3 py-1.5">
-            <Text role="alert" class="text-[11px] text-dev-error-label">{activeBuffer()!.error}</Text>
+            <Text role="alert" class="text-xs text-dev-error-label">{activeBuffer()!.error}</Text>
           </View>
         ) : null)}
 

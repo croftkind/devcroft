@@ -276,8 +276,8 @@ export function createProfileSettings(props: SettingsViewProps) {
               onPress={() => loadProfileForm(prof.profileId)}
               class="h-8 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-panel px-3 hover:bg-dev-hover selected:border-dev-cursor selected:bg-dev-link/10"
             >
-              <Text class="text-[12px] font-medium text-dev-foreground">{prof.name}</Text>
-              <Text class="font-mono text-[10px] text-dev-muted">{prof.providerInstances.length}</Text>
+              <Text class="text-xs font-medium text-dev-foreground">{prof.name}</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-muted">{prof.providerInstances.length}</Text>
             </Button>
           );
         })}
@@ -288,7 +288,7 @@ export function createProfileSettings(props: SettingsViewProps) {
           class="h-8 flex-row items-center gap-1.5 rounded-lg border border-dashed border-dev-outline bg-dev-panel px-3 hover:bg-dev-card selected:border-dev-positive/35"
         >
           <Icon name="plus" size={12} color={token("dev-positive")} />
-          <Text class="text-[12px] font-medium text-dev-body">New Profile</Text>
+          <Text class="text-xs font-medium text-dev-body">New Profile</Text>
         </Button>
       </View>
 
@@ -320,13 +320,13 @@ export function createProfileSettings(props: SettingsViewProps) {
 
         <View class="gap-3 rounded-lg border border-dev-outline bg-dev-canvas p-3">
           <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-[12.5px] font-semibold text-dev-foreground">Git &amp; GitHub</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Git &amp; GitHub</Text>
             <Button embedded
               accessibilityLabel="Advanced Git settings"
               class={secondaryBtnClass}
               onPress={() => gitAdvanced.set(!gitAdvanced())}
             >
-              <Text class="text-[11.5px] text-dev-body">{gitAdvanced() ? "Hide advanced" : "Advanced"}</Text>
+              <Text class="text-xs text-dev-body">{gitAdvanced() ? "Hide advanced" : "Advanced"}</Text>
             </Button>
           </View>
           <View class="gap-1.5">
@@ -344,7 +344,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                 popupMinWidth={240}
                 trigger={(
                   <View class="h-8 flex-row items-center gap-2 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                    <Text class="text-[11.5px] font-medium text-dev-foreground">
+                    <Text class="text-xs font-medium text-dev-foreground">
                       {githubConfigOptions.find(({ value }) => value === githubMode())?.title}
                     </Text>
                     <Icon name="chevron" size={10} color={token("dev-caption")} />
@@ -357,20 +357,20 @@ export function createProfileSettings(props: SettingsViewProps) {
                   class={secondaryBtnClass}
                   onPress={() => providerLogin.set({ profileId: selectedProfileId(), github: true })}
                 >
-                  <Text class="text-[11.5px] text-dev-body">Sign in</Text>
+                  <Text class="text-xs text-dev-body">Sign in</Text>
                 </Button>
               )}
             </View>
-            {githubStatus() && <Text class="text-[11.5px] text-dev-secondary">{githubStatus()}</Text>}
+            {githubStatus() && <Text class="text-xs text-dev-secondary">{githubStatus()}</Text>}
             {githubMode() === "managed" && (
-              <Text class="text-[11.5px] text-dev-secondary">
+              <Text class="text-xs text-dev-secondary">
                 {savedGitHubConfig()
                   ? "GitHub CLI stores this sign-in in the profile’s private folder."
                   : "Save the profile to sign in separately."}
               </Text>
             )}
             {githubMode() === "default" && githubStatus() === "Sign-in required" && (
-              <Text class="text-[11.5px] text-dev-secondary">Run gh auth login in your terminal.</Text>
+              <Text class="text-xs text-dev-secondary">Run gh auth login in your terminal.</Text>
             )}
           </View>
           {githubMode() === "custom" && (
@@ -391,7 +391,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                   class={secondaryBtnClass}
                   onPress={() => void browseProfileDir("Choose GitHub CLI config folder", ghConfigDir(), (dir) => ghConfigDir.set(dir))}
                 >
-                  <Text class="text-[11.5px] text-dev-body">Browse…</Text>
+                  <Text class="text-xs text-dev-body">Browse…</Text>
                 </Button>
               </View>
             </View>
@@ -477,7 +477,7 @@ export function createProfileSettings(props: SettingsViewProps) {
         </View>
         <View class="gap-2.5 border-t border-dev-outline pt-3">
           <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <Text class="text-[12.5px] font-semibold text-dev-foreground">Provider accounts and models</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Provider accounts and models</Text>
             <View class="flex-row flex-wrap gap-1.5">
               {providerKindIds.map((kind) => (
                 <Button embedded
@@ -486,7 +486,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                   class="h-6 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-dev-card px-2 hover:bg-dev-hover"
                 >
                   <ProviderIcon provider={kind} size={12} />
-                  <Text class="text-[10.5px] text-dev-body">+ {providers[kind].name}</Text>
+                  <Text class="text-(length:--text-meta) text-dev-body">+ {providers[kind].name}</Text>
                 </Button>
               ))}
             </View>
@@ -541,7 +541,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                   popupMinWidth={140}
                   trigger={(
                     <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                      <Text class="text-[11.5px] font-medium text-dev-foreground">{providerMeta(inst.provider).label}</Text>
+                      <Text class="text-xs font-medium text-dev-foreground">{providerMeta(inst.provider).label}</Text>
                       <Icon name="chevron" size={10} color={token("dev-caption")} />
                     </View>
                   )}
@@ -551,11 +551,11 @@ export function createProfileSettings(props: SettingsViewProps) {
                   value={inst.displayName}
                   onChange={({ value }) => updateInstance(index, { displayName: value })}
                   placeholder="Display name"
-                  class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 text-[11.5px] text-dev-foreground"
+                  class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 text-xs text-dev-foreground"
                 />
                 {availBadge && (
                   <Text
-                    class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                    class={`shrink-0 rounded-md border px-1.5 py-0.5 text-(length:--text-meta) font-medium ${
                       availBadge.tone === "green"
                         ? "border-dev-positive/35 bg-dev-positive/10 text-dev-positive"
                         : availBadge.tone === "amber"
@@ -581,7 +581,7 @@ export function createProfileSettings(props: SettingsViewProps) {
               <View class="flex-row items-start gap-2">
                 <View class="min-w-0 flex-1 gap-1">
                   <View class="h-5 flex-row items-center justify-between gap-2">
-                    <Text class="text-[10.5px] text-dev-caption">Default Model</Text>
+                    <Text class="text-(length:--text-meta) text-dev-caption">Default Model</Text>
                     {supportsModelDiscovery && (
                       <Button embedded
                         accessibilityLabel={`Refresh models for provider ${index + 1}`}
@@ -590,7 +590,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         class="h-5 flex-row items-center gap-1 rounded px-1 hover:bg-dev-hover disabled:opacity-50"
                       >
                         <Icon name="refresh" size={9} color={token("dev-link")} />
-                        <Text class="font-mono text-[9.5px] text-dev-link">
+                        <Text class="font-mono text-(length:--text-meta) text-dev-link">
                           {modelCacheEntry?.status === "loading"
                             ? "Loading…"
                             : liveModels.length > 0
@@ -631,7 +631,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         popupMinWidth={210}
                         trigger={(
                           <View class="h-8 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                            <Text class="text-[11px] font-medium text-dev-foreground">
+                            <Text class="text-xs font-medium text-dev-foreground">
                               {matchedModel?.label ?? (inst.defaultModel ? "Custom" : "Provider default")}
                             </Text>
                             <Icon name="chevron" size={10} color={token("dev-caption")} />
@@ -646,23 +646,23 @@ export function createProfileSettings(props: SettingsViewProps) {
                       placeholder="Leave blank for provider default"
                       autoCorrect={false}
                       autoCapitalize="none"
-                      class="h-8 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-[11px] text-dev-body"
+                      class="h-8 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-(length:--text-meta) text-dev-body"
                     />
                   </View>
                   {modelCacheEntry?.note && supportsModelDiscovery ? (
-                    <Text class="text-[10px] text-dev-caution">{modelCacheEntry.note}</Text>
+                    <Text class="text-(length:--text-meta) text-dev-caution">{modelCacheEntry.note}</Text>
                   ) : null}
                 </View>
                 <View class="w-[136px] shrink-0 gap-1">
                   <View class="h-5 flex-row items-center">
-                    <Text class="text-[10.5px] text-dev-caption">Default Effort</Text>
+                    <Text class="text-(length:--text-meta) text-dev-caption">Default Effort</Text>
                   </View>
                   {effortOptions.length <= 1 ? (
                     <View
                       accessibilityLabel={`Provider default effort ${index + 1}`}
                       class="h-8 flex-row items-center rounded-md border border-dev-outline bg-dev-panel px-2.5 opacity-60"
                     >
-                      <Text class="text-[11px] text-dev-caption">{effortOptions[0]?.label ?? "Fixed"}</Text>
+                      <Text class="text-xs text-dev-caption">{effortOptions[0]?.label ?? "Fixed"}</Text>
                     </View>
                   ) : (
                     <Select
@@ -684,7 +684,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       popupMinWidth={140}
                       trigger={(
                         <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                          <Text class="text-[11px] font-medium text-dev-foreground">
+                          <Text class="text-xs font-medium text-dev-foreground">
                             {selectedEffort?.label ?? formatEffortLabel(inst.defaultEffort)}
                           </Text>
                           <Icon name="chevron" size={10} color={token("dev-caption")} />
@@ -697,7 +697,7 @@ export function createProfileSettings(props: SettingsViewProps) {
 
               <View class="flex-row flex-wrap items-end gap-2.5 border-t border-dev-hover pt-2.5">
                 <View class="w-[172px] shrink-0 gap-1">
-                  <Text class="text-[10.5px] text-dev-caption">Approval Policy</Text>
+                  <Text class="text-(length:--text-meta) text-dev-caption">Approval Policy</Text>
                   <Select
                     accessibilityLabel={`Provider approval policy ${index + 1}`}
                     items={approvalPolicyOptionsForProvider(inst.provider).map((opt) => ({
@@ -717,7 +717,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                     popupMinWidth={172}
                     trigger={(
                       <View class="h-8 flex-row items-center justify-between gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                        <Text class="text-[11px] font-medium text-dev-foreground">
+                        <Text class="text-xs font-medium text-dev-foreground">
                           {approvalPolicyOptionsForProvider(inst.provider).find((o) => o.value === inst.approvalPolicy)?.title ?? "On request"}
                         </Text>
                         <Icon name="chevron" size={10} color={token("dev-caption")} />
@@ -726,7 +726,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                   />
                 </View>
                 <View class="min-w-0 flex-1 gap-1">
-                  <Text class="text-[10.5px] text-dev-caption">Network Access</Text>
+                  <Text class="text-(length:--text-meta) text-dev-caption">Network Access</Text>
                   <View class="flex-row items-center gap-2">
                     {providerRequiresNetworkAccess(inst.provider) ? (
                       <View
@@ -734,7 +734,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         class="h-8 flex-row items-center gap-1.5 rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2.5 opacity-80"
                       >
                         <StatusDot color={token("dev-positive")} />
-                        <Text class="text-[11px] font-medium text-dev-positive">Network: Always On</Text>
+                        <Text class="text-xs font-medium text-dev-positive">Network: Always On</Text>
                       </View>
                     ) : (
                       <Button embedded
@@ -749,7 +749,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       >
                         <StatusDot color={inst.networkAccess ? token("dev-positive") : token("dev-caution")} />
                         <Text
-                          class={`text-[11px] font-medium ${
+                          class={`text-xs font-medium ${
                             inst.networkAccess ? "text-dev-positive" : "text-dev-caution"
                           }`}
                         >
@@ -758,12 +758,12 @@ export function createProfileSettings(props: SettingsViewProps) {
                       </Button>
                     )}
                     {providerRequiresNetworkAccess(inst.provider) && (
-                      <Text class="min-w-0 flex-1 text-[10px] text-dev-muted">
+                      <Text class="min-w-0 flex-1 text-(length:--text-meta) text-dev-muted">
                         Claude requires network access for provider inference.
                       </Text>
                     )}
                     {!inst.networkAccess && inst.provider === "codex" && (
-                      <Text class="min-w-0 flex-1 text-[10px] text-dev-muted">
+                      <Text class="min-w-0 flex-1 text-(length:--text-meta) text-dev-muted">
                         Enable network access for commands that download packages or contact remote services.
                       </Text>
                     )}
@@ -777,10 +777,10 @@ export function createProfileSettings(props: SettingsViewProps) {
                   onPress={() => providerLogin.set({ profileId, instance: savedInstance })}
                   class="h-8 self-start items-center justify-center rounded-md border border-dev-outline bg-dev-hover px-3 hover:bg-dev-hover"
                 >
-                  <Text class="text-[11px] font-medium text-dev-foreground">Sign in</Text>
+                  <Text class="text-xs font-medium text-dev-foreground">Sign in</Text>
                 </Button>
               ) : (
-                <Text class="text-[11px] text-dev-secondary">Save the profile to sign in.</Text>
+                <Text class="text-xs text-dev-secondary">Save the profile to sign in.</Text>
               ))}
             </View>
             );
@@ -808,7 +808,7 @@ export function createProfileSettings(props: SettingsViewProps) {
             value={instructionsMd()}
             onChange={({ value }) => instructionsMd.set(value)}
             placeholder="Optional instructions inherited by every workspace in this profile..."
-            class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-[11.5px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus"
+            class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 font-mono text-(length:--text-meta) text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus"
           />
         </View>
         </>}
@@ -816,8 +816,8 @@ export function createProfileSettings(props: SettingsViewProps) {
         <View class="gap-2.5 border-t border-dev-outline pt-3">
           <View class="flex-row items-start justify-between gap-3">
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-semibold text-dev-foreground">Custom MCP Servers</Text>
-              <Text class="text-[11px] leading-[16px] text-dev-caption">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Custom MCP Servers</Text>
+              <Text class="text-xs leading-[16px] text-dev-caption">
                 Optional external MCP servers injected alongside Devcroft&apos;s built-in MCP server. Quote arguments containing spaces. Antigravity supports stdio servers only (HTTP servers apply to Codex/Claude).
               </Text>
             </View>
@@ -827,12 +827,12 @@ export function createProfileSettings(props: SettingsViewProps) {
               class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-field-outline bg-dev-card px-2 hover:bg-dev-hover"
             >
               <Icon name="plus" size={10} color={token("dev-body")} />
-              <Text class="text-[10.5px] text-dev-body">Add MCP</Text>
+              <Text class="text-(length:--text-meta) text-dev-body">Add MCP</Text>
             </Button>
           </View>
 
           {mcpServers().length === 0 ? (
-            <Text class="text-[11px] text-dev-caption">No custom MCP servers configured.</Text>
+            <Text class="text-xs text-dev-caption">No custom MCP servers configured.</Text>
           ) : (
             <View class="gap-2">
               {mcpServers().map((server, idx) => (
@@ -845,7 +845,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       placeholder="server-name"
                       autoCorrect={false}
                       autoCapitalize="none"
-                      class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-[11.5px] text-dev-foreground"
+                      class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-(length:--text-meta) text-dev-foreground"
                     />
                     <Select
                       accessibilityLabel={`MCP server transport ${idx + 1}`}
@@ -866,7 +866,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       popupMinWidth={110}
                       trigger={(
                         <View class="h-7 flex-row items-center gap-1 rounded-md border border-dev-outline bg-dev-panel px-2">
-                          <Text class="font-mono text-[11px] text-dev-body">{server.transport()}</Text>
+                          <Text class="font-mono text-(length:--text-meta) text-dev-body">{server.transport()}</Text>
                           <Icon name="chevron" size={9} color={token("dev-caption")} />
                         </View>
                       )}
@@ -881,7 +881,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                           : "border-dev-outline bg-dev-card"
                       }`}
                     >
-                      <Text class={`text-[10.5px] ${server.enabled() ? "text-dev-positive" : "text-dev-muted"}`}>
+                      <Text class={`text-(length:--text-meta) ${server.enabled() ? "text-dev-positive" : "text-dev-muted"}`}>
                         {server.enabled() ? "Enabled" : "Disabled"}
                       </Text>
                     </Button>
@@ -903,7 +903,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         placeholder="npx"
                         autoCorrect={false}
                         autoCapitalize="none"
-                        class="h-7 w-[140px] shrink-0 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-[11px] text-dev-body"
+                        class="h-7 w-[140px] shrink-0 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-(length:--text-meta) text-dev-body"
                       />
                       <Input
                         accessibilityLabel={`MCP server args ${idx + 1}`}
@@ -912,7 +912,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                         placeholder="-y @modelcontextprotocol/server-filesystem /path"
                         autoCorrect={false}
                         autoCapitalize="none"
-                        class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-[11px] text-dev-body"
+                        class="h-7 min-w-0 flex-1 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-(length:--text-meta) text-dev-body"
                       />
                     </View>
                   ) : (
@@ -923,7 +923,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                       placeholder="https://mcp.example.com/mcp"
                       autoCorrect={false}
                       autoCapitalize="none"
-                      class="h-7 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-[11px] text-dev-body"
+                      class="h-7 rounded-md border border-dev-outline bg-dev-panel px-2 font-mono text-(length:--text-meta) text-dev-body"
                     />
                   )}
 
@@ -935,7 +935,7 @@ export function createProfileSettings(props: SettingsViewProps) {
                     placeholder={server.transport() === "stdio" ? "Optional ENV_VAR=value (one per line)" : "Optional Header-Name=value (one per line)"}
                     autoCorrect={false}
                     autoCapitalize="none"
-                    class="h-12 rounded-md border border-dev-outline bg-dev-panel p-2 font-mono text-[10.5px] text-dev-body"
+                    class="h-12 rounded-md border border-dev-outline bg-dev-panel p-2 font-mono text-(length:--text-meta) text-dev-body"
                   />
                 </View>
               ))}
@@ -945,10 +945,10 @@ export function createProfileSettings(props: SettingsViewProps) {
         )}
 
         {profileError() ? (
-          <Text role="alert" class="text-[12px] text-dev-error">{profileError()}</Text>
+          <Text role="alert" class="text-xs text-dev-error">{profileError()}</Text>
         ) : null}
         {profileSuccess() ? (
-          <Text class="text-[12px] text-dev-positive">{profileSuccess()}</Text>
+          <Text class="text-xs text-dev-positive">{profileSuccess()}</Text>
         ) : null}
 
         <View class="flex-row items-center justify-between gap-2 pt-1">
@@ -960,7 +960,7 @@ export function createProfileSettings(props: SettingsViewProps) {
               class={dangerBtnClass}
             >
               <Icon name="trash" size={12} color={token("dev-negative")} />
-              <Text class="text-[12px] font-medium text-dev-error-label">Delete Profile</Text>
+              <Text class="text-xs font-medium text-dev-error-label">Delete Profile</Text>
             </Button>
           ) : <View />}
           <Button embedded
@@ -969,7 +969,7 @@ export function createProfileSettings(props: SettingsViewProps) {
             onPress={() => void saveProfile()}
             class={primaryBtnClass}
           >
-            <Text class="text-[12px] font-semibold text-dev-on-primary">
+            <Text class="text-xs font-semibold text-dev-on-primary">
               {profilePending() ? "Saving…" : selectedProfileId() === "__new__" ? "Create Profile" : "Save Profile"}
             </Text>
           </Button>

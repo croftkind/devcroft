@@ -93,14 +93,14 @@ export function ProviderLoginDialog(props: {
             {props.target && !("github" in props.target) && (
               <ProviderIcon provider={props.target.instance.provider} size={15} />
             )}
-            <Text class="text-[12px] font-medium text-dev-foreground">Sign in to {title()}</Text>
+            <Text class="text-xs font-medium text-dev-foreground">Sign in to {title()}</Text>
           </View>
           <Button embedded
             accessibilityLabel="Close provider sign-in"
             class="h-7 items-center justify-center rounded-md border border-dev-outline px-2"
             onPress={close}
           >
-            <Text class="text-[11px] text-dev-body">{exited() ? "Done" : "Close"}</Text>
+            <Text class="text-xs text-dev-body">{exited() ? "Done" : "Close"}</Text>
           </Button>
         </View>
         <View class="min-h-0 flex-1">
@@ -114,7 +114,7 @@ export function ProviderLoginDialog(props: {
               onExit={refreshAccount}
             />
           ) : (
-            <Text class="p-4 text-[12px] text-dev-secondary" role={error() ? "alert" : undefined}>
+            <Text class="p-4 text-xs text-dev-secondary" role={error() ? "alert" : undefined}>
               {error() || "Opening sign-in terminal…"}
             </Text>
           )}

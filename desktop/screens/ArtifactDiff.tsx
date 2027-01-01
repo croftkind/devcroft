@@ -1,9 +1,9 @@
-import { MenuButton } from "../ui";
+import { Choice } from "../ui";
 import { Image, Scroll, View, effect, signal } from "nsh";
 import { DiffView } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto } from "devcroft/native";
 import { Text, scaleFont } from "./fontScale";
-import { Icon, toolbarButtonClass } from "./workspaceUI";
+import { Icon } from "./workspaceUI";
 
 function manifestChanges(before: ArtifactBodyDto, after: ArtifactBodyDto) {
   const old = new Map(before.assets.map(asset => [asset.path, asset]));
@@ -40,13 +40,13 @@ export function ArtifactDiff(props: { workspaceId: string; body: ArtifactBodyDto
   });
   return <View class="min-h-0 flex-1">
     <View class="flex-row items-center gap-2 border-b border-dev-divider px-3 py-2">
-      <MenuButton accessibilityLabel="Compare with revision" class={toolbarButtonClass}
+      <Choice label="Compare with revision" value={String(base())}
         items={props.history.filter(item => item.rev !== current.rev).map(item => ({
-          id: String(item.rev), label: `Revision ${item.rev}`, checked: item.rev === base(),
-        }))} onSelect={({ id }) => base.set(Number(id))}>
+          id: String(item.rev), label: `Revision ${item.rev}`,
+        }))} onChange={id => base.set(Number(id))}>
         <Text class="text-xs text-dev-body">Compare v{base()}</Text>
         <Icon name="chevron" size={11} />
-      </MenuButton>
+      </Choice>
       <Text class="text-xs text-dev-caption">→ v{current.rev}</Text>
     </View>
     {() => {

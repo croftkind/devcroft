@@ -3,9 +3,11 @@ import { Text } from "../screens/fontScale";
 import { Button, IconButton } from "./Button";
 import { Checkbox } from "./Checkbox";
 import { Input } from "./Input";
-import { Menu, MenuItem, Popover, Dialog, DialogSurface } from "./Overlay";
+import { ConfirmationDialog } from "./ConfirmationDialog";
+import { Menu, MenuItem, Popover } from "./Overlay";
+import { ToolbarButton, NavigationPill, InspectorSection } from "./Chrome";
 import { materialStyle } from "./glass";
-import { Select } from "./Select";
+import { Choice } from "./Select";
 import { Badge, Separator, Spinner, Surface } from "./Surface";
 import { Switch } from "./Switch";
 import { Tab, Tabs, Toggle, ToggleGroup } from "./Tabs";
@@ -21,6 +23,7 @@ export function UiGallery() {
   const tab = signal("overview");
   const choice = signal("md");
   const selectVal = signal("system");
+  const choices = [{ id: "system", label: "System" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }];
   const sampleText = signal("Semantic tokens");
 
   return (
@@ -32,6 +35,11 @@ export function UiGallery() {
 
       <Text role="header" class="text-xs font-semibold text-foreground">Materials</Text>
       <View class="flex-row flex-wrap items-center gap-2">
+        <NavigationPill canBack={tab() !== "overview"} canForward={tab() !== "details"}
+          back={() => tab.set("overview")} forward={() => tab.set("details")} />
+        <ToolbarButton accessibilityLabel="Preview toolbar" selected={switched()} onPress={() => switched.set(!switched())}>
+          <Text class="text-xs text-dev-body">Toolbar</Text>
+        </ToolbarButton>
         <Tabs variant="navigation" accessibilityLabel="Preview navigation">
           <Tab variant="navigation" class="px-3 text-xs font-medium text-muted-foreground selected:text-foreground" selected={tab() === "overview"} onPress={() => tab.set("overview")}><Text>Overview</Text></Tab>
           <Tab variant="navigation" class="px-3 text-xs font-medium text-muted-foreground selected:text-foreground" selected={tab() === "details"} onPress={() => tab.set("details")}><Text>Details</Text></Tab>
@@ -46,20 +54,21 @@ export function UiGallery() {
         <Button size="sm" onPress={() => dialog.set(true)}><Text>Dialog</Text></Button>
       </View>
       <View class="gap-2 rounded-xl bg-dev-link/10 p-3">
-        <View class="rounded-[22px] p-3" style={materialStyle("composer")}>
+        <View class="rounded-(--radius-dialog) p-3" style={materialStyle("composer")}>
           <Text class="text-sm text-foreground">Composer preview</Text>
         </View>
-        <View class="self-start rounded-[14px] px-3 py-2" style={materialStyle("toast")}>
+        <View class="self-start rounded-(--radius-popup) px-3 py-2" style={materialStyle("toast")}>
           <Text class="text-xs text-foreground">Notification preview</Text>
         </View>
       </View>
-      {dialog() && <Dialog accessibilityLabel="Material preview" onOpenChange={({ open }) => dialog.set(open)}>
-        <DialogSurface class="w-[340px] gap-3 p-4">
-          <Text class="text-sm font-semibold text-foreground">Dialog preview</Text>
-          <Button onPress={() => dialog.set(false)}><Text>Done</Text></Button>
-        </DialogSurface>
-      </Dialog>}
+      {dialog() && <ConfirmationDialog label="Material preview" title="Dialog preview" action="Done"
+        busy={false} onCancel={() => dialog.set(false)} onConfirm={() => dialog.set(false)}>
+        <Text class="text-xs text-dev-muted">Check legibility over the controls behind this dialog.</Text>
+      </ConfirmationDialog>}
 
+      <InspectorSection label="Preview inspector" title="Inspector" count={1}>
+        <Text class="text-xs text-dev-muted">Selected thread</Text>
+      </InspectorSection>
       <Separator />
 
       <View class="flex-row flex-wrap items-center gap-2">
@@ -102,16 +111,9 @@ export function UiGallery() {
           onChange={({ value }) => sampleText.set(value)}
           class="min-w-[160px] flex-1"
         />
-        <Select
-          accessibilityLabel="Sample select"
-          items={[
-            { value: "system", title: "System" },
-            { value: "light", title: "Light" },
-            { value: "dark", title: "Dark" },
-          ]}
-          value={selectVal()}
-          onChange={({ value }) => { if (value) selectVal.set(value); }}
-        />
+        <Choice label="Sample select" items={choices} value={selectVal()} onChange={selectVal.set}>
+          <Text class="text-xs text-dev-body">{choices.find(item => item.id === selectVal())?.label}</Text>
+        </Choice>
       </View>
 
       <View class="flex-row flex-wrap items-center gap-1.5">

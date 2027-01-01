@@ -5,7 +5,7 @@ import { Menu as DesktopMenu } from "nsh/desktop";
 import type { ConversationSummaryDto, SessionSummaryDto } from "devcroft/native";
 import { Tooltip } from "../ui/Overlay";
 import { colorTransitionClass } from "../ui/motion";
-import { Icon, Spinner, runningColor, headerIconButtonClass } from "./workspaceUI";
+import { Icon, Spinner, runningColor } from "./workspaceUI";
 
 export type SidebarEntry = { id: string; title: string; updatedAtMs: number; session: SessionSummaryDto };
 
@@ -42,15 +42,13 @@ const sidebarSessionStatusLabels: Record<SidebarSessionStatus, string> = {
 export const hasLiveCheckout = (session: SessionSummaryDto) =>
   session.checkoutReadyCount > 0 && session.cleanupPhase === "active";
 
-export const sidebarRowBase = "min-w-0 gap-0.5 rounded-[10px] border px-2.5 py-1.5 focus-visible:border-dev-focus";
+export const sidebarRowBase = "min-w-0 gap-0.5 rounded-(--radius-row) border px-2.5 py-1.5 focus-visible:border-dev-focus";
 export const sidebarRowTone = (selected: boolean, cursor: boolean) =>
   cursor
     ? `border-dev-cursor bg-dev-cursor-fill ${colorTransitionClass}`
     : selected
       ? `border-transparent bg-dev-row-selected active:bg-dev-row-selected ${colorTransitionClass}`
       : `border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected ${colorTransitionClass}`;
-export const actionMenuItemClass = `min-h-7 flex-row items-center gap-2 rounded-md px-2 focus:bg-dev-glass-focus hover:bg-dev-glass-hover active:bg-dev-glass-pressed ${colorTransitionClass}`;
-export const windowActionButtonClass = headerIconButtonClass;
 
 export function conversationTitle(conversation: ConversationSummaryDto) {
   switch (conversation.kind) {
@@ -142,7 +140,7 @@ export function SidebarConversationRow(props: {
           { label: "Delete", onSelect: props.onDelete },
         ], pagePosition);
       }}
-      class={`group relative min-w-0 rounded-[10px] border ${
+      class={`group relative min-w-0 rounded-(--radius-row) border ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : props.selected
@@ -165,11 +163,11 @@ export function SidebarConversationRow(props: {
         ].filter(Boolean).join(". ")}
         selected={props.selected}
         onPress={props.onPress}
-        class="min-w-0 w-full gap-0.5 rounded-[10px] px-[9px] py-1.5"
+        class="min-w-0 w-full gap-0.5 rounded-(--radius-row) px-[9px] py-1.5"
       >
         <View class="min-h-5 w-full flex-row items-start gap-1.5">
           <Text
-            class={`min-w-0 flex-1 truncate text-[12.5px] leading-[17px] ${
+            class={`min-w-0 flex-1 truncate text-(length:--text-ui) leading-[17px] ${
               emphasized() ? "font-medium text-dev-foreground"
                 : quiet() ? "text-dev-secondary group-hover:text-dev-foreground" : "text-dev-body"
             }`}
@@ -198,7 +196,7 @@ export function SidebarConversationRow(props: {
               <Icon name="branch" size={12} color={prIndicator()?.color} />
             </View>
           )}
-          <Text class={`shrink-0 font-mono text-[10px] tabular-nums ${
+          <Text class={`shrink-0 font-mono text-(length:--text-meta) tabular-nums ${
             emphasized() ? "text-dev-muted" : "text-dev-caption"
           } ${hasHoverActions() ? "group-hover:opacity-0" : ""}`}>
             {props.timestamp}
@@ -210,16 +208,16 @@ export function SidebarConversationRow(props: {
             {(() => {
               const secondary = secondaryNote();
               return secondary && (
-                <Text class={`shrink-0 font-mono text-[10.5px] ${secondary.tone === "warn" ? "text-dev-caution" : "text-dev-caption"}`}>
+                <Text class={`shrink-0 font-mono text-(length:--text-meta) ${secondary.tone === "warn" ? "text-dev-caution" : "text-dev-caption"}`}>
                   {secondary.text}
                 </Text>
               );
             })()}
-            {secondaryNote() && props.hasUncommittedChanges && <Text class="text-[10px] text-dev-placeholder">·</Text>}
+            {secondaryNote() && props.hasUncommittedChanges && <Text class="text-(length:--text-meta) text-dev-placeholder">·</Text>}
             {props.hasUncommittedChanges && (
               <View class="min-w-0 flex-row items-center gap-1">
                 <View accessibilityElementsHidden class="h-[5px] w-[5px] shrink-0 rounded-full bg-dev-caution" />
-                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-caption">uncommitted changes</Text>
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-caption">uncommitted changes</Text>
               </View>
             )}
           </View>

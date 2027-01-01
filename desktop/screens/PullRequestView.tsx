@@ -1,13 +1,12 @@
-import { token, View } from "nsh";
+import { reduceMotion, token, View } from "nsh";
 import { focusPane, paneBorderStyle } from "./navigation/paneRegistry";
 import { Text, Input } from "./fontScale";
-import { MenuButton, Button } from "../ui";
+import { MenuButton, ToolbarButton } from "../ui";
 import {
   Icon,
   IconButton,
   glassControlStyle,
   headerIconButtonClass,
-  headerPillButtonClass,
   sidebarFilterClass,
   type CenterHeaderSlot,
   type RightPaneSlot,
@@ -40,16 +39,16 @@ export function createPullRequestView(props: PullRequestViewProps) {
       ? { hide: "Hide changed files", show: "Show changed files" }
       : { hide: "Hide pull request views", show: "Show pull request views" }),
     primary: () => () => selectedPrId() ? (
-      <Button embedded accessibilityLabel="Back to pull requests" onPress={() => {
+      <ToolbarButton accessibilityLabel="Back to pull requests" onPress={() => {
         resetReview("");
         focusPane("pr-list");
-      }} class={headerPillButtonClass} style={glassControlStyle()}>
+      }}>
         <Icon name="arrowLeft" size={12} /><Text class={controlText}>All PRs</Text>
-      </Button>
+      </ToolbarButton>
     ) : props.onAddPullRequest && (
-      <Button embedded accessibilityLabel="Add PR" onPress={props.onAddPullRequest} class={headerPillButtonClass} style={glassControlStyle()}>
-        <Icon name="plus" size={12} /><Text class="text-[12px] font-medium text-dev-foreground">Add PR</Text>
-      </Button>
+      <ToolbarButton accessibilityLabel="Add PR" onPress={props.onAddPullRequest}>
+        <Icon name="plus" size={12} /><Text class="text-xs font-medium text-dev-foreground">Add PR</Text>
+      </ToolbarButton>
     ),
     utilities: () => () => !selectedPrId() && (
       <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle()}
@@ -61,7 +60,7 @@ export function createPullRequestView(props: PullRequestViewProps) {
     scrolledTitle: () => selectedPrId()
       ? reviewScrolled() && selectedPr() ? `#${selectedPr()!.prNumber} ${selectedPr()!.title}` : undefined
       : listScrolled() ? `Pull Requests · ${props.workspace.summary.name}` : undefined,
-    scrollToTop: () => (selectedPrId() ? controller.diffScroll : controller.listScroll)?.scrollTo({ y: 0, animated: true }),
+    scrollToTop: () => (selectedPrId() ? controller.diffScroll : controller.listScroll)?.scrollTo({ y: 0, animated: !reduceMotion() }),
   };
 
   const rightPaneSlot: RightPaneSlot = {
@@ -70,7 +69,7 @@ export function createPullRequestView(props: PullRequestViewProps) {
     header: () => () => {
       if (!selectedPrId()) return (
         <>
-          <Text class="flex-1 text-[13px] font-semibold text-dev-foreground">Pull Request</Text>
+          <Text class="flex-1 text-(length:--text-ui) font-semibold text-dev-foreground">Pull Request</Text>
           {!chatDocked() && <IconButton label="Close PR inspector" icon="close" onPress={() => setChatOpen(false)} />}
         </>
       );
@@ -79,8 +78,8 @@ export function createPullRequestView(props: PullRequestViewProps) {
       return (
         <>
           <Icon name="spark" size={13} color={token("dev-violet")} />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] font-medium text-dev-foreground">PR #{pr.prNumber} Review</Text>
-          <Text class="font-mono text-[10.5px] text-dev-caption">{diff()?.files.length ?? 0} files</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-dev-foreground">PR #{pr.prNumber} Review</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">{diff()?.files.length ?? 0} files</Text>
           {!chatDocked() && (
             <IconButton label="Hide PR review chat" icon="panelRight" iconSize={13} class="h-6 w-6" onPress={() => setChatOpen(false)} />
           )}
@@ -94,7 +93,7 @@ export function createPullRequestView(props: PullRequestViewProps) {
     pane: () => (selectedPrId() ? "diff-files" : "sidebar"),
     searchAction: () => () => selectedPrId() ? (
       <View class="h-9 flex-row items-center justify-between px-3">
-        <Text class="text-[11px] font-semibold tracking-[0.8px] text-dev-muted">PR #{selectedPr()?.prNumber}</Text>
+        <Text class="text-xs font-semibold tracking-[0.8px] text-dev-muted">PR #{selectedPr()?.prNumber}</Text>
         <IconButton label="Search changed files" icon="search" selected={fileSearchOpen()} onPress={() => {
           if (fileSearchOpen()) fileSearch.set("");
           fileSearchOpen.update((open) => !open);
@@ -112,11 +111,11 @@ export function createPullRequestView(props: PullRequestViewProps) {
                 placeholder="Filter pull requests…"
                 autoCorrect={false}
                 autoCapitalize="none"
-                class="h-full min-w-0 flex-1 text-[11.5px] text-dev-foreground placeholder:text-dev-caption"
+                class="h-full min-w-0 flex-1 text-xs text-dev-foreground placeholder:text-dev-caption"
               />
               {search() ? (
                 <IconButton label="Clear PR search" icon="close" iconSize={10} class="h-5 w-5" onPress={() => search.set("")} />
-              ) : <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>}
+              ) : <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">⌘F</Text>}
             </View>
       </View>
     ),

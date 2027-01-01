@@ -1,4 +1,4 @@
-import { Button as ActionButton, Button, Popover, Tooltip } from "../../ui";
+import { PopupRow, ToolbarButton, Button as ActionButton, Button, Popover, Tooltip } from "../../ui";
 import { Scroll, View, token, windowSize } from "nsh";
 import { Text, Input } from "../fontScale";
 import { ArtifactAttachmentChips } from "../ArtifactAttachmentChips";
@@ -15,10 +15,11 @@ import {
 import type { ConversationController } from "./conversationController";
 
 export function createConversationComposer(controller: ConversationController) {
+  const { Autocomplete } = controller.autocomplete;
   const {
     chatColumnClass, props, scrolledAway, showLiveResponse, jumpToLatest, attachError, queuedRequests,
     activeAttempt, editQueuedRequest, background, stopLabel, backgroundOwner, now, canCompact,
-    showEmptyState, autocompleteItems, composerPlaceholder, composerFocused, pasteFiles, submit,
+    showEmptyState, composerPlaceholder, composerFocused, pasteFiles, submit,
     insertMenuOpen, isGeneralChat, insertComposerToken, attachFiles, approvalMenuOpen,
     currentApprovalOption, approvalScopeLabel, activeApprovalOptions, resolvedExecutionOptions,
     isNetworkLockedOn, isSwitchingProvider, isPrReview, composerContext, modelPickerOpen, sendDisabled,
@@ -35,47 +36,42 @@ export function createConversationComposer(controller: ConversationController) {
         }}>
         {scrolledAway() && (showLiveResponse() || (props.snapshot?.pendingRequests?.length ?? 0) > 0) && (
           <View class="items-center">
-            <Button embedded
+            <ToolbarButton grouped={props.sidePane}
               accessibilityLabel={(props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "Jump to pending approval" : "Jump to latest activity"}
-              onPress={jumpToLatest}
-              class={`h-7 flex-row items-center gap-1.5 rounded-full border px-3 shadow-lg ${
-                (props.snapshot?.pendingRequests?.length ?? 0) > 0
-                  ? "border-dev-caution/35 bg-dev-caution/10 hover:bg-dev-caution/16"
-                  : "border-dev-link/35 bg-dev-panel hover:bg-dev-link/16"
-              }`}
-            >
+              onPress={jumpToLatest}>
               <Icon
                 name="chevron"
                 size={12}
                 color={(props.snapshot?.pendingRequests?.length ?? 0) > 0 ? token("dev-caution") : token("dev-link")}
               />
               <Text
-                class={`text-[11.5px] font-medium ${
+                class={`text-xs font-medium ${
                   (props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "text-dev-caution" : "text-dev-link"
                 }`}
               >
                 {(props.snapshot?.pendingRequests?.length ?? 0) > 0 ? "Approval needed" : "Jump to live output"}
               </Text>
-            </Button>
+            </ToolbarButton>
           </View>
         )}
         {props.actionError || attachError() ? (
-          <Text role="alert" class="text-[11.5px] text-dev-error">{props.actionError || attachError()}</Text>
+          <Text role="alert" class="text-xs text-dev-error">{props.actionError || attachError()}</Text>
         ) : null}
         {queuedRequests().length > 0 && (
           <View
             testID="queued-messages-tray"
             accessibilityLabel={`Queued messages (${queuedRequests().length})`}
-            class="gap-1.5 rounded-xl border border-dev-link/35 bg-dev-panel px-3 py-2"
+            class={`gap-1.5 rounded-(--radius-popup) corner-squircle px-3 py-2 ${props.sidePane ? "bg-dev-row" : ""}`}
+            style={props.sidePane ? undefined : materialStyle("popup")}
           >
             <View class="flex-row items-center justify-between gap-2">
               <View class="flex-row items-center gap-1.5">
                 <Icon name="clock" size={11.5} color={token("dev-link")} />
-                <Text class="text-[11.5px] font-medium text-dev-link">
+                <Text class="text-xs font-medium text-dev-link">
                   Queued ({queuedRequests().length})
                 </Text>
               </View>
-              <Text class="text-[11px] text-dev-link">Runs next when the current turn finishes</Text>
+              <Text class="text-xs text-dev-link">Runs next when the current turn finishes</Text>
             </View>
             <View class="gap-1">
               {queuedRequests().map((req, idx) => {
@@ -90,13 +86,13 @@ export function createConversationComposer(controller: ConversationController) {
                     testID={`queued-request-${req.requestId}`}
                     class="flex-row items-center gap-2 rounded-lg border border-dev-link/35 bg-dev-link/10 px-2.5 py-1.5"
                   >
-                    <Text class="shrink-0 font-mono text-[10.5px] text-dev-link">{idx + 1}.</Text>
+                    <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-link">{idx + 1}.</Text>
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class="line-clamp-2 text-[12.5px] leading-[17px] text-dev-body">
+                      <Text class="line-clamp-2 text-(length:--text-ui) leading-[17px] text-dev-body">
                         {req.prompt}
                       </Text>
                       {metaParts.length > 0 && (
-                        <Text class="font-mono text-[10.5px] text-dev-link">{metaParts.join(" · ")}</Text>
+                        <Text class="font-mono text-(length:--text-meta) text-dev-link">{metaParts.join(" · ")}</Text>
                       )}
                     </View>
                     {idx === 0 && activeAttempt() && activeAttempt()?.status !== "cancelling" && (
@@ -110,7 +106,7 @@ export function createConversationComposer(controller: ConversationController) {
                         }}
                         class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-link/35 bg-dev-link/10 px-2 hover:bg-dev-link/16 disabled:opacity-45"
                       >
-                        <Text class="text-[10.5px] font-medium text-dev-link">Send now</Text>
+                        <Text class="text-(length:--text-meta) font-medium text-dev-link">Send now</Text>
                       </Button>
                     )}
                     {props.onCancelQueuedWork && (
@@ -144,7 +140,7 @@ export function createConversationComposer(controller: ConversationController) {
         {background() && (
           <View class="gap-1 rounded-lg border border-dev-link/35 bg-dev-link/10 px-3 py-2">
             <View class="flex-row flex-wrap items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-dev-link">Background work</Text>
+              <Text class="text-xs font-medium text-dev-link">Background work</Text>
               <Button embedded
                 accessibilityLabel={stopLabel()}
                 disabled={props.actionBusy || !backgroundOwner() || backgroundOwner()?.status === "cancelling"}
@@ -154,16 +150,16 @@ export function createConversationComposer(controller: ConversationController) {
                 }}
                 class="rounded-md bg-dev-negative/10 px-2 py-1 hover:bg-dev-negative/20 disabled:opacity-45"
               >
-                <Text class="text-[11.5px] text-dev-negative">{stopLabel()}</Text>
+                <Text class="text-xs text-dev-negative">{stopLabel()}</Text>
               </Button>
             </View>
             <Scroll class="max-h-[112px]" contentClass="gap-1">
               {(props.snapshot?.backgroundTasks ?? []).map((task) => (
                 <View class="min-w-0 flex-row items-center gap-2">
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-body">
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-body">
                     {task.title || task.taskId}{task.detail ? ` · ${task.detail}` : ""}
                   </Text>
-                  <Text class="font-mono text-[11px] text-dev-link">
+                  <Text class="font-mono text-(length:--text-meta) text-dev-link">
                     {formatDurationCompact(now() - task.startedAtMs) || "0s"}
                   </Text>
                 </View>
@@ -199,28 +195,12 @@ export function createConversationComposer(controller: ConversationController) {
           </View>
         )}
         {!showEmptyState() && props.composerActions}
-        {autocompleteItems().length > 0 && (
-          <View
-            accessibilityLabel="Composer autocomplete"
-            class="gap-0.5 rounded-[14px] corner-squircle p-1.5" style={materialStyle("popup")}
-          >
-            {autocompleteItems().map((item) => (
-              <Button embedded
-                accessibilityLabel={`Autocomplete ${item.label}`}
-                onPress={item.onSelect}
-                class="flex-row items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 hover:bg-dev-glass-hover"
-              >
-                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11.5px] text-dev-foreground">{item.label}</Text>
-                <Text class="shrink-0 text-[10.5px] text-dev-muted">{item.detail}</Text>
-              </Button>
-            ))}
-          </View>
-        )}
+        <Autocomplete embedded={props.sidePane} />
         <View
           testID="conversation-composer"
           class={`gap-0.5 px-3.5 pb-2 pt-2.5 ${props.sidePane
-            ? "rounded-[14px] corner-squircle border border-dev-divider bg-dev-row"
-            : "rounded-[22px] corner-squircle"}`}
+            ? "rounded-(--radius-popup) corner-squircle border border-dev-divider bg-dev-row"
+            : "rounded-(--radius-dialog) corner-squircle"}`}
           style={props.sidePane ? { borderCurve: "continuous" } : materialStyle("composer")}
         >
           {props.draftAnchors.length > 0 && (
@@ -233,7 +213,7 @@ export function createConversationComposer(controller: ConversationController) {
           <Input
             ref={(node) => { controller.input = node; }}
             autoFocus={Boolean(props.composerFocusRequest)}
-            class="min-h-8 max-h-[200px] text-[14px] leading-[20px] text-dev-foreground placeholder:text-dev-placeholder"
+            class="min-h-8 max-h-[200px] text-sm leading-[20px] text-dev-foreground placeholder:text-dev-placeholder"
             accessibilityLabel="Message"
             placeholder={composerPlaceholder()}
             value={props.draft}
@@ -241,7 +221,7 @@ export function createConversationComposer(controller: ConversationController) {
             onBlur={() => composerFocused.set(false)}
             onChange={(event) => props.onDraft(event.value)}
             onPaste={({ files }) => { void pasteFiles(files); }}
-            onSubmit={(event) => submit(event.text)}
+            onSubmit={(event) => controller.autocomplete.visible() ? controller.autocomplete.accept() : submit(event.text)}
             multiline
             submitBehavior="submit"
           />
@@ -267,60 +247,60 @@ export function createConversationComposer(controller: ConversationController) {
               >
                 <View class="gap-0.5">
                   {!isGeneralChat() && (
-                    <Button embedded
+                    <PopupRow
                       accessibilityLabel="Workspace File"
                       onPress={() => {
                         insertMenuOpen.set(false);
                         insertComposerToken("@");
                       }}
-                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
+                      class="min-h-9"
                     >
                       <Icon name="fileCode" size={14} color={token("dev-muted")} />
-                      <Text class="flex-1 text-[12.5px] text-dev-body">Workspace File</Text>
-                      <Text class="font-mono text-[11px] text-dev-caption">@</Text>
+                      <Text class="flex-1 text-(length:--text-ui) text-dev-body">Workspace File</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-caption">@</Text>
                       <Icon name="right" size={11} color={token("dev-caption")} />
-                    </Button>
+                    </PopupRow>
                   )}
                   {props.onAddDraftAnchor && (
-                    <Button embedded
+                    <PopupRow
                       accessibilityLabel="Upload files or images"
                       onPress={() => {
                         insertMenuOpen.set(false);
                         void attachFiles();
                       }}
-                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
+                      class="min-h-9"
                     >
                       <Icon name="clip" size={14} color={token("dev-muted")} />
-                      <Text class="flex-1 text-[12.5px] text-dev-body">Upload files or images</Text>
-                    </Button>
+                      <Text class="flex-1 text-(length:--text-ui) text-dev-body">Upload files or images</Text>
+                    </PopupRow>
                   )}
-                  <Button embedded
+                  <PopupRow
                     accessibilityLabel="Wiki Page"
                     onPress={() => {
                       insertMenuOpen.set(false);
                       insertComposerToken("[[");
                     }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
+                    class="min-h-9"
                   >
                     <Icon name="book" size={14} color={token("dev-muted")} />
-                    <Text class="flex-1 text-[12.5px] text-dev-body">Wiki Page</Text>
-                    <Text class="font-mono text-[11px] text-dev-caption">[[</Text>
+                    <Text class="flex-1 text-(length:--text-ui) text-dev-body">Wiki Page</Text>
+                    <Text class="font-mono text-(length:--text-meta) text-dev-caption">[[</Text>
                     <Icon name="right" size={11} color={token("dev-caption")} />
-                  </Button>
+                  </PopupRow>
                   {!isGeneralChat() && (
-                    <Button embedded
+                    <PopupRow
                       accessibilityLabel="Artifact"
                       onPress={() => {
                         insertMenuOpen.set(false);
                         insertComposerToken("$");
                       }}
-                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
+                      class="min-h-9"
                     >
                       <Icon name="layers" size={14} color={token("dev-muted")} />
-                      <Text class="flex-1 text-[12.5px] text-dev-body">Artifact</Text>
-                      <Text class="font-mono text-[11px] text-dev-caption">$</Text>
+                      <Text class="flex-1 text-(length:--text-ui) text-dev-body">Artifact</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-caption">$</Text>
                       <Icon name="right" size={11} color={token("dev-caption")} />
-                    </Button>
+                    </PopupRow>
                   )}
                 </View>
               </Popover>
@@ -346,7 +326,7 @@ export function createConversationComposer(controller: ConversationController) {
                       <Icon name={currentApprovalOption().icon} size={14} color={currentApprovalOption().iconColor} />
                       {!props.toolPane && (
                         <>
-                          <Text class="text-[12px] font-medium text-dev-foreground">
+                          <Text class="text-xs font-medium text-dev-foreground">
                             {currentApprovalOption().label}
                           </Text>
                           <Icon name={approvalMenuOpen() ? "chevronUp" : "chevron"} size={11} color={token("dev-caption")} />
@@ -357,8 +337,8 @@ export function createConversationComposer(controller: ConversationController) {
                 >
                   <View>
                     <View class="flex-row items-center justify-between gap-2 border-b border-dev-divider px-3.5 py-2.5">
-                      <Text class="text-[12px] font-medium text-dev-body">Approval Mode</Text>
-                      <Text class="font-mono text-[11px] text-dev-subtle">{approvalScopeLabel()}</Text>
+                      <Text class="text-xs font-medium text-dev-body">Approval Mode</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-subtle">{approvalScopeLabel()}</Text>
                     </View>
                     <View class="gap-1 p-1.5">
                       {activeApprovalOptions().map((opt) => {
@@ -380,10 +360,10 @@ export function createConversationComposer(controller: ConversationController) {
                               <Icon name={opt.icon} size={14} color={opt.iconColor} />
                             </View>
                             <View class="min-w-0 flex-1 gap-0.5">
-                              <Text class={`text-[12.5px] font-medium ${selected ? "text-dev-foreground" : "text-dev-body"}`}>
+                              <Text class={`text-(length:--text-ui) font-medium ${selected ? "text-dev-foreground" : "text-dev-body"}`}>
                                 {opt.label}
                               </Text>
-                              <Text class="text-[11px] leading-[15px] text-dev-caption">
+                              <Text class="text-xs leading-[15px] text-dev-caption">
                                 {opt.description}
                               </Text>
                             </View>
@@ -398,7 +378,7 @@ export function createConversationComposer(controller: ConversationController) {
                     </View>
                     {!isNetworkLockedOn() && (
                       <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider px-3.5 py-2">
-                        <Text class="text-[11.5px] text-dev-muted">Network access</Text>
+                        <Text class="text-xs text-dev-muted">Network access</Text>
                         <Button embedded
                           accessibilityLabel="Toggle turn network access"
                           selected={resolvedExecutionOptions().networkAccess}
@@ -415,7 +395,7 @@ export function createConversationComposer(controller: ConversationController) {
                         >
                           <StatusDot color={resolvedExecutionOptions().networkAccess ? token("dev-positive") : token("dev-caution")} />
                           <Text
-                            class={`font-mono text-[10.5px] font-medium ${
+                            class={`font-mono text-(length:--text-meta) font-medium ${
                               resolvedExecutionOptions().networkAccess ? "text-dev-positive" : "text-dev-caution"
                             }`}
                           >
@@ -432,7 +412,7 @@ export function createConversationComposer(controller: ConversationController) {
             <View class="ml-auto min-w-0 max-w-full flex-row items-center gap-1.5">
               {isSwitchingProvider() && (
                 <View class="shrink-0 rounded-md border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5">
-                  <Text class="text-[10.5px] text-dev-caution">Handoff</Text>
+                  <Text class="text-(length:--text-meta) text-dev-caution">Handoff</Text>
                 </View>
               )}
               <ComposerStatus

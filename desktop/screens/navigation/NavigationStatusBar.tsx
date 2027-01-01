@@ -51,12 +51,12 @@ function CommandLine(props: { registry: ActionRegistry; close: () => void; quit:
   }, { when: "always", overFocused: true }));
   return (
     <View class="min-w-0 flex-1 flex-row items-center gap-1">
-      <Text class="font-mono text-[12px] text-dev-foreground">:</Text>
+      <Text class="font-mono text-xs text-dev-foreground">:</Text>
       <Input accessibilityLabel="Vim workspace command" autoFocus autoCorrect={false} autoCapitalize="none"
-        class="h-5 min-w-0 flex-1 font-mono text-[12px] text-dev-foreground" value={command()}
+        class="h-5 min-w-0 flex-1 font-mono text-xs text-dev-foreground" value={command()}
         onChange={({ value }) => command.set(value)} onBlur={props.close} submitBehavior="submit" onSubmit={execute} />
       {!!suggestion() && suggestion() !== command() && (
-        <Text class="font-mono text-[10px] text-dev-caption">Tab → :{suggestion()}</Text>
+        <Text class="font-mono text-(length:--text-meta) text-dev-caption">Tab → :{suggestion()}</Text>
       )}
     </View>
   );
@@ -105,11 +105,11 @@ export function NavigationStatusBar(props: {
               style={{ backgroundColor: style.bg, borderColor: style.border }}
             >
               <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
-              <Text class="font-mono text-[10px] font-semibold tracking-wide" style={{ color: style.text }}>
+              <Text class="font-mono text-(length:--text-meta) font-semibold tracking-wide" style={{ color: style.text }}>
                 {style.label}
               </Text>
               {pending ? (
-                <Text class="font-mono text-[10px] text-dev-body">{pending}</Text>
+                <Text class="font-mono text-(length:--text-meta) text-dev-body">{pending}</Text>
               ) : null}
             </Button>
             {props.commandOpen ? (
@@ -122,10 +122,10 @@ export function NavigationStatusBar(props: {
             )}
             {!props.settingsOpen && props.viewLabel ? (
               <View class="shrink-0 flex-row items-center gap-2">
-                {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-[10px] text-dev-link">{props.branch}</Text>}
+                {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-(length:--text-meta) text-dev-link">{props.branch}</Text>}
                 <View class="flex-row items-center gap-1.5 border-l border-dev-divider pl-2">
                   <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
-                  <Text class="font-mono text-[10.5px] text-dev-caption">{area} · {props.viewLabel}</Text>
+                  <Text class="font-mono text-(length:--text-meta) text-dev-caption">{area} · {props.viewLabel}</Text>
                 </View>
                 <Button embedded accessibilityLabel="Open commands" class="h-5 justify-center" onPress={props.onCommands}>
                   {renderShortcut({ key: showActionKeys ? ":" : "", label: "Cmd" })}
@@ -149,7 +149,7 @@ export function NavigationStatusBar(props: {
               role="status"
               tone={toast.tone}
             >
-              <Text class="font-mono text-[11px] font-medium">
+              <Text class="font-mono text-(length:--text-meta) font-medium">
                 {toast.message}
               </Text>
             </Toast>
@@ -163,8 +163,8 @@ export function NavigationStatusBar(props: {
 function renderShortcut({ key, label }: StatusBarShortcut) {
   return (
     <View accessibilityLabel={key ? `Shortcut ${key}: ${label}` : undefined} class="shrink-0 flex-row items-center gap-1">
-      {key && <Text class="font-mono text-[10px] text-dev-secondary">{key}</Text>}
-      <Text class="font-mono text-[10px] text-dev-muted">{label}</Text>
+      {key && <Text class="font-mono text-(length:--text-meta) text-dev-secondary">{key}</Text>}
+      <Text class="font-mono text-(length:--text-meta) text-dev-muted">{label}</Text>
     </View>
   );
 }

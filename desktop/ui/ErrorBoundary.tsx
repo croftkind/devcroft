@@ -38,7 +38,7 @@ export function PaneErrorBoundary(props: PaneErrorBoundaryProps) {
                 <Text class="text-xs text-muted-foreground">Other panes are unaffected.</Text>
               </View>
             </View>
-            <Text class="rounded-lg corner-squircle border border-border bg-muted px-3 py-2 font-mono text-[11px] text-pretty text-muted-foreground">
+            <Text class="rounded-lg corner-squircle border border-border bg-muted px-3 py-2 font-mono text-(length:--text-meta) text-pretty text-muted-foreground">
               {errorMessage(error)}
             </Text>
             <View class="flex-row items-center justify-end">

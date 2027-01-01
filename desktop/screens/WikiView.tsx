@@ -1,7 +1,7 @@
 import { token, Scroll, View, batch, cleanup, computed, effect, signal, untracked, type InputRef, type ViewRef } from "nsh";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane, registerShortcutScope } from "./navigation/navigationStore";
-import { Button, Menu, MenuItem, Dialog, DialogSurface } from "../ui";
+import { Button, Menu, MenuItem, ConfirmationDialog, Dialog, DialogSurface } from "../ui";
 import { SidebarSearch } from "./SidebarSearch";
 import { markdownSections } from "./MarkdownPreview";
 import { TextView, Text, Input, scaleFont } from "./fontScale";
@@ -20,8 +20,8 @@ import { Icon, type SidebarSlot } from "./workspaceUI";
 import { WikiButton, RichMarkdownEditor, wikiAssetPrefix } from "./RichMarkdownEditor";
 import { suggestWikiSlug, validWikiSlug } from "./wikiLinks";
 
-const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-dev-divider bg-dev-panel px-2 text-[13px] text-dev-foreground placeholder:text-dev-caption focus-visible:border-dev-focus";
-const labelClass = "text-[11px] font-semibold text-dev-muted";
+const fieldClass = "h-8 min-w-0 flex-1 rounded-md border border-dev-divider bg-dev-panel px-2 text-(length:--text-ui) text-dev-foreground placeholder:text-dev-caption focus-visible:border-dev-focus";
+const labelClass = "text-xs font-semibold text-dev-muted";
 const dialogClass = "min-h-0 w-[900px] max-w-[94%] gap-3 p-4";
 const rootFolders = "folders";
 const rootTags = "tags";
@@ -529,10 +529,10 @@ export function createWikiView(props: {
                   onPress={() => { props.onChoose(); void load(result.slug); }}
                   disabled={locked()}
                 />
-                <Text class="px-1 font-mono text-[10px] text-dev-muted">{result.slug}</Text>
+                <Text class="px-1 font-mono text-(length:--text-meta) text-dev-muted">{result.slug}</Text>
               </View>
             ))}
-            {!matches().length && <Text class="p-1 text-[11px] text-dev-muted">No matches</Text>}
+            {!matches().length && <Text class="p-1 text-xs text-dev-muted">No matches</Text>}
           </Scroll>
         ) : (
           <Tree accessibilityLabel="Wiki folders and tags" class="min-h-0 flex-1" items={wikiTree(entries())}
@@ -544,7 +544,7 @@ export function createWikiView(props: {
                 style={{ paddingLeft: row.depth * 13 + 4 }}
               >
                 <Icon name={row.folder ? "folder" : "file"} color={token("dev-muted")} size={12} />
-                <Text testID={`wiki-label-${row.id}`} class="line-clamp-1 text-[12px] text-dev-foreground">{row.label}</Text>
+                <Text testID={`wiki-label-${row.id}`} class="line-clamp-1 text-xs text-dev-foreground">{row.label}</Text>
               </View>
             )}
             onSelectedChange={({ selected: id }) => {
@@ -557,7 +557,7 @@ export function createWikiView(props: {
               const slug = entryFromTreeId(id);
               if (slug && (draft()?.fresh || draft()?.slug !== slug) && !loading()) void load(slug);
             }}
-            empty={<Text class="p-1 text-[11px] text-dev-muted">No entries yet</Text>}
+            empty={<Text class="p-1 text-xs text-dev-muted">No entries yet</Text>}
           />
         )}
         </View>
@@ -574,7 +574,7 @@ export function createWikiView(props: {
   const inspector = {
     available: hasDraft,
     label: () => "Wiki inspector",
-    header: () => <Text class="text-[13px] font-semibold text-dev-foreground">Page details</Text>,
+    header: () => <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Page details</Text>,
     render: () => (
       <Scroll class="min-h-0 flex-1" contentClass="gap-4 px-3 pb-4">
         <View class="gap-2">
@@ -620,12 +620,12 @@ export function createWikiView(props: {
           onFocusIn={() => setActivePane("wiki-body")}
           class="min-h-0 min-w-0 flex-1 gap-2 p-4"
         >
-        {!hasDraft() && <Text class="text-[13px] text-dev-muted">{loading() ? "Opening Wiki entry…" : "Choose an entry or create a new one."}</Text>}
+        {!hasDraft() && <Text class="text-(length:--text-ui) text-dev-muted">{loading() ? "Opening Wiki entry…" : "Choose an entry or create a new one."}</Text>}
         {hasDraft() && (
           <>
             <View class="shrink-0 flex-row flex-wrap items-center gap-1.5">
               <View class="min-w-20 flex-1">
-                <Text class="line-clamp-1 font-mono text-[11px] text-dev-muted">{draft()!.slug.split("/").join("  /  ") || "New entry"}</Text>
+                <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{draft()!.slug.split("/").join("  /  ") || "New entry"}</Text>
               </View>
               <WikiButton
                 label={draft()!.mode === "rich" ? "Raw Markdown" : "Rich Editor"}
@@ -637,7 +637,7 @@ export function createWikiView(props: {
                 onPress={() => { void openHistory(draft()!.slug); }}
                 disabled={!editing() || draft()!.fresh}
               />
-              <Text class="text-[11px] text-dev-caption" accessibilityLiveRegion="polite">
+              <Text class="text-xs text-dev-caption" accessibilityLiveRegion="polite">
                 {locked() ? "Working…" : dirty() ? "Unsaved" : draft()!.base ? "Saved" : "Draft"}
               </Text>
               <Menu align="end" trigger={<View role="button" accessibilityLabel="Wiki page actions"
@@ -696,8 +696,8 @@ export function createWikiView(props: {
             </View>
           </>
         )}
-        {error() && <Text role="alert" class="shrink-0 text-[12px] text-dev-negative">{error()}</Text>}
-        {notice() && notice() !== "Saved" && <Text accessibilityLiveRegion="polite" class="shrink-0 text-[11px] text-dev-muted">{notice()}</Text>}
+        {error() && <Text role="alert" class="shrink-0 text-xs text-dev-negative">{error()}</Text>}
+        {notice() && notice() !== "Saved" && <Text accessibilityLiveRegion="polite" class="shrink-0 text-xs text-dev-muted">{notice()}</Text>}
         </View>
       </View>
 
@@ -706,7 +706,7 @@ export function createWikiView(props: {
           backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open) closeHistory(); }}>
           <DialogSurface class={`${dialogClass} h-[520px] max-h-[86%]`}>
             <View class="flex-row items-center justify-between">
-              <Text class="text-[15px] font-semibold text-dev-foreground">History</Text>
+              <Text class="text-(length:--text-heading) font-semibold text-dev-foreground">History</Text>
               <WikiButton label="Close" onPress={closeHistory} />
             </View>
             <View class="min-h-0 flex-1 flex-row gap-3">
@@ -716,13 +716,13 @@ export function createWikiView(props: {
                     <WikiButton label={`${version.change} · ${version.commitOid.slice(0, 8)}`}
                       selected={diff()?.version.commitOid === version.commitOid}
                       onPress={() => { const slug = draft()?.slug; if (slug) void showDiff(slug, version); }} />
-                    <Text class="text-[11px] text-dev-muted">
+                    <Text class="text-xs text-dev-muted">
                       {[version.provider || version.authorKind, new Date(version.committedAtMs).toLocaleString()].join(" · ")}
                     </Text>
-                    {version.conversationId && <Text class="line-clamp-1 font-mono text-[10px] text-dev-muted">{version.conversationId}</Text>}
+                    {version.conversationId && <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{version.conversationId}</Text>}
                   </View>
                 ))}
-                {!versions()!.length && <Text class="text-[12px] text-dev-muted">No versions yet</Text>}
+                {!versions()!.length && <Text class="text-xs text-dev-muted">No versions yet</Text>}
               </Scroll>
               {diff() && (
                 <View class="min-h-0 min-w-0 flex-1 gap-2">
@@ -746,22 +746,14 @@ export function createWikiView(props: {
       )}
 
       {props.visible !== false && confirming() && !conflict() && (
-        <Dialog accessibilityLabel="Confirm Wiki change" class="absolute inset-0 items-center justify-center"
-          backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open && !locked()) confirming.set(undefined); }}>
-          <DialogSurface class={`${dialogClass} max-w-[420px]`}>
-            <Text class="text-[15px] font-semibold text-dev-foreground">
-              {confirming()!.kind === "delete" ? "Delete Wiki entry?" : "Apply this history change?"}
-            </Text>
-            <Text class="text-[12px] text-dev-muted">This creates a new Git commit. Earlier versions stay in History.</Text>
-            {dirty() && <Text class="text-[12px] text-dev-foreground">This replaces your unsaved draft.</Text>}
-            {error() && <Text role="alert" class="text-[12px] text-dev-negative">{error()}</Text>}
-            <View class="flex-row justify-end gap-2">
-              <WikiButton label="Cancel" onPress={() => confirming.set(undefined)} disabled={locked()} />
-              <WikiButton label={confirming()!.kind === "delete" ? "Delete" : "Apply"} disabled={locked()}
-                onPress={() => { const mutation = confirming()!; void perform(() => mutate(mutation, draft()?.base?.contentSha256 ?? "")); }} />
-            </View>
-          </DialogSurface>
-        </Dialog>
+        <ConfirmationDialog label="Confirm Wiki change" busy={locked()} destructive={confirming()!.kind === "delete"}
+          title={confirming()!.kind === "delete" ? "Delete Wiki entry?" : "Apply this history change?"}
+          action={confirming()!.kind === "delete" ? "Delete" : "Apply"} onCancel={() => confirming.set(undefined)}
+          onConfirm={() => { const mutation = confirming()!; void perform(() => mutate(mutation, draft()?.base?.contentSha256 ?? "")); }}>
+          <Text class="text-xs text-dev-muted">This creates a new Git commit. Earlier versions stay in History.</Text>
+          {dirty() && <Text class="text-xs text-dev-foreground">This replaces your unsaved draft.</Text>}
+          {error() && <Text role="alert" class="text-xs text-dev-negative">{error()}</Text>}
+        </ConfirmationDialog>
       )}
 
       {props.visible !== false && conflict() && (
@@ -770,14 +762,14 @@ export function createWikiView(props: {
             if (!open && !locked()) { conflict.set(undefined); compare.set(false); }
           }}>
           <DialogSurface class={`${dialogClass} ${compare() ? "h-[480px] max-h-[86%]" : "max-w-[500px]"}`}>
-            <Text class="text-[15px] font-semibold text-dev-foreground">Wiki entry changed on disk</Text>
-            <Text class="text-[12px] text-dev-muted">{conflict()!.current ? "Compare the disk version with your proposed change." : "The entry was removed on disk."}</Text>
+            <Text class="text-(length:--text-heading) font-semibold text-dev-foreground">Wiki entry changed on disk</Text>
+            <Text class="text-xs text-dev-muted">{conflict()!.current ? "Compare the disk version with your proposed change." : "The entry was removed on disk."}</Text>
             {compare() && (
               <DiffView class="min-h-0 flex-1" language="markdown" softWrap fontSize={scaleFont(12)}
                 oldValue={conflict()!.current?.source ?? ""}
                 newValue={conflict()!.mutation.kind === "delete" ? "" : (conflict()!.mutation as Exclude<Mutation, { kind: "delete" }>).source} />
             )}
-            {error() && <Text role="alert" class="text-[12px] text-dev-negative">{error()}</Text>}
+            {error() && <Text role="alert" class="text-xs text-dev-negative">{error()}</Text>}
             <View class="flex-row justify-end gap-2">
               <WikiButton label={compare() ? "Hide Comparison" : "Compare"} disabled={locked()} onPress={() => compare.update((value) => !value)} />
               <WikiButton label="Reload" disabled={locked()} onPress={() => {

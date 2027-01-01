@@ -1,4 +1,5 @@
 import { InboxTargetView, type InboxFocus, type AddressReviewRequest, RETRYABLE_REQUEST_STATUSES } from "../ConversationTimeline";
+import { createAutocomplete, type Suggestion } from "../../ui/Autocomplete";
 import { Buffer } from "buffer";
 import { batch, cleanup, computed, effect, signal, token, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
 import { pickFiles } from "../fileDialogs";
@@ -520,13 +521,6 @@ export function createConversationController(props: WorkspaceConversationProps) 
     end: number;
   };
 
-  type AutocompleteItem = {
-    id: string;
-    label: string;
-    detail: string;
-    onSelect: () => void;
-  };
-
   const detectAutocompleteTrigger = (text: string): AutocompleteTrigger | null => {
     const slashMatch = /^\/([^\s]*)$/.exec(text);
     if (slashMatch) {
@@ -765,7 +759,7 @@ export function createConversationController(props: WorkspaceConversationProps) 
     }
   };
 
-  const autocompleteItems = computed<AutocompleteItem[]>(() => {
+  const autocompleteItems = computed<Suggestion[]>(() => {
     const trig = activeTrigger();
     if (!trig) return [];
     if (trig.kind === "slash") {
@@ -995,8 +989,17 @@ export function createConversationController(props: WorkspaceConversationProps) 
   });
 
   const composerFocused = signal(false);
+  const autocomplete = createAutocomplete(autocompleteItems, () => composerFocused() && !props.inactive
+    && !insertMenuOpen() && !approvalMenuOpen() && !modelPickerOpen());
   effect(() => {
     if (props.inactive || !composerFocused()) return;
+    if (autocomplete.visible()) return registerShortcutScope({
+      id: "composer-autocomplete",
+      shortcuts: () => ({
+        left: [{ key: "↑/↓", label: "Move" }, { key: "↵", label: "Accept" }, { key: "Tab", label: "Accept" }],
+        right: [{ key: "esc", label: "Dismiss" }],
+      }),
+    });
     return registerShortcutScope({
       id: "conversation-composer-insert",
       blocksGlobal: false,
@@ -1028,7 +1031,7 @@ export function createConversationController(props: WorkspaceConversationProps) 
 
   const composerInset = computed(() => !props.sidePane && !showEmptyState()
     && !props.actionError && !attachError() && !queuedRequests().length && !background()
-    && !props.warmCompaction && !props.coldWake && !props.composerActions && !autocompleteItems().length
+    && !props.warmCompaction && !props.coldWake && !props.composerActions && !autocomplete.visible()
     ? footerHeight() : 0);
 
   return {
@@ -1040,7 +1043,7 @@ export function createConversationController(props: WorkspaceConversationProps) 
     attemptById, requestById, focusedTimelineId, providerDisplayName, activeAttempt,
     latestRetryableRequest, showLiveResponse, activeProviderName, activeRunMeta, activeRunStatus,
     effectiveLiveSteps, now, focusedRequestId, jumpToLatest, attachError, queuedRequests,
-    editQueuedRequest, stopLabel, backgroundOwner, canCompact, autocompleteItems, composerPlaceholder,
+    editQueuedRequest, stopLabel, backgroundOwner, canCompact, autocomplete, composerPlaceholder,
     composerFocused, pasteFiles, submit, insertMenuOpen, insertComposerToken, attachFiles,
     approvalMenuOpen, currentApprovalOption, approvalScopeLabel, activeApprovalOptions,
     resolvedExecutionOptions, isNetworkLockedOn, isSwitchingProvider, isPrReview, composerContext,

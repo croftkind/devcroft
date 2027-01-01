@@ -3224,7 +3224,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     artifactWorkspaceId, workspaces, chooseWorkspace, windowControlInset, selectedEntry,
     effectiveSidebarCursorId, sidebarStatusById, hasUncommittedChanges, bindMapRef, sidebarRowRefs,
     chooseEntry, unreadReadyEntryIds, sessionResults, toggleRead, toggleSessionPin, openSessionCleanup,
-    sidebarGroups, toggleSessionGroup, query, showChatTitlePill, canvasWidth, headerSpace, compactHeader,
+    sidebarGroups, toggleSessionGroup, query, showChatTitlePill, canvasWidth, compactHeader,
     sessionsHaveAttention, hasSidebarFilter, collapsedSearchGroups, artifactFilter, terminalOpen, usage,
     chatScreen, sidebarDay, inbox, agentActivity, workspaceName, props, openAgentConversation,
     activePrId, inspectorOpen, rightOpen, sessionMainSummary, selectedWorkspaceRepo, editorCheckout,

@@ -463,7 +463,7 @@ export function CommandPalette(props: {
             autoCorrect={false}
             submitBehavior="submit"
             accessibilityLabel="Search Command Palette"
-            class="h-full min-w-0 flex-1 text-[13px] text-dev-foreground placeholder:text-dev-placeholder"
+            class="h-full min-w-0 flex-1 text-(length:--text-ui) text-dev-foreground placeholder:text-dev-placeholder"
             placeholder="Jump to workspaces, tabs, chats, wiki, tools… (@ # / >)"
             value={query()}
             onChange={({ value }) => search(value)}
@@ -474,7 +474,7 @@ export function CommandPalette(props: {
             class="justify-center rounded border border-border px-1.5 py-0.5 hover:bg-dev-row-hover"
             onPress={props.onClose}
           >
-            <Text class="font-mono text-[10px] text-dev-muted">Esc</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-muted">Esc</Text>
           </Button>
         </View>
 
@@ -488,7 +488,7 @@ export function CommandPalette(props: {
                 onPress={() => setPrefixMode(chip.prefix)}
                 class="h-6 items-center justify-center rounded-md border border-transparent px-2 hover:bg-dev-row-hover selected:border-dev-focus/50 selected:bg-dev-glass-selected"
               >
-                <Text class={`font-mono text-[10.5px] ${isSelected() ? "font-semibold text-dev-link" : "text-dev-muted"}`}>
+                <Text class={`font-mono text-(length:--text-meta) ${isSelected() ? "font-semibold text-dev-link" : "text-dev-muted"}`}>
                   {chip.label}
                 </Text>
               </Button>
@@ -504,7 +504,7 @@ export function CommandPalette(props: {
           accessibilityLabel="Command Palette results"
           class="min-h-0 flex-1"
           contentClass="px-1.5 pb-1.5"
-          empty={<Text class="px-3 py-5 text-[12px] text-dev-muted">{emptyMessage()}</Text>}
+          empty={<Text class="px-3 py-5 text-xs text-dev-muted">{emptyMessage()}</Text>}
         >
           {(row) => (
             <View class="min-w-0">
@@ -512,7 +512,7 @@ export function CommandPalette(props: {
                 const current = row();
                 if (current.kind === "header") {
                   return (
-                    <Text class="px-2.5 pb-1 pt-2.5 text-[10px] font-semibold uppercase text-dev-caption">
+                    <Text class="px-2.5 pb-1 pt-2.5 text-(length:--text-meta) font-semibold uppercase text-dev-caption">
                       {current.title}
                     </Text>
                   );
@@ -529,17 +529,17 @@ export function CommandPalette(props: {
                   >
                     <Icon name={entry.icon} size={13} color={isActive() ? token("dev-foreground") : token("dev-muted")} />
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class="line-clamp-1 text-[13px] text-dev-foreground">{entry.title}</Text>
-                      {entry.detail && <Text class="line-clamp-1 font-mono text-[11px] text-dev-muted">{entry.detail}</Text>}
+                      <Text class="line-clamp-1 text-(length:--text-ui) text-dev-foreground">{entry.title}</Text>
+                      {entry.detail && <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{entry.detail}</Text>}
                     </View>
                     {entry.status && (
-                      <Text class="shrink-0 font-mono text-[10px]" style={{ color: entry.status.color }}>
+                      <Text class="shrink-0 font-mono text-(length:--text-meta)" style={{ color: entry.status.color }}>
                         {entry.status.label}
                       </Text>
                     )}
                     {entry.shortcut && (
                       <View class="shrink-0 rounded border border-border bg-dev-field px-1.5 py-0.5">
-                        <Text class="font-mono text-[10px] text-dev-secondary">{entry.shortcut}</Text>
+                        <Text class="font-mono text-(length:--text-meta) text-dev-secondary">{entry.shortcut}</Text>
                       </View>
                     )}
                   </Button>
@@ -550,8 +550,8 @@ export function CommandPalette(props: {
         </List>
 
         <View class="h-8 shrink-0 flex-row items-center justify-between gap-2 border-t border-dev-divider bg-dev-glass-hover px-3">
-          <Text class="font-mono text-[10px] text-dev-caption">↑↓ navigate · ↵ run · @ # / &gt; filter</Text>
-          <Text class="font-mono text-[10px] text-dev-caption">{footerShortcut()} Command Palette</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">↑↓ navigate · ↵ run · @ # / &gt; filter</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">{footerShortcut()} Command Palette</Text>
         </View>
       </DialogSurface>
     </Dialog>

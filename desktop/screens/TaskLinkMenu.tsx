@@ -79,10 +79,10 @@ export function TaskLinkMenu(props: {
         items={options().map((task) => ({ id: task.taskId, label: `#${task.taskNumber} ${task.title}` }))}
         onSelect={({ id }) => void link(id)}>
         <Icon name="checkCircle" size={11} color={token("dev-link")} />
-        <Text class="text-[11px] text-dev-link">Link task</Text>
+        <Text class="text-xs text-dev-link">Link task</Text>
       </MenuButton>
-      {!!message() && <Text class="text-[11px] text-dev-positive">{message()}</Text>}
-      {!!error() && <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>}
+      {!!message() && <Text class="text-xs text-dev-positive">{message()}</Text>}
+      {!!error() && <Text role="alert" class="text-xs text-dev-error-label">{error()}</Text>}
     </View>
   );
 }

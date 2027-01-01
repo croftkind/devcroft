@@ -38,15 +38,15 @@ export function EditorFileList(props: {
   };
 
   return (
-    <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="px-1.5 pb-14">
+    <Scroll fadingEdgeLength={12} class="min-h-0 flex-1" scrollbar={false} contentClass="px-1.5 pb-14">
       {() => {
         if (props.state?.error) {
-          return <Text class="px-2 py-2 text-[11px] text-dev-error">{props.state.error}</Text>;
+          return <Text class="px-2 py-2 text-xs text-dev-error">{props.state.error}</Text>;
         }
         const branch = tree();
         if (branch.folders.length === 0 && branch.files.length === 0) {
           return (
-            <Text class="px-2 py-2 text-[11px] text-dev-subtle">
+            <Text class="px-2 py-2 text-xs text-dev-subtle">
               {props.state?.loading ? "Loading files…" : normalizedFilter() ? "No matching files." : "No files found."}
             </Text>
           );
@@ -91,11 +91,11 @@ export function EditorFileList(props: {
                   }`}
                 >
                   <FileLanguageIcon name={name} size={13} />
-                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
+                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                     {name}
                   </Text>
-                  {!!change()?.additions && <Text class="shrink-0 font-mono text-[10px] text-dev-positive">+{change()!.additions}</Text>}
-                  {!!change()?.deletions && <Text class="shrink-0 font-mono text-[10px] text-dev-negative">−{change()!.deletions}</Text>}
+                  {!!change()?.additions && <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-positive">+{change()!.additions}</Text>}
+                  {!!change()?.deletions && <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-negative">−{change()!.deletions}</Text>}
                   {props.isDirty(path) && <StatusDot color={token("dev-caution")} />}
                 </Button>
               );

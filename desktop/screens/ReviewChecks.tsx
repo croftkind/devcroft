@@ -63,7 +63,7 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
             {rollup === "pending"
               ? <View class="h-1 w-1 rounded-full" style={{ backgroundColor: checkColors[rollup] }} />
               : <Icon name={rollup === "passed" ? "check" : "close"} size={11} color={checkColors[rollup]} />}
-            <Text class="text-[11px] font-medium" style={{ color: checkColors[rollup] }}>
+            <Text class="text-xs font-medium" style={{ color: checkColors[rollup] }}>
               CI {checkLabels[rollup]} · {checks.length} {checks.length === 1 ? "check" : "checks"}
             </Text>
             <Icon name="chevron" size={10} color={checkColors[rollup]} />
@@ -72,8 +72,8 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
       >
         <View class="px-3 pb-1">
           <View class="h-[28px] flex-row items-center justify-between">
-            <Text class="text-[10px] uppercase tracking-[0.6px] text-dev-caption">GitHub checks</Text>
-            <Text class="font-mono text-[10px] text-dev-caption">{shortSha(pr.headOid).toUpperCase()}</Text>
+            <Text class="text-(length:--text-meta) uppercase tracking-[0.6px] text-dev-caption">GitHub checks</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-caption">{shortSha(pr.headOid).toUpperCase()}</Text>
           </View>
           <Scroll class="max-h-[224px]">
             {checks.map((check) => (
@@ -81,8 +81,8 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
                 {check.status === "pending"
                   ? <View class="mr-1 h-1.5 w-1.5 rounded-full bg-dev-caution" />
                   : <Icon name={check.status === "passed" ? "check" : "close"} size={11} color={checkColors[check.status]} />}
-                <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-body">{check.name}</Text>
-                <Text class="shrink-0 font-mono text-[11px] text-dev-caption">
+                <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-body">{check.name}</Text>
+                <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-caption">
                   {check.status === "pending" ? "running" : check.durationSeconds != null
                     ? `${check.durationSeconds}s` : check.status}
                 </Text>

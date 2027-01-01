@@ -132,9 +132,9 @@ export function StartReviewDialog(props: {
           <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-dev-violet/35 bg-dev-violet/10">
             <Icon name="shield" size={13} color={token("dev-violet")} />
           </View>
-          <Text class="shrink-0 text-[14px] font-semibold text-dev-foreground">Start Independent Review</Text>
-          <Text class="shrink-0 text-[12px] text-dev-subtle">·</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-dev-muted">
+          <Text class="shrink-0 text-sm font-semibold text-dev-foreground">Start Independent Review</Text>
+          <Text class="shrink-0 text-xs text-dev-subtle">·</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">
             {props.session.summary.title}
           </Text>
           <IconButton label="Close dialog" icon="close" iconSize={13} disabled={submitting()} onPress={props.onClose} />
@@ -144,11 +144,11 @@ export function StartReviewDialog(props: {
           <View class="gap-2.5 rounded-xl border border-dev-violet/35 bg-dev-violet/10 p-3.5">
             <View class="flex-row items-center gap-1.5">
               <Icon name="shield" size={13} color={token("dev-violet")} />
-              <Text class="text-[12px] font-semibold text-dev-violet">
+              <Text class="text-xs font-semibold text-dev-violet">
                 Fresh Context · Disposable Snapshot (no implementation history)
               </Text>
             </View>
-            <Text class="text-[12px] leading-[18px] text-dev-muted">
+            <Text class="text-xs leading-[18px] text-dev-muted">
               Materializes a full-layout disposable snapshot pinned to the latest checkpoints or manual edits without Main/Child chat history, so builds and tests run freely without locking session checkouts.
             </Text>
             <View class="flex-row flex-wrap items-center gap-1.5 pt-0.5">
@@ -156,11 +156,11 @@ export function StartReviewDialog(props: {
                 const sha = shortSha(repo.latestCheckpointOid || repo.baseOid) || "HEAD";
                 return (
                   <View class="flex-row items-center gap-1 rounded-md border border-dev-violet/35 bg-dev-panel px-2 py-0.5">
-                    <Text class="font-mono text-[10.5px] text-dev-body">{repo.repoName}</Text>
-                    <Text class="font-mono text-[10.5px] text-dev-caption">@</Text>
-                    <Text class="font-mono text-[10.5px] text-dev-violet">{sha}</Text>
+                    <Text class="font-mono text-(length:--text-meta) text-dev-body">{repo.repoName}</Text>
+                    <Text class="font-mono text-(length:--text-meta) text-dev-caption">@</Text>
+                    <Text class="font-mono text-(length:--text-meta) text-dev-violet">{sha}</Text>
                     {repo.writeLockAttemptId ? (
-                      <Text class="font-mono text-[9.5px] text-dev-caution">(checkpoint)</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-caution">(checkpoint)</Text>
                     ) : null}
                   </View>
                 );
@@ -171,8 +171,8 @@ export function StartReviewDialog(props: {
           {readyRepos().length > 1 && (
             <View class="gap-1.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12px] font-medium text-dev-secondary">Focus Repositories (optional)</Text>
-                <Text class="text-[10.5px] text-dev-subtle">
+                <Text class="text-xs font-medium text-dev-secondary">Focus Repositories (optional)</Text>
+                <Text class="text-(length:--text-meta) text-dev-subtle">
                   {selectedRepos().length > 0
                     ? `${selectedRepos().length} focused (all siblings mounted)`
                     : "Auto-focuses modified repositories"}
@@ -190,11 +190,11 @@ export function StartReviewDialog(props: {
                       class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-panel px-2.5 hover:bg-dev-hover selected:border-dev-violet/35 selected:bg-dev-violet/10"
                     >
                       <StatusDot color={chosen() ? token("dev-violet") : repo.modified ? token("dev-positive") : token("dev-subtle")} />
-                      <Text class={`font-mono text-[11px] ${chosen() ? "font-semibold text-dev-foreground" : "text-dev-secondary"}`}>
+                      <Text class={`font-mono text-(length:--text-meta) ${chosen() ? "font-semibold text-dev-foreground" : "text-dev-secondary"}`}>
                         {repo.repoName}
                       </Text>
                       {repo.modified && (
-                        <Text class="font-mono text-[9.5px] text-dev-positive">+{repo.linesAdded}</Text>
+                        <Text class="font-mono text-(length:--text-meta) text-dev-positive">+{repo.linesAdded}</Text>
                       )}
                     </Button>
                   );
@@ -204,13 +204,13 @@ export function StartReviewDialog(props: {
           )}
 
           <View class="gap-1.5">
-            <Text class="text-[12px] font-medium text-dev-secondary">Review Focus</Text>
+            <Text class="text-xs font-medium text-dev-secondary">Review Focus</Text>
             <Input
               accessibilityLabel="Review Focus"
               autoFocus
               multiline
               readonly={submitting()}
-              class="h-[88px] rounded-xl border border-dev-field-outline bg-dev-field p-3 text-[13px] leading-[20px] text-dev-foreground placeholder:text-dev-caption focus:border-dev-violet/35"
+              class="h-[88px] rounded-xl border border-dev-field-outline bg-dev-field p-3 text-(length:--text-ui) leading-[20px] text-dev-foreground placeholder:text-dev-caption focus:border-dev-violet/35"
               placeholder="What should the independent reviewer focus on?"
               value={prompt()}
               onChange={({ value }) => prompt.set(value)}
@@ -220,8 +220,8 @@ export function StartReviewDialog(props: {
           <View class="gap-2.5 rounded-xl border border-dev-outline bg-dev-canvas px-3 py-2.5">
             <View class="flex-row items-center justify-between gap-2">
               <View class="min-w-0 flex-1 gap-0.5">
-                <Text class="text-[12px] text-dev-secondary">Reviewer Provider &amp; Model</Text>
-                <Text class="text-[10.5px] text-dev-subtle">Independent model / effort for review</Text>
+                <Text class="text-xs text-dev-secondary">Reviewer Provider &amp; Model</Text>
+                <Text class="text-(length:--text-meta) text-dev-subtle">Independent model / effort for review</Text>
               </View>
               <View class="shrink-0 flex-row items-center gap-1">
                 <WorkspaceModelPicker
@@ -233,11 +233,11 @@ export function StartReviewDialog(props: {
             </View>
           </View>
 
-          {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
+          {error() ? <Text role="alert" class="text-xs text-dev-error">{error()}</Text> : null}
         </Scroll>
 
         <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-divider bg-dev-glass-hover px-4">
-          <Text class="font-mono text-[11px] text-dev-caption">
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">
             {submitting() ? "Preparing disposable snapshot…" : "⌘↵ to launch review"}
           </Text>
           <View class="flex-row items-center gap-3">
@@ -247,7 +247,7 @@ export function StartReviewDialog(props: {
               onPress={props.onClose}
               class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover focus-visible:border-dev-focus"
             >
-              <Text class="text-[12.5px] font-medium text-dev-secondary">Cancel</Text>
+              <Text class="text-(length:--text-ui) font-medium text-dev-secondary">Cancel</Text>
             </Button>
             <Button embedded
               accessibilityLabel="Start Review"
@@ -256,7 +256,7 @@ export function StartReviewDialog(props: {
               class="h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-dev-action-hover focus-visible:border-dev-focus disabled:opacity-45"
             >
               <Icon name="shield" size={13} color={token("primary-foreground")} />
-              <Text class="text-[12.5px] font-semibold text-dev-on-primary">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-on-primary">
                 {submitting() ? "Starting…" : "Start Review"}
               </Text>
             </Button>

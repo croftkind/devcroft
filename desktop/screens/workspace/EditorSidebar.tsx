@@ -89,10 +89,10 @@ export function createEditorSidebar(controller: WorkspaceController) {
                 <View
                   role="button"
                   accessibilityLabel="Select repository"
-                  class="h-[30px] flex-row items-center gap-1.5 rounded-[10px] border border-dev-divider bg-dev-row px-2 hover:bg-dev-row-hover"
+                  class="h-[30px] flex-row items-center gap-1.5 rounded-(--radius-row) border border-dev-divider bg-dev-row px-2 hover:bg-dev-row-hover"
                 >
                   <Icon name={!hasSelection ? "grid" : repo ? "folder" : "layers"} size={12} color={hasSelection ? token("dev-link") : token("dev-caption")} />
-                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] font-medium ${hasSelection ? "text-dev-foreground" : "text-dev-muted"}`}>
+                  <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) font-medium ${hasSelection ? "text-dev-foreground" : "text-dev-muted"}`}>
                     {!hasSelection ? "Select repository…" : repo ? repo.repoName : "Workspace Root"}
                   </Text>
                   <Icon name="chevron" size={10} color={token("dev-caption")} />
@@ -100,10 +100,10 @@ export function createEditorSidebar(controller: WorkspaceController) {
               )}
             >
               <View class="flex-row items-center justify-between px-2 py-1">
-                <Text class="text-[10px] font-semibold uppercase tracking-wide text-dev-subtle">
+                <Text class="text-(length:--text-meta) font-semibold uppercase tracking-wide text-dev-subtle">
                   Repositories
                 </Text>
-                <Text class="font-mono text-[10px] text-dev-placeholder">{activeRepos().length}</Text>
+                <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">{activeRepos().length}</Text>
               </View>
               {activeRepos().map((item) => {
                 const isSelected = currentRepoSelection === item.workspaceRepoId;
@@ -115,12 +115,12 @@ export function createEditorSidebar(controller: WorkspaceController) {
                   >
                     <Icon name="folder" size={12} color={isSelected ? token("dev-link") : token("dev-caption")} />
                     <View class="min-w-0 flex-1 gap-0.5">
-                      <Text class={`line-clamp-1 font-mono text-[11.5px] ${isSelected ? "font-semibold text-dev-foreground" : "text-dev-body"}`}>
+                      <Text class={`line-clamp-1 font-mono text-(length:--text-meta) ${isSelected ? "font-semibold text-dev-foreground" : "text-dev-body"}`}>
                         {item.repoName}
                       </Text>
                       <View class="flex-row items-center gap-1">
                         <Icon name="branch" size={9} color={token("dev-caption")} />
-                        <Text class="font-mono text-[10px] text-dev-caption">
+                        <Text class="font-mono text-(length:--text-meta) text-dev-caption">
                           {item.defaultBranch || "main"}
                           {item.indexedCommitSha ? ` · ${shortSha(item.indexedCommitSha)}` : ""}
                         </Text>
@@ -138,10 +138,10 @@ export function createEditorSidebar(controller: WorkspaceController) {
               >
                 <Icon name="layers" size={12} color={currentRepoSelection === "" ? token("dev-link") : token("dev-caption")} />
                 <View class="min-w-0 flex-1 gap-0.5">
-                  <Text class={`line-clamp-1 font-mono text-[11.5px] ${currentRepoSelection === "" ? "font-semibold text-dev-foreground" : "text-dev-body"}`}>
+                  <Text class={`line-clamp-1 font-mono text-(length:--text-meta) ${currentRepoSelection === "" ? "font-semibold text-dev-foreground" : "text-dev-body"}`}>
                     Workspace Root
                   </Text>
-                  <Text class="font-mono text-[10px] text-dev-caption">AGENTS.md · skills/</Text>
+                  <Text class="font-mono text-(length:--text-meta) text-dev-caption">AGENTS.md · skills/</Text>
                 </View>
                 {currentRepoSelection === "" && <Icon name="check" size={11} color={token("dev-positive")} />}
               </MenuItem>
@@ -152,7 +152,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
                 onSelect={() => void syncAllRepos()}
               >
                 <Icon name="refresh" size={11} color={token("dev-link")} />
-                <Text class="text-[11px] font-medium text-dev-link">
+                <Text class="text-xs font-medium text-dev-link">
                   {refreshingRepos() ? "Refreshing…" : "Refresh all repositories"}
                 </Text>
               </MenuItem>
@@ -163,7 +163,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
               label="Refresh repository files"
               icon="refresh"
               iconSize={12}
-              class="h-[30px] w-[30px] rounded-[10px] border border-dev-divider bg-dev-row"
+              class="h-[30px] w-[30px] rounded-(--radius-row) border border-dev-divider bg-dev-row"
               color={token("dev-muted")}
               onPress={refreshCurrentFiles}
             />
@@ -172,19 +172,19 @@ export function createEditorSidebar(controller: WorkspaceController) {
 
         {editorSession()?.summary.cleanupPhase === "active" && !hasSelection && (
           <MenuButton accessibilityLabel="Check out to edit" disabled={checkingOut()}
-            class="mx-2 h-7 flex-row items-center gap-1 rounded px-1 hover:bg-dev-card"
+            class="mx-2 h-7 flex-row items-center gap-1 rounded px-1 hover:bg-dev-glass-hover"
             items={activeRepos().map((item) => ({ id: item.workspaceRepoId, label: item.repoName }))}
             onSelect={({ id }) => void checkoutForEditor(id)}>
             <Icon name="plus" size={10} />
-            <Text class="text-[11px] text-dev-link">{checkingOut() ? "Checking out…" : "Check out to edit"}</Text>
+            <Text class="text-xs text-dev-link">{checkingOut() ? "Checking out…" : "Check out to edit"}</Text>
           </MenuButton>
         )}
         {hasSelection ? (
           <>
             <View class="shrink-0 flex-row items-center justify-between px-3 pb-1 pt-2">
               <View class="flex-row items-center gap-1.5">
-                <Text class="text-[10px] font-semibold uppercase tracking-[0.6px] text-dev-subtle">Files</Text>
-                <Text class="font-mono text-[10px] text-dev-placeholder">
+                <Text class="text-(length:--text-meta) font-semibold uppercase tracking-[0.6px] text-dev-subtle">Files</Text>
+                <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">
                   {fileListState?.loading ? "…" : fileCount}
                 </Text>
               </View>
@@ -196,17 +196,17 @@ export function createEditorSidebar(controller: WorkspaceController) {
                     popupWidth={260}
                     trigger={<View role="button" accessibilityLabel="Editor checkout" class="h-6 min-w-0 shrink flex-row items-center gap-1 rounded-md px-1 hover:bg-dev-row-hover">
                       <Icon name="branch" size={10} color={token("dev-link")} />
-                      <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10px] text-dev-muted">{editorBranch() || "main"}</Text>
+                      <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{editorBranch() || "main"}</Text>
                       {editorCheckout()?.writeLockAttemptId && <Icon name="lock" size={10} color={token("dev-caution")} />}
                       <Icon name="chevron" size={10} />
                     </View>}>
                     <MenuItem accessibilityLabel="Editor canonical checkout" onSelect={() => selectWorkspaceRepo(editorSourceId() ?? null)}
                       class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-dev-panel">
                       <Icon name="branch" size={11} color={token("dev-positive")} />
-                      <Text class="flex-1 font-mono text-[11px] text-dev-body">{repo.defaultBranch || "main"} · default</Text>
+                      <Text class="flex-1 font-mono text-(length:--text-meta) text-dev-body">{repo.defaultBranch || "main"} · default</Text>
                       {!editorSession() && <Icon name="check" size={11} />}
                     </MenuItem>
-                    <Text class="px-2 text-[10px] uppercase text-dev-muted">Session checkouts</Text>
+                    <Text class="px-2 text-(length:--text-meta) uppercase text-dev-muted">Session checkouts</Text>
                     {() => editorOptions().map((checkout) => {
                       const { session } = checkout;
                       return <MenuItem accessibilityLabel={`Editor checkout: ${session.summary.title}`}
@@ -214,14 +214,14 @@ export function createEditorSidebar(controller: WorkspaceController) {
                         class="flex-row items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-dev-panel">
                         <Icon name={checkout.writeLockAttemptId ? "lock" : "branch"} size={11} color={token("dev-link")} />
                         <View class="min-w-0 flex-1">
-                          <Text class="line-clamp-1 font-mono text-[11px] text-dev-body">{checkout.branchName || "detached"}</Text>
-                          <Text class="line-clamp-1 text-[10px] text-dev-muted">{session.summary.title}</Text>
+                          <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-body">{checkout.branchName || "detached"}</Text>
+                          <Text class="line-clamp-1 text-(length:--text-meta) text-dev-muted">{session.summary.title}</Text>
                         </View>
                         {editorSessionId() === session.summary.sessionId && checkout.workspaceRepoId === targetRepoId && <Icon name="check" size={11} />}
                       </MenuItem>;
                     })}
                     {() => (checkoutList.fetching() || checkoutList.failed() || !editorOptions().length) &&
-                      <Text class="px-2 py-1 text-[11px] text-dev-muted">{checkoutList.fetching() ? "Loading checkouts…" : checkoutList.failed() ? "Some checkouts could not be loaded." : "No session checkouts"}</Text>}
+                      <Text class="px-2 py-1 text-xs text-dev-muted">{checkoutList.fetching() ? "Loading checkouts…" : checkoutList.failed() ? "Some checkouts could not be loaded." : "No session checkouts"}</Text>}
                   </Menu>
                 </View>
               )}
@@ -253,7 +253,7 @@ export function createEditorSidebar(controller: WorkspaceController) {
           </>
         ) : (
           <View class="px-3 py-4">
-            <Text class="text-[11.5px] leading-[17px] text-dev-caption">
+            <Text class="text-xs leading-[17px] text-dev-caption">
               Select a repository from the list or dropdown above to browse its files.
             </Text>
           </View>

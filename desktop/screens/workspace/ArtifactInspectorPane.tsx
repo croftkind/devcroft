@@ -1,9 +1,9 @@
-import { actionMenuItemClass, conversationTitle } from "../SidebarConversationRow";
+import { conversationTitle } from "../SidebarConversationRow";
 import { WorkspaceModelPicker } from "../WorkspaceModelPicker";
 import { token, Scroll, View, computed, effect, keymap, signal, type InputRef, type ViewRef } from "nsh";
 import { Text, Input } from "../fontScale";
 import { TitleBar } from "nsh/base";
-import { MenuButton, Button } from "../../ui";
+import { Choice, Button, PopupRow } from "../../ui";
 import { PaneFocusRing } from "../navigation/PaneFocusRing";
 import { registerShortcutScope, setActivePane } from "../navigation/navigationStore";
 import { registerPane } from "../navigation/paneRegistry";
@@ -40,7 +40,7 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
     return (
       <>
         {task && <Button embedded accessibilityLabel={`Open task #${task.taskNumber}`} class={toolbarButtonClass} onPress={() => { close(); openTask(task.taskId); }}>
-          <Text class="font-mono text-[10.5px] text-dev-caption">Task #{task.taskNumber}</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">Task #{task.taskNumber}</Text>
         </Button>}
         <Button embedded accessibilityLabel={origin.sessionId ? "Back to session" : "Back to chat"}
           class={toolbarButtonClass} onPress={() => { close(); returnToArtifactConversation(); }}>
@@ -127,23 +127,23 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
         )}
         <Scroll class="min-h-0 flex-1" contentClass="gap-1 px-3 pt-4">
           <Button embedded accessibilityLabel="Discuss in new session" class={toolbarButtonClass} onPress={() => questionInput?.focus()}>
-            <Text class="text-[13px] font-semibold text-dev-body">Ask about this artifact</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-dev-body">Ask about this artifact</Text>
           </Button>
           {suggestions().map(([label, question]) => (
-            <Button accessibilityLabel={label} embedded class={actionMenuItemClass} onPress={() => {
+            <PopupRow accessibilityLabel={label} onPress={() => {
               updateArtifactDraft({ prompt: question });
               questionInput?.focus();
             }}>
               <Icon name="spark" size={11} color={token("dev-violet")} />
               <Text class="text-xs text-dev-secondary">{label}</Text>
-            </Button>
+            </PopupRow>
           ))}
         </Scroll>
-        {!!actionError() && <Text role="alert" class="px-3 text-[11px] text-dev-error">{actionError()}</Text>}
-        <View class="m-2.5 shrink-0 rounded-[14px] border border-dev-divider bg-dev-row p-2.5">
+        {!!actionError() && <Text role="alert" class="px-3 text-xs text-dev-error">{actionError()}</Text>}
+        <View class="m-2.5 shrink-0 rounded-(--radius-popup) border border-dev-divider bg-dev-row p-2.5">
           {artifactChatDraft() && artifactChatDraft()!.anchor.selection.kind !== "document" && (
             <View class="mb-1 flex-row items-center gap-1">
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-dev-link">{artifactChatDraft()!.anchor.selection.quote}</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-link">{artifactChatDraft()!.anchor.selection.quote}</Text>
               <IconButton label="Clear referenced passage" icon="close" iconSize={11} onPress={() => {
                 const draft = artifactChatDraft()!;
                 updateArtifactDraft({ anchor: { ...draft.anchor, selection: { kind: "document", quote: title() } } });
@@ -152,7 +152,7 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
           )}
           <Input ref={(node) => { questionInput = node; }} accessibilityLabel="Artifact question" multiline readonly={actionBusy()} value={prompt()} onChange={({ value }) => updateArtifactDraft({ prompt: value })}
             onFocus={() => questionFocused.set(true)} onBlur={() => questionFocused.set(false)}
-            placeholder="Ask a question…" class="h-10 text-[12px] text-dev-foreground placeholder:text-dev-placeholder" />
+            placeholder="Ask a question…" class="h-10 text-xs text-dev-foreground placeholder:text-dev-placeholder" />
           <View class="flex-row items-center justify-end gap-1">
             <WorkspaceModelPicker compact instances={activeProfile()?.providerInstances ?? []} value={selection()} onChange={(selection) => updateArtifactDraft({ selection })} />
             <Button iconOnly embedded accessibilityLabel="Send artifact question" disabled={actionBusy() || !prompt().trim() || !selection().providerInstanceId} onPress={submit}
@@ -180,18 +180,14 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
 
     const headerContent = () => (
       <>
-        <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] text-dev-muted">{artifactSessionTitle()}</Text>
-        <MenuButton
-          accessibilityLabel="Choose session thread"
-          class={`${toolbarButtonClass} min-w-0 flex-1 justify-start`}
-          disabled={threads().length < 2}
-          items={threads().map((thread) => ({ ...thread, checked: thread.id === conversationId() }))}
-          onSelect={({ id }) => selectSessionConversation(id)}
-        >
+        <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-muted">{artifactSessionTitle()}</Text>
+        <Choice label="Choose session thread" class="flex-1 justify-start"
+          disabled={threads().length < 2} items={threads()} value={conversationId()}
+          onChange={id => selectSessionConversation(id)}>
           <Icon name="bubble" size={12} />
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11px] font-semibold text-dev-body">{selected()?.label ?? conversationTitle(origin())}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-xs font-semibold text-dev-body">{selected()?.label ?? conversationTitle(origin())}</Text>
           {threads().length > 1 && <Icon name="chevron" size={10} />}
-        </MenuButton>
+        </Choice>
         {!inspectorDocked() && <IconButton label="Close artifact inspector" icon="close" iconSize={12} onPress={() => setInspectorOpen(false)} />}
       </>
     );
@@ -220,7 +216,7 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
             <ConversationSurface workspaceId={artifactWorkspaceId()} snapshot={activeSnapshot()!} session={artifactSession()} sidePane />
           </>
         ) : (
-          <Text class="px-3 py-3 text-[12px] text-dev-muted">
+          <Text class="px-3 py-3 text-xs text-dev-muted">
             {actionError() || "Loading conversation…"}
           </Text>
         )}

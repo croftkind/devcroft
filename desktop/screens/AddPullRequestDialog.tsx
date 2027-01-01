@@ -145,9 +145,9 @@ export function AddPullRequestDialog(props: {
           <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-dev-violet/35 bg-dev-violet/10">
             <Icon name="branch" size={13} color={token("dev-violet")} />
           </View>
-          <Text class="shrink-0 text-[14px] font-semibold text-dev-foreground">Add Pull Request</Text>
-          <Text class="shrink-0 text-[12px] text-dev-subtle">·</Text>
-          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[12px] text-dev-muted">
+          <Text class="shrink-0 text-sm font-semibold text-dev-foreground">Add Pull Request</Text>
+          <Text class="shrink-0 text-xs text-dev-subtle">·</Text>
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-xs text-dev-muted">
             {props.workspace.summary.name}
           </Text>
           <View class="flex-1" />
@@ -163,7 +163,7 @@ export function AddPullRequestDialog(props: {
         {/* Body */}
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
           <View class="gap-1.5">
-            <Text class="text-[12px] font-medium text-dev-secondary">GitHub PR URL or Reference</Text>
+            <Text class="text-xs font-medium text-dev-secondary">GitHub PR URL or Reference</Text>
             <Input
               accessibilityLabel="GitHub PR URL or Reference"
               autoFocus
@@ -171,7 +171,7 @@ export function AddPullRequestDialog(props: {
               autoCapitalize="none"
               readonly={submitting() || !!addingKey()}
               placeholder={`https://github.com/org/${firstRepoName()}/pull/82 or ${secondRepoName()}#42`}
-              class="h-10 rounded-xl border border-dev-field-outline bg-dev-field px-3 font-mono text-[12.5px] text-dev-foreground placeholder:text-dev-subtle focus:border-dev-focus"
+              class="h-10 rounded-xl border border-dev-field-outline bg-dev-field px-3 font-mono text-(length:--text-ui) text-dev-foreground placeholder:text-dev-subtle focus:border-dev-focus"
               value={reference()}
               onChange={({ value }) => reference.set(value)}
               submitBehavior="submit"
@@ -181,7 +181,7 @@ export function AddPullRequestDialog(props: {
 
           <View class="flex-row items-start gap-3">
             <View class="min-w-0 flex-1 gap-1.5">
-              <Text class="text-[12px] font-medium text-dev-secondary">Repository</Text>
+              <Text class="text-xs font-medium text-dev-secondary">Repository</Text>
               <Select
                 accessibilityLabel="Repository"
                 disabled={activeRepos().length === 0 || submitting() || !!addingKey()}
@@ -196,7 +196,7 @@ export function AddPullRequestDialog(props: {
                 popupMinWidth={220}
                 trigger={(
                   <View class="h-9 flex-row items-center justify-between gap-2 rounded-xl border border-dev-field-outline bg-dev-field px-3">
-                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[12.5px] text-dev-foreground">
+                    <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-ui) text-dev-foreground">
                       {activeRepos().find((r) => r.workspaceRepoId === selectedRepoId())?.repoName ?? "No repositories"}
                     </Text>
                     <Icon name="chevron" size={11} color={token("dev-caption")} />
@@ -206,14 +206,14 @@ export function AddPullRequestDialog(props: {
             </View>
 
             <View class="w-[152px] shrink-0 gap-1.5">
-              <Text class="text-[12px] font-medium text-dev-secondary">PR Number</Text>
+              <Text class="text-xs font-medium text-dev-secondary">PR Number</Text>
               <Input
                 accessibilityLabel="PR Number"
                 autoCorrect={false}
                 autoCapitalize="none"
                 readonly={submitting() || !!addingKey()}
                 placeholder="# 82"
-                class="h-9 rounded-xl border border-dev-field-outline bg-dev-field px-3 font-mono text-[12.5px] text-dev-foreground placeholder:text-dev-subtle focus:border-dev-focus"
+                class="h-9 rounded-xl border border-dev-field-outline bg-dev-field px-3 font-mono text-(length:--text-ui) text-dev-foreground placeholder:text-dev-subtle focus:border-dev-focus"
                 value={prNumber()}
                 onChange={({ value }) => prNumber.set(value)}
                 submitBehavior="submit"
@@ -227,12 +227,12 @@ export function AddPullRequestDialog(props: {
             accessibilityLabel="Watch for updates and CI changes"
             disabled={submitting() || !!addingKey()}
             onPress={() => watchUpdates.update((v) => !v)}
-            class="flex-row items-center gap-3 rounded-xl border border-dev-outline bg-dev-canvas px-3.5 py-3 hover:bg-dev-hover"
+            class="flex-row items-center gap-3 rounded-xl border border-dev-outline bg-dev-canvas px-3.5 py-3 hover:bg-dev-glass-hover"
           >
             <Icon name="eye" size={15} color={watchUpdates() ? token("dev-link") : token("dev-caption")} />
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-semibold text-dev-foreground">Watch for updates &amp; CI changes</Text>
-              <Text class="text-[11px] text-dev-subtle">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Watch for updates &amp; CI changes</Text>
+              <Text class="text-xs text-dev-subtle">
                 Notify Inbox on new review comments, force-pushes, or failing checks.
               </Text>
             </View>
@@ -250,26 +250,26 @@ export function AddPullRequestDialog(props: {
           {/* Open PRs in workspace repos */}
           <View class="gap-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-subtle">
+              <Text class="text-(length:--text-meta) font-semibold uppercase tracking-wide text-dev-subtle">
                 Open PRs in Workspace Repos
               </Text>
-              <Text class="font-mono text-[10.5px] text-dev-placeholder">Click to add</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">Click to add</Text>
             </View>
 
             <View class="overflow-hidden rounded-xl border border-dev-outline bg-dev-canvas">
               {loadingOpenPrs() ? (
                 <View class="flex-row items-center justify-center gap-2 py-6">
                   <Spinner size={12} color={token("dev-link")} label="Loading open PRs" />
-                  <Text class="text-[11.5px] text-dev-caption">Loading open pull requests…</Text>
+                  <Text class="text-xs text-dev-caption">Loading open pull requests…</Text>
                 </View>
               ) : openPrsError() ? (
                 <View class="gap-1 px-3.5 py-4">
-                  <Text class="text-[11.5px] text-dev-muted">Could not load open pull requests from GitHub.</Text>
-                  <Text class="text-[11px] text-dev-caption">{openPrsError()}</Text>
+                  <Text class="text-xs text-dev-muted">Could not load open pull requests from GitHub.</Text>
+                  <Text class="text-xs text-dev-caption">{openPrsError()}</Text>
                 </View>
               ) : openPrs().length === 0 ? (
                 <View class="px-3.5 py-5">
-                  <Text class="text-center text-[11.5px] text-dev-caption">
+                  <Text class="text-center text-xs text-dev-caption">
                     No open pull requests found in workspace repositories.
                   </Text>
                 </View>
@@ -286,29 +286,29 @@ export function AddPullRequestDialog(props: {
                       >
                         <View class="min-w-0 flex-1 gap-0.5">
                           <View class="flex-row items-center gap-1.5">
-                            <Text class="shrink-0 font-mono text-[11.5px] text-dev-subtle">#{item.prNumber}</Text>
-                            <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
+                            <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-subtle">#{item.prNumber}</Text>
+                            <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) font-semibold text-dev-foreground">
                               {item.title}
                             </Text>
                           </View>
                           <View class="flex-row flex-wrap items-center gap-1.5">
-                            <Text class="font-mono text-[11px] text-dev-subtle">{item.repoName}</Text>
+                            <Text class="font-mono text-(length:--text-meta) text-dev-subtle">{item.repoName}</Text>
                             {item.author ? (
                               <>
-                                <Text class="text-[10.5px] text-dev-subtle">·</Text>
-                                <Text class="font-mono text-[11px] text-dev-caption">@{item.author}</Text>
+                                <Text class="text-(length:--text-meta) text-dev-subtle">·</Text>
+                                <Text class="font-mono text-(length:--text-meta) text-dev-caption">@{item.author}</Text>
                               </>
                             ) : null}
                             {item.isDraft && (
                               <>
-                                <Text class="text-[10.5px] text-dev-subtle">·</Text>
-                                <Text class="font-mono text-[11px] text-dev-muted">Draft</Text>
+                                <Text class="text-(length:--text-meta) text-dev-subtle">·</Text>
+                                <Text class="font-mono text-(length:--text-meta) text-dev-muted">Draft</Text>
                               </>
                             )}
                             {item.reviewRequested && (
                               <>
-                                <Text class="text-[10.5px] text-dev-subtle">·</Text>
-                                <Text class="font-mono text-[11px] text-dev-caution">review requested</Text>
+                                <Text class="text-(length:--text-meta) text-dev-subtle">·</Text>
+                                <Text class="font-mono text-(length:--text-meta) text-dev-caution">review requested</Text>
                               </>
                             )}
                           </View>
@@ -317,16 +317,16 @@ export function AddPullRequestDialog(props: {
                         {item.alreadyWatched ? (
                           <View class="h-7 shrink-0 flex-row items-center gap-1 rounded-lg border border-dev-positive/35 bg-dev-positive/10 px-2.5">
                             <Icon name="eye" size={11} color={token("dev-positive")} />
-                            <Text class="text-[11px] font-medium text-dev-positive">Watching</Text>
+                            <Text class="text-xs font-medium text-dev-positive">Watching</Text>
                           </View>
                         ) : (
                           <Button embedded
                             accessibilityLabel={`Watch PR #${item.prNumber} in ${item.repoName}`}
                             disabled={submitting() || !!addingKey()}
                             onPress={() => void addDiscovered(item)}
-                            class="h-7 shrink-0 flex-row items-center gap-1 rounded-lg border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-hover disabled:opacity-45"
+                            class="h-7 shrink-0 flex-row items-center gap-1 rounded-lg border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-glass-hover disabled:opacity-45"
                           >
-                            <Text class="text-[11px] font-medium text-dev-body">
+                            <Text class="text-xs font-medium text-dev-body">
                               {busy ? "Adding…" : watchUpdates() ? "+ Watch" : "+ Add"}
                             </Text>
                           </Button>
@@ -339,7 +339,7 @@ export function AddPullRequestDialog(props: {
             </View>
           </View>
 
-          {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
+          {error() ? <Text role="alert" class="text-xs text-dev-error">{error()}</Text> : null}
         </Scroll>
 
         {/* Footer */}
@@ -351,10 +351,10 @@ export function AddPullRequestDialog(props: {
               props.onClose();
               props.onConfigureRules();
             }}
-            class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-dev-card"
+            class="flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-dev-glass-hover"
           >
             <Icon name="eye" size={13} color={token("dev-link")} />
-            <Text class="text-[12px] font-medium text-dev-link">Configure automatic watch rules</Text>
+            <Text class="text-xs font-medium text-dev-link">Configure automatic watch rules</Text>
           </Button>
 
           <View class="flex-row items-center gap-2">
@@ -362,9 +362,9 @@ export function AddPullRequestDialog(props: {
               accessibilityLabel="Cancel"
               disabled={submitting() || !!addingKey()}
               onPress={dismiss}
-              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover disabled:opacity-45"
+              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-glass-hover disabled:opacity-45"
             >
-              <Text class="text-[12px] font-medium text-dev-secondary">Cancel</Text>
+              <Text class="text-xs font-medium text-dev-secondary">Cancel</Text>
             </Button>
             <Button embedded
               accessibilityLabel={watchUpdates() ? "Add & Watch PR" : "Add PR"}
@@ -373,7 +373,7 @@ export function AddPullRequestDialog(props: {
               class="h-8 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-dev-action-hover disabled:opacity-45"
             >
               <Icon name="eye" size={13} color={token("primary-foreground")} />
-              <Text class="text-[12px] font-semibold text-dev-on-primary">
+              <Text class="text-xs font-semibold text-dev-on-primary">
                 {submitting() ? "Adding…" : watchUpdates() ? "Add & Watch PR" : "Add PR"}
               </Text>
             </Button>

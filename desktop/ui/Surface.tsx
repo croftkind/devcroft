@@ -22,13 +22,13 @@ const BADGE_CLASSES: Record<BadgeTone, string> = {
   primary: "border-ring/40 bg-dev-cursor-fill text-ring",
   success: "border-success/40 bg-success/15 text-success",
   warning: "border-warning/40 bg-warning/15 text-warning",
-  destructive: "border-destructive/40 bg-destructive/15 text-destructive",
+  destructive: "border-destructive/40 bg-destructive/15 text-dev-negative",
 };
 
 export function Badge(props: { label: string; tone?: BadgeTone; mono?: boolean; class?: string }) {
   return (
     <View class={`shrink-0 items-center justify-center rounded-sm corner-squircle border px-1.5 py-0.5 ${BADGE_CLASSES[props.tone ?? "neutral"]} ${props.class ?? ""}`}>
-      <Text class={`text-[11px] font-medium ${props.mono ? "font-mono" : ""}`}>{props.label}</Text>
+      <Text class={`text-(length:--text-meta) font-medium ${props.mono ? "font-mono" : ""}`}>{props.label}</Text>
     </View>
   );
 }

@@ -1,3 +1,4 @@
+import { materialMode } from "./ui/materialPolicy";
 import { createEventCursor } from "./screens/conversationStream";
 import { fileLinkPath, resolveFileLink } from "./screens/fileLinks";
 import { isColdWake } from "./screens/coldWake";
@@ -562,6 +563,7 @@ function buildNativeMocks(state: MockState) {
     "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
     "InboxHost.subscribe": async () => ({ close: () => {} }),
     "HostBridge.prefersOpaqueSurfaces": false,
+    "HostBridge.observeDisplayOptions": () => ({ close() {} }),
     "HostBridge.connect": async () => {
       record("HostBridge.connect", []);
       return {
@@ -1582,6 +1584,41 @@ function buildNativeMocks(state: MockState) {
   };
 }
 
+test("window materials respect OS support, accessibility and activation", () => {
+  for (const version of ["14.6", "15.7", "unknown"]) {
+    expect(materialMode("macos", version, false, true)).toBe("vibrancy");
+  }
+  expect(materialMode("macos", "26.3", false, true)).toBe("glass");
+  expect(materialMode("macos", "27.0", false, true)).toBe("interactive");
+  for (const version of ["15", "26", "27"]) {
+    expect(materialMode("macos", version, true, true)).toBe("solid");
+    expect(materialMode("macos", version, false, false)).toBe("solid");
+  }
+  expect(materialMode("linux", "27", false, true)).toBe("solid");
+});
+
+test("the workspace toolbar keeps navigation and utilities reachable at each font preset", async () => {
+  for (const size of [12, 13, 14, 15, 16, 18]) {
+    const app = await open("./App.tsx", {
+      width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+      modules: {
+        "devcroft/native": buildNativeMocks(createFixtureState()),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? String(size) : null },
+      },
+    });
+    await app.waitFor("label:Workspace sections");
+    for (const width of [1440, 900, 540]) {
+      await app.setViewport(width, 800);
+      const tabs = app.layout("label:Workspace sections")!;
+      const utilities = app.layout("label:Workspace utilities")!;
+      expect(tabs.x).toBeGreaterThanOrEqual(0);
+      expect(tabs.x + tabs.width).toBeLessThanOrEqual(width);
+      expect(utilities.x + utilities.width).toBeLessThanOrEqual(width);
+      expect(tabs.y >= utilities.y + utilities.height || tabs.x + tabs.width <= utilities.x).toBe(true);
+    }
+  }
+});
+
 test("session controls and composer follow system appearance changes", async () => {
   const app = await open("./App.tsx", {
     width: 1600,
@@ -1851,7 +1888,7 @@ test("unifies agent activity and global updates in one Inbox with cross-workspac
   const inboxTitle = app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:${task.summary.title}`);
   expect(inboxTitle.fontSize).toBe(13);
   expect(inboxTitle.fontWeight).toBe(500);
-  expect(app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:Inbox destination`).fontSize).toBe(11);
+  expect(app.spanStyle(`label:Jump to thread: ${task.summary.title} >> text:Inbox destination`).fontSize).toBe(12);
   await app.waitFor("label:Collapse Running now >> text:1");
   expect(app.spanStyle("id:inbox-popover >> text:Inbox >> nth=0").fontSize).toBe(15);
   expect(app.texts().includes("2 urgent · 1 running")).toBe(false);
@@ -2238,6 +2275,16 @@ test("the session diff toolbar keeps the mode switch and actions separate at min
   const close = app.layout("label:Close session tools")!;
   expect(editor.x).toBeGreaterThanOrEqual(mode.x + mode.width);
   expect(close.x + close.width).toBeLessThanOrEqual(540);
+
+  await app.press("label:Toggle session inspector");
+  await app.waitFor("label:Session chat pane");
+  await app.type("label:Message", "/net");
+  await app.waitFor("label:Composer autocomplete");
+  expect(app.viewStyle("label:Composer autocomplete")?.boxShadow).toBe(undefined);
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Composer autocomplete")).toBe(false);
+  expect(app.shows("label:Session chat pane")).toBe(true);
+  await app.press("label:Toggle session inspector");
   await app.press("label:Close session tools");
   await app.waitFor("label:Conversation messages");
 });
@@ -2300,8 +2347,8 @@ test("workspace switcher highlights only the hovered row, including the current 
   state.workspaces.push({ ...first, summary: { ...first.summary, workspaceId: "ws-2", name: "Billing" }, sessions: [] });
   const rows = ["General", first.summary.name, "Billing", "New Workspace"];
   for (const [colorScheme, scale, highlight] of [
-    ["dark", "default", "#ffffff19"],
-    ["light", "xlarge", "#22395510"],
+    ["dark", "default", "#ffffff2b"],
+    ["light", "xlarge", "#285cae2e"],
   ] as const) {
     const app = await open("./App.tsx", {
       width: 1440, height: 900, platform: "macos", colorScheme,
@@ -2818,6 +2865,7 @@ test("loads historical messages, jumps to beginning from Diff, and keeps history
   expect(app.shows(stickyTitle)).toBe(false);
   await app.scroll("label:Conversation messages", 500);
   await app.waitFor(stickyTitle);
+  expect(app.shows("label:Workspace sections")).toBe(true);
   const pinnedY = app.layout(stickyTitle)!.y;
   await app.scroll("label:Conversation messages", 500);
   expect(app.layout(stickyTitle)!.y).toBe(pinnedY);
@@ -3183,10 +3231,10 @@ test("manages tasks and subtasks and opens a prelinked session draft", async () 
   expect(comments[0].body).toBe("Ready for feedback");
   await app.press("label:Search tasks and filters");
   await app.press("label:Filter task status");
-  await app.chooseMenuItem("Done");
+  await app.press("Done");
   await app.waitFor("No matching tasks.");
   await app.press("label:Filter task status");
-  await app.chooseMenuItem("All");
+  await app.press("All");
 
   await app.press("label:Edit description");
   await app.type("label:Task description", "Wait for the rollout.");
@@ -4716,11 +4764,11 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   await app.type("label:Message", " before release");
 
   await app.press("label:Choose session thread");
-  await app.chooseMenuItem("Main");
+  await app.press("Main");
   await app.waitFor("Implement per-account rate limiting in api.");
   expect(app.value("label:Message")).toBe("");
   await app.press("label:Choose session thread");
-  await app.chooseMenuItem("Canary follow-up");
+  await app.press("Canary follow-up");
   await app.waitFor("Inspect the canary logs.");
   expect(app.value("label:Message")).toBe("Compare both regions before release");
 
@@ -7498,14 +7546,15 @@ test("Milestone 4.3 General Chats creates, runs, and deletes unsandboxed chats",
   expect(state.calls.some((c) => c.name === "ThreadHost.renameConversation")).toBe(true);
 
   await app.press("label:Chat actions for New general chat — Diagnostics");
+  app.onDialog(dialog => {
+    expect(dialog.buttons).toEqual(["Cancel", "Delete permanently"]);
+    return "Cancel";
+  });
   await app.press("label:Delete New general chat — Diagnostics");
-  await app.keyboard.press("mod+k");
-  expect(app.shows("label:Search Command Palette")).toBe(false);
-  await app.press("label:Cancel chat deletion");
   expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(false);
+  app.onDialog(() => "Delete permanently");
   await app.press("label:Chat actions for New general chat — Diagnostics");
   await app.press("label:Delete New general chat — Diagnostics");
-  await app.press("label:Permanently delete chat");
   await app.waitFor("No general chats in this profile yet.");
   expect(state.calls.some((c) => c.name === "ThreadHost.deleteGeneralChat")).toBe(true);
 });
@@ -8256,16 +8305,25 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.waitFor("label:Message");
   await app.type("label:Message", "/net");
   await app.waitFor("label:Autocomplete /network");
-  await app.press("label:Autocomplete /network");
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Autocomplete /network")).toBe(false);
+  expect(app.value("label:Message")).toBe("/net");
+  await app.type("label:Message", "w");
+  await app.waitFor("label:Autocomplete /network");
+  await app.keyboard.press("tab");
+  await app.waitUntil(() => app.value("label:Message") === "");
 
   await app.type("label:Message", "/paste");
   await app.waitFor("label:Autocomplete /paste");
   await app.press("label:Autocomplete /paste");
   await app.waitFor("label:Attached image clipboard-pasted.png");
 
-  await app.type("label:Message", "@");
+  await app.type("label:Message", "@api/src/limiter");
   await app.waitFor("label:Autocomplete @api/src/limiter.rs");
-  await app.press("label:Autocomplete @api/src/limiter.rs");
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("label:Message") === "@api/src/limiter.rs ");
 
   await app.press("label:Add context or attachment");
   await app.waitFor("label:Upload files or images");
@@ -13265,9 +13323,9 @@ test("New linked session selects a committed session branch or a linked PR befor
   await app.press("label:New linked session");
   await app.waitFor("label:Continue existing branch");
   await app.press("label:Continue existing branch");
-  await app.chooseMenuItem("api · devcroft/session-1 (Add rate limiting, committed changes only)");
+  await app.press("api · devcroft/session-1 (Add rate limiting, committed changes only)");
   await app.press("label:Continue existing branch");
-  await app.chooseMenuItem("api · feat/limits (PR #74)");
+  await app.press("api · feat/limits (PR #74)");
   await app.type("label:Message", "Finish limits");
   await app.press("label:Send message");
   await app.waitUntil(() => state.calls.some((c) => c.name === "WorkspaceHost.createSession"));
@@ -13284,7 +13342,7 @@ test("Task branch continuation pins the active source session and clears it when
   await app.press("label:New linked session");
   await app.waitFor("label:Continue existing branch");
   await app.press("label:Continue existing branch");
-  await app.chooseMenuItem("api · devcroft/session-1 (Add rate limiting, committed changes only)");
+  await app.press("api · devcroft/session-1 (Add rate limiting, committed changes only)");
   await app.press("label:Remove task #7");
   expect(app.shows("label:Continue existing branch")).toBe(false);
   await app.type("label:Message", "Unrelated work");

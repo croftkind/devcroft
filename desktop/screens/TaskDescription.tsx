@@ -26,7 +26,7 @@ export function TaskDescriptionEditor(props: {
           putImage={(data) => TaskHost.putImage(props.workspaceId, data)}
           onChange={(value) => props.onChange(value.replace(/\n$/, ""))} onPastePending={props.onPending} onError={error.set} />
       </View>
-      {!!error() && <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text>}
+      {!!error() && <Text role="alert" class="text-xs text-dev-error">{error()}</Text>}
     </View>
   );
 }

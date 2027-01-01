@@ -18,9 +18,9 @@ export const prControlClass =
   "min-h-6 shrink-0 flex-row items-center gap-1 rounded-md corner-squircle border border-dev-outline bg-dev-panel px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected";
 export const prPrimaryClass =
   "min-h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md corner-squircle bg-primary px-2.5 hover:bg-primary/90 disabled:opacity-50";
-export const prControlText = "text-[11px] text-dev-secondary";
+export const prControlText = "text-xs text-dev-secondary";
 
-export const prOptionHeading = "px-1 py-1 text-[10.5px] font-medium text-dev-muted";
+export const prOptionHeading = "px-1 py-1 text-xs font-medium text-dev-muted";
 export const prOptionRow = "min-h-[29px] flex-row items-center gap-2 rounded-md px-1.5 hover:bg-dev-row-hover";
 export const prOptionChip = "min-h-[23px] flex-row items-center rounded-md hover:bg-dev-row-hover selected:bg-dev-row-selected";
 export const prOptionTrigger =

@@ -172,14 +172,14 @@ export function CreateWorkspaceDialog(props: {
           >
             <Icon name="grid" color={accent()} size={13} />
           </View>
-          <Text role="header" class="flex-1 text-[14px] font-semibold text-dev-foreground">Create Workspace</Text>
+          <Text role="header" class="flex-1 text-sm font-semibold text-dev-foreground">Create Workspace</Text>
           <IconButton label="Close workspace dialog" icon="close" iconSize={13} disabled={submitting()} onPress={props.onClose} />
         </View>
 
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-dev-secondary">Workspace Name</Text>
+              <Text class="text-xs font-medium text-dev-secondary">Workspace Name</Text>
               <View class="flex-row items-center gap-1.5">
                 {workspacePalette.map((swatch) => {
                   const selected = () => accent() === swatch;
@@ -205,7 +205,7 @@ export function CreateWorkspaceDialog(props: {
                 autoCapitalize="none"
                 maxLength={64}
                 readonly={submitting()}
-                class="h-10 min-w-0 flex-1 rounded-xl border border-dev-outline bg-dev-field px-3 text-[13.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus"
+                class="h-10 min-w-0 flex-1 rounded-xl border border-dev-outline bg-dev-field px-3 text-sm text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus"
                 value={name()}
                 onChange={({ value }) => name.set(value)}
                 submitBehavior="submit"
@@ -215,18 +215,18 @@ export function CreateWorkspaceDialog(props: {
             {props.dataDir ? (
               <View class="min-w-0 flex-row items-center gap-1.5 pl-[50px]">
                 <Icon name="folder" size={11} color={token("dev-caption")} />
-                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-caption">
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-caption">
                   {props.dataDir}/workspaces/{workspaceSlug(name())}
                 </Text>
               </View>
             ) : null}
-            {nameError() ? <Text role="alert" class="pl-[50px] text-[11px] text-dev-negative">{nameError()}</Text> : null}
+            {nameError() ? <Text role="alert" class="pl-[50px] text-xs text-dev-negative">{nameError()}</Text> : null}
           </View>
 
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-dev-secondary">Profile</Text>
-              <Text class="text-[11px] text-dev-caption">Provider credentials &amp; Git identity</Text>
+              <Text class="text-xs font-medium text-dev-secondary">Profile</Text>
+              <Text class="text-xs text-dev-caption">Provider credentials &amp; Git identity</Text>
             </View>
             {props.profiles.length > 0 && activeProfile() ? (
               <Select
@@ -237,11 +237,11 @@ export function CreateWorkspaceDialog(props: {
                 cover={false}
                 offset={4}
                 trigger={(
-                  <View class="h-10 flex-row items-center gap-2 rounded-xl border border-dev-outline bg-dev-field px-3 hover:bg-dev-hover">
+                  <View class="h-10 flex-row items-center gap-2 rounded-xl border border-dev-outline bg-dev-field px-3 hover:bg-dev-glass-hover">
                     <StatusDot color={token("dev-link")} />
-                    <Text class="shrink-0 text-[12.5px] font-semibold text-dev-foreground">{activeProfile()!.name}</Text>
-                    <Text class="shrink-0 text-[11px] text-dev-subtle">·</Text>
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-subtle">
+                    <Text class="shrink-0 text-(length:--text-ui) font-semibold text-dev-foreground">{activeProfile()!.name}</Text>
+                    <Text class="shrink-0 text-xs text-dev-subtle">·</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-subtle">
                       {activeProfile()!.providerInstances.map((i) => providerMeta(i.provider).name).join(", ") || "No providers"}
                     </Text>
                     <Icon name="chevron" size={12} color={token("dev-caption")} />
@@ -250,13 +250,13 @@ export function CreateWorkspaceDialog(props: {
               />
             ) : (
               <View class="flex-row items-center justify-between gap-2 rounded-xl border border-dev-caution/35 bg-dev-caution/10 px-3 py-2.5">
-                <Text class="flex-1 text-[11.5px] text-dev-caution">Create a profile first to bind provider credentials.</Text>
+                <Text class="flex-1 text-xs text-dev-caution">Create a profile first to bind provider credentials.</Text>
                 <Button embedded
                   accessibilityLabel="Configure Profiles"
                   onPress={() => { props.onClose(); props.onOpenProfiles(); }}
                   class="h-7 items-center justify-center rounded-md bg-dev-foreground px-2.5"
                 >
-                  <Text class="text-[11px] font-semibold text-dev-on-primary">Open Profiles</Text>
+                  <Text class="text-xs font-semibold text-dev-on-primary">Open Profiles</Text>
                 </Button>
               </View>
             )}
@@ -264,8 +264,8 @@ export function CreateWorkspaceDialog(props: {
 
           <View class="gap-2">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-dev-secondary">Repositories</Text>
-              <Text class="font-mono text-[10.5px] text-dev-caption">
+              <Text class="text-xs font-medium text-dev-secondary">Repositories</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-caption">
                 {() => {
                   const statuses = Object.values(cloneStatusByUrl());
                   if (submitting() && repositories().length > 0) {
@@ -285,7 +285,7 @@ export function CreateWorkspaceDialog(props: {
                   ref={(node) => { repositoryField = node; }}
                   accessibilityLabel="Repository Git URL"
                   placeholder="git@github.com:org/repo.git or /path/to/repo"
-                  class="h-full min-w-0 flex-1 font-mono text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
+                  class="h-full min-w-0 flex-1 font-mono text-xs text-dev-foreground placeholder:text-dev-placeholder"
                   autoCorrect={false}
                   autoCapitalize="none"
                   readonly={submitting()}
@@ -296,10 +296,10 @@ export function CreateWorkspaceDialog(props: {
                 />
                 <Button accessibilityLabel="Add" embedded
                   disabled={submitting() || !repositoryInput().trim()}
-                  class="h-7 shrink-0 items-center justify-center rounded-lg bg-dev-hover px-3 hover:bg-dev-hover disabled:opacity-45"
+                  class="h-7 shrink-0 items-center justify-center rounded-lg bg-dev-hover px-3 hover:bg-dev-glass-hover disabled:opacity-45"
                   onPress={() => { appendRepository(repositoryInput()); repositoryField?.focus(); }}
                 >
-                  <Text class="text-[11.5px] font-medium text-dev-body">Add</Text>
+                  <Text class="text-xs font-medium text-dev-body">Add</Text>
                 </Button>
               </View>
               <Button embedded
@@ -310,13 +310,13 @@ export function CreateWorkspaceDialog(props: {
                     .then((picked) => { if (picked) appendRepository(picked); })
                     .catch((err) => repositoryError.set(err instanceof Error ? err.message : String(err)));
                 }}
-                class="h-10 shrink-0 flex-row items-center gap-1.5 rounded-xl border border-dev-outline bg-dev-card px-3 hover:bg-dev-hover disabled:opacity-45"
+                class="h-10 shrink-0 flex-row items-center gap-1.5 rounded-xl border border-dev-outline bg-dev-card px-3 hover:bg-dev-glass-hover disabled:opacity-45"
               >
                 <Icon name="folder" size={13} color={token("dev-link")} />
-                <Text class="text-[12px] font-medium text-dev-foreground">Browse…</Text>
+                <Text class="text-xs font-medium text-dev-foreground">Browse…</Text>
               </Button>
             </View>
-            {repositoryError() ? <Text role="alert" class="text-[11px] text-dev-negative">{repositoryError()}</Text> : null}
+            {repositoryError() ? <Text role="alert" class="text-xs text-dev-negative">{repositoryError()}</Text> : null}
             {() => repositories().length > 0 ? (
               <View class="gap-1.5">
                 {repositories().map((url) => {
@@ -334,7 +334,7 @@ export function CreateWorkspaceDialog(props: {
                       }`}
                     >
                       <Icon name="branch" size={12} color={token("dev-link")} />
-                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-body">{url}</Text>
+                      <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-dev-body">{url}</Text>
                       {() => {
                         const current = phase();
                         if (current === "cloning") {
@@ -399,27 +399,27 @@ export function CreateWorkspaceDialog(props: {
               </View>
             ) : (
               <View class="flex-row items-center justify-between gap-2 rounded-xl border border-dashed border-dev-outline bg-dev-canvas px-3.5 py-3">
-                <Text class="text-[11.5px] text-dev-caption">Paste a Git URL or local repo path above and press Enter.</Text>
-                <Text class="font-mono text-[11px] text-dev-subtle">↵</Text>
+                <Text class="text-xs text-dev-caption">Paste a Git URL or local repo path above and press Enter.</Text>
+                <Text class="font-mono text-(length:--text-meta) text-dev-subtle">↵</Text>
               </View>
             )}
           </View>
 
-          {submitError() ? <Text role="alert" class="text-[12px] text-dev-error">{submitError()}</Text> : null}
+          {submitError() ? <Text role="alert" class="text-xs text-dev-error">{submitError()}</Text> : null}
         </Scroll>
 
         <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-divider bg-dev-glass-hover px-4">
-          <Text class="font-mono text-[11px] text-dev-caption">
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">
             {submitting() ? "Cloning repositories…" : "⌘↵ to create"}
           </Text>
           <View class="flex-row items-center gap-2.5">
             <Button embedded
               accessibilityLabel="Cancel"
               disabled={submitting()}
-              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover"
+              class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-glass-hover"
               onPress={props.onClose}
             >
-              <Text class="text-[12.5px] font-medium text-dev-secondary">Cancel</Text>
+              <Text class="text-(length:--text-ui) font-medium text-dev-secondary">Cancel</Text>
             </Button>
             <Button embedded
               accessibilityLabel="Create Workspace"
@@ -427,7 +427,7 @@ export function CreateWorkspaceDialog(props: {
               class="h-9 items-center justify-center rounded-lg bg-dev-foreground px-4 hover:bg-dev-action-hover disabled:opacity-45"
               onPress={() => void create()}
             >
-              <Text class="text-[12.5px] font-semibold text-dev-on-primary">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-on-primary">
                 {submitting() ? "Creating…" : "Create Workspace"}
               </Text>
             </Button>

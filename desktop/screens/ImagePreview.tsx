@@ -19,11 +19,11 @@ export function ImagePreview(props: { src: string; alt: string; onClose: () => v
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}>
       <View class="h-[85%] w-[90%] gap-3 rounded-xl border border-dev-outline bg-dev-card p-4">
         <View class="flex-row items-center gap-2">
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[14px] font-semibold text-dev-foreground">{props.alt}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-sm font-semibold text-dev-foreground">{props.alt}</Text>
           <IconButton label="Close image preview" icon="close" iconSize={16} onPress={props.onClose} />
         </View>
         {failed() ? (
-          <Text role="alert" class="text-[13px] text-dev-error">Unable to load this image. Check that the file is still available.</Text>
+          <Text role="alert" class="text-(length:--text-ui) text-dev-error">Unable to load this image. Check that the file is still available.</Text>
         ) : (
           <Image src={props.src} accessibilityLabel={props.alt}
             class="min-h-0 w-full flex-1 object-contain" onError={() => failed.set(true)} />

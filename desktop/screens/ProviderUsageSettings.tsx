@@ -7,8 +7,8 @@ import { toolbarButtonClass } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 import type { UsageStore } from "./usageStore";
 
-const detailClass = "text-[12px] text-dev-secondary";
-const subtleClass = "text-[11px] text-dev-muted";
+const detailClass = "text-xs text-dev-secondary";
+const subtleClass = "text-xs text-dev-muted";
 const providerNames: Record<string, string> = {
   codex: "Codex", claude: "Claude", antigravity: "Antigravity", opencode: "OpenCode", scripted: "Scripted",
 };
@@ -77,7 +77,7 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: Us
         <Text class="text-sm font-semibold text-dev-body">Usage and limits</Text>
         <Button embedded accessibilityLabel="Refresh provider usage" class={`${toolbarButtonClass} disabled:opacity-40`}
           disabled={loading()} onPress={refreshUsage}>
-          <Text class="text-[11px] text-dev-body">Refresh</Text>
+          <Text class="text-xs text-dev-body">Refresh</Text>
         </Button>
       </View>
       {!props.profiles.length && <Text class={detailClass}>Add a profile to see provider usage.</Text>}
@@ -85,8 +85,8 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: Us
         const summary = () => summaries()[profile.profileId];
         return (
           <View class="gap-2.5">
-            <Text class="text-[13px] font-semibold text-dev-foreground">{profile.name}</Text>
-            {summary()?.error && <Text role="alert" class="text-[12px] text-dev-negative">Could not load usage. {summary()?.error}</Text>}
+            <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">{profile.name}</Text>
+            {summary()?.error && <Text role="alert" class="text-xs text-dev-negative">Could not load usage. {summary()?.error}</Text>}
             {!profile.providerInstances.length && <Text class={subtleClass}>No provider instances.</Text>}
             {profile.providerInstances.map((instance) => {
               const entry = () => summary()?.entries.find((item) => item.providerInstanceId === instance.providerInstanceId);
@@ -95,7 +95,7 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: Us
                   <View class="flex-row flex-wrap items-center justify-between gap-x-3">
                     <View class="flex-row items-center gap-2">
                       <ProviderIcon provider={instance.provider} size={15} />
-                      <Text class="text-[13px] font-semibold text-dev-foreground">{instance.displayName}</Text>
+                      <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">{instance.displayName}</Text>
                     </View>
                     <Text class={subtleClass}>{providerNames[instance.provider] ?? instance.provider}</Text>
                   </View>

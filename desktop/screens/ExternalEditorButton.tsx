@@ -30,7 +30,7 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
         class="h-full flex-row items-center gap-1 px-2 hover:bg-dev-link/20"
       >
         <EditorIcon editor={externalEditor()} size={13} fallbackColor={token("dev-link")} />
-        <Text class="text-[11px] font-medium text-dev-foreground">{editorStatus() || externalEditor()}</Text>
+        <Text class="text-xs font-medium text-dev-foreground">{editorStatus() || externalEditor()}</Text>
       </Button>
       <Menu
         align="end"
@@ -53,7 +53,7 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
             onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}
           >
             <EditorIcon editor={name} size={13} fallbackColor={token("dev-link")} />
-            <Text class="text-[11px] text-dev-body">{name}</Text>
+            <Text class="text-xs text-dev-body">{name}</Text>
           </MenuItem>
         ))}
       </Menu>

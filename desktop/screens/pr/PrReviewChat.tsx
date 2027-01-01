@@ -25,14 +25,14 @@ export function createPrReviewChat(controller: PrController) {
   const ReviewPrompts = () => (
     <View class="w-full gap-1.5">
       <Button accessibilityLabel="Review PR and draft line comments" embedded
-        class="h-[30px] w-full flex-row items-center gap-2 rounded-md border border-dev-outline px-2 hover:bg-dev-hover"
+        class="h-[30px] w-full flex-row items-center gap-2 rounded-md border border-dev-outline px-2 hover:bg-dev-glass-hover"
         disabled={convActionBusy() || props.instances.length === 0}
         onPress={() => sendPrompt("Review this pull request and draft inline comments for actionable findings.")}
       >
         <Icon name="right" size={11} /><Text class={controlText}>Review PR &amp; draft line comments</Text>
       </Button>
       <Button accessibilityLabel="Check unresolved comments" embedded
-        class="h-[30px] w-full flex-row items-center gap-2 rounded-md border border-dev-outline px-2 hover:bg-dev-hover"
+        class="h-[30px] w-full flex-row items-center gap-2 rounded-md border border-dev-outline px-2 hover:bg-dev-glass-hover"
         disabled={convActionBusy() || props.instances.length === 0}
         onPress={() => sendPrompt("Check the unresolved GitHub review threads and summarize what still needs attention.")}
       >
@@ -85,19 +85,19 @@ export function createPrReviewChat(controller: PrController) {
                 <View class="h-8 w-8 items-center justify-center rounded-xl border border-dev-violet/35 bg-dev-card">
                   <Icon name="branch" size={17} color={token("dev-violet")} />
                 </View>
-                <Text class="text-center text-[13px] font-semibold text-dev-foreground">PR #{pr.prNumber} AI Review Session</Text>
-                <Text class="text-center text-[12px] leading-[18px] text-dev-muted">Summarize this pull request or ask below to review changes and draft inline comments.</Text>
+                <Text class="text-center text-(length:--text-ui) font-semibold text-dev-foreground">PR #{pr.prNumber} AI Review Session</Text>
+                <Text class="text-center text-xs leading-[18px] text-dev-muted">Summarize this pull request or ask below to review changes and draft inline comments.</Text>
                 <Button embedded
                   accessibilityLabel="Summarize PR"
-                  class="mt-2 h-7 w-full flex-row items-center justify-center gap-2 rounded-md border border-transparent bg-dev-row-selected hover:bg-dev-hover"
+                  class="mt-2 h-7 w-full flex-row items-center justify-center gap-2 rounded-md border border-transparent bg-dev-row-selected hover:bg-dev-glass-hover"
                   disabled={convActionBusy() || props.instances.length === 0}
                   onPress={() => sendPrompt("Summarize this pull request, including its purpose, major changes, and relevant test or review risks.")}
                 >
                   <Icon name="spark" size={12} color={token("dev-violet")} />
-                  <Text class="text-[12px] font-medium text-dev-foreground">Summarize PR</Text>
+                  <Text class="text-xs font-medium text-dev-foreground">Summarize PR</Text>
                 </Button>
                 <ReviewPrompts />
-                <Text class="mt-1 border-t border-dev-outline pt-2 font-mono text-[10px] text-dev-muted">
+                <Text class="mt-1 border-t border-dev-outline pt-2 font-mono text-(length:--text-meta) text-dev-muted">
                   {diff()?.files.length ?? 0} files · {unresolvedThreads().length} unresolved · {shortSha(pr.headOid)}
                 </Text>
               </View>
@@ -146,7 +146,7 @@ export function createPrReviewChat(controller: PrController) {
           <View class="flex-1 items-center justify-center gap-2 p-4">
             {convActionError() ? (
               <>
-                <Text role="alert" class="text-center text-[11.5px] text-dev-error">{convActionError()}</Text>
+                <Text role="alert" class="text-center text-xs text-dev-error">{convActionError()}</Text>
                 <Button accessibilityLabel="Retry review chat" embedded
                   class={controlClass}
                   onPress={() => {
@@ -157,7 +157,7 @@ export function createPrReviewChat(controller: PrController) {
                   <Text class={controlText}>Retry review chat</Text>
                 </Button>
               </>
-            ) : <Text class="text-[12px] text-dev-muted">Preparing PR review thread…</Text>}
+            ) : <Text class="text-xs text-dev-muted">Preparing PR review thread…</Text>}
           </View>
         )}
       </>

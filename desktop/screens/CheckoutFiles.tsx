@@ -234,7 +234,7 @@ export function CheckoutFiles(props: {
             onPress={() => openTreeAction("create-file")}
             class="h-5 items-center justify-center rounded border border-dev-outline bg-dev-panel px-1.5 hover:bg-dev-hover disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-dev-body">+ File</Text>
+            <Text class="text-(length:--text-meta) font-medium text-dev-body">+ File</Text>
           </Button>
           <Button embedded
             accessibilityLabel="New folder"
@@ -242,7 +242,7 @@ export function CheckoutFiles(props: {
             onPress={() => openTreeAction("create-folder")}
             class="h-5 items-center justify-center rounded border border-dev-outline bg-dev-panel px-1.5 hover:bg-dev-hover disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-dev-body">+ Folder</Text>
+            <Text class="text-(length:--text-meta) font-medium text-dev-body">+ Folder</Text>
           </Button>
           <Button embedded
             accessibilityLabel="Rename selected entry"
@@ -250,7 +250,7 @@ export function CheckoutFiles(props: {
             onPress={() => openTreeAction("rename")}
             class="h-5 items-center justify-center rounded border border-dev-outline bg-dev-panel px-1.5 hover:bg-dev-hover disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-dev-body">Rename</Text>
+            <Text class="text-(length:--text-meta) font-medium text-dev-body">Rename</Text>
           </Button>
           <Button embedded
             accessibilityLabel="Delete selected entry"
@@ -258,7 +258,7 @@ export function CheckoutFiles(props: {
             onPress={() => openTreeAction("delete")}
             class="h-5 items-center justify-center rounded border border-dev-negative/35 bg-dev-panel px-1.5 hover:bg-dev-negative/20 disabled:opacity-40"
           >
-            <Text class="text-[10px] font-medium text-dev-negative">Delete</Text>
+            <Text class="text-(length:--text-meta) font-medium text-dev-negative">Delete</Text>
           </Button>
         </View>
       )}
@@ -276,7 +276,7 @@ export function CheckoutFiles(props: {
                 : `Delete ${action.targetPath}?`;
         return (
           <View class="mx-2 mb-2 gap-1.5 rounded-lg border border-dev-outline bg-dev-panel p-2">
-            <Text class="text-[10.5px] font-medium text-dev-body">{title}</Text>
+            <Text class="text-(length:--text-meta) font-medium text-dev-body">{title}</Text>
             {action.kind !== "delete" && (
               <Input
                 accessibilityLabel="File tree mutation path"
@@ -285,11 +285,11 @@ export function CheckoutFiles(props: {
                 submitBehavior="submit"
                 onSubmit={() => void submitTreeAction()}
                 placeholder="src/new_file.ts"
-                class="h-7 rounded border border-dev-outline bg-dev-canvas px-2 font-mono text-[11px] text-dev-foreground"
+                class="h-7 rounded border border-dev-outline bg-dev-canvas px-2 font-mono text-(length:--text-meta) text-dev-foreground"
               />
             )}
             {treeError() && (
-              <Text role="alert" class="text-[10.5px] text-dev-error-label">{treeError()}</Text>
+              <Text role="alert" class="text-(length:--text-meta) text-dev-error-label">{treeError()}</Text>
             )}
             <View class="flex-row items-center justify-end gap-1.5">
               <Button embedded
@@ -300,7 +300,7 @@ export function CheckoutFiles(props: {
                 }}
                 class="h-6 items-center justify-center rounded border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
               >
-                <Text class="text-[10.5px] text-dev-secondary">Cancel</Text>
+                <Text class="text-(length:--text-meta) text-dev-secondary">Cancel</Text>
               </Button>
               <Button embedded
                 accessibilityLabel="Confirm file tree action"
@@ -312,7 +312,7 @@ export function CheckoutFiles(props: {
                     : "bg-primary hover:bg-primary"
                 }`}
               >
-                <Text class={`text-[10.5px] font-medium ${action.kind === "delete" ? "text-destructive-foreground" : "text-primary-foreground"}`}>
+                <Text class={`text-(length:--text-meta) font-medium ${action.kind === "delete" ? "text-destructive-foreground" : "text-primary-foreground"}`}>
                   {treeBusy() ? "…" : action.kind === "delete" ? "Delete" : "Apply"}
                 </Text>
               </Button>

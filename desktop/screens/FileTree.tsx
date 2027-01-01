@@ -153,7 +153,7 @@ export function FileTree<T>(props: {
             >
               <Icon name={open() ? "chevron" : "right"} size={10} color={token("dev-caption")} />
               <Icon name="folder" size={12} color={selected() || cursor() ? token("dev-link") : token("dev-muted")} />
-              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
+              <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) ${selected() || cursor() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                 {folder.name}
               </Text>
             </Button>

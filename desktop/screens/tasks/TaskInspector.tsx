@@ -135,7 +135,7 @@ export function createTaskInspector(controller: TaskController) {
   const rightPaneSlot: RightPaneSlot = {
     available: () => !!displayedTaskId(),
     label: () => "Task inspector",
-    header: () => <Text class="text-[13px] font-semibold text-dev-foreground">Task</Text>,
+    header: () => <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Task</Text>,
     render: () => () => {
       const task = () => current()!;
       if (!current()) return null;

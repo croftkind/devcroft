@@ -1,6 +1,6 @@
 import { View, cleanup, computed, resource, signal, token } from "nsh";
 import { WorkspaceHost, type WorkspaceDto, type WorkspaceRepoDto } from "devcroft/native";
-import { Button, Dialog, DialogSurface, Icon, IconButton, Spinner, Surface, Tooltip } from "../ui";
+import { Button, ConfirmationDialog, Icon, IconButton, Spinner, Surface, Tooltip } from "../ui";
 import { Input, Text } from "./fontScale";
 import { nextCommandId, shortSha } from "./hostUtils";
 import type { WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
@@ -136,7 +136,7 @@ export function WorkspaceRepositories(props: {
           <View class="min-w-0 flex-1 gap-1">
             <Text class="text-xs font-medium text-foreground">{item.repoName} · {item.error ? "Clone failed" : "Cloning…"}</Text>
             <Text class="line-clamp-1 text-xs text-muted-foreground">{item.cloneUrl}</Text>
-            {!!item.error && <Text role="alert" class="text-xs text-destructive">{item.error}</Text>}
+            {!!item.error && <Text role="alert" class="text-xs text-dev-negative">{item.error}</Text>}
           </View>
           {!!item.error && (
             <>
@@ -158,14 +158,14 @@ export function WorkspaceRepositories(props: {
               tooltip={<Tooltip class="max-w-96"><Text class="text-xs text-foreground">{repo.cloneUrl}</Text></Tooltip>}>
               <View class="flex-row flex-wrap items-center gap-2">
                 <Text class="line-clamp-1 text-sm font-medium text-foreground">{repo.repoName}</Text>
-                <Text class="line-clamp-1 font-mono text-[11px] text-muted-foreground">{repo.defaultBranch}</Text>
+                <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-muted-foreground">{repo.defaultBranch}</Text>
               </View>
               <Text class="line-clamp-1 text-xs text-muted-foreground">{repositorySource(repo.cloneUrl)}</Text>
             </View>
             {blocker(repo.workspaceRepoId) ? (
               <Text class="text-xs text-warning">In use</Text>
             ) : (
-              <Text class="text-[11px] text-muted-foreground">{repo.indexedCommitSha ? `Indexed · ${shortSha(repo.indexedCommitSha)}` : "Unindexed"}</Text>
+              <Text class="text-xs text-muted-foreground">{repo.indexedCommitSha ? `Indexed · ${shortSha(repo.indexedCommitSha)}` : "Unindexed"}</Text>
             )}
             <Button variant="outline" size="sm" accessibilityLabel={`Remove repository ${repo.repoName}`}
               disabled={pending()} onPress={() => review(repo)}>
@@ -176,7 +176,7 @@ export function WorkspaceRepositories(props: {
       </View>
       <Text class="text-xs text-muted-foreground">Removal affects only this workspace. The original repository stays intact.</Text>
       {!!message() && <Text class="text-xs text-success">{message()}</Text>}
-      {!!error() && !removing() && <Text role="alert" class="text-xs text-destructive">{error()}</Text>}
+      {!!error() && !removing() && <Text role="alert" class="text-xs text-dev-negative">{error()}</Text>}
       <View class="flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
         <Button variant="ghost" size="sm" accessibilityLabel="Repository index snapshot" onPress={() => expanded.update((value) => !value)}>
           <Icon name={expanded() ? "chevron" : "chevronRight"} size={12} />
@@ -189,13 +189,14 @@ export function WorkspaceRepositories(props: {
       </View>
       {expanded() && <Text class="rounded-lg bg-dev-field p-3 font-mono text-xs text-muted-foreground">{props.workspace.repoIndexMd || "No snapshot yet. Refresh the index to create one."}</Text>}
       {removing() && (
-        <Dialog accessibilityLabel="Remove repository confirmation" closeOnBackdropPress={false}
-          onOpenChange={({ open }) => { if (!open && !pending()) removing.set(null); }}>
-          <DialogSurface class="w-[440px] max-w-full gap-4 p-6">
-            <Text class="text-base font-semibold text-foreground">Remove {removing()?.repoName} from {props.workspace.summary.name}?</Text>
+        <ConfirmationDialog label="Remove repository confirmation" busy={pending()} destructive
+          title={`Remove ${removing()?.repoName} from ${props.workspace.summary.name}?`}
+          cancelLabel="Cancel repository removal" actionLabel="Confirm repository removal"
+          action={checking() || blocker(removing()?.workspaceRepoId ?? "") ? undefined : pending() ? "Removing…" : "Remove repository"}
+          onCancel={() => { removing.set(null); error.set(""); }} onConfirm={() => void remove()}>
             {usage.loading() ? <Text class="text-xs text-muted-foreground">Checking repository usage…</Text>
               : usage.error() ? (
-                <Text role="alert" class="text-sm text-destructive">Couldn’t check repository usage. {String(usage.error())}</Text>
+                <Text role="alert" class="text-sm text-dev-negative">Couldn’t check repository usage. {String(usage.error())}</Text>
               ) : blocker(removing()?.workspaceRepoId ?? "") ? (
                 <Text role="alert" class="text-sm text-foreground">Repository in use. {blocker(removing()?.workspaceRepoId ?? "")}</Text>
               ) : (
@@ -205,24 +206,13 @@ export function WorkspaceRepositories(props: {
                   <Text class="text-sm text-muted-foreground">The original repository and other workspaces are unaffected.</Text>
                 </>
               )}
-            {!!error() && <Text role="alert" class="text-xs text-destructive">{error()}</Text>}
-            <View class="flex-row justify-end gap-2">
-              <Button accessibilityLabel="Cancel repository removal" disabled={pending()} onPress={() => { removing.set(null); error.set(""); }}>
-                <Text class="text-xs text-foreground">Cancel</Text>
+            {!!error() && <Text role="alert" class="text-xs text-dev-negative">{error()}</Text>}
+            {!!usage.error() && !usage.loading() && (
+              <Button accessibilityLabel="Retry usage check" onPress={() => usageVersion.update((n) => n + 1)}>
+                <Text class="text-xs text-foreground">Retry</Text>
               </Button>
-              {!!usage.error() && !usage.loading() && (
-                <Button accessibilityLabel="Retry usage check" onPress={() => usageVersion.update((n) => n + 1)}>
-                  <Text class="text-xs text-foreground">Retry</Text>
-                </Button>
-              )}
-              {!checking() && !blocker(removing()?.workspaceRepoId ?? "") && (
-                <Button variant="danger" accessibilityLabel="Confirm repository removal" disabled={pending()} onPress={() => void remove()}>
-                  <Text class="text-xs font-semibold text-destructive-foreground">{pending() ? "Removing…" : "Remove repository"}</Text>
-                </Button>
-              )}
-            </View>
-          </DialogSurface>
-        </Dialog>
+            )}
+        </ConfirmationDialog>
       )}
     </View>
   );

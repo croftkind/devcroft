@@ -1,6 +1,6 @@
-import { split } from "nsh";
+import { split, View, type JSX } from "nsh";
 import type { InputProps as BaseInputProps } from "nsh/base";
-import { Input as FocusTrackedInput } from "../screens/fontScale";
+import { Text, Input as FocusTrackedInput } from "../screens/fontScale";
 import { colorTransitionClass } from "./motion";
 
 export type InputSize = "sm" | "md" | "lg";
@@ -25,4 +25,14 @@ export function Input(props: InputProps) {
       local.invalid ? "border-destructive" : "border-input"
     } ${local.mono ? "font-mono" : ""} ${SIZE_CLASSES[local.size ?? "md"]} ${local.class ?? ""}`;
   return <FocusTrackedInput {...rest} class={classes()} />;
+}
+
+/** Caption and validation stay next to the control at each text scale. */
+export function Field(props: { label: string; class?: string; description?: string; error?: string; children: JSX.Element }) {
+  return <View class={`min-w-0 gap-1 ${props.class ?? ""}`}>
+    <Text class="text-xs font-medium text-dev-body">{props.label}</Text>
+    {props.children}
+    {props.error ? <Text role="alert" class="text-xs text-dev-error-label">{props.error}</Text>
+      : props.description && <Text class="text-xs text-muted-foreground">{props.description}</Text>}
+  </View>;
 }

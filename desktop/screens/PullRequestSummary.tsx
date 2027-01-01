@@ -22,15 +22,15 @@ export function diffTotals(files: readonly PrDiffFileDto[]) {
 export function DiffTotals(props: { additions: number; deletions: number }) {
   return (
     <View class="shrink-0 flex-row items-center gap-1">
-      {props.additions > 0 && <Text class="font-mono text-[10px] text-dev-positive">+{props.additions}</Text>}
-      {props.deletions > 0 && <Text class="font-mono text-[10px] text-dev-negative">-{props.deletions}</Text>}
+      {props.additions > 0 && <Text class="font-mono text-(length:--text-meta) text-dev-positive">+{props.additions}</Text>}
+      {props.deletions > 0 && <Text class="font-mono text-(length:--text-meta) text-dev-negative">-{props.deletions}</Text>}
     </View>
   );
 }
 
 export function CountBadge(props: { count: number; label?: string }) {
   return (
-    <Text class="shrink-0 font-mono text-[10.5px] text-dev-caution">
+    <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-caution">
       {props.count}{props.label ? ` ${props.label}` : ""}
     </Text>
   );

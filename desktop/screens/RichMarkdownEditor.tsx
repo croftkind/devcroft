@@ -19,7 +19,7 @@ import {
   type RichEditorFile,
   type RichNodeJSON,
 } from "nsh/base";
-import { Button } from "../ui";
+import { ToolbarGroup, Button } from "../ui";
 import type { WikiSummaryDto } from "devcroft/native";
 import { toolbarButtonClass } from "./workspaceUI";
 import { collectRichTextblocks, createRichVimController } from "./navigation/vimRichEditor";
@@ -42,7 +42,7 @@ export function WikiButton(props: {
   return (
     <Button accessibilityLabel={props.label} embedded ref={props.buttonRef} class={`${toolbarButtonClass} h-7 disabled:opacity-40`}
       onPress={props.onPress} disabled={props.disabled} selected={props.selected}>
-      <Text class="text-[11px] font-medium text-dev-body">{props.label}</Text>
+      <Text class="text-xs font-medium text-dev-body">{props.label}</Text>
     </Button>
   );
 }
@@ -249,8 +249,8 @@ export function RichMarkdownEditor(props: {
           {suggestions().map((entry, index) => (
             <Button accessibilityLabel={entry.title} embedded class="h-7 flex-row items-center gap-2 rounded px-2 hover:bg-dev-hover selected:bg-dev-link/10"
               selected={index === selected()} onPress={() => insertLink(entry)}>
-              <Text class="text-[12px] text-dev-foreground">{entry.title}</Text>
-              <Text class="font-mono text-[10px] text-dev-muted">{entry.slug}</Text>
+              <Text class="text-xs text-dev-foreground">{entry.title}</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-muted">{entry.slug}</Text>
             </Button>
           ))}
         </View>
@@ -283,12 +283,12 @@ export function RichMarkdownEditor(props: {
           else void pasteImages(paste.files);
         }}
         bubbleMenu={hasSelection() && props.editable && !pending() ? (
-          <View class="flex-row items-center gap-1 rounded-lg border border-dev-outline bg-dev-card p-1 shadow-xl">
+          <ToolbarGroup>
             <WikiButton label="Bold" onPress={() => style("toggleBold")} />
             <WikiButton label="Italic" onPress={() => style("toggleItalic")} />
             <WikiButton label="Code" onPress={() => style("toggleCode")} />
             <WikiButton label="Highlight" onPress={() => style("toggleHighlight")} />
-          </View>
+          </ToolbarGroup>
         ) : undefined}
       />
     </View>
