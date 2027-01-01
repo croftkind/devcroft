@@ -26,7 +26,7 @@ pub struct AttemptCheckpointRow {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRepoRow {
     pub source_repo_id: String,
     pub session_id: String,

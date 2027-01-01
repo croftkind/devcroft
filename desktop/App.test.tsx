@@ -91,7 +91,7 @@ function createFixtureState(): MockState {
     sshCommand: "",
     gitSigningFormat: "",
     gitSigningKey: "",
-    mcpServersJson: "[]",
+    mcpServersJson: "[]", handoffModel: "",
     instructionsMd: "",
     skillsDir: "",
     providerInstances: [
@@ -662,7 +662,7 @@ function buildNativeMocks(state: MockState) {
         sshCommand: sshCommand ?? "",
         gitSigningFormat: gitSigningFormat ?? "",
         gitSigningKey: gitSigningKey ?? "",
-        mcpServersJson: mcpServersJson ?? "[]",
+        mcpServersJson: mcpServersJson ?? "[]", handoffModel: request.handoffModel,
         instructionsMd: instructionsMd ?? "",
         skillsDir: skillsDir ?? "",
         providerInstances: (instances ?? []).map((inst, idx) => ({
@@ -2579,6 +2579,28 @@ test("Workspace repositories check for active agents and terminals before remova
   expect(app.shows("label:Remove repository web")).toBe(true);
 });
 
+test("handoff summarizer validates saves and clears the local model", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft/native": buildNativeMocks(state) } });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.waitFor("label:Profile Instructions");
+  await app.press("label:Profile Instructions");
+  await app.press("label:Handoff Summarizer");
+  await app.press("Local Ollama");
+  await app.waitFor("label:Local Ollama model");
+  await app.press("label:Save Profile");
+  await app.waitFor("Enter an installed local Ollama model.");
+  await app.type("label:Local Ollama model", "test-model");
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => state.profiles[0].handoffModel === "test-model");
+  await app.press("label:Handoff Summarizer");
+  await app.press("Deterministic");
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => state.profiles[0].handoffModel === "");
+});
+
 test("settings add providers from the menu and keep font presets in balanced rows", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -2593,6 +2615,10 @@ test("settings add providers from the menu and keep font presets in balanced row
   await app.waitFor("label:Provider display name 3");
   expect(app.value("label:Provider display name 3")).toBe("Claude");
   await app.press("label:Profile Instructions");
+  await app.waitFor("label:Handoff Summarizer");
+  await app.press("label:Handoff Summarizer");
+  await app.press("Local Ollama");
+  await app.waitFor("label:Local Ollama model");
   await app.press("label:Profile Accounts & models");
   expect(app.value("label:Provider display name 3")).toBe("Claude");
 
@@ -7965,7 +7991,8 @@ test("provider switch handoff expands independently and copies the exact checkpo
     const handoff = `${summary}\n\nSince checkpoint:\n[user]: **Keep the branch**\n\n${"More context. ".repeat(130)}`;
     conversation.items.push({
       ...conversation.items[0], itemId: "older", itemSeq: 3, role: "system", kind: "context_checkpoint",
-      attemptId: "", content: "Earlier checkpoint", metadataJson: JSON.stringify({ handoff: summary }),
+      attemptId: "", content: "Earlier checkpoint", metadataJson: JSON.stringify({ handoff: summary, source: "deterministic",
+        requested_model: "", fallback_reason: "Local summary timed out" }),
     }, {
       ...conversation.items[0], itemId: "delivery", itemSeq: 4, role: "system", kind: "context_handoff",
       attemptId: "att-1", content: "Handed off to Codex",
@@ -7989,6 +8016,7 @@ test("provider switch handoff expands independently and copies the exact checkpo
     await app.press("label:Hide handoff: Handed off to Codex");
     expect(app.shows("Since checkpoint: [user]: Keep the branch")).toBe(false);
     await app.press("label:Show handoff: Earlier checkpoint");
+    await app.waitFor("Deterministic · Local Ollama · Local summary timed out");
     await app.waitFor("Checkpoint goal");
     expect(app.shows("Since checkpoint: [user]: Keep the branch")).toBe(false);
     await app.press("label:Copy handoff");

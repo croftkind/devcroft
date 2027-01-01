@@ -190,12 +190,22 @@ resume skips history. If a provider rejects a resume, the divider warns that
 Git was not refreshed. Inspect the checkout before relying on historical changes.
 Independent reviews keep their pinned snapshot.
 
-To have a utility model summarize the excerpts, put an
-installed Ollama model name on one line in
-`<data-root>/profiles/<profile-directory>/rollover-model`. The host sends the
-excerpts to the local Ollama API at `127.0.0.1:11434` and appends the Git and
-linked-work snapshot separately. If the request fails or takes longer than
-25 seconds, the host uses the deterministic summary. Remove the file to disable it.
+### Optional rollover summaries
+
+Open **Profiles & Providers → Instructions → Handoff Summarizer** to choose
+**Local Ollama** and enter an installed model. Devcroft sends bounded text
+excerpts to the loopback server at `127.0.0.1:11434` only on rollover. Use
+an offline server and a local model. The server may see private material in
+messages. No proxy, redirects, file bodies, Git snapshot or tool traces are used.
+The old `rollover-model` file is imported once during upgrade. Choose
+**Deterministic** to turn model calls off.
+
+The model selects up to six source IDs. Devcroft shows the original excerpts
+as an interpretation alongside the factual record. It rejects unknown IDs,
+extra fields and incomplete output. The divider shows the model or fallback
+reason. The timeout is 25 seconds. There is no remote fallback. Configured
+providers and outgoing sessions remain unavailable until an adapter can
+disable tools, MCP and filesystem access without starting a work turn.
 
 ## Verify
 

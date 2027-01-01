@@ -180,6 +180,16 @@ impl HostDb {
         )? {
             tx.execute_batch("ALTER TABLE work_requests ADD COLUMN command_fingerprint TEXT;")?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('profiles') WHERE name='handoff_model')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(
+                "ALTER TABLE profiles ADD COLUMN handoff_model TEXT NOT NULL DEFAULT '';",
+            )?;
+            crate::profiles::import_handoff_models(&tx, data_root)?;
+        }
         let upgrading_ring = !tx.table_exists(None, "stream_retention")?;
         tx.execute_batch(include_str!("../../migrations/host_0003.sql"))?;
         if upgrading_ring {

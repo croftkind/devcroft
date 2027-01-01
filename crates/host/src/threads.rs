@@ -269,14 +269,16 @@ impl ThreadManager {
         Ok(response)
     }
 
-    pub fn rollover_conversation_context(
+    pub async fn rollover_conversation_context(
         &self,
         req: devcroft_protocol::v1::RolloverConversationContextRequest,
     ) -> Result<TimelineItem, HostError> {
-        self.orchestrator.rollover_conversation_context(
-            require_text(&req.workspace_id, "workspace_id is required")?,
-            require_text(&req.conversation_id, "conversation_id is required")?,
-        )
+        self.orchestrator
+            .rollover_conversation_context(
+                require_text(&req.workspace_id, "workspace_id is required")?,
+                require_text(&req.conversation_id, "conversation_id is required")?,
+            )
+            .await
     }
 
     pub fn rename_conversation(

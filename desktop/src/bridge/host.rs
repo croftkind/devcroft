@@ -133,6 +133,7 @@ pub struct ProfileDto {
     pub git_signing_format: String,
     pub git_signing_key: String,
     pub mcp_servers_json: String,
+    pub handoff_model: String,
     pub instructions_md: String,
     pub skills_dir: String,
     pub provider_instances: Vec<ProviderInstanceDto>,
@@ -259,6 +260,7 @@ impl From<Profile> for ProfileDto {
             git_signing_format: profile.git_signing_format,
             git_signing_key: profile.git_signing_key,
             mcp_servers_json: profile.mcp_servers_json,
+            handoff_model: profile.handoff_model,
             instructions_md: profile.instructions_md,
             skills_dir: profile.skills_dir,
             provider_instances: profile
@@ -295,6 +297,7 @@ pub struct AppUpsertProfileInput {
     pub git_signing_format: String,
     pub git_signing_key: String,
     pub mcp_servers_json: String,
+    pub handoff_model: String,
 }
 
 #[derive(JsObject)]
@@ -596,6 +599,7 @@ impl HostBridge {
             git_signing_format,
             git_signing_key,
             mcp_servers_json,
+            handoff_model,
         } = input;
         let instances: Vec<ProviderInstanceInput> = provider_instances
             .into_iter()
@@ -626,6 +630,7 @@ impl HostBridge {
                     git_signing_format,
                     git_signing_key,
                     mcp_servers_json,
+                    handoff_model: Some(handoff_model),
                 })
                 .await
         })
