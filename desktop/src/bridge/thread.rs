@@ -623,7 +623,20 @@ pub struct ThreadResolveUncertainAttemptInput {
 }
 
 #[derive(JsObject)]
+pub struct BriefSourceDto {
+    pub source_id: String,
+    pub excerpt: String,
+}
+
+#[derive(JsObject)]
+pub struct BriefSourcesInput {
+    pub workspace_id: String,
+    pub session_id: String,
+}
+
+#[derive(JsObject)]
 pub struct ThreadDelegateChildInput {
+    pub brief_source_ids: Vec<String>,
     pub command_id: String,
     pub workspace_id: String,
     pub session_id: String,
@@ -1006,12 +1019,37 @@ impl ThreadHost {
         })
     }
 
+    /// Lists eligible parent excerpts and individually selectable references.
+    pub async fn list_brief_sources(
+        input: BriefSourcesInput,
+    ) -> Result<Vec<BriefSourceDto>, String> {
+        let resp = call_host_retryable(move |client| async move {
+            client
+                .thread_service()
+                .list_brief_sources(devcroft_protocol::v1::ListBriefSourcesRequest {
+                    workspace_id: input.workspace_id,
+                    session_id: input.session_id,
+                })
+                .await
+        })
+        .await?;
+        Ok(resp
+            .sources
+            .into_iter()
+            .map(|s| BriefSourceDto {
+                source_id: s.source_id,
+                excerpt: s.excerpt,
+            })
+            .collect())
+    }
+
     /// Atomically creates a developer-initiated child thread, records a delegation with
     /// `wake_parent = false`, posts its coordination card to Main, and admits the initial request.
     pub async fn delegate_child(
         input: ThreadDelegateChildInput,
     ) -> Result<DelegateChildResultDto, String> {
         let ThreadDelegateChildInput {
+            brief_source_ids,
             command_id,
             workspace_id,
             session_id,
@@ -1027,6 +1065,7 @@ impl ThreadHost {
             client
                 .thread_service()
                 .delegate_child(DelegateChildRequest {
+                    brief_source_ids,
                     command_id,
                     workspace_id,
                     session_id,

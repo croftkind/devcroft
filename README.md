@@ -134,6 +134,23 @@ fresh copies built in parallel took 43–44 s each for the workspace and
 bytes for 519 MiB of workspace files and 2.2 GiB of desktop files between
 the two copies. Actual free-space savings depend on the filesystem.
 
+## Share an assignment with a child thread
+
+By default the child gets your assignment and its own execution scope.
+Use **Choose parent context** in the new child dialog or child draft to preview
+and remove excerpts from the last 40 delivered messages. Select up to four
+messages or individual references. The preview includes any shortening.
+The host checks access again at dispatch and omits an unavailable brief.
+The 6 KiB limit excludes the assignment.
+
+For `delegate_child`, pass `share_context: true` and `brief_source_ids`.
+Use a timeline item ID for text and append `#0` for its first attachment
+reference. Selecting text alone does not share attached files. Independent
+reviews receive none of this context. Child cards keep their short preview.
+Completion metadata and automatic wakes include up to 1.5 KiB of status,
+checks, recorded changes and reported remaining work per child. Use
+`read_child_result` for the full answer and checkpoint diffs.
+
 ## Roll over a long conversation
 
 In an idle main or child thread, enter `/rollover` or choose **Session → Roll Over
@@ -161,14 +178,52 @@ more than an hour, at the same token threshold. It starts off disabled.
 **Cache lifetime** to **Off** disables cache warnings, automatic rollover and
 warm compaction for that account. Manual rollover and compaction remain available.
 
-By default the host builds the handoff locally without a model call. It combines
-bounded timeline excerpts with Git status, recent commits, tasks, artifact
-summaries and PR states. To have a utility model summarize the excerpts, put an
-installed Ollama model name on one line in
-`<data-root>/profiles/<profile-directory>/rollover-model`. The host sends the
-excerpts to the local Ollama API at `127.0.0.1:11434` and appends the Git and
-linked-work snapshot separately. If the request fails or takes longer than
-25 seconds, the host uses the deterministic summary. Remove the file to disable it.
+By default the host builds the handoff locally without a model call. Each
+rollover saves up to 32 KiB of source evidence. A fresh provider receives up to
+24 KiB of historical text before the current request. Inspect the divider for
+the original goal, ordered corrections, reported checks, open problems, exact
+references and any cuts. Long answers retain both ends. A reported tool success
+alone does not establish a process exit code. Earlier messages remain available.
+
+Switching providers leaves the saved rollover boundary unchanged. A compatible
+resume skips history. If a provider rejects a resume, the divider warns that
+Git was not refreshed. Inspect the checkout before relying on historical changes.
+Independent reviews keep their pinned snapshot.
+
+### Optional rollover summaries
+
+Open **Profiles & Providers → Instructions → Handoff Summarizer** to choose
+**Local Ollama** and enter an installed model. Devcroft sends bounded text
+excerpts to the loopback server at `127.0.0.1:11434` only on rollover. Use
+an offline server and a local model. The server may see private material in
+messages. No proxy, redirects, file bodies, Git snapshot or tool traces are used.
+The old `rollover-model` file is imported once during upgrade. Choose
+**Deterministic** to turn model calls off.
+
+The model selects up to six source IDs. Devcroft shows the original excerpts
+as an interpretation alongside the factual record. It rejects unknown IDs,
+extra fields and incomplete output. The divider shows the model or fallback
+reason. The timeout is 25 seconds. There is no remote fallback. Configured
+providers and outgoing sessions remain unavailable until an adapter can
+disable tools, MCP and filesystem access without starting a work turn.
+
+### Recover earlier messages
+
+In a main or child thread, the agent can call `search_conversation_history`
+with `{"item_ids":["<source item ID>"]}` to recover both ends of a clipped
+message, or `{"query":"use the second branch"}` to find text in the middle.
+The search covers only delivered messages in that thread. It skips the
+current request, queued turns, tool traces, private reasoning and generated
+handoffs. Independent reviews cannot use it.
+
+Supply one case-sensitive literal (1–256 UTF-8 bytes) or 1–8 distinct IDs
+(up to 128 bytes each). Empty or blank inputs are rejected. Each call searches
+up to 128 timeline rows, reading at most the first 64 KiB of each message.
+Results are historical data, newest first, with up to eight 900-byte excerpts
+and 8 KiB of compact JSON plus the standard MCP text copy. Repeat the same
+lookup with the returned `before_seq` while it is present, even for empty
+pages. `clipped` marks shortened excerpts. `message_scan_clipped` means
+some text exceeded the per-message limit and remains outside the search.
 
 ## Verify
 

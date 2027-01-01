@@ -9164,6 +9164,21 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let main_rr = main_snap.pending_requests[0].runtime_request_id.clone();
     let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
 
+    for (i, selection) in [
+        json!({"brief_source_ids":["src"]}),
+        json!({"share_context":"yes"}),
+        json!({"share_context":false,"brief_source_ids":["src"]}),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut args = selection.clone();
+        args["prompt"] = json!("work");
+        let (_,rejected)=mcp_post_json(mcp_addr,&main_tok,json!({"jsonrpc":"2.0","id":200+i,"method":"tools/call","params":{"name":"delegate_child","arguments":args}})).await;
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+        assert!(rejected.to_string().contains("share_context"));
+    }
+
     let (_, d1) = mcp_post_json(
         mcp_addr,
         &main_tok,
@@ -9283,6 +9298,30 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let c2_rr = c2_snap.pending_requests[0].runtime_request_id.clone();
     let (_, c1_tok) = harness.mcp.active_endpoint_for_attempt(&c1_att).unwrap();
     let (_, c2_tok) = harness.mcp.active_endpoint_for_attempt(&c2_att).unwrap();
+
+    // Active children can search only their own completed history. Neither the assignment
+    // in flight, a guessed sibling item ID, nor a parent item is eligible here.
+    for (token, other) in [(&c1_tok, &c2_snap), (&c2_tok, &c1_snap)] {
+        let (_, tools) = mcp_post_json(
+            mcp_addr,
+            token,
+            json!({"jsonrpc":"2.0","id":301,"method":"tools/list"}),
+        )
+        .await;
+        assert!(
+            tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "search_conversation_history")
+        );
+        let (_,result)=mcp_post_json(mcp_addr,token,json!({"jsonrpc":"2.0","id":302,"method":"tools/call","params":{"name":"search_conversation_history","arguments":{"item_ids":[other.items[0].item_id,main_snap.items[0].item_id]}}})).await;
+        assert_eq!(
+            result["result"]["structuredContent"]["matches"],
+            json!([]),
+            "{result}"
+        );
+    }
 
     // 1. `report_progress` NEVER ends the attempt or settles the delegation.
     let (_, prog1) = mcp_post_json(
@@ -9634,6 +9673,19 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     .await;
     let main_rr2 = main_snap2.pending_requests[0].runtime_request_id.clone();
     let (_, main_tok2) = harness.mcp.active_endpoint_for_attempt(&main_att2).unwrap();
+
+    let (_,found)=mcp_post_json(mcp_addr,&main_tok2,json!({"jsonrpc":"2.0","id":303,"method":"tools/call","params":{"name":"search_conversation_history","arguments":{"item_ids":[main_snap.items[0].item_id,c1_snap.items[0].item_id]}}})).await;
+    assert_eq!(
+        found["result"]["structuredContent"]["matches"][0]["item_id"], main_snap.items[0].item_id,
+        "{found}"
+    );
+    assert_eq!(
+        found["result"]["structuredContent"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let fail_on_deny_opts = serde_json::to_string(&ScriptSpec {
         ack_delay_ms: 5,
@@ -11391,6 +11443,8 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
     )
     .await;
+    let (_,denied)=mcp_post_json(mcp_addr,&rev_tok,json!({"jsonrpc":"2.0","id":304,"method":"tools/call","params":{"name":"search_conversation_history","arguments":{"query":"history"}}})).await;
+    assert!(denied.get("error").is_some(), "{denied}");
     let rev_tool_names: Vec<&str> = rev_tools_body["result"]["tools"]
         .as_array()
         .unwrap()

@@ -145,6 +145,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             use_managed_github_config: false,
             instructions_md: String::new(),
             skills_dir: String::new(),
+            handoff_model: None,
             mcp_servers_json: "[]".into(),
             provider_instances: vec![ProviderInstanceInput {
                 provider_instance_id: String::new(),
@@ -171,6 +172,7 @@ fn phase3_search_files_tree_mutations_and_update_workspace() {
             use_managed_github_config: false,
             instructions_md: String::new(),
             skills_dir: String::new(),
+            handoff_model: None,
             mcp_servers_json: "[]".into(),
             provider_instances: vec![ProviderInstanceInput {
                 provider_instance_id: String::new(),

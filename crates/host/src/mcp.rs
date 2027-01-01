@@ -265,6 +265,9 @@ fn execute_mcp_tool(
     // same call ID for a different tool or different arguments produces `command_conflict`.
     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
     match tool_name {
+        "search_conversation_history" => {
+            require_orchestrator(orchestrator)?.search_history(ctx, args)
+        }
         "attach_screenshot" => media::attach(content, ctx, args, tool_call_id),
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
             wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
@@ -437,9 +440,25 @@ fn execute_mcp_tool(
                     ));
                 }
             };
+            let brief_source_ids = optional_string_array_arg(args, "brief_source_ids")?;
+            let share_context = match args.get("share_context") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(value)) => *value,
+                _ => {
+                    return Err(HostError::InvalidArgument(
+                        "share_context must be a boolean".into(),
+                    ));
+                }
+            };
+            if !brief_source_ids.is_empty() && !share_context {
+                return Err(HostError::InvalidArgument(
+                    "Selected sources require share_context=true".into(),
+                ));
+            }
             orch.mcp_delegate_child(
                 ctx,
                 DelegateChildInput {
+                    brief_source_ids,
                     prompt,
                     title,
                     target_repos,

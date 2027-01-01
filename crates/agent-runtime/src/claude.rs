@@ -804,15 +804,11 @@ impl ClaudeOutput {
                     for block in blocks {
                         if block["type"] == "tool_result"
                             && let Some(tool_id) = block["tool_use_id"].as_str()
-                            && let Some(kind) = self.tracked_tools.remove(tool_id)
+                            && self.tracked_tools.remove(tool_id).is_some()
                         {
                             let output = extract_tool_result_text(&block["content"]);
                             let is_error = block["is_error"].as_bool() == Some(true);
-                            let exit_code = if kind == ToolCallKind::Shell {
-                                Some(if is_error { 1 } else { 0 })
-                            } else {
-                                None
-                            };
+                            let exit_code = None;
                             let _ = events.send(ProviderEvent::ToolCallFinished {
                                 tool_call_id: tool_id.to_owned(),
                                 status: if is_error {
@@ -887,20 +883,7 @@ async fn run_turn(
         crate::usage::report(&events, crate::usage::claude_plan(&init_res));
 
         ensure!(req.prompt.trim() != "/compact" || resumed_session_id.is_some(), "No resumable Claude session to compact");
-        // 2. Build prompt (include handoff context when not resuming a native session).
-        let prompt_text = if resumed_session_id.is_none()
-            && let Some(handoff) = req
-                .launch_context
-                .conversation_handoff
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            format!("{handoff}\n\n{}", req.prompt)
-        } else {
-            req.prompt.clone()
-        };
-
+        let prompt_text = req.launch_context.compose_turn(resumed_session_id.is_none(), &req.prompt);
         // 3. Send user turn message (with native base64 image blocks & inlined text attachments).
         let frame = image_frame(json!({
             "type":"user","message":{"role":"user","content":null},
@@ -1234,5 +1217,26 @@ mod tests {
             Some("sess-123")
         );
         assert_eq!(parse_resumable_session_id(&encoded, "key-b"), None);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shell_status_is_not_an_observed_exit_code() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for is_error in [true, false] {
+        let mut output = ClaudeOutput::default();
+        output
+            .tracked_tools
+            .insert("sh".into(), ToolCallKind::Shell);
+        output.observe(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"sh","is_error":is_error}]}}),&tx);
+        let ProviderEvent::ToolCallFinished {
+            status, exit_code, ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(status == ToolCallStatus::Failed, is_error);
+        assert_eq!(exit_code, None);
     }
 }

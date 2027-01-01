@@ -63,8 +63,6 @@ use crate::{
     workspaces::WorkspaceManager,
 };
 
-const MAX_HANDOFF_ITEMS: usize = 20;
-const MAX_HANDOFF_CHARS: usize = 8 * 1024;
 const MAX_AUTO_WAKE_DEPTH: i32 = 3;
 const WAKE_LIMIT_NOTICE: &str = "Children finished — automatic wake limit reached; review in Main";
 const DEFAULT_REVIEW_PROMPT: &str =
@@ -76,6 +74,8 @@ pub(crate) const FORCE_KILL_SETTLE_WAIT_MS: u64 = 1_500;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DelegateChildInput {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub brief_source_ids: Vec<String>,
     pub prompt: String,
     pub title: Option<String>,
     pub target_repos: Vec<String>,
@@ -296,7 +296,7 @@ struct PreparedDispatch {
     extra_instructions_md: Option<String>,
     linked_tasks_md: Option<String>,
     resume_session: Option<NativeSessionRecord>,
-    conversation_handoff: Option<String>,
+    conversation_handoff: Option<handoff::Delivery>,
     cancel_grace_ms: u64,
     attempt_record: AttemptRecord,
 }
@@ -758,7 +758,7 @@ fn load_session_and_handoff(
     provider_instance_id: &str,
     target_cwd: &Path,
     current_request_id: &str,
-) -> Result<(Option<NativeSessionRecord>, Option<String>), HostError> {
+) -> Result<(Option<NativeSessionRecord>, Option<handoff::Prepared>), HostError> {
     let mut stmt = conn.prepare(
         "SELECT native_session_id, conversation_id, provider_instance_id,
                 cwd, native_ref, coverage_item_seq
@@ -811,104 +811,8 @@ fn load_session_and_handoff(
     )
     .filter(|session| session.coverage_item_seq >= latest_prior_seq)
     .cloned();
-    let (boundary, checkpoint) = rollover::latest_checkpoint(conn, conversation_id)?;
-    // Build bounded role-attributed history handoff from items already delivered to the
-    // conversation's execution history (excluding the active prompt and any later queued prompts).
-    let mut items_stmt = conn.prepare(
-        "SELECT ti.role, ti.content, ti.anchors_json
-         FROM timeline_items ti
-         LEFT JOIN work_requests wr
-           ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
-          AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
-         WHERE ti.conversation_id = ?1 AND ti.kind != 'context_handoff'
-           AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
-                    AND json_extract(ti.metadata_json, '$.request_id') = ?2)
-           AND COALESCE(wr.status, '') != 'queued'
-           AND ti.item_seq > ?4
-         ORDER BY ti.item_seq DESC
-         LIMIT ?3",
-    )?;
-    let raw_items: Vec<(String, String)> = items_stmt
-        .query_map(
-            params![
-                conversation_id,
-                current_request_id,
-                MAX_HANDOFF_ITEMS as i64,
-                boundary
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    prompt_with_artifact_anchors(row.get(1)?, &row.get::<_, String>(2)?),
-                ))
-            },
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let handoff = format_handoff_from_newest(raw_items, MAX_HANDOFF_CHARS);
-    let media = warm::recent_media(conn, conversation_id, current_request_id)?;
-    // Rollover already includes recent images. Repeating that block would make
-    // an unchanged checkpoint look like a separate handoff on the next turn.
-    let append_media = !media.is_empty()
-        && !checkpoint
-            .as_ref()
-            .is_some_and(|saved| saved.contains(&media));
-    let handoff = match (checkpoint, handoff) {
-        (Some(saved), Some(recent)) => Some(format!("{saved}\n\nSince checkpoint:\n{recent}")),
-        (saved, recent) => saved.or(recent),
-    };
-    let handoff = if append_media {
-        Some(format!("{}{media}", handoff.unwrap_or_default()))
-    } else {
-        handoff
-    };
-    Ok((matched, handoff))
-}
-
-pub(crate) fn format_handoff_from_newest(
-    items_newest_first: Vec<(String, String)>,
-    max_bytes: usize,
-) -> Option<String> {
-    if items_newest_first.is_empty() || max_bytes == 0 {
-        return None;
-    }
-    const TRUNC_SUFFIX: &str = "…[truncated]\n";
-    let mut selected: Vec<String> = Vec::new();
-    let mut used = 0usize;
-
-    for (role, content) in items_newest_first {
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let entry = format!("[{role}]: {trimmed}\n");
-        let remaining = max_bytes.saturating_sub(used);
-        if remaining == 0 {
-            break;
-        }
-        if entry.len() <= remaining {
-            used += entry.len();
-            selected.push(entry);
-        } else if remaining >= 64 || selected.is_empty() {
-            let prefix_budget = remaining.saturating_sub(TRUNC_SUFFIX.len());
-            let mut cut = prefix_budget.min(entry.len());
-            while cut > 0 && !entry.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            let truncated = format!("{}{TRUNC_SUFFIX}", &entry[..cut]);
-            selected.push(truncated);
-            break;
-        } else {
-            break;
-        }
-    }
-
-    if selected.is_empty() {
-        return None;
-    }
-    selected.reverse();
-    let handoff = selected.concat();
-    (!handoff.trim().is_empty()).then_some(handoff)
+    let history = handoff::prepare(conn, conversation_id, current_request_id, matched.is_some())?;
+    Ok((matched, history))
 }
 
 pub(crate) fn compute_scope_refresh(
@@ -1495,48 +1399,6 @@ mod delegation_tests {
     }
 
     #[test]
-    fn format_handoff_from_newest_preserves_recent_decision_after_oversized_answer() {
-        let huge_answer = "x".repeat(12_000);
-        // Newest-first order: user decision came AFTER the >8 KiB assistant answer.
-        let items_newest_first = vec![
-            ("user".to_owned(), "Let's ship option B.".to_owned()),
-            ("assistant".to_owned(), huge_answer.clone()),
-            ("user".to_owned(), "Initial question".to_owned()),
-        ];
-        let handoff =
-            super::format_handoff_from_newest(items_newest_first, 8 * 1024).expect("non-empty");
-        assert!(
-            handoff.len() <= 8 * 1024,
-            "handoff length {} exceeded budget",
-            handoff.len()
-        );
-        assert!(
-            handoff.contains("[user]: Let's ship option B."),
-            "newest user decision must be preserved in full"
-        );
-        assert!(
-            handoff.contains("…[truncated]"),
-            "oversized assistant answer should be safely truncated"
-        );
-        // Chronological order: assistant answer appears before the newer user decision.
-        let ans_pos = handoff.find("[assistant]:").expect("assistant entry");
-        let dec_pos = handoff
-            .find("[user]: Let's ship option B.")
-            .expect("user decision");
-        assert!(ans_pos < dec_pos);
-
-        // Even a single >8 KiB item as the only history yields a non-empty truncated handoff.
-        let single = super::format_handoff_from_newest(
-            vec![("assistant".to_owned(), huge_answer)],
-            8 * 1024,
-        )
-        .expect("non-empty truncated single item");
-        assert!(single.len() <= 8 * 1024);
-        assert!(single.starts_with("[assistant]: "));
-        assert!(single.ends_with("…[truncated]\n"));
-    }
-
-    #[test]
     fn command_lock_evicts_after_concurrent_waiters_finish() {
         use std::sync::{
             Arc, Barrier, Mutex,
@@ -1638,13 +1500,19 @@ mod delegation_tests {
 mod recovery;
 use recovery::load_attempt_execution_meta;
 mod admission;
+mod briefing;
 mod delegation;
 mod dispatch;
 mod events;
+mod handoff;
+#[cfg(test)]
+mod handoff_evaluation;
+mod history;
 mod mcp_ops;
 mod queue;
 mod rollover;
 mod settlement;
+mod summary;
 pub(crate) mod warm;
 use delegation::{
     inherit_child_policy_options, is_delegated_parent_attempt_active, latest_main_defaults,

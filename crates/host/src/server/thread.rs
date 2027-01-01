@@ -19,10 +19,11 @@ impl ThreadService for ThreadServiceImpl {
         request: Request<devcroft_protocol::v1::RolloverConversationContextRequest>,
     ) -> Result<Response<devcroft_protocol::v1::TimelineItem>, Status> {
         let manager = Arc::clone(&self.manager);
-        run_blocking("Context rollover", move || {
-            manager.rollover_conversation_context(request.into_inner())
-        })
-        .await
+        manager
+            .rollover_conversation_context(request.into_inner())
+            .await
+            .map(Response::new)
+            .map_err(Status::from)
     }
 
     async fn get_conversation(
@@ -136,6 +137,17 @@ impl ThreadService for ThreadServiceImpl {
             .await
             .map(Response::new)
             .map_err(Status::from)
+    }
+
+    async fn list_brief_sources(
+        &self,
+        request: Request<devcroft_protocol::v1::ListBriefSourcesRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::ListBriefSourcesResponse>, Status> {
+        let orch = self.orchestrator.clone();
+        run_blocking("Child brief", move || {
+            orch.list_brief_sources(request.into_inner())
+        })
+        .await
     }
 
     async fn delegate_child(

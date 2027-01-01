@@ -208,8 +208,8 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
     let fresh_inst = materialized
         .instructions_for_session(true)
         .expect("fresh instructions");
-    assert!(fresh_inst.contains("Prior Conversation Context"));
-    assert!(fresh_inst.contains("earlier plan"));
+    assert_eq!(fresh_inst, resumed_inst);
+    assert!(!fresh_inst.contains("earlier plan"));
     assert!(!fresh_inst.contains("delegate_child"));
 
     let main_materialized = LaunchContextMaterializer::materialize(&LaunchContextInput {
@@ -287,6 +287,8 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
     let mut launch_ctx = MaterializedLaunchContext {
         developer_instructions: "Be precise.".to_owned(),
         conversation_handoff: Some("Earlier user context.".to_owned()),
+        turn_scope_refresh_md: Some("tasks delta".into()),
+        session_fallback_scope: Some("full scope and tasks".into()),
         skill_roots: vec![fs::canonicalize(&skills_dir).unwrap()],
         ..Default::default()
     };
@@ -428,7 +430,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .find(|m| m["method"] == "thread/start")
         .unwrap();
     assert!(
-        thread_start["params"]["developerInstructions"]
+        !thread_start["params"]["developerInstructions"]
             .as_str()
             .unwrap()
             .contains("Prior Conversation Context")
@@ -444,6 +446,12 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .iter()
         .find(|m| m["method"] == "turn/start")
         .unwrap();
+    let text = turn_start["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("<prior_conversation_handoff>") && text.contains("Earlier user context.")
+    );
+    assert_eq!(text.matches("full scope and tasks").count(), 1);
+    assert!(!text.contains("tasks delta"));
     // Devcroft does not enforce OS sandboxing; approval policy alone gates interactive prompts.
     assert_eq!(
         turn_start["params"]["sandboxPolicy"]["type"],
@@ -541,6 +549,16 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         );
 
         let messages = rec2["messages"].as_array().unwrap();
+        if prompt != "/compact" {
+            let turn = messages
+                .iter()
+                .find(|m| m["method"] == "turn/start")
+                .unwrap();
+            assert_eq!(
+                turn["params"]["input"][0]["text"],
+                format!("tasks delta\n\n{prompt}")
+            );
+        }
         assert_eq!(
             messages
                 .iter()
@@ -630,7 +648,7 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
             .find(|m| m["method"] == "thread/start")
             .unwrap();
         assert!(
-            fresh["params"]["developerInstructions"]
+            !fresh["params"]["developerInstructions"]
                 .as_str()
                 .unwrap()
                 .contains("Earlier user context.")
@@ -693,13 +711,16 @@ async fn codex_adapter_enforces_sandbox_scrubbing_resume_approvals_and_cancel() 
         .collect();
     assert!(m4.contains(&"thread/resume"));
     assert!(m4.contains(&"thread/start"));
+    let wire = rec4["messages"].to_string();
+    assert_eq!(wire.matches("full scope and tasks").count(), 1);
+    assert!(!wire.contains("tasks delta"));
     assert!(
         rec4["messages"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|message| message["method"] == "thread/start")
-            .unwrap()["params"]["developerInstructions"]
+            .find(|message| message["method"] == "turn/start")
+            .unwrap()["params"]["input"][0]["text"]
             .as_str()
             .unwrap()
             .contains("Earlier user context.")
@@ -1978,10 +1999,5 @@ fn developer_instructions_prefix_stays_stable_across_repo_commits_and_effort_cha
             .unwrap()
             .contains("FALLBACK SCOPE")
     );
-    assert!(
-        ctx_1
-            .instructions_for_session(true)
-            .unwrap()
-            .contains("FALLBACK SCOPE")
-    );
+    assert!(ctx_1.compose_turn(true, "live").contains("FALLBACK SCOPE"));
 }

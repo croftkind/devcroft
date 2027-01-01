@@ -346,7 +346,7 @@ export function OnboardingView(props: {
         githubHost: "",
         gitSigningFormat: "",
         gitSigningKey: "",
-        mcpServersJson: "[]",
+        mcpServersJson: "[]", handoffModel: "",
       }
       );
       activeProfile.set(saved);

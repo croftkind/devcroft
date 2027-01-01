@@ -94,6 +94,44 @@ struct QuotaReading {
 
 type QuotaSlot = Arc<tokio::sync::Mutex<Option<QuotaReading>>>;
 
+pub(crate) fn valid_handoff_model(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b))
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.to_ascii_lowercase().contains("cloud")
+}
+
+pub(crate) fn import_handoff_models(tx: &Connection, root: &Path) -> rusqlite::Result<()> {
+    use std::io::Read;
+    let mut stmt=tx.prepare("SELECT profile_id,directory_name FROM profile_directories JOIN profiles USING(profile_id) WHERE handoff_model=''")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (id, dir) = row?;
+        let path = root.join("profiles").join(dir).join("rollover-model");
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 256)
+        {
+            continue;
+        }
+        let mut name = String::new();
+        if let Ok(file) = std::fs::File::open(path)
+            && file.take(257).read_to_string(&mut name).is_ok()
+            && valid_handoff_model(name.trim())
+        {
+            tx.execute(
+                "UPDATE profiles SET handoff_model=?1 WHERE profile_id=?2",
+                params![name.trim(), id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub struct ProfileManager {
     quota_cache: Mutex<HashMap<String, QuotaSlot>>,
     host_db: Arc<HostDb>,
@@ -293,6 +331,14 @@ impl ProfileManager {
         let github_host = validate_github_host(&req.github_host)?;
         let git_signing_format = validate_git_signing_format(&req.git_signing_format)?;
         let git_signing_key = validate_git_signing_key(&req.git_signing_key)?;
+        if let Some(model) = req.handoff_model.as_deref()
+            && !model.is_empty()
+            && !valid_handoff_model(model)
+        {
+            return Err(HostError::InvalidArgument(
+                "Enter an installed local Ollama model name.".into(),
+            ));
+        }
         let mcp_servers_json = validate_mcp_servers_json(&req.mcp_servers_json)?;
         let validated_instances = validate_provider_instances(&req.provider_instances)?;
 
@@ -405,6 +451,9 @@ impl ProfileManager {
                     )?
                 };
 
+                if let Some(model)=&req.handoff_model {
+                    tx.execute("UPDATE profiles SET handoff_model=?1 WHERE profile_id=?2",params![model,profile_id])?;
+                }
                 let mut keep_ids = HashSet::new();
                 for instance in &validated_instances {
                     let instance_id = if instance.provider_instance_id.is_empty() {
@@ -1599,7 +1648,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
             "SELECT profile_id, name, gh_config_dir, git_author_name, git_author_email,
                     ssh_command, instructions_md, skills_dir, created_at_ms, updated_at_ms,
                     directory_name, use_managed_github_config,
-                    github_host, git_signing_format, git_signing_key, mcp_servers_json
+                    github_host, git_signing_format, git_signing_key, mcp_servers_json,handoff_model
              FROM profiles
              JOIN profile_directories USING (profile_id)
              WHERE profile_id = ?1",
@@ -1623,6 +1672,7 @@ fn load_profile(conn: &Connection, profile_id: &str) -> Result<Option<Profile>, 
                     git_signing_format: row.get(13)?,
                     git_signing_key: row.get(14)?,
                     mcp_servers_json: row.get(15)?,
+                    handoff_model: row.get(16)?,
                 })
             },
         )
@@ -1985,5 +2035,48 @@ mod tests {
             "expected absolute resolved path for sh, got {:?}",
             sh_specs[0].command
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn local_handoff_migration_is_once_per_database() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("profiles/local");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rollover-model");
+    std::fs::write(&path, "test:1b\n").unwrap();
+    let db = HostDb::open(root.path()).unwrap();
+    db.with_tx(|tx|{
+        tx.execute_batch("INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','Test',1,1);
+            INSERT INTO profile_directories VALUES ('p','local');
+            ALTER TABLE profiles DROP COLUMN handoff_model;")?;
+        Ok(())
+    }).unwrap();
+    drop(db);
+    let load = || {
+        HostDb::open(root.path())
+            .unwrap()
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT handoff_model FROM profiles WHERE profile_id='p'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )?)
+            })
+            .unwrap()
+    };
+    assert_eq!(load(), "test:1b");
+    std::fs::write(path, "another").unwrap();
+    assert_eq!(load(), "test:1b");
+    for bad in [
+        "",
+        "x:cloud",
+        "a\nb",
+        "../remote",
+        "https://host",
+        "--options",
+    ] {
+        assert!(!valid_handoff_model(bad))
     }
 }

@@ -591,6 +591,10 @@ function createCopyAction(content: () => string) {
 }
 
 function handoffDetail(meta: Record<string, unknown>): string {
+  if (typeof meta.fallback_reason === "string" && meta.fallback_reason.trim()) {
+    const model = typeof meta.requested_model === "string" && meta.requested_model.trim() || "Local Ollama";
+    return `Deterministic · ${model} · ${meta.fallback_reason}`;
+  }
   if (meta.source === "ollama") return typeof meta.model === "string" ? `Local Ollama · ${meta.model}` : "Local Ollama";
   if (meta.source === "deterministic") return "Deterministic summary";
   switch (meta.reason) {

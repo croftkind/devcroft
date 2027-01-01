@@ -85,6 +85,9 @@ def replay(x):
 def result(text):send(type='result',subtype='success',result=text)
 x=read()
 assert 'scope-first' in x['message']['content']
+if 'previous context' in x['message']['content']:
+    assert x['message']['content'].count('previous context') == 1
+    assert x['message']['content'].endswith('scope-first and all tasks\n\nhello')
 replay(x)
 send(type='system',subtype='task_started',task_id='bg',task_type='local_bash')
 result('first')
@@ -105,9 +108,10 @@ async fn launch(
     mpsc::UnboundedReceiver<ProviderEvent>,
 ) {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let handle = mock(dir, body)
-        .start_session(start(dir, ProviderDriver::Claude), tx)
-        .unwrap();
+    let mut req = start(dir, ProviderDriver::Claude);
+    req.launch_context.session_fallback_scope = Some("scope-first and all tasks".into());
+    req.launch_context.conversation_handoff = Some("previous context".into());
+    let handle = mock(dir, body).start_session(req, tx).unwrap();
     handle.send_turn(turn("first")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
@@ -404,7 +408,7 @@ while True:
         tid = f"turn-{{turn_no}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": tid}}}}}})
         if turn_no == 1:
-            assert prompt.startswith("hello\n\nscope-first"), prompt
+            assert prompt.endswith("scope-first\n\nhello"), prompt
             send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-1", "turnId": tid, "item": {{"id": "cmd-bg", "type": "commandExecution", "command": "sleep 30"}}}}}})
             send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-1", "turnId": tid, "delta": "launched"}}}})
             send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-1", "turn": {{"id": tid, "status": "completed"}}}}}})
@@ -604,7 +608,7 @@ while True:
         turn_no += 1
         prompt = params["prompt"][0]["text"]
         if turn_no == 1:
-            assert prompt.startswith("hello\n\nscope-first"), prompt
+            assert prompt.endswith("scope-first\n\nhello"), prompt
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "started"}}}}}}}})
             send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
@@ -932,7 +936,7 @@ async fn persistent_session_handle_drop_stops_claude_and_antigravity_without_spi
 }
 
 #[tokio::test]
-async fn antigravity_uses_system_prompt_append_and_keeps_user_prompt_first() {
+async fn antigravity_uses_system_prompt_append_and_keeps_user_prompt_last() {
     for advertise_append in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let repo_dir = dir.path().join("repo");
@@ -978,11 +982,11 @@ while True:
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "session/prompt":
         prompt = params["prompt"][0]["text"]
-        assert prompt.startswith("Fix auto-generated title\n\nscope-first"), prompt
+        assert prompt.endswith("scope-first\n\nFix auto-generated title"), prompt
         if expect_append:
             assert "Workspace Repository Index" not in prompt, prompt
         else:
-            assert prompt.endswith("\n\n## Workspace Repository Index\nrepo-a"), prompt
+            assert prompt.startswith("## Workspace Repository Index\nrepo-a"), prompt
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
     elif method == "session/close":
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
@@ -1096,7 +1100,7 @@ for line in sys.stdin:
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "session/prompt":
         assert len(line.encode()) <= 4*1024*1024
-        if params["prompt"][0]["text"].startswith("First turn"):
+        if "First turn" in params["prompt"][0]["text"]:
             assert len(params["prompt"]) == 4
             assert all(p["type"] == "image" and p["mimeType"] == "image/jpeg" and p["data"].startswith("/9j/") for p in params["prompt"][1:])
         else:
@@ -1134,6 +1138,8 @@ for line in sys.stdin:
             req.mcp_servers = vec![mcp.clone()];
             req.launch_context.developer_instructions =
                 "## Static System Instructions\nNever repeat on resume.".into();
+            req.launch_context.session_fallback_scope = Some("full initial scope".into());
+            req.launch_context.conversation_handoff = Some("earlier goal".into());
             req.resume_session = resume;
             req
         };
@@ -1235,6 +1241,10 @@ for line in sys.stdin:
         );
         assert_eq!(events[0]["method"], "session/new");
         assert_eq!(events[2]["method"], "session/load");
+        let first = events[1]["prompt"].as_str().unwrap();
+        assert_eq!(first.matches("earlier goal").count(), 1);
+        assert_eq!(first.matches("full initial scope").count(), 1);
+        assert!(!first.contains("initial-scope"));
         assert_eq!(
             events[0]["mcp_names"], events[2]["mcp_names"],
             "{driver:?} MCP server names must stay identical across process restarts for the same conversation"

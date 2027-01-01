@@ -39,6 +39,20 @@ pub(super) fn admit_conversation_locked(
             }
             candidate.prompt = prompt_with_artifact_anchors(candidate.prompt, &anchors);
             ws_db.with_conn(|conn| {
+                if candidate.conversation_kind == "session_child" {
+                    briefing::append(
+                        conn,
+                        conversation_id,
+                        &candidate.request_id,
+                        &mut candidate.prompt,
+                    )?;
+                }
+                briefing::recheck_wake(
+                    conn,
+                    conversation_id,
+                    &candidate.request_id,
+                    &mut candidate.prompt,
+                )?;
                 super::warm::restore_after_compact(
                     conn,
                     conversation_id,
@@ -157,7 +171,7 @@ struct Admitted {
     read_only_sibling_repos: Vec<String>,
     extra_instructions_md: Option<String>,
     resume_session: Option<NativeSessionRecord>,
-    handoff: Option<String>,
+    handoff: Option<handoff::Delivery>,
 }
 
 impl Admission<'_> {
@@ -530,6 +544,12 @@ impl Admission<'_> {
             )
         })?;
 
+        let handoff = handoff
+            .map(|history| {
+                let git = history.git(ws_db, self.checkout_locks, self.workspace_id, repos)?;
+                Ok::<_, HostError>(history.delivery(&git))
+            })
+            .transpose()?;
         let attempt_id = format!("att-{}", Uuid::new_v4());
         let locked_repos: Vec<_> = repos.iter().map(|repo| repo.repo_name.clone()).collect();
         let mut baselines = Vec::with_capacity(repos.len());

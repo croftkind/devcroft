@@ -167,7 +167,10 @@ impl Orchestrator {
             linked_tasks_md: dispatch.linked_tasks_md.clone(),
             locked_repos: dispatch.locked_repos.clone(),
             read_only_sibling_repos: dispatch.read_only_sibling_repos.clone(),
-            conversation_handoff: dispatch.conversation_handoff.clone(),
+            conversation_handoff: dispatch
+                .conversation_handoff
+                .as_ref()
+                .map(|d| d.text.clone()),
             extra_instructions_md: dispatch.extra_instructions_md.clone(),
             current_provider_instance_id: Some(dispatch.provider_instance_id.clone()),
             current_model: non_empty(&dispatch.model).map(str::to_owned),
@@ -183,10 +186,8 @@ impl Orchestrator {
                         &prev_scope_hash,
                         &prev_tasks_hash,
                     );
-                    if delta.is_none() {
-                        context.session_fallback_scope =
-                            combine_scope_and_tasks(&exec_scope, linked_tasks.as_deref());
-                    }
+                    context.session_fallback_scope =
+                        combine_scope_and_tasks(&exec_scope, linked_tasks.as_deref());
                     if dispatch.prompt.trim() != "/compact" {
                         refresh = delta;
                         next_scope_hashes = (scope_hash, tasks_hash);

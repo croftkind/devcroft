@@ -390,8 +390,12 @@ impl McpServer {
                         return jsonrpc_http_response(200, Some(token.to_owned()), response);
                     }
                     Ok(Ok(McpToolResult::Json(value))) => {
-                        let text = serde_json::to_string_pretty(&value)
-                            .unwrap_or_else(|_| value.to_string());
+                        let text = if tool_name == "search_conversation_history" {
+                            value.to_string()
+                        } else {
+                            serde_json::to_string_pretty(&value)
+                                .unwrap_or_else(|_| value.to_string())
+                        };
                         json!({
                             "content": [{ "type": "text", "text": text }],
                             "structuredContent": value,

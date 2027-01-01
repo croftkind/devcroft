@@ -25,6 +25,7 @@ pub enum TurnStep {
         tool_call_id: String,
         kind: String,
         title: String,
+        #[serde(default)]
         target: String,
         status: String,
         started_at_ms: i64,
@@ -214,9 +215,7 @@ impl TurnTrace {
         }) {
             *cur_status = status.as_str().to_owned();
             *completed_at_ms = Some(now);
-            if exit_code.is_some() {
-                *cur_exit = exit_code;
-            }
+            *cur_exit = exit_code;
             if !output.is_empty() {
                 *cur_output = truncate_chars(&redact_image(output), MAX_TOOL_OUTPUT_CHARS);
             }

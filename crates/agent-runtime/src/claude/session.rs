@@ -212,51 +212,29 @@ impl ClaudeSession {
                             "overlapping Claude turn"
                         );
                         ensure!(!compact || !first, "No resumable Claude session to compact");
-                        ensure!(
-                            !first
-                                || self.resume.is_some()
-                                || !self
-                                    .start
-                                    .launch_context
-                                    .env_vars
-                                    .contains_key("DEVCROFT_SESSION_ROOT")
-                                || !deferred_scope.trim().is_empty(),
-                            "missing current execution scope"
-                        );
                         let request_id = std::mem::take(&mut turn.request_id);
-                        let req = self.start.dispatch(turn);
+                        let mut req = self.start.dispatch(turn);
                         let fresh_session = first;
-                        let handoff = if fresh_session {
-                            req.launch_context
-                                .conversation_handoff
-                                .as_deref()
-                                .map(str::trim)
-                                .unwrap_or_default()
-                        } else {
-                            ""
-                        };
-                        let refresh = if compact { "" } else { deferred_scope.trim() };
-                        let mut parts = Vec::new();
-                        if !handoff.is_empty() {
-                            parts.push(handoff.to_owned());
-                        }
-                        if !refresh.is_empty() {
-                            parts.push(format!(
-                                "## Updated Session Execution Scope (Current Turn)\n{refresh}"
-                            ));
-                        }
                         if compact {
                             ensure!(
                                 req.attachments.is_empty(),
                                 "Cannot compact with attachments"
                             );
-                            parts.push("/compact".into());
                         } else {
+                            req.launch_context.turn_scope_refresh_md =
+                                Some(std::mem::take(&mut deferred_scope));
                             first = false;
-                            deferred_scope.clear();
-                            parts.push(req.prompt.clone());
                         }
-                        let prompt = parts.join("\n\n");
+                        ensure!(
+                            !fresh_session
+                                || !req
+                                    .launch_context
+                                    .env_vars
+                                    .contains_key("DEVCROFT_SESSION_ROOT")
+                                || req.launch_context.scope(fresh_session).is_some(),
+                            "missing current execution scope"
+                        );
+                        let prompt = req.launch_context.compose_turn(fresh_session, &req.prompt);
                         let uuid = Uuid::new_v4().to_string();
                         let frame=image_frame(json!({"type":"user","uuid":uuid,"session_id":sid,"parent_tool_use_id":null,"message":{"role":"user","content":null}}),&prompt,&req.attachments).await?;
                         self.stream.send(&frame).await?;

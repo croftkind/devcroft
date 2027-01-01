@@ -91,7 +91,7 @@ function createFixtureState(): MockState {
     sshCommand: "",
     gitSigningFormat: "",
     gitSigningKey: "",
-    mcpServersJson: "[]",
+    mcpServersJson: "[]", handoffModel: "",
     instructionsMd: "",
     skillsDir: "",
     providerInstances: [
@@ -662,7 +662,7 @@ function buildNativeMocks(state: MockState) {
         sshCommand: sshCommand ?? "",
         gitSigningFormat: gitSigningFormat ?? "",
         gitSigningKey: gitSigningKey ?? "",
-        mcpServersJson: mcpServersJson ?? "[]",
+        mcpServersJson: mcpServersJson ?? "[]", handoffModel: request.handoffModel,
         instructionsMd: instructionsMd ?? "",
         skillsDir: skillsDir ?? "",
         providerInstances: (instances ?? []).map((inst, idx) => ({
@@ -1117,8 +1117,9 @@ function buildNativeMocks(state: MockState) {
       record("ThreadHost.enqueueWork", args);
       return enqueueWork(args);
     },
+    "ThreadHost.listBriefSources": async () => [{sourceId:"i-1",excerpt:"Keep CSV headers"}],
     "ThreadHost.delegateChild": async (request: import("devcroft/native").ThreadDelegateChildInput) => {
-      const args: unknown[] = [request.commandId, request.workspaceId, request.sessionId, request.title, request.prompt, request.providerInstanceId, request.model, request.effort, request.optionsJson, request.targetRepos];
+      const args: unknown[] = [request.commandId, request.workspaceId, request.sessionId, request.title, request.prompt, request.providerInstanceId, request.model, request.effort, request.optionsJson, request.targetRepos, request.briefSourceIds];
       record("ThreadHost.delegateChild", args);
       const [, wsId, sessionId, title, prompt, providerInstanceId, model, effort, optionsJson, targetRepos] = args as [
         string,
@@ -2578,6 +2579,28 @@ test("Workspace repositories check for active agents and terminals before remova
   expect(app.shows("label:Remove repository web")).toBe(true);
 });
 
+test("handoff summarizer validates saves and clears the local model", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", { width: 1440, height: 900, platform: "macos",
+    modules: { "devcroft/native": buildNativeMocks(state) } });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.waitFor("label:Profile Instructions");
+  await app.press("label:Profile Instructions");
+  await app.press("label:Handoff Summarizer");
+  await app.press("Local Ollama");
+  await app.waitFor("label:Local Ollama model");
+  await app.press("label:Save Profile");
+  await app.waitFor("Enter an installed local Ollama model.");
+  await app.type("label:Local Ollama model", "test-model");
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => state.profiles[0].handoffModel === "test-model");
+  await app.press("label:Handoff Summarizer");
+  await app.press("Deterministic");
+  await app.press("label:Save Profile");
+  await app.waitUntil(() => state.profiles[0].handoffModel === "");
+});
+
 test("settings add providers from the menu and keep font presets in balanced rows", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -2592,6 +2615,10 @@ test("settings add providers from the menu and keep font presets in balanced row
   await app.waitFor("label:Provider display name 3");
   expect(app.value("label:Provider display name 3")).toBe("Claude");
   await app.press("label:Profile Instructions");
+  await app.waitFor("label:Handoff Summarizer");
+  await app.press("label:Handoff Summarizer");
+  await app.press("Local Ollama");
+  await app.waitFor("label:Local Ollama model");
   await app.press("label:Profile Accounts & models");
   expect(app.value("label:Provider display name 3")).toBe("Claude");
 
@@ -6469,6 +6496,12 @@ test("Slice 2: launches new cross-provider child thread and independent review v
 
   // Launch a new child thread targeting 'web' from the command palette.
   await openChildThreadDialog(app);
+  await app.press("label:Choose parent context");
+  await app.waitFor("label:Share i-1");
+  await app.press("label:Share i-1");
+  await app.press("label:Remove i-1");
+  await app.press("label:Share i-1");
+  await app.press("label:Choose parent context");
   await app.type("label:Child thread title", "web retry banner");
   await app.type("label:Child thread prompt", "Display retry-after countdown in web.");
   await app.press("label:Target repo: web");
@@ -6482,6 +6515,7 @@ test("Slice 2: launches new cross-provider child thread and independent review v
         c.name === "ThreadHost.delegateChild"
         && c.args[1] === "ws-1"
         && c.args[2] === "session-1"
+        && JSON.stringify(c.args[10]) === '["i-1"]'
         && c.args[3] === "web retry banner"
         && c.args[4] === "Display retry-after countdown in web."
         && Array.isArray(c.args[9])
@@ -6887,6 +6921,10 @@ test("Address in Child opens editable review feedback and delegates only after m
   await app.press("label:Address findings in Child");
   await app.waitFor("label:New child thread draft");
   expect(app.value("label:Message")).toBe(prompt);
+  await app.press("label:Choose parent context");
+  await app.waitFor("label:Share i-1");
+  await app.press("label:Share i-1");
+  await app.waitFor("label:Remove i-1");
   await app.press("label:Child write locks");
   await app.chooseMenuItem("api");
   await app.press("label:Model");
@@ -6903,6 +6941,7 @@ test("Address in Child opens editable review feedback and delegates only after m
     "ws-1", "session-1", "Address Deep Audit", prompt + " Verify the fixes.", "pi-codex-1", "gpt-6.2-astra", "ultra",
   ]);
   expect(calls[0].args[9]).toEqual(["api"]);
+  expect(calls[0].args[10]).toEqual(["i-1"]);
   await app.press("label:Back to Main");
   await app.waitFor("label:Review card: Deep Audit");
   expect(app.value("label:Message")).toBe("Keep this Main draft");
@@ -7952,7 +7991,8 @@ test("provider switch handoff expands independently and copies the exact checkpo
     const handoff = `${summary}\n\nSince checkpoint:\n[user]: **Keep the branch**\n\n${"More context. ".repeat(130)}`;
     conversation.items.push({
       ...conversation.items[0], itemId: "older", itemSeq: 3, role: "system", kind: "context_checkpoint",
-      attemptId: "", content: "Earlier checkpoint", metadataJson: JSON.stringify({ handoff: summary }),
+      attemptId: "", content: "Earlier checkpoint", metadataJson: JSON.stringify({ handoff: summary, source: "deterministic",
+        requested_model: "", fallback_reason: "Local summary timed out" }),
     }, {
       ...conversation.items[0], itemId: "delivery", itemSeq: 4, role: "system", kind: "context_handoff",
       attemptId: "att-1", content: "Handed off to Codex",
@@ -7976,6 +8016,7 @@ test("provider switch handoff expands independently and copies the exact checkpo
     await app.press("label:Hide handoff: Handed off to Codex");
     expect(app.shows("Since checkpoint: [user]: Keep the branch")).toBe(false);
     await app.press("label:Show handoff: Earlier checkpoint");
+    await app.waitFor("Deterministic · Local Ollama · Local summary timed out");
     await app.waitFor("Checkpoint goal");
     expect(app.shows("Since checkpoint: [user]: Keep the branch")).toBe(false);
     await app.press("label:Copy handoff");
@@ -14414,6 +14455,10 @@ test("Run in Child scopes delegation to the subtask from Tasks and the session i
   await app.press("label:Run subtask #8 in Child");
   await app.waitFor("label:Child thread title");
   expect(app.value("label:Child thread title")).toBe("#8 Add retry banner");
+  await app.press("label:Choose parent context");
+  await app.waitFor("label:Share i-1");
+  await app.press("label:Share i-1");
+  await app.waitFor("label:Remove i-1");
   await app.keyboard.press("Escape");
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Start subtask #8");
@@ -14424,6 +14469,7 @@ test("Run in Child scopes delegation to the subtask from Tasks and the session i
   await app.waitFor("label:Pinned child thread header");
   const call = state.calls.find((c) => c.name === "ThreadHost.delegateChild")!;
   expect(call.args.slice(1, 4)).toEqual(["ws-1", "session-1", "#8 Add retry banner"]);
+  expect(call.args[10]).toEqual([]);
   for (const text of ["ticket-8", "Show the retry interval.", "Enforce account quotas.", "update_task", "add_task_comment"]) {
     expect(String(call.args[4]).includes(text)).toBe(true);
   }

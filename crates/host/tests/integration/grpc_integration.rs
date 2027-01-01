@@ -2136,7 +2136,7 @@ for raw in sys.stdin:
         for item in params.get("input", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 prompt_text += item.get("text", "")
-        prompt_text = prompt_text.split("\n\n## ")[0]
+        prompt_text = prompt_text.rsplit("\n\n",1)[-1]
         sandbox_policy = params.get("sandboxPolicy") or {{}}
         info = {{
             "pid": os.getpid(),
@@ -2730,13 +2730,14 @@ for raw in sys.stdin:
         for item in params.get("input", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 prompt_text += item.get("text", "")
-        prompt_text = prompt_text.split("\n\n## ")[0]
+        full = prompt_text
+        prompt_text = full.rsplit("\n\n",1)[-1]
         append_log({{
             "thread_method": thread_method,
             "resumed_from": resumed_from,
             "cwd": os.getcwd(),
             "developer_instructions": dev_instructions,
-            "prompt": prompt_text,
+            "prompt": prompt_text, "frame": full,
         }})
         turn_id = f"turn-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": turn_id}}}}}})
@@ -3017,7 +3018,31 @@ for raw in sys.stdin:
     assert!(entries[3]["resumed_from"].is_string());
     assert_eq!(entries[3]["thread_method"], "thread/start");
     assert_eq!(entries[3]["prompt"], "FOURTH_QUEUED_PROMPT_D");
-    let dev_d = entries[3]["developer_instructions"].as_str().unwrap();
+    let history = |entry: &serde_json::Value| {
+        let frame = entry["frame"].as_str().unwrap();
+        assert!(
+            !entry["developer_instructions"]
+                .as_str()
+                .unwrap()
+                .contains("prior_conversation_handoff")
+        );
+        assert_eq!(frame.matches("<prior_conversation_handoff>").count(), 1);
+        frame
+            .split_inclusive("</prior_conversation_handoff>")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    for entry in &entries[..3] {
+        assert!(
+            !entry["frame"]
+                .as_str()
+                .unwrap()
+                .contains("prior_conversation_handoff")
+        );
+    }
+    let dev_d = history(&entries[3]);
+    assert!(dev_d.contains("Git working tree was not refreshed"));
     assert!(dev_d.contains("THIRD_QUEUED_PROMPT_C"));
     assert!(dev_d.contains("REPLY_FOR:THIRD_QUEUED_PROMPT_C"));
     assert!(!dev_d.contains("FOURTH_QUEUED_PROMPT_D"));
@@ -3032,10 +3057,7 @@ for raw in sys.stdin:
     let fallback: serde_json::Value = serde_json::from_str(&deliveries[0].metadata_json).unwrap();
     assert_eq!(fallback["reason"], "resume_fallback");
     assert_eq!(fallback["provider_instance_id"], codex_pi);
-    let delivered = dev_d
-        .split_once("## Prior Conversation Context\n\n")
-        .unwrap()
-        .1;
+    let delivered = dev_d.as_str();
     assert_eq!(fallback["handoff"], delivered);
     assert_eq!(fallback["chars"], delivered.chars().count());
 
@@ -3102,7 +3124,7 @@ for raw in sys.stdin:
     assert_eq!(turn["thread_method"], "thread/start");
     assert!(turn["resumed_from"].is_null());
     assert_eq!(turn["cwd"], entries[3]["cwd"]);
-    let handoff = turn["developer_instructions"].as_str().unwrap();
+    let handoff = history(&turn);
     for expected in [
         "## Goal",
         "FOURTH_QUEUED_PROMPT_D",
@@ -3116,13 +3138,10 @@ for raw in sys.stdin:
     }
     assert!(!handoff.contains("AFTER_ROLLOVER"));
 
-    assert_eq!(
-        handoff
-            .split_once("## Prior Conversation Context\n\n")
-            .unwrap()
-            .1,
-        summary
-    );
+    assert_eq!(handoff, summary);
+    assert_eq!(saved["handoff_state"]["version"], 1);
+    assert!(saved["handoff_state"]["decisions"].is_null());
+    assert!(!handoff.contains("Git working tree was not refreshed"));
     assert_eq!(
         snapshot
             .items
@@ -3184,7 +3203,10 @@ for raw in sys.stdin:
         assert_eq!(meta["provider_instance_id"], *provider);
         let text = meta["handoff"].as_str().unwrap();
         assert_eq!(meta["chars"], text.chars().count());
-        assert!(text.starts_with(&format!("{summary}\n\nSince checkpoint:\n")));
+        assert!(
+            text.starts_with("<prior_conversation_handoff>")
+                && text.contains("FIRST_QUEUED_PROMPT_A")
+        );
         assert!(text.contains("AFTER_ROLLOVER"));
         assert!(!text.contains(prompt));
         assert!(!text.contains("Handed off to"));
@@ -3195,15 +3217,7 @@ for raw in sys.stdin:
             let log = fs::read_to_string(&log_file).unwrap();
             let turn: serde_json::Value =
                 serde_json::from_str(log.lines().last().unwrap()).unwrap();
-            assert_eq!(
-                turn["developer_instructions"]
-                    .as_str()
-                    .unwrap()
-                    .split_once("## Prior Conversation Context\n\n")
-                    .unwrap()
-                    .1,
-                text
-            );
+            assert_eq!(history(&turn), text);
         }
     }
 
@@ -5175,7 +5189,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
+        prompt_text = params["input"][0]["text"].rsplit("\n\n",1)[-1]
         sp = params.get("sandboxPolicy") or {{}}
         writable_roots = sp.get("writableRoots") or []
         turn_id = f"turn-{{os.getpid()}}"
@@ -5591,7 +5605,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{{os.getpid()}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"thread": {{"id": tid}}}}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
+        prompt_text = params["input"][0]["text"].rsplit("\n\n",1)[-1]
         sp = params.get("sandboxPolicy") or {{}}
         writable_roots = sp.get("writableRoots") or []
         turn_id = f"turn-{{os.getpid()}}"
@@ -5983,7 +5997,7 @@ for line in sys.stdin:
         tid = params.get("threadId") or f"thread-{os.getpid()}"
         send({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": tid}}})
     elif method == "turn/start":
-        prompt_text = params["input"][0]["text"].split("\n\n## ")[0]
+        prompt_text = params["input"][0]["text"].rsplit("\n\n",1)[-1]
         turn_id = f"turn-{os.getpid()}"
         send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": turn_id}}})
         if prompt_text == "UI_CHILD_BLOCKER":
@@ -6115,6 +6129,7 @@ for line in sys.stdin:
         "post_request_chunks": [{"text": "UI child finished api changes.", "delay_ms": 5}]
     });
     let child_request = DelegateChildRequest {
+        brief_source_ids: vec![],
         command_id: "cmd-m210-ui-del1".to_owned(),
         workspace_id: ws_id.clone(),
         session_id: session_id.clone(),
@@ -6144,10 +6159,20 @@ for line in sys.stdin:
         .into_inner();
     let replay = client
         .thread_service()
-        .delegate_child(child_request)
+        .delegate_child(child_request.clone())
         .await
         .unwrap()
         .into_inner();
+    let changed = DelegateChildRequest {
+        brief_source_ids: vec!["different".into()],
+        ..child_request
+    };
+    let conflict = client
+        .thread_service()
+        .delegate_child(changed)
+        .await
+        .unwrap_err();
+    assert!(conflict.message().contains("payload changed"));
     assert!(replay.deduplicated);
     assert_eq!(
         replay.delegation.as_ref().unwrap().delegation_id,
@@ -6230,6 +6255,7 @@ for line in sys.stdin:
     let del2 = client
         .thread_service()
         .delegate_child(DelegateChildRequest {
+            brief_source_ids: vec![],
             command_id: "cmd-m210-ui-del2".to_owned(),
             workspace_id: ws_id.clone(),
             session_id: session_id.clone(),
@@ -7515,7 +7541,7 @@ for raw in sys.stdin:
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "turn/start":
         turn_no += 1
-        prompt = params["input"][0]["text"].split("\n\n## ")[0]
+        prompt = params["input"][0]["text"].rsplit("\n\n",1)[-1]
         tid = f"turn-{{os.getpid()}}-{{turn_no}}"
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"turn": {{"id": tid}}}}}})
         if prompt == "START_BG":
@@ -7755,7 +7781,7 @@ for raw in sys.stdin:
     elif method == "session/set_config_option":
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "session/prompt":
-        prompt = params["prompt"][0]["text"].split("\n\n## ")[0]
+        prompt = params["prompt"][0]["text"].rsplit("\n\n",1)[-1]
         if prompt == "START_BG":
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "tool_call", "toolCallId": "tc-bg-1", "name": "run_command", "kind": "execute", "status": "in_progress", "rawInput": {{"CommandLine": "sleep 30"}}}}}}}})
             send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "agy-bg-1", "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "agy started"}}}}}}}})
