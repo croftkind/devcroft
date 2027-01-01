@@ -615,7 +615,12 @@ pub(crate) fn managed_account(
     account.git_author_name = optional(&profile.git_author_name).map(str::to_owned);
     account.git_author_email = optional(&profile.git_author_email).map(str::to_owned);
     account.ssh_command = optional(&profile.ssh_command).map(str::to_owned);
-    account.config_json = optional(&instance.config_json).map(str::to_owned);
+    // Host-only estimates must not change provider session reuse keys.
+    if let Some(config) = optional(&instance.config_json) {
+        let mut config: serde_json::Map<String, serde_json::Value> = serde_json::from_str(config)?;
+        config.remove("cache_ttl_minutes");
+        account.config_json = Some(serde_json::to_string(&config)?);
+    }
     Ok(account)
 }
 
@@ -626,6 +631,26 @@ fn optional(s: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_estimation_does_not_change_provider_session_config() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = Profile {
+            directory_name: "work".into(),
+            ..Default::default()
+        };
+        let instance = ProviderInstance {
+            provider_instance_id: "pi-1".into(),
+            config_json: r#"{"cache_ttl_minutes":60,"network_access":true}"#.into(),
+            ..Default::default()
+        };
+        let account =
+            managed_account(root.path(), &profile, &instance, ProviderDriver::Claude).unwrap();
+        assert_eq!(
+            account.config_json.as_deref(),
+            Some(r#"{"network_access":true}"#)
+        );
+    }
 
     #[test]
     fn matching_git_identity_needs_no_write_lock() {

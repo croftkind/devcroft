@@ -275,6 +275,7 @@ struct PreparedDispatch {
     attempt_id: String,
     provider_instance_id: String,
     driver: ProviderDriver,
+    provider_name: String,
     account: ProfileAccountConfig,
     profile_instructions_md: String,
     profile_skills_dir: Option<PathBuf>,
@@ -792,7 +793,7 @@ fn load_session_and_handoff(
          LEFT JOIN work_requests wr
            ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
           AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
-         WHERE ti.conversation_id = ?1
+         WHERE ti.conversation_id = ?1 AND ti.kind != 'context_handoff'
            AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
                     AND json_extract(ti.metadata_json, '$.request_id') = ?2)
            AND COALESCE(wr.status, '') != 'queued'
@@ -819,7 +820,7 @@ fn load_session_and_handoff(
          LEFT JOIN work_requests wr
            ON ((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
           AND wr.request_id = json_extract(ti.metadata_json, '$.request_id')
-         WHERE ti.conversation_id = ?1
+         WHERE ti.conversation_id = ?1 AND ti.kind != 'context_handoff'
            AND NOT (((ti.role = 'user' AND ti.kind = 'message') OR ti.kind = 'child_completion_wake')
                     AND json_extract(ti.metadata_json, '$.request_id') = ?2)
            AND COALESCE(wr.status, '') != 'queued'
@@ -845,15 +846,21 @@ fn load_session_and_handoff(
         .collect::<Result<Vec<_>, _>>()?;
 
     let handoff = format_handoff_from_newest(raw_items, MAX_HANDOFF_CHARS);
+    let media = warm::recent_media(conn, conversation_id, current_request_id)?;
+    // Rollover already includes recent images. Repeating that block would make
+    // an unchanged checkpoint look like a separate handoff on the next turn.
+    let append_media = !media.is_empty()
+        && !checkpoint
+            .as_ref()
+            .is_some_and(|saved| saved.contains(&media));
     let handoff = match (checkpoint, handoff) {
         (Some(saved), Some(recent)) => Some(format!("{saved}\n\nSince checkpoint:\n{recent}")),
         (saved, recent) => saved.or(recent),
     };
-    let media = warm::recent_media(conn, conversation_id, current_request_id)?;
-    let handoff = if media.is_empty() {
-        handoff
-    } else {
+    let handoff = if append_media {
         Some(format!("{}{media}", handoff.unwrap_or_default()))
+    } else {
+        handoff
     };
     Ok((matched, handoff))
 }
@@ -995,7 +1002,8 @@ fn upsert_native_session_in_tx(
     if let Some(id) = existing {
         tx.execute(
             "UPDATE main.native_sessions
-             SET native_ref = ?1, last_scope_hash = ?2, last_tasks_hash = ?3, updated_at_ms = ?4
+             SET observed_cache_ttl_ms = CASE WHEN native_ref = ?1 THEN observed_cache_ttl_ms END,
+                 native_ref = ?1, last_scope_hash = ?2, last_tasks_hash = ?3, updated_at_ms = ?4
              WHERE native_session_id = ?5",
             params![native_ref, last_scope_hash, last_tasks_hash, now, id],
         )?;

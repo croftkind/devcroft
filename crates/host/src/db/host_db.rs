@@ -164,6 +164,12 @@ impl HostDb {
                  ALTER TABLE native_sessions ADD COLUMN last_tasks_hash TEXT NOT NULL DEFAULT '';",
             )?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('native_sessions') WHERE name='observed_cache_ttl_ms')",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE native_sessions ADD COLUMN observed_cache_ttl_ms INTEGER;")?;
+        }
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_open_pr_session ON pull_requests(session_id)
              WHERE state = 'open' AND session_id IS NOT NULL",

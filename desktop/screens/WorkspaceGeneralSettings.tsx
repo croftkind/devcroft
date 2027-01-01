@@ -106,7 +106,7 @@ export function WorkspaceGeneralSettings(props: {
         <View class="flex-row items-center gap-3">
           <View class="min-w-0 flex-1 gap-1">
             <Text class="text-xs font-medium text-foreground">Automatic context rollover</Text>
-            <Text class="text-xs text-muted-foreground">Start fresh with a handoff on send after an hour idle and 50,000 tokens. Applies immediately.</Text>
+            <Text class="text-xs text-muted-foreground">Start fresh with a handoff on send after an hour idle if the cache has likely expired and context has at least 50,000 tokens.</Text>
           </View>
           <Switch accessibilityLabel="Automatic context rollover" checked={autoRollover(id)} onChange={() => toggleAutoRollover(id)} />
         </View>
@@ -123,7 +123,7 @@ export function WorkspaceGeneralSettings(props: {
         <View class="flex-row items-center gap-3">
           <View class="min-w-0 flex-1 gap-1">
             <Text class="text-xs font-medium text-foreground">Compact idle sessions automatically</Text>
-            <Text class="text-xs text-muted-foreground">After 3½ minutes idle, compact above the threshold with a minimum of 80,000 tokens. Uses provider quota.</Text>
+            <Text class="text-xs text-muted-foreground">Compact after 3½ minutes idle if the cache is still warm and context exceeds the threshold. Minimum 80,000 tokens. Uses provider quota.</Text>
           </View>
           <Switch accessibilityLabel="Compact idle sessions automatically" checked={form().idleCompaction}
             onChange={() => edit({ idleCompaction: !form().idleCompaction })} />

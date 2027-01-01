@@ -588,7 +588,11 @@ impl Settlement<'_> {
                 // Keep the coverage gap so the next turn receives the handoff.
                 tx.execute(
                     "UPDATE main.native_sessions
-                     SET coverage_item_seq = CASE WHEN ?6 AND EXISTS (
+                     SET observed_cache_ttl_ms = COALESCE((
+                         SELECT json_extract(usage_json, '$.cacheTtlMs') FROM attempts
+                         WHERE attempt_id = ?7 AND native_conversation_id = native_sessions.native_ref
+                     ), observed_cache_ttl_ms),
+                     coverage_item_seq = CASE WHEN ?6 AND EXISTS (
                          SELECT 1 FROM timeline_items ti WHERE ti.conversation_id = ?3
                            AND ti.item_seq > native_sessions.coverage_item_seq
                            AND ti.role = 'system' AND ti.kind IN ('child_completed','child_failed','child_cancelled')
@@ -602,7 +606,8 @@ impl Settlement<'_> {
                         conversation_id,
                         provider_instance_id,
                         cwd,
-                        compacting
+                        compacting,
+                        attempt_id
                     ],
                 )?;
             }
@@ -879,4 +884,44 @@ impl Orchestrator {
             }
         }
     }
+}
+
+#[test]
+fn cache_lifetime_survives_read_only_turns_but_not_native_session_replacement() {
+    let (_dir, mut db) = super::warm::tests::fixture();
+    let tx = db.transaction().unwrap();
+    let ttl = || {
+        tx.query_row(
+            "SELECT observed_cache_ttl_ms FROM native_sessions",
+            [],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .unwrap()
+    };
+    let outcome = SettlementOutcome::completed("", "done".into());
+    let settlement = Settlement {
+        session_id: Some("s"),
+        conversation_id: "c",
+        request_id: "r",
+        attempt_id: "a",
+        provider_instance_id: "pi",
+        cwd: "/tmp",
+        outcome: &outcome,
+    };
+    let settle = |usage: &str| {
+        tx.execute("UPDATE main.attempts SET usage_json=?1", [usage])
+            .unwrap();
+        settlement
+            .record_response(&tx, Some("done"), false, &[], 30, &mut vec![])
+            .unwrap();
+    };
+    settle(r#"{"cacheTtlMs":3600000}"#);
+    assert_eq!(ttl(), Some(3_600_000));
+    upsert_native_session_in_tx(&tx, "c", "pi", "/tmp", "native", "", "", 40).unwrap();
+    settle(r#"{"turn":{"cachedReadTokens":80000}}"#);
+    assert_eq!(ttl(), Some(3_600_000));
+    settle(r#"{"cacheTtlMs":300000}"#);
+    assert_eq!(ttl(), Some(300_000));
+    upsert_native_session_in_tx(&tx, "c", "pi", "/tmp", "replacement", "", "", 50).unwrap();
+    assert_eq!(ttl(), None);
 }

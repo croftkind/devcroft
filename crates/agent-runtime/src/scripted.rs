@@ -338,21 +338,18 @@ async fn run_scripted_turn(
         return;
     }
 
+    let resume = req.resume_session.as_ref().filter(|s| s.cwd == req.cwd);
     let native_conversation_id = spec
         .native_conversation_id
         .clone()
-        .or_else(|| {
-            req.resume_session
-                .as_ref()
-                .filter(|s| s.cwd == req.cwd)
-                .map(|s| s.native_ref.clone())
-        })
+        .or_else(|| resume.map(|s| s.native_ref.clone()))
         .unwrap_or_else(|| format!("scripted-conv-{}", req.conversation_id));
     let native_turn_id = spec
         .native_turn_id
         .clone()
         .unwrap_or_else(|| format!("scripted-turn-{}", req.attempt_id));
     let _ = events.send(ProviderEvent::Acknowledged {
+        fresh_session: resume.is_none_or(|s| s.native_ref != native_conversation_id),
         native_conversation_id,
         native_turn_id,
         cwd: req.cwd.clone(),
@@ -668,6 +665,7 @@ fn synthesize_mock_usage(
     ProviderUsage {
         plan: Some(plan),
         banked_resets: None,
+        cache_ttl_ms: None,
         windows: Some(vec![
             RateLimitWindow {
                 group: None,

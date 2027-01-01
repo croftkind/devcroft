@@ -255,6 +255,9 @@ pub enum ProviderEvent {
         process_start_ms: i64,
     },
     Acknowledged {
+        /// True only for the turn that starts a native session and receives any
+        /// supplied conversation handoff, including after a failed resume.
+        fresh_session: bool,
         native_conversation_id: String,
         native_turn_id: String,
         cwd: PathBuf,

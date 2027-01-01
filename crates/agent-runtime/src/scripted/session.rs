@@ -47,6 +47,7 @@ async fn run(
     let mut tasks = BTreeMap::<String, (Instant, ScriptBackgroundTask)>::new();
     let mut wakes = VecDeque::<(String, String)>::new();
     let mut offered = false;
+    let mut first = true;
     let mut active: Option<ScriptedTurnHandle> = None;
     let mut rx = mpsc::unbounded_channel().1;
     let mut scheduled = Vec::new();
@@ -124,7 +125,11 @@ async fn run(
                     }
                     _ => {}
                 },
-                Input::Foreground(event) => {
+                Input::Foreground(mut event) => {
+                    if let ProviderEvent::Acknowledged { fresh_session, .. } = &mut event {
+                        *fresh_session &= first;
+                        first = false;
+                    }
                     let event = match event {
                         ProviderEvent::Completed { final_text } => {
                             active = None;
