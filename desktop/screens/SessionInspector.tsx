@@ -675,7 +675,10 @@ export function SessionInspector(props: {
     }
     return items;
   });
-  const branches = computed(() => [...props.session.childConversations, ...props.session.reviewConversations]);
+  const branches = computed(() =>
+    [...props.session.childConversations, ...props.session.reviewConversations]
+      .sort((a, b) => a.createdAtMs - b.createdAtMs)
+  );
   const mainRowId = () => `thread:${props.session.mainConversationId}`;
 
   type InspectorNavItem = {

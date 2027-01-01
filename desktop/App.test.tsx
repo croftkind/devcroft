@@ -5791,7 +5791,7 @@ test("session sidebar keeps viewed results Active until uncommitted changes clea
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
 });
 
-test("only the Threads section collapses Main, child and review rows in the inspector", async () => {
+test("the inspector lists children and reviews in creation order under Main and collapses them together", async () => {
   for (const scale of ["default", "xlarge"]) {
     const state = createFixtureState();
     const session = state.sessions["session-1"];
@@ -5801,9 +5801,14 @@ test("only the Threads section collapses Main, child and review rows in the insp
       title: "Investigate and fix inconsistent per-account rate limits across regions",
       activeAttemptStatus: "running", pendingRequestCount: 0,
     };
-    session.childConversations = [child];
+    const start = child.createdAtMs;
+    session.childConversations = [
+      { ...child, updatedAtMs: start + 3 },
+      { ...child, conversationId: "fix", title: "Fix findings", createdAtMs: start + 2, updatedAtMs: start + 2 },
+    ];
     session.reviewConversations = [{
       ...child, conversationId: "review", title: "Audit", kind: "session_review", blocked: true,
+      createdAtMs: start + 1, updatedAtMs: start + 1,
     }];
     const settings = new Map([
       ["devcroft.nav.preset", "neovim"], ["devcroft.ui.fontScale", scale], ["devcroft.ui.sessionInspectorWidth", "255"],
@@ -5818,7 +5823,11 @@ test("only the Threads section collapses Main, child and review rows in the insp
     const main = "label:Inspector thread: Main Thread";
     const row = `label:Inspector thread: ${child.title}`;
     const review = "label:Inspector review: Audit";
+    const fix = "label:Inspector thread: Fix findings";
     await app.waitFor(row);
+    expect(app.layout(main)!.y).toBeLessThan(app.layout(row)!.y);
+    expect(app.layout(row)!.y).toBeLessThan(app.layout(review)!.y);
+    expect(app.layout(review)!.y).toBeLessThan(app.layout(fix)!.y);
     const section = "label:Threads & Reviews";
     expect(app.accessibility(section)?.expanded).toBe(true);
     expect(app.shows("label:Collapse Main threads")).toBe(false);
