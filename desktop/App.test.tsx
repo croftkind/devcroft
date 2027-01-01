@@ -562,6 +562,7 @@ function buildNativeMocks(state: MockState) {
     "InboxHost.list": async () => ({ items: [], unreadCount: 0, highWaterSeq: 0 }),
     "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
     "InboxHost.subscribe": async () => ({ close: () => {} }),
+    "HostBridge.toolbarSymbol": () => null,
     "HostBridge.prefersOpaqueSurfaces": false,
     "HostBridge.observeDisplayOptions": () => ({ close() {} }),
     "HostBridge.connect": async () => {
@@ -1619,6 +1620,31 @@ test("the workspace toolbar keeps navigation and utilities reachable at each fon
   }
 });
 
+test("compact toolbar keeps common actions accessible without the sidebar", async () => {
+  const app = await open("./App.tsx", {
+    width: 540, height: 720, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("label:Workspace sections");
+  const tabs = app.layout("label:Workspace sections")!;
+  const add = app.layout("label:New Session")!;
+  expect(tabs.x).toBeGreaterThan(add.x + add.width);
+  expect(tabs.y).toBeLessThan(add.y + add.height);
+  expect(app.shows("id:sidebar-usage")).toBe(false);
+  const more = "label:More toolbar actions";
+  await app.press(more);
+  await app.press("Usage & Limits");
+  await app.waitFor("id:usage-limits-popover");
+  await app.keyboard.press("escape");
+  await app.press(more);
+  await app.press("Settings");
+  await app.waitFor("label:Search Settings");
+  await app.keyboard.press("escape");
+  await app.press(more);
+  await app.press("Open terminal");
+  await app.waitFor("label:Hide terminal");
+});
+
 test("session controls and composer follow system appearance changes", async () => {
   const app = await open("./App.tsx", {
     width: 1600,
@@ -1629,14 +1655,14 @@ test("session controls and composer follow system appearance changes", async () 
   });
   await app.waitFor("Add rate limiting");
   await app.waitFor("id:conversation-composer");
-  expect(app.spanStyle("text:New Session").color).toBe("#14161aff");
+  expect(app.spanStyle("label:Workspace sections >> text:Sessions").color).toBe("#14161aff");
   expect(app.spanStyle("text:Architecture exploration").color).toBe("#3b4252ff");
   expect(app.spanStyle("text:Main").color).toBe("#14161aff");
   expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#f4f6fad4");
   expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#1829411c");
 
   await app.setColorScheme("dark");
-  expect(app.spanStyle("text:New Session").color).toBe("#f4f5f8ff");
+  expect(app.spanStyle("label:Workspace sections >> text:Sessions").color).toBe("#f4f5f8ff");
   expect(app.spanStyle("text:Architecture exploration").color).toBe("#c8ccd6ff");
   expect(app.spanStyle("text:Main").color).toBe("#f4f5f8ff");
   expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#16171cd4");
@@ -2884,7 +2910,7 @@ test("loads historical messages, jumps to beginning from Diff, and keeps history
   await app.waitFor("Fixture entry 1");
   await app.scroll("label:Conversation messages", 1000);
   await app.waitFor(stickyTitle);
-  await app.press(stickyTitle);
+  await app.press("label:Sessions");
   await app.waitUntil(() => !app.shows(stickyTitle));
 
   // Verify jumping to beginning of paginated chat from Diff closes Diff and clears sticky title.
@@ -5324,7 +5350,10 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   await app.waitFor("id:usage-limits-popover");
   const usage = app.layout("id:usage-limits-popover")!;
   expect(inbox.width).toBe(408); // 420pt popover with 6pt insets.
-  expect(inbox.y).toBe(usage.y);
+  const footer = app.layout("id:sidebar-usage")!;
+  expect(usage.y + usage.height).toBeLessThanOrEqual(footer.y);
+  expect(usage.x).toBeLessThan(footer.x + footer.width);
+  expect(footer.y).toBeGreaterThan(inbox.y + inbox.height);
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+shift+o");
   await app.waitFor("WORKSPACES");
@@ -9319,7 +9348,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.keyboard.press("enter");
   await app.waitFor("Rate limiter PR");
   // Return to PR dashboard (empty PR selection) and verify visible PR list cursor navigation.
-  await app.press("All PRs");
+  await app.press("label:Back to pull requests");
   await app.waitFor("label:Open PR #100 Second dashboard PR");
   await app.keyboard.press("j");
   await app.keyboard.press("enter");
@@ -11978,7 +12007,9 @@ test("workspace and session tools preserve the shared sidebar width across heade
       expect(tabs.width).toBeGreaterThan(140);
       if (tabs.y === footer.y) expect(footer.x).toBeGreaterThan(tabs.x + tabs.width);
       expect(footer.y).toBe(expectedFooter.y + inset);
-      expect(footer.width).toBe(expectedFooter.width);
+      // The group includes page-specific actions and the inspector toggle.
+      expect(footer.x + footer.width).toBeLessThanOrEqual(width);
+      expect(footer.width).toBeGreaterThanOrEqual(app.layout("label:Inbox")!.width);
     };
 
     // Switch across all 5 workspace tabs
@@ -12364,7 +12395,7 @@ test("narrow PR headers separate navigation from the action buttons", async () =
     const tabs = app.layout("label:Workspace sections")!;
     const add = app.layout("label:Add PR")!;
     const more = app.layout("label:Pull request actions")!;
-    if (tabs.y === more.y) {
+    if (tabs.y < more.y + more.height) {
       expect(tabs.x).toBeGreaterThanOrEqual(add.x + add.width);
       expect(more.x).toBeGreaterThanOrEqual(tabs.x + tabs.width);
     } else {

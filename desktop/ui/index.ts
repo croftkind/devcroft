@@ -1,5 +1,5 @@
 export { Button, IconButton, MenuButton, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from "./Button";
-export { ToolbarButton, ToolbarGroup, NavigationPill, SidebarRow, InspectorSection } from "./Chrome";
+export { ToolbarIcon, ToolbarButton, ToolbarGroup, NavigationPill, SidebarRow, InspectorSection } from "./Chrome";
 export { ConfirmationDialog } from "./ConfirmationDialog";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { PaneErrorBoundary, type PaneErrorBoundaryProps } from "./ErrorBoundary";

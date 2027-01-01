@@ -37,6 +37,7 @@ function badgeWindow({ windows, badgeDurationMinutes }: ReturnType<typeof usageW
 
 export function UsageLimitsPopover(props: {
   usage: UsageStore;
+  footer?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   profiles: ProfileDto[];
@@ -130,6 +131,11 @@ export function UsageLimitsPopover(props: {
     return { instance, percent, expires: badge?.resetsAtMs };
   });
 
+  const providerLabel = () => {
+    const instance = provider().instance;
+    return instance ? instance.displayName || providerMeta(instance.provider).label : "Usage & Limits";
+  };
+
   // Hide a window that expires between polls.
   effect(() => {
     const expires = provider().expires;
@@ -152,19 +158,24 @@ export function UsageLimitsPopover(props: {
         props.onOpenChange(next);
         if (next) nowMs.set(Date.now());
       }}
-      placement="bottom" align="end"
+      placement={props.footer ? "top" : "bottom"} align={props.footer ? "start" : "end"}
       offset={10}
       popupWidth={Math.min(380, windowSize().width - 16)}
       trigger={
         <Button variant="ghost" size="xs" accessibilityLabel="Usage & Limits" selected={open()}
-          class="rounded-full hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed">
+          tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}
+          class={`h-7 hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed ${props.footer ? "w-full justify-start gap-2 rounded-lg" : "rounded-full"}`}>
           {provider().instance ? <ProviderIcon provider={provider().instance!.provider} size={13} /> : <Icon name="barChart" size={13} />}
+          {props.footer && <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-secondary">
+            {providerLabel()}
+          </Text>}
           {() => {
             const n = provider().percent;
             return n == null ? null : (
               <Text class={`tabular-nums text-(length:--text-meta) ${n <= 10 ? "text-dev-negative" : n <= LOW_CAPACITY_THRESHOLD ? "text-warning" : "text-dev-foreground"}`}>{n}%</Text>
             );
           }}
+          {props.footer && <Icon name="chevronUp" size={10} />}
         </Button>
       }
     >

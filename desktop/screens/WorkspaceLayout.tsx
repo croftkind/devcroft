@@ -12,7 +12,7 @@ import { PaneErrorBoundary } from "../ui/ErrorBoundary";
 import { Text } from "./fontScale";
 import { formatLocalClock } from "./providerUsage";
 import { ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
-import { ToolbarGroup, ToolbarButton, Choice, MenuButton, Button, Menu, MenuItem, Tab, Tabs } from "../ui";
+import { ToolbarIcon, ToolbarGroup, ToolbarButton, Choice, MenuButton, Button, Menu, MenuItem, Tab, Tabs } from "../ui";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
 import { HostBridge, ThreadHost, WorkspaceHost } from "devcroft/native";
 import { createArtifactView, artifactFormat } from "./ArtifactView";
@@ -75,7 +75,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     createWorkspaceOpen, windowControlInset, openSessionDraft, selectedEntry, effectiveSidebarCursorId,
     sidebarStatusById, hasUncommittedChanges, bindMapRef, sidebarRowRefs, chooseEntry, tool,
     unreadReadyEntryIds, sessionResults, toggleRead, toggleSessionPin, openRenameSession,
-    openSessionCleanup, sidebarGroups, toggleSessionGroup, query, showChatTitlePill, centerHeaderSlot,
+    openSessionCleanup, sidebarGroups, toggleSessionGroup, query, showChatTitle, centerHeaderSlot,
     chatStartRequest, activeConversationId, canvasWidth, stackedHeader, activeSession, page,
     compactHeader, sessionsHaveAttention, sessionSurfaceOpen, hasSidebarFilter, sidebarSlot,
     collapsedSearchGroups, artifactFilter, terminalOpen, toggleTerminal, usage, headerDialog,
@@ -119,6 +119,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       <WorkspaceSwitcher
         openState={workspaceMenuOpen}
         inToolbar={picker.placement === "toolbar"}
+        compact={compactHeader()}
         general={!workspacePage()}
         workspace={workspacePage() ? activeWorkspace()?.summary ?? null : null}
         workspaces={workspaces()}
@@ -129,13 +130,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onNew={() => createWorkspaceOpen.set(true)}
       />
       {picker.placement === "sidebar" && <DevBadge />}
-      <IconButton
+      {picker.placement !== "toolbar" && <IconButton
         label="Settings"
         icon="settings"
         iconSize={15}
         tooltip={<Tooltip><Text class="text-xs text-foreground">Settings {keymap.label("mod+,")}</Text></Tooltip>}
         onPress={() => navigate("settings")}
-      />
+      />}
     </View>
   );
 
@@ -147,16 +148,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-2" style={{ paddingLeft: titleBarPadding(8) }}>
       <WorkspacePicker placement="sidebar" />
     </TitleBar>
-  );
-
-  const ThreadsNewButton = (props: { compact?: boolean }) => (
-    <ToolbarButton
-      iconOnly={props.compact || windowSize().width < 900} accessibilityLabel="New Session"
-      onPress={() => openSessionDraft()}
-    >
-      <Icon name="plus" size={14} color={token("dev-link")} />
-      {!props.compact && windowSize().width >= 900 && <Text class="text-xs font-medium text-dev-foreground">New Session</Text>}
-    </ToolbarButton>
   );
 
   const renderSidebarRow = (entry: SidebarEntry, group: string) => (
@@ -226,26 +217,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   ] as const;
   const tabNames = { sessions: "Sessions", tasks: "Tasks", "pull-requests": "PRs", artifacts: "Artifacts",
     editor: "Editor", "general-chats": "Chat", wiki: "Wiki" };
-  const titleVisible = computed(() => showChatTitlePill() || !!centerHeaderSlot()?.scrolledTitle?.());
+  const titleVisible = computed(() => showChatTitle() || !!centerHeaderSlot()?.scrolledTitle?.());
   const scrollToTitle = () => {
-    if (showChatTitlePill()) chatStartRequest.set(activeConversationId());
+    if (showChatTitle()) chatStartRequest.set(activeConversationId());
     else centerHeaderSlot()?.scrollToTop?.();
   };
-  const ContextTitle = () => () => titleVisible() && (
-    <ToolbarButton accessibilityLabel={showChatTitlePill() ? "Go to beginning of chat" : "Scroll to top"}
-      testID={showChatTitlePill() ? "sticky-chat-title" : "sticky-item-title"}
-      class="min-w-0 max-w-[240px] shrink" onPress={scrollToTitle}
-      tooltip={showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}>
-      <Text class="min-w-0 shrink line-clamp-1 text-xs font-medium text-dev-foreground">
-        {showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}
-      </Text>
-    </ToolbarButton>
+  const contextTitle = () => showChatTitle() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.();
+  const ContextTitle = () => () => !compactHeader() && contextTitle() && (
+    <Text role="header" testID={showChatTitle() ? "sticky-chat-title" : "sticky-item-title"}
+      class="mr-3 min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-medium text-dev-body"
+      tooltip={<Tooltip><Text class="text-xs text-foreground">{contextTitle()}</Text></Tooltip>}>
+      {contextTitle()}
+    </Text>
   );
   const SectionButtons = () => (
     <Tabs orientation="horizontal" accessibilityLabel={workspacePage() ? "Workspace sections" : "General sections"} variant="navigation">
       {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
         <Tab variant="navigation" accessibilityLabel={label} selected={page() === id}
-          tooltip={compactHeader() ? <Tooltip><Text class="text-xs text-foreground">{label}</Text></Tooltip> : undefined}
+          accessibilityHint={page() === id && titleVisible() ? "Scroll to top" : undefined}
+          tooltip={page() === id && titleVisible() ? <Tooltip><Text class="text-xs text-foreground">Scroll to top</Text></Tooltip>
+            : compactHeader() ? <Tooltip><Text class="text-xs text-foreground">{label}</Text></Tooltip> : undefined}
           class={`relative h-6 ${compactHeader() ? "w-7" : "px-2"}`}
           onPress={() => page() === id && titleVisible() ? scrollToTitle() : navigate(id)}>
           {compactHeader() ? <Icon name={icon} size={13} color={page() === id ? token("dev-foreground") : token("dev-muted")} /> :
@@ -279,17 +270,22 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const WorkspaceUtilities = () => (
-    <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center gap-1.5">
-      <ToolbarButton iconOnly accessibilityLabel="Open terminal" selected={terminalOpen()} onPress={() => toggleTerminal()}>
-        <Icon name="terminal" size={14} color={token("dev-muted")} />
-      </ToolbarButton>
+  const Usage = (options: { footer?: boolean }) => (
+    <UsageLimitsPopover usage={usage} footer={options.footer} open={headerDialog() === "usage"}
+      onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
+      profiles={profiles()}
+      onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
+  );
+
+  const WorkspaceUtilities = (options: { center?: boolean }) => (
+    <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center">
       <ToolbarGroup>
-        <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
-          onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-          profiles={profiles()}
-          onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
-        <View class="mx-0.5 h-3 w-px bg-dev-divider" />
+        {() => options.center && centerHeaderSlot()?.utilities?.()}
+        {(!options.center || !compactHeader()) && (
+          <ToolbarButton grouped iconOnly accessibilityLabel="Open terminal" selected={terminalOpen()} onPress={() => toggleTerminal()}>
+            <ToolbarIcon name="terminal" />
+          </ToolbarButton>
+        )}
         <WorkspaceInbox today={sidebarDay()} store={inbox} agentStore={agentActivity}
           currentWorkspaceId={() => activeWorkspace()?.summary.workspaceId ?? ""}
           currentSessionTitle={id => activeWorkspace()?.sessions.find(session => session.sessionId === id)?.title}
@@ -303,6 +299,23 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             profileId: "",
             attemptId: session.attemptId,
           })} />
+        {options.center && (!sidebarOpen() || compactHeader()) && headerDialog() !== "usage" && (
+          <Menu align="end" trigger={<ToolbarButton grouped iconOnly accessibilityLabel="More toolbar actions">
+            <ToolbarIcon name="more" />
+          </ToolbarButton>}>
+            {compactHeader() && <MenuItem onSelect={() => toggleTerminal()}>
+              <Text class="text-xs text-dev-body">{terminalOpen() ? "Hide terminal" : "Open terminal"}</Text>
+            </MenuItem>}
+            {!sidebarOpen() && <MenuItem onSelect={() => toggleHeaderDialog("usage")}>
+              <Text class="text-xs text-dev-body">Usage &amp; Limits</Text>
+            </MenuItem>}
+            {!sidebarOpen() && <MenuItem onSelect={() => navigate("settings")}>
+              <Text class="text-xs text-dev-body">Settings</Text>
+            </MenuItem>}
+          </Menu>
+        )}
+        {(!sidebarOpen() || !columnTitleBar()) && headerDialog() === "usage" && <Usage />}
+        {options.center && <RightToggle />}
       </ToolbarGroup>
     </View>
   );
@@ -384,12 +397,12 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   };
 
   const SidebarToggle = (toggle?: { labels?: { hide: string; show: string } }) => (
-    <ToolbarButton iconOnly
+    <ToolbarButton grouped iconOnly
       accessibilityLabel={sidebarOpen() ? (toggle?.labels?.hide ?? "Hide sidebar") : (toggle?.labels?.show ?? "Show sidebar")}
       selected={sidebarOpen()}
       onPress={() => toggleSidebar()}
     >
-      <Icon name="panelLeft" size={15} color={sidebarOpen() ? token("dev-body") : undefined} />
+      <ToolbarIcon name="panelLeft" />
     </ToolbarButton>
   );
 
@@ -404,8 +417,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       : page() === "pull-requests"
       ? (activePrId() ? "Toggle PR review chat" : "Toggle PR inspector") : "Toggle session inspector";
     return (
-      <ToolbarButton iconOnly accessibilityLabel={label} selected={inspectorOpen()} onPress={toggle}>
-        <Icon name="panelRight" size={15} color={rightOpen() ? token("dev-body") : undefined} />
+      <ToolbarButton grouped iconOnly accessibilityLabel={label} selected={inspectorOpen()} onPress={toggle}>
+        <ToolbarIcon name="panelRight" />
       </ToolbarButton>
     );
   };
@@ -556,40 +569,39 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}>
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
           style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : titleBarPadding(12) }}>
-          <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
-            {!sidebarOpen() && <WorkspacePicker placement="toolbar" />}
-            <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
-            {page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={compactHeader()} />}
-            {!workspacePage() && sidebarSlot()?.create && (
-              <ToolbarButton iconOnly={compactHeader() || windowSize().width < 900} accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
-                disabled={sidebarSlot()?.createDisabled?.()}
-                onPress={() => sidebarSlot()?.create?.()}>
-                <Icon name="plus" size={14} color={token("dev-link")} />
-                {!compactHeader() && windowSize().width >= 900 && <Text class="text-xs font-medium text-dev-foreground">
-                  {page() === "wiki" ? "New Entry" : "New Chat"}
-                </Text>}
-              </ToolbarButton>
-            )}
-            {page() === "editor" && editorSession() && (
-              <ToolbarButton accessibilityLabel="Back to session" onPress={() => backToSession()}>
-                <Icon name="arrowLeft" size={12} />
-                <Text class="text-xs font-medium text-dev-body">Session</Text>
-              </ToolbarButton>
-            )}
-            {() => slot()?.primary?.()}
-            {!stacked() && <ContextTitle />}
+          <View class="min-w-0 flex-1 flex-row items-center gap-3">
+            <ToolbarGroup>
+              {!sidebarOpen() && <WorkspacePicker placement="toolbar" />}
+              <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
+              {page() === "sessions" && activeWorkspace() && (
+                <ToolbarButton grouped iconOnly accessibilityLabel="New Session" onPress={() => openSessionDraft()}>
+                  <ToolbarIcon name="plus" />
+                </ToolbarButton>
+              )}
+              {!workspacePage() && sidebarSlot()?.create && (
+                <ToolbarButton grouped iconOnly accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
+                  disabled={sidebarSlot()?.createDisabled?.()} onPress={() => sidebarSlot()?.create?.()}>
+                  <ToolbarIcon name="plus" />
+                </ToolbarButton>
+              )}
+              {page() === "editor" && editorSession() && (
+                <ToolbarButton grouped iconOnly accessibilityLabel="Back to session" onPress={() => backToSession()}>
+                  <ToolbarIcon name="arrowLeft" />
+                </ToolbarButton>
+              )}
+              {() => slot()?.primary?.()}
+            </ToolbarGroup>
+            <ContextTitle />
           </View>
           {!stacked() && <SectionButtons />}
           <View class="min-w-0 flex-1 flex-row items-center justify-end">
             <View class="shrink-0 flex-row items-center gap-1.5"
               onLayout={({ bounds }) => utilityWidth.set(Math.ceil(bounds.size.width))}>
-              {() => slot()?.utilities?.()}
-              <WorkspaceUtilities />
-              <RightToggle />
+              <WorkspaceUtilities center />
             </View>
           </View>
         </TitleBar>
-        {stacked() && <View class="min-h-9 flex-row items-center justify-center gap-2 px-2"><SectionButtons /><ContextTitle /></View>}
+        {stacked() && <View class="min-h-9 flex-row items-center justify-center gap-2 px-2"><SectionButtons /></View>}
         {() => {
           const header = slot();
           if (!header?.leading && !header?.center && !header?.trailing) return null;
@@ -680,6 +692,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           if (page() === "sessions") return renderSessionsSidebar();
           return null;
         }}
+      </View>
+      <View testID="sidebar-usage" class="shrink-0 px-2 py-1.5">
+        <Usage footer />
       </View>
     </View>
   );

@@ -1,7 +1,7 @@
 import { token, Scroll, View, computed, effect, keymap, signal, windowSize, type ViewRef } from "nsh";
 import { activityBuckets } from "./SidebarConversationRow";
 import { Text } from "./fontScale";
-import { Badge, Button, Popover, Tooltip } from "../ui";
+import { Badge, ToolbarIcon, Button, Popover, Tooltip } from "../ui";
 import { ThreadHost, type AgentSessionDto, type InboxItemDto } from "devcroft/native";
 import { formatRelativeTime, workspaceAccentColor } from "./hostUtils";
 import type { InboxStore } from "./inboxStore";
@@ -534,10 +534,11 @@ export function WorkspaceInbox(props: {
         <Button variant="ghost" size="xs"
           accessibilityLabel="Inbox"
           accessibilityHint={summary()}
+          tooltip={<Tooltip><Text class="text-xs text-foreground">{summary() ? `Inbox · ${summary()}` : "Inbox"}</Text></Tooltip>}
           selected={props.open}
-          class="rounded-full hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed"
+          class="h-7 min-w-7 rounded-full px-1.5 hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed"
         >
-          <Icon name="inbox" size={13} color={allAttention().length ? token("dev-negative") : token("dev-muted")} />
+          <ToolbarIcon name="inbox" color={allAttention().length ? token("dev-negative") : undefined} />
           {badge() > 0 && <Text class="tabular-nums text-(length:--text-meta) text-dev-secondary">{badge()}</Text>}
           {allRunning().length > 0 && (
             <View class="ml-1 flex-row items-center gap-0.5">

@@ -1,18 +1,16 @@
 import { reduceMotion, token, View } from "nsh";
 import { focusPane, paneBorderStyle } from "./navigation/paneRegistry";
 import { Text, Input } from "./fontScale";
-import { MenuButton, ToolbarButton } from "../ui";
+import { MenuButton, ToolbarIcon, ToolbarButton } from "../ui";
 import {
   Icon,
   IconButton,
-  glassControlStyle,
-  headerIconButtonClass,
+  toolbarButtonClass,
   sidebarFilterClass,
   type CenterHeaderSlot,
   type RightPaneSlot,
   type SidebarSlot,
 } from "./workspaceUI";
-import { prControlText as controlText } from "./pr/prState";
 import { createPrController, type PullRequestViewProps } from "./pr/prController";
 import { createPrDiffAnnotations } from "./pr/PrDiffAnnotations";
 import { createPrReviewDiff } from "./pr/PrReviewDiff";
@@ -39,22 +37,22 @@ export function createPullRequestView(props: PullRequestViewProps) {
       ? { hide: "Hide changed files", show: "Show changed files" }
       : { hide: "Hide pull request views", show: "Show pull request views" }),
     primary: () => () => selectedPrId() ? (
-      <ToolbarButton accessibilityLabel="Back to pull requests" onPress={() => {
+      <ToolbarButton grouped iconOnly accessibilityLabel="Back to pull requests" onPress={() => {
         resetReview("");
         focusPane("pr-list");
       }}>
-        <Icon name="arrowLeft" size={12} /><Text class={controlText}>All PRs</Text>
+        <ToolbarIcon name="arrowLeft" />
       </ToolbarButton>
     ) : props.onAddPullRequest && (
-      <ToolbarButton accessibilityLabel="Add PR" onPress={props.onAddPullRequest}>
-        <Icon name="plus" size={12} /><Text class="text-xs font-medium text-dev-foreground">Add PR</Text>
+      <ToolbarButton grouped iconOnly accessibilityLabel="Add PR" onPress={props.onAddPullRequest}>
+        <ToolbarIcon name="plus" />
       </ToolbarButton>
     ),
     utilities: () => () => !selectedPrId() && (
-      <MenuButton accessibilityLabel="Pull request actions" class={headerIconButtonClass} style={glassControlStyle()}
+      <MenuButton accessibilityLabel="Pull request actions" class={`${toolbarButtonClass} size-7 px-0`}
         items={[{ id: "sync", label: syncing() ? "Syncing…" : "Sync pull requests" }, { id: "rules", label: "Watch Rules" }]}
         onSelect={({ id }) => id === "sync" ? void syncWorkspacePrs() : props.onOpenWatchRules?.()}>
-        <Icon name="more" size={15} />
+        <ToolbarIcon name="sliders" />
       </MenuButton>
     ),
     scrolledTitle: () => selectedPrId()

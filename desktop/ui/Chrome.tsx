@@ -1,10 +1,32 @@
-import { signal, split, token, View, type JSX } from "nsh";
+import { HostBridge } from "devcroft/native";
+import { Image, platform, signal, split, token, View, type JSX } from "nsh";
 import { Collapsible } from "nsh/base";
 import { Text } from "../screens/fontScale";
 import { Button, type ButtonProps } from "./Button";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { glassControlStyle, materialStyle } from "./glass";
 import { headerIconButtonClass, headerPillButtonClass, toolbarButtonClass } from "./toolbar";
+
+const symbols = {
+  panelLeft: "sidebar.left", panelRight: "sidebar.right", plus: "plus",
+  terminal: "terminal", inbox: "tray", more: "ellipsis", sliders: "slider.horizontal.3", arrowLeft: "arrow.left",
+} satisfies Partial<Record<IconName, string>>;
+const symbolImages = new Map<string, string | null>();
+
+export function ToolbarIcon(props: { name: keyof typeof symbols; color?: string }) {
+  const source = () => {
+    if (platform.os !== "macos") return null;
+    const name = symbols[props.name];
+    if (!symbolImages.has(name)) symbolImages.set(name, HostBridge.toolbarSymbol(name));
+    return symbolImages.get(name);
+  };
+  return () => {
+    const src = source();
+    if (!src) return <Icon name={props.name} size={16} color={props.color ?? token("dev-body")} />;
+    return <Image src={src} accessibilityElementsHidden
+      style={{ width: 16, height: 16, objectFit: "contain", tintColor: props.color ?? token("dev-body") }} />;
+  };
+}
 
 /** Only the outer capsule draws glass. Its segments use translucent states. */
 export function ToolbarButton(props: Omit<ButtonProps, "embedded" | "variant" | "size"> & { grouped?: boolean }) {

@@ -1,7 +1,7 @@
 import { isPaneFocused, registerPane } from "../navigation/paneRegistry";
 import { setActivePane } from "../navigation/navigationStore";
 import { Scroll, View, computed, effect, signal, token, type InputRef, type ViewRef } from "nsh";
-import { Choice, SidebarRow, ToolbarButton, Button } from "../../ui";
+import { Choice, SidebarRow, ToolbarIcon, ToolbarButton, Button } from "../../ui";
 import { Input, Text } from "../fontScale";
 import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import {
@@ -67,10 +67,9 @@ export function createTaskSidebar(controller: TaskController) {
   };
 
   const NewTaskButton = () => (
-    <ToolbarButton accessibilityLabel="New Task" disabled={busy()}
+    <ToolbarButton grouped iconOnly accessibilityLabel="New Task" disabled={busy()}
       onPress={newTask}>
-      <Icon name="plus" size={12} color={token("dev-link")} />
-      <Text class="text-xs font-medium text-dev-foreground">New Task</Text>
+      <ToolbarIcon name="plus" />
     </ToolbarButton>
   );
 

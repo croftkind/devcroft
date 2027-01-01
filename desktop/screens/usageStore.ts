@@ -31,7 +31,7 @@ export function createUsageStore(
     if (!loading()) refreshSeq.update((v) => v + 1);
   };
 
-  // Multiple toolbars can show the same store, as can the settings window.
+  // The sidebar, overflow menu and settings window share one store.
   const viewers = signal(0);
   const observe = () => {
     viewers.update(n => n + 1);
@@ -58,7 +58,7 @@ export function createUsageStore(
       });
       return;
     }
-    // The toolbar needs just one account. Opening a usage view widens the same poll to all profiles.
+    // The sidebar needs just one account. Opening a usage view widens the same poll to all profiles.
     const providerInstanceId = watching ? "" : activeInstance()?.providerInstanceId ?? "";
     if (!watching && !providerInstanceId) {
       loading.set(false);

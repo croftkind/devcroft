@@ -379,6 +379,43 @@ impl HostBridge {
         false
     }
 
+    /// Resolve a monochrome SF Symbol on the user's Mac. NSH images accept
+    /// data URLs, so the same view can tint it and fall back to a bundled icon.
+    pub fn toolbar_symbol(name: String) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            use nsh_platform_macos::objc2_app_kit::{
+                NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSImageSymbolConfiguration,
+            };
+            use nsh_platform_macos::objc2_foundation::{NSDictionary, NSString};
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(&name),
+                None,
+            )?;
+            // Render the 16pt toolbar icon at Retina resolution before NSH tints it.
+            let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(32.0, 0.0);
+            let image = image.imageWithSymbolConfiguration(&config)?;
+            let bitmap = NSBitmapImageRep::imageRepWithData(image.TIFFRepresentation()?.as_ref())?;
+            // SAFETY: PNG accepts an empty property dictionary (default options).
+            let png = unsafe {
+                bitmap.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }?;
+            Some(format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(png.to_vec())
+            ))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = name;
+            None
+        }
+    }
+
     /// Notify the UI even when System Settings changes without a focus transition.
     pub fn observe_display_options(on_change: Callback<bool>) -> DisplayObserver {
         #[cfg(target_os = "macos")]

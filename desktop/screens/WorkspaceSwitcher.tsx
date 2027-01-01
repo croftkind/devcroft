@@ -4,7 +4,8 @@ import { Menu, MenuItem, MenuSeparator } from "../ui/Overlay";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle } from "./workspaceUI";
+import { toolbarButtonClass } from "../ui/toolbar";
+import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 const actionRow = "min-w-0 gap-1.5";
@@ -13,6 +14,7 @@ const sectionTitle = "text-(length:--text-meta) font-semibold uppercase tracking
 export function WorkspaceSwitcher(props: {
   openState: ReturnType<typeof signal<boolean>>;
   inToolbar?: boolean;
+  compact?: boolean;
   workspace: WorkspaceSummaryDto | null;
   workspaces: WorkspaceSummaryDto[];
   profiles: ProfileDto[];
@@ -72,17 +74,16 @@ export function WorkspaceSwitcher(props: {
             role="button"
             accessibilityLabel="Workspace"
             class={props.inToolbar
-              ? `${glassControlClass} aria-expanded:bg-dev-glass-selected h-8 w-[174px] min-w-0 max-w-full shrink justify-start pl-1.5 pr-2`
+              ? `${toolbarButtonClass} aria-expanded:bg-dev-glass-selected h-7 min-w-0 shrink justify-start px-1.5 ${props.compact ? "" : "w-28"}`
               : `h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-dev-row-hover focus-visible:border-dev-focus ${open() ? "bg-dev-glass-selected" : ""}`}
-            style={props.inToolbar ? glassControlStyle() : undefined}
           >
             {props.general && <Icon name="globe" size={15} />}
             {props.inToolbar && props.workspace && (
               <WorkspaceMark round initials={workspaceInitials(props.workspace.name)} color={props.workspace.accentColor || workspaceAccentColor(props.workspace.workspaceId)} />
             )}
-            <Text class={`min-w-0 line-clamp-1 text-(length:--text-ui) text-dev-foreground ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
+            {(!props.inToolbar || !props.compact) && <Text class={`min-w-0 line-clamp-1 text-(length:--text-ui) text-dev-foreground ${props.inToolbar ? "flex-1 font-medium" : "shrink font-semibold"}`}>
               {props.general ? "General" : props.workspace?.name ?? "No workspace"}
-            </Text>
+            </Text>}
             {!props.inToolbar && (() => {
               const profile = props.workspace && profileLabel(props.workspace.profileId);
               return profile && (
