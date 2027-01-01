@@ -31,8 +31,14 @@ import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type Ar
 import { formatRelativeTime, nextCommandId } from "./hostUtils";
 import { Icon, toolbarButtonClass, type CenterHeaderSlot } from "./workspaceUI";
 
+export function artifactFileKind(mimeType: string) {
+  return mimeType === "text/markdown" ? "markdown" : mimeType === "text/html" ? "html" : "image";
+}
+
+const artifactFormatLabels = { markdown: "Markdown", html: "HTML", image: "Image" } as const;
+
 export function artifactFormat(mimeType: string) {
-  return mimeType === "text/markdown" ? "Markdown" : mimeType === "text/html" ? "HTML" : "Image";
+  return artifactFormatLabels[artifactFileKind(mimeType)];
 }
 
 export type ArtifactLocation = { artifactId: string; rev: number; anchor?: ArtifactAnchor };

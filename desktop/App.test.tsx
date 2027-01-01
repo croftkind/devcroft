@@ -4662,6 +4662,39 @@ test("pins repeated Markdown selections by UTF-8 source range and refuses stale 
   expect(parseArtifactAnchors(JSON.stringify([{ ...anchor, rev: 0 }]))).toEqual([]);
 });
 
+test("session inspector keeps artifact icons, titles and revisions on one line", async () => {
+  const formats = [
+    { mimeType: "text/markdown", kind: "markdown", detail: "Markdown", title: "Unified context handoff for rollover and provider switching" },
+    { mimeType: "text/html", kind: "html", detail: "Interactive HTML", title: "Prototype" },
+    { mimeType: "image/svg+xml", kind: "image", detail: "Image", title: "Flow diagram" },
+  ];
+  const artifacts: ArtifactSummaryDto[] = formats.map(({ mimeType, kind, title }) => ({
+    artifactId: `art-${kind}`, title, mimeType, latestRev: 12, updatedAtMs: Date.now(),
+    archived: false, createdByConversationId: "conv-session-1",
+  }));
+  for (const scale of ["default", "xlarge"]) {
+    const state = createFixtureState();
+    state.sessions["session-1"].repos = [];
+    const settings = new Map([["devcroft.ui.fontScale", scale], ["devcroft.ui.sessionInspectorWidth", "255"]]);
+    const app = await open("./App.tsx", {
+      width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+      modules: {
+        "nsh": { "Storage.getItem": async (key: string) => settings.get(key) ?? null },
+        "devcroft/native": { ...buildNativeMocks(state), "ContentHost.listArtifacts": async () => artifacts },
+      },
+    });
+    await app.waitFor("label:Flow diagram");
+    const thread = app.layout("label:Inspector thread: Main Thread")!;
+    for (const { title, kind, detail } of formats) {
+      const row = `label:${title}`;
+      expect(app.shows(`${row} >> id:file-icon-${kind}`)).toBe(true);
+      expect(app.shows(`${row} >> text:${detail}`)).toBe(false);
+      expect(app.layout(row)!.height).toBeLessThanOrEqual(thread.height + 1);
+      expect(app.layout(`${row} >> text:v12`)!.clipped).toBe(false);
+    }
+  }
+});
+
 test("opens exact artifact revisions from the Inspector, gallery, and Quick Switcher", async () => {
   const state = createFixtureState();
   const artifact: ArtifactSummaryDto = {
