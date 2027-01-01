@@ -562,6 +562,7 @@ function buildNativeMocks(state: MockState) {
     "InboxHost.list": async () => ({ items: [], unreadCount: 0, highWaterSeq: 0 }),
     "InboxHost.listAgentSessions": async () => ({ sessions: [], attention: [] }),
     "InboxHost.subscribe": async () => ({ close: () => {} }),
+    "HostBridge.toolbarSymbol": () => null,
     "HostBridge.prefersOpaqueSurfaces": false,
     "HostBridge.observeDisplayOptions": () => ({ close() {} }),
     "HostBridge.connect": async () => {
@@ -1619,6 +1620,34 @@ test("the workspace toolbar keeps navigation and utilities reachable at each fon
   }
 });
 
+test("compact toolbar keeps common actions accessible without the sidebar", async () => {
+  const app = await open("./App.tsx", {
+    width: 540, height: 720, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(createFixtureState()) },
+  });
+  await app.waitFor("label:Workspace sections");
+  const tabs = app.layout("label:Workspace sections")!;
+  const add = app.layout("label:New Session")!;
+  const picker = app.layout("label:Workspace")!;
+  const toggle = app.layout("label:Show sidebar")!;
+  expect(toggle.x - picker.x - picker.width).toBeGreaterThanOrEqual(12);
+  expect(tabs.x).toBeGreaterThan(add.x + add.width);
+  expect(tabs.y).toBeLessThan(add.y + add.height);
+  expect(app.shows("id:sidebar-usage")).toBe(false);
+  const more = "label:More toolbar actions";
+  await app.press(more);
+  await app.press("Usage & Limits");
+  await app.waitFor("id:usage-limits-popover");
+  await app.keyboard.press("escape");
+  await app.press(more);
+  await app.press("Settings");
+  await app.waitFor("label:Search Settings");
+  await app.keyboard.press("escape");
+  await app.press(more);
+  await app.press("Open terminal");
+  await app.waitFor("label:Hide terminal");
+});
+
 test("session controls and composer follow system appearance changes", async () => {
   const app = await open("./App.tsx", {
     width: 1600,
@@ -1629,14 +1658,14 @@ test("session controls and composer follow system appearance changes", async () 
   });
   await app.waitFor("Add rate limiting");
   await app.waitFor("id:conversation-composer");
-  expect(app.spanStyle("text:New Session").color).toBe("#14161aff");
+  expect(app.spanStyle("label:Workspace sections >> text:Sessions").color).toBe("#14161aff");
   expect(app.spanStyle("text:Architecture exploration").color).toBe("#3b4252ff");
   expect(app.spanStyle("text:Main").color).toBe("#14161aff");
   expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#f4f6fad4");
   expect(app.viewStyle("id:conversation-composer")?.boxShadow?.[1]?.color).toBe("#1829411c");
 
   await app.setColorScheme("dark");
-  expect(app.spanStyle("text:New Session").color).toBe("#f4f5f8ff");
+  expect(app.spanStyle("label:Workspace sections >> text:Sessions").color).toBe("#f4f5f8ff");
   expect(app.spanStyle("text:Architecture exploration").color).toBe("#c8ccd6ff");
   expect(app.spanStyle("text:Main").color).toBe("#f4f5f8ff");
   expect(app.viewStyle("id:conversation-composer")?.backgroundColor).toBe("#16171cd4");
@@ -2884,7 +2913,7 @@ test("loads historical messages, jumps to beginning from Diff, and keeps history
   await app.waitFor("Fixture entry 1");
   await app.scroll("label:Conversation messages", 1000);
   await app.waitFor(stickyTitle);
-  await app.press(stickyTitle);
+  await app.press("label:Sessions");
   await app.waitUntil(() => !app.shows(stickyTitle));
 
   // Verify jumping to beginning of paginated chat from Diff closes Diff and clears sticky title.
@@ -5324,7 +5353,10 @@ test("workspace shortcuts open inbox, usage and switcher without single-key hija
   await app.waitFor("id:usage-limits-popover");
   const usage = app.layout("id:usage-limits-popover")!;
   expect(inbox.width).toBe(408); // 420pt popover with 6pt insets.
-  expect(inbox.y).toBe(usage.y);
+  const footer = app.layout("id:sidebar-usage")!;
+  expect(usage.y + usage.height).toBeLessThanOrEqual(footer.y);
+  expect(usage.x).toBeLessThan(footer.x + footer.width);
+  expect(footer.y).toBeGreaterThan(inbox.y + inbox.height);
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+shift+o");
   await app.waitFor("WORKSPACES");
@@ -6892,7 +6924,75 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
 });
 
-test("usage polls the active provider with the popover closed and all profiles while open", async () => {
+test("sidebar shows each workspace account, refreshes together and clears old profiles", async () => {
+  const state = createFixtureState();
+  const work = state.profiles[0];
+  const codex = work.providerInstances[0];
+  work.providerInstances.push(
+    { ...codex, providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude Work" },
+    { ...codex, providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Gemini Work", defaultModel: "gemini-4-neon" },
+  );
+  const personal = { ...work, profileId: "personal", name: "Personal",
+    providerInstances: [{ ...codex, profileId: "personal", providerInstanceId: "pi-personal", displayName: "Codex Personal" }] };
+  state.profiles.push(personal);
+  const ws = state.workspaces[0];
+  state.workspaces.push({ ...ws, summary: { ...ws.summary, workspaceId: "ws-2", profileId: personal.profileId,
+    name: "Billing", activeSessionCount: 0 }, sessions: [] });
+
+  const now = Date.now();
+  const requests: string[] = [];
+  let used = 41;
+  const reading = (providerInstanceId: string, usedPercent: number, resetsAtMs = now + 90000, group?: string) => ({
+    providerInstanceId, status: "observed", updatedAtMs: now,
+    summaryJson: JSON.stringify({ windows: [{ group, durationMinutes: 300, usedPercent, resetsAtMs }] }),
+  });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 800, platform: "macos", clock: { time: now },
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.sidebarWidth" ? "200" : null },
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "HostBridge.getUsageSummary": async ({ profileId, providerInstanceId }: import("devcroft/native").AppGetUsageSummaryInput) => {
+          requests.push(`${profileId}/${providerInstanceId}`);
+          if (profileId === "personal") return [reading("pi-personal", 9)];
+          return [reading("pi-claude", used, now + 5000), reading("pi-agy", 76, now + 10000, "Gemini Models"),
+            reading("pi-codex-1", 37)];
+        },
+      },
+    },
+  });
+  await app.waitFor("id:usage-badge-pi-claude >> text:59%");
+  await app.waitFor("id:usage-badge-pi-codex-1 >> text:63%");
+  await app.waitFor("id:usage-badge-pi-agy >> text:24%");
+  await app.waitFor("id:usage-badge-pi-scripted-1 >> text:—");
+  expect(app.shows("id:usage-badge-pi-personal")).toBe(false);
+  const footer = app.layout("id:sidebar-usage")!;
+  const refresh = app.layout("label:Refresh workspace usage")!;
+  expect(footer.width).toBe(200);
+  for (const { providerInstanceId } of work.providerInstances) {
+    const badge = app.layout(`id:usage-badge-${providerInstanceId}`)!;
+    expect(badge.width).toBeGreaterThan(14);
+    expect(badge.x + badge.width).toBeLessThanOrEqual(refresh.x);
+    expect(badge.y + badge.height).toBeLessThanOrEqual(footer.y + footer.height);
+  }
+  requests.length = 0;
+  used = 50;
+  await app.press("label:Refresh workspace usage");
+  await app.waitFor("id:usage-badge-pi-claude >> text:50%");
+  expect(requests).toEqual(["prof-work/"]);
+  await app.wait(5100);
+  await app.waitFor("id:usage-badge-pi-claude >> text:—");
+  expect(app.shows("id:usage-badge-pi-agy >> text:24%")).toBe(true);
+  await app.wait(5100);
+  await app.waitFor("id:usage-badge-pi-agy >> text:—");
+  await app.press("label:Workspace");
+  await app.press("label:Billing");
+  await app.waitFor("id:usage-badge-pi-personal >> text:91%");
+  expect(app.shows("id:usage-badge-pi-codex-1")).toBe(false);
+  expect(app.shows("id:usage-badge-pi-claude")).toBe(false);
+});
+
+test("usage polls all providers in the workspace profile and expands to all profiles while open", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
   const now = Date.now();
@@ -6939,7 +7039,7 @@ test("usage polls the active provider with the popover closed and all profiles w
   fiveHourUsedPercent = 35;
   await app.wait(60_000);
   await app.waitFor("label:Usage & Limits >> text:65%");
-  expect(requests).toEqual(["prof-work/pi-codex-1"]);
+  expect(requests).toEqual(["prof-work/"]);
   requests.length = 0;
   await app.press("label:Usage & Limits");
   await app.waitFor("Updated just now");
@@ -6998,7 +7098,7 @@ test("usage polls the active provider with the popover closed and all profiles w
   await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
   expect(requests).toEqual([]);
   await app.wait(60_000);
-  expect(requests).toEqual(["prof-work/pi-codex-1"]);
+  expect(requests).toEqual(["prof-work/"]);
 });
 
 test("cold wake requires a large context and strictly exceeds the provider idle estimate", () => {
@@ -9319,7 +9419,7 @@ test("Navigation Phase 2 review regressions: focused approval targeting, multi-i
   await app.keyboard.press("enter");
   await app.waitFor("Rate limiter PR");
   // Return to PR dashboard (empty PR selection) and verify visible PR list cursor navigation.
-  await app.press("All PRs");
+  await app.press("label:Back to pull requests");
   await app.waitFor("label:Open PR #100 Second dashboard PR");
   await app.keyboard.press("j");
   await app.keyboard.press("enter");
@@ -11919,6 +12019,22 @@ test("sidebar settings stays aligned with search across workspace title lengths"
     const picker = app.layout("label:Workspace")!;
     expect(app.layout("label:Settings")!.x).toBe(settings.x);
     expect(picker.x + picker.width).toBeLessThanOrEqual(settings.x);
+
+    await app.press("label:Hide sidebar");
+    await app.waitFor("label:Show sidebar");
+    await app.waitFor("label:Workspace >> text:Work");
+    const dropdown = app.layout("label:Workspace")!;
+    const toggle = app.layout("label:Show sidebar")!;
+    const add = app.layout("label:New Session")!;
+    const tabs = app.layout("label:Workspace sections")!;
+    expect(dropdown.x).toBeGreaterThanOrEqual(76);
+    expect(toggle.x - dropdown.x - dropdown.width).toBeGreaterThanOrEqual(12);
+    expect(add.x + add.width).toBeLessThan(tabs.x);
+    await app.press("label:Workspace");
+    await app.waitFor("label:New Workspace");
+    await app.keyboard.press("escape");
+    await app.press("label:Show sidebar");
+    await app.waitFor("label:Hide sidebar");
   }
 });
 
@@ -11978,7 +12094,9 @@ test("workspace and session tools preserve the shared sidebar width across heade
       expect(tabs.width).toBeGreaterThan(140);
       if (tabs.y === footer.y) expect(footer.x).toBeGreaterThan(tabs.x + tabs.width);
       expect(footer.y).toBe(expectedFooter.y + inset);
-      expect(footer.width).toBe(expectedFooter.width);
+      // The group includes page-specific actions and the inspector toggle.
+      expect(footer.x + footer.width).toBeLessThanOrEqual(width);
+      expect(footer.width).toBeGreaterThanOrEqual(app.layout("label:Inbox")!.width);
     };
 
     // Switch across all 5 workspace tabs
@@ -12364,7 +12482,7 @@ test("narrow PR headers separate navigation from the action buttons", async () =
     const tabs = app.layout("label:Workspace sections")!;
     const add = app.layout("label:Add PR")!;
     const more = app.layout("label:Pull request actions")!;
-    if (tabs.y === more.y) {
+    if (tabs.y < more.y + more.height) {
       expect(tabs.x).toBeGreaterThanOrEqual(add.x + add.width);
       expect(more.x).toBeGreaterThanOrEqual(tabs.x + tabs.width);
     } else {

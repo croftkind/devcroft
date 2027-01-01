@@ -15,7 +15,7 @@ export function createUsageStore(
   const activeProfile = computed(() => {
     const profiles = getProfiles();
     const id = getActiveProfileId();
-    return profiles.find((profile) => profile.profileId === id) ?? profiles[0];
+    return id ? profiles.find((profile) => profile.profileId === id) : profiles[0];
   });
   const activeId = computed(() => activeProfile()?.profileId);
   const activeInstance = computed(() => {
@@ -31,7 +31,7 @@ export function createUsageStore(
     if (!loading()) refreshSeq.update((v) => v + 1);
   };
 
-  // Multiple toolbars can show the same store, as can the settings window.
+  // The sidebar, overflow menu and settings window share one store.
   const viewers = signal(0);
   const observe = () => {
     viewers.update(n => n + 1);
@@ -58,13 +58,13 @@ export function createUsageStore(
       });
       return;
     }
-    // The toolbar needs just one account. Opening a usage view widens the same poll to all profiles.
-    const providerInstanceId = watching ? "" : activeInstance()?.providerInstanceId ?? "";
-    if (!watching && !providerInstanceId) {
+    // An empty provider ID requests all accounts in a single profile call.
+    // Only the details popover and settings need other profiles as well.
+    const targets = watching ? profiles : profiles.filter(profile => profile.profileId === activeId());
+    if (!targets.length) {
       loading.set(false);
       return;
     }
-    const targets = watching ? profiles : [activeProfile()];
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -74,7 +74,7 @@ export function createUsageStore(
         const results = await Promise.all(
           targets.map(async ({ profileId }) => {
             try {
-              const entries = await HostBridge.getUsageSummary({ profileId, providerInstanceId, refreshCodex: true });
+              const entries = await HostBridge.getUsageSummary({ profileId, providerInstanceId: "", refreshCodex: true });
               return [profileId, { entries }] as const;
             } catch (error) {
               return [profileId, { entries: [], error: String(error) }] as const;
@@ -109,5 +109,5 @@ export function createUsageStore(
     };
   });
 
-  return { activeId, activeInstance, selection, observe, loading, summaries, lastFetchedMs, nowMs, refreshUsage };
+  return { activeProfile, activeId, activeInstance, selection, observe, loading, summaries, lastFetchedMs, nowMs, refreshUsage };
 }

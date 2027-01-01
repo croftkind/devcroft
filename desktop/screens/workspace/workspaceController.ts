@@ -1,3 +1,4 @@
+import { scaleFont } from "../fontScale";
 import { recordModelUse } from "../recentModels";
 import { bindWorkspacePanes } from "./workspacePanes";
 import { resolveFileLink } from "../fileLinks";
@@ -637,17 +638,21 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     if (sidebarDocked() || sidebarOpen()) inspectorDrawerOpen.set(false);
   });
   const canvasWidth = signal(800);
-  // The usage and inbox counters can widen as live data arrives. Reserve equal
+  // Inbox counters can widen as live data arrives. Reserve equal
   // space on either side to keep navigation centered without obscuring actions.
   const utilityWidth = signal(150);
   const windowControlInset = () => Math.max(titleBar().left,
     platform.os === "macos" && windowState()?.mode !== "fullScreen" ? 84 : 0);
   const headerSpace = computed(() => {
     const windowControls = sidebarOpen() && sidebarDocked() ? 0 : windowControlInset();
-    return canvasWidth() - windowControls - titleBar().right - 36 - 2 * Math.max(154, utilityWidth());
+    return canvasWidth() - windowControls - titleBar().right - 36;
   });
-  const compactHeader = computed(() => headerSpace() < 300);
-  const stackedHeader = computed(() => headerSpace() < 156);
+  // Use a stable budget for the full controls so hiding a button can't
+  // immediately expand the toolbar again. Compact navigation is 156pt wide.
+  const compactHeader = computed(() =>
+    headerSpace() < 100 + scaleFont(220) + 2 * (sidebarOpen() ? 148 : 192));
+  const stackedHeader = computed(() => compactHeader()
+    && headerSpace() < 156 + 2 * Math.max(sidebarOpen() ? 64 : 116, utilityWidth()));
   const hostUpdateVisible = computed(() =>
     !connecting() && !!connection()?.hostUpdateAvailable && !hostUpdateDismissed() && !connectionError(),
   );
@@ -704,7 +709,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
   const activeConversationId = computed(() => activeSnapshot()?.summary.conversationId ?? "");
   const chatStartRequest = signal<string | null>(null);
   const collapsedChatTitle = signal<string | null>(null);
-  const showChatTitlePill = computed(() =>
+  const showChatTitle = computed(() =>
     isSessionSelected() && !sessionSurfaceOpen() && conversationLoaded()
     && collapsedChatTitle() === activeConversationId(),
   );
@@ -1831,7 +1836,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
 
   const usage = createUsageStore(
     profiles,
-    () => workspacePage() ? activeProfile()?.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined,
+    () => workspacePage() ? activeWorkspace()?.summary.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined,
     () => {
       if (!workspacePage()) return page() === "general-chats" ? chatScreen()?.selection() : undefined;
       const snapshot = activeSnapshot();
@@ -3224,7 +3229,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     artifactWorkspaceId, workspaces, chooseWorkspace, windowControlInset, selectedEntry,
     effectiveSidebarCursorId, sidebarStatusById, hasUncommittedChanges, bindMapRef, sidebarRowRefs,
     chooseEntry, unreadReadyEntryIds, sessionResults, toggleRead, toggleSessionPin, openSessionCleanup,
-    sidebarGroups, toggleSessionGroup, query, showChatTitlePill, canvasWidth, compactHeader,
+    sidebarGroups, toggleSessionGroup, query, showChatTitle, canvasWidth, compactHeader,
     sessionsHaveAttention, hasSidebarFilter, collapsedSearchGroups, artifactFilter, terminalOpen, usage,
     chatScreen, sidebarDay, inbox, agentActivity, workspaceName, props, openAgentConversation,
     activePrId, inspectorOpen, rightOpen, sessionMainSummary, selectedWorkspaceRepo, editorCheckout,
