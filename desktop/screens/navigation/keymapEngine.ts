@@ -267,6 +267,9 @@ export function resolveStatusBarShortcuts(
   const left: StatusBarShortcut[] = [];
   const right: StatusBarShortcut[] = [];
   if (pane?.primaryInput) left.push({ key: "i", label: "Insert" });
+  // Keep the tab's create action visible without displacing the five pane hints.
+  const create = actions.find(({ key }) => key === "n");
+  if (create) left.push(create);
   if (settingsOpen) {
     right.push({ key: "⌃h/l", label: "Pane" }, { key: "esc", label: "Close" });
   } else if (!actions.some(({ key }) => key === "t") && registry.canRun("workspace.terminal")) {
@@ -285,7 +288,7 @@ export function resolveStatusBarShortcuts(
   const search = actions.find(({ key }) => key === "s");
   if (search) left.push(search);
   else if (pane?.focusFilter) left.push({ key: "/", label: "Filter" });
-  left.push(...actions.filter((action) => action !== search));
+  left.push(...actions.filter((action) => action !== search && action !== create));
   if (!pane?.primaryInput) left.push(...items);
   if (pane?.activate) left.push({ key: "o", label: "Open" });
   if (pane?.collapse || pane?.expand) left.push({ key: "h/l", label: "Fold" });
@@ -293,7 +296,7 @@ export function resolveStatusBarShortcuts(
   if (pane?.nextFile) left.push({ key: "]f/[f", label: "File" });
   if (pane?.toggleFold) left.push({ key: "za", label: "Fold" });
 
-  return { left: left.slice(0, 5 - right.length), right };
+  return { left: left.slice(0, (create ? 6 : 5) - right.length), right };
 }
 
 /**

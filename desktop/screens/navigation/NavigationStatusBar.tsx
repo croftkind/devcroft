@@ -1,4 +1,4 @@
-import { Overlay, Scroll, Text, View, cleanup, keymap, signal, windowSize } from "nsh";
+import { Overlay, Scroll, Text, View, cleanup, keymap, signal } from "nsh";
 import { Input } from "nsh/base";
 import { Button, Toast } from "../../ui";
 import type { ActionRegistry } from "./actionRegistry";
@@ -67,7 +67,6 @@ export function NavigationStatusBar(props: {
   paneShortcuts: () => PaneShortcut[];
   settingsOpen: boolean;
   viewLabel?: string;
-  branch?: string;
   onHelp: () => void;
   commandOpen: boolean;
   onCommands: () => void;
@@ -122,7 +121,6 @@ export function NavigationStatusBar(props: {
             )}
             {!props.settingsOpen && props.viewLabel ? (
               <View class="shrink-0 flex-row items-center gap-2">
-                {windowSize().width >= 1024 && !!props.branch && <Text class="max-w-[154px] line-clamp-1 font-mono text-(length:--text-meta) text-dev-link">{props.branch}</Text>}
                 <View class="flex-row items-center gap-1.5 border-l border-dev-divider pl-2">
                   <View class="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: style.text }} />
                   <Text class="font-mono text-(length:--text-meta) text-dev-caption">{area} · {props.viewLabel}</Text>

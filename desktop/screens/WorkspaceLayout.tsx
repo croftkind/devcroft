@@ -1207,7 +1207,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                       </View>
                       <NavigationStatusBar
                         paneShortcuts={paneShortcuts}
-                        branch={!workspacePage() ? undefined : page() === "editor" ? editorBranch() : activeSession()?.repos[0]?.branchName}
                         viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
                         onHelp={() => toggleHeaderDialog("keybindingsHelp")}
                         commandOpen={workspaceCommandOpen()}
