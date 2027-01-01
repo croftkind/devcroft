@@ -1,5 +1,5 @@
 import { formatBranchRef, taskStateToLabel, taskStatusColors } from "./hostUtils";
-import { token, Scroll, View, computed, effect, untracked, keymap, linkedSignal, signal, type ScrollRef, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, untracked, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
 import { Collapsible } from "nsh/base";
@@ -368,29 +368,6 @@ function RepoCard(props: {
   );
 }
 
-function foldedThreadSummary(threads: readonly ConversationSummaryDto[]) {
-  let running = 0;
-  let blocked = 0;
-  let approvals = 0;
-  let failed = 0;
-  let uncertain = 0;
-  for (const thread of threads) {
-    const { tone } = threadStatusMeta(thread);
-    if (thread.activeAttemptStatus === "uncertain") uncertain++;
-    else if (tone === "red") failed++;
-    else if (thread.blocked) blocked++;
-    else if (tone === "amber") approvals++;
-    else if (tone === "running" || hasBackgroundWork(thread)) running++;
-  }
-  return [
-    blocked && `${blocked} blocked`,
-    approvals && `${approvals} awaiting approval`,
-    failed && `${failed} failed`,
-    uncertain && `${uncertain} uncertain`,
-    running && `${running} running`,
-  ].filter(Boolean).join(" · ");
-}
-
 function ThreadRow(props: {
   title: string;
   accessibilityLabel: string;
@@ -400,7 +377,6 @@ function ThreadRow(props: {
   rowRef: (node: ViewRef | undefined) => void;
   provider?: string;
   reviewRepos?: readonly SessionRepoDto[];
-  foldedSummary?: string;
   onPress: () => void;
 }) {
   const status = computed(() => threadStatusMeta(props.summary));
@@ -417,7 +393,7 @@ function ThreadRow(props: {
   const detail = () => [
     props.provider, status().label, queued() && `${queued()} queued`,
     hasBackgroundWork(props.summary) && status().label !== "Background" && "Background",
-    props.foldedSummary, ...pills().map(reviewPillText),
+    ...pills().map(reviewPillText),
   ].filter(Boolean).join(" · ");
 
   return (
@@ -433,7 +409,7 @@ function ThreadRow(props: {
       }
       selected={props.selected}
       onPress={props.onPress}
-      class={`min-h-7 min-w-0 flex-1 justify-center gap-0.5 rounded-md border px-1 py-1 focus-visible:border-dev-focus ${
+      class={`min-h-7 min-w-0 flex-1 justify-center rounded-md border px-1 py-1 focus-visible:border-dev-focus ${
         props.cursor
           ? "border-dev-cursor bg-dev-cursor-fill"
           : "border-transparent hover:bg-dev-glass-hover selected:bg-dev-row-selected"
@@ -465,9 +441,6 @@ function ThreadRow(props: {
           <Text class="max-w-20 shrink line-clamp-1 text-(length:--text-meta) text-dev-caption">{props.provider}</Text>
         ) : null}
       </View>
-      {!!props.foldedSummary && (
-        <Text class="ml-4 text-(length:--text-meta) text-dev-caption">{props.foldedSummary}</Text>
-      )}
     </Button>
   );
 }
@@ -704,18 +677,6 @@ export function SessionInspector(props: {
   });
   const branches = computed(() => [...props.session.childConversations, ...props.session.reviewConversations]);
   const mainRowId = () => `thread:${props.session.mainConversationId}`;
-  // Reveal the new selection after a jump from a coordination card or the quick switcher.
-  const mainExpanded = linkedSignal(() => {
-    props.activeConversationId;
-    return true;
-  });
-  const visibleBranches = computed(() => mainExpanded() ? branches() : []);
-  const foldedSummary = computed(() => mainExpanded() ? "" : foldedThreadSummary(branches()));
-  const toggleMain = () => {
-    setActivePane("inspector");
-    setCursorByIndex(navItems().findIndex((item) => item.id === mainRowId()));
-    mainExpanded.update((open) => !open);
-  };
 
   type InspectorNavItem = {
     id: string;
@@ -738,10 +699,9 @@ export function SessionInspector(props: {
       list.push({
         id: mainRowId(),
         section: "threads",
-        isOpen: true,
         activate: () => props.onSelectConversation(props.session.mainConversationId),
       });
-      for (const thread of visibleBranches()) {
+      for (const thread of branches()) {
         list.push({
           id: `thread:${thread.conversationId}`,
           section: "threads",
@@ -886,10 +846,6 @@ export function SessionInspector(props: {
       collapse: () => {
         const item = currentItem();
         if (!item) return false;
-        if (item.id === mainRowId() && visibleBranches().length) {
-          mainExpanded.set(false);
-          return true;
-        }
         if (item.isHeader && item.isOpen) {
           toggleSection(item.section);
           return true;
@@ -899,10 +855,6 @@ export function SessionInspector(props: {
       expand: () => {
         const item = currentItem();
         if (!item) return false;
-        if (item.id === mainRowId() && !mainExpanded()) {
-          mainExpanded.set(true);
-          return true;
-        }
         if (item.isHeader && !item.isOpen) {
           toggleSection(item.section);
           return true;
@@ -942,16 +894,6 @@ export function SessionInspector(props: {
           content={
             <View class="py-1">
               <View class="flex-row items-center">
-                {branches().length > 0 && (
-                  <Button embedded iconOnly
-                    accessibilityLabel={mainExpanded() ? "Collapse Main threads" : "Expand Main threads"}
-                    accessibilityState={{ expanded: mainExpanded() }}
-                    class="h-6 w-5 shrink-0 items-center justify-center rounded hover:bg-dev-glass-hover"
-                    onPress={toggleMain}
-                  >
-                    <Icon name={mainExpanded() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
-                  </Button>
-                )}
                 <ThreadRow
                   title="Main"
                   accessibilityLabel="Inspector thread: Main Thread"
@@ -960,19 +902,18 @@ export function SessionInspector(props: {
                   cursor={isRowCursor(mainRowId())}
                   rowRef={bindRowRef(mainRowId())}
                   provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)?.name}
-                  foldedSummary={foldedSummary()}
                   onPress={() => props.onSelectConversation(props.session.mainConversationId)}
                 />
               </View>
-              <Each of={visibleBranches()} key={(thread) => thread.conversationId}>
+              <Each of={branches()} key={(thread) => thread.conversationId}>
                 {(thread) => {
                   const review = () => thread().kind === "session_review";
                   const title = () => thread().title || (review() ? "Independent Review" : "Child Thread");
                   const rowId = () => `thread:${thread().conversationId}`;
-                  const last = () => thread().conversationId === visibleBranches().at(-1)?.conversationId;
+                  const last = () => thread().conversationId === branches().at(-1)?.conversationId;
                   return (
                     <View class="flex-row">
-                      <View accessibilityElementsHidden class="ml-8 w-2 shrink-0">
+                      <View accessibilityElementsHidden class="ml-3 w-2 shrink-0">
                         <View class="flex-1 border-b border-l border-dev-divider" />
                         <View class={`flex-1 ${last() ? "" : "border-l border-dev-divider"}`} />
                       </View>
