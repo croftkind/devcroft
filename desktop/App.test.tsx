@@ -12496,6 +12496,7 @@ test("stacked PR repo cards show base and current branch, allow updating base br
   const state = createFixtureState();
   state.sessions["session-1"].repos[0].baseRef = "origin/main";
   state.sessions["session-1"].repos[0].branchName = "feat/part-2";
+  state.sessions["session-1"].repos[0].upstream = "origin/feat/part-2";
   state.sessions["session-1"].repos[0].localBranches = [
     "main",
     "feat/part-1",
@@ -12523,7 +12524,10 @@ test("stacked PR repo cards show base and current branch, allow updating base br
   await app.waitFor("label:Repository card: api");
   expect(app.shows("label:Repository card: web")).toBe(true);
   expect(app.shows("label:Open in external IDE: api")).toBe(false);
-  expect(app.shows("feat/part-2")).toBe(true);
+  expect(app.shows("label:Repository card: api >> text:main")).toBe(true);
+  expect(app.shows("label:Repository card: api >> text:feat/part-2")).toBe(true);
+  expect(app.shows("Upstream · origin/feat/part-2")).toBe(false);
+  expect(app.shows("No upstream")).toBe(false);
 
   // Opening base editor on remote ref `origin/main` preserves `origin/main` (shortened only for display)
   // and bounds branch suggestions.
@@ -13689,7 +13693,6 @@ function subtaskLaunchFixture() {
   const parent = state.tickets[0];
   const session = state.sessions["session-1"];
   session.linkedTasks = session.summary.linkedTasks = [{ ...parent, implementation: true }];
-  session.repos[0].upstream = "origin/limits";
   const detail: TaskDetailDto = {
     summary: parent, description: "Enforce account quotas.", comments: [], artifacts: [],
     sessions: [{ ...session.summary, implementation: true }],
@@ -13705,7 +13708,6 @@ function subtaskLaunchFixture() {
 test("Run in Child scopes delegation to the subtask from Tasks and the session inspector", async () => {
   const { state, modules } = subtaskLaunchFixture();
   const app = await open("./App.tsx", { width: 1600, height: 900, platform: "macos", clock: { time: Date.now() }, modules });
-  await app.waitFor("Upstream · origin/limits");
   await app.waitFor("label:Run subtask #8 in Child");
   await app.press("label:Run subtask #8 in Child");
   await app.waitFor("label:Child thread title");
