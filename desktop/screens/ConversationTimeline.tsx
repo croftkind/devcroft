@@ -543,7 +543,7 @@ export function isRetryableRequest(request: WorkRequestDto) {
   return request.retryable ?? ["failed", "interrupted", "cancelled"].includes(request.status);
 }
 
-export function TimelineEntry(props: {
+type TimelineEntryProps = {
   item: TimelineItemDto;
   inboxFocus?: InboxFocus;
   workspaceId: string;
@@ -564,15 +564,101 @@ export function TimelineEntry(props: {
   onOpenThread?: (conversationId: string) => void;
   onOpenCheckpointDiff?: (attemptId: string, repoName?: string) => void;
   onAddressReview?: (req: AddressReviewRequest) => void;
-}) {
-  if (untracked(() => props.item.kind === "context_checkpoint")) {
-    return (
-      <View testID="context-checkpoint" class="w-full flex-row items-center gap-3 py-3">
+};
+
+function createCopyAction(content: () => string) {
+  const copied = signal(false);
+
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  cleanup(() => {
+    disposed = true;
+    clearTimeout(copyTimer);
+  });
+  const copyContent = () => {
+    const text = content();
+    if (!text) return;
+    void Clipboard.writeText(text).then(() => {
+      if (disposed) return;
+      clearTimeout(copyTimer);
+      copied.set(true);
+      copyTimer = setTimeout(() => copied.set(false), 1500);
+    }).catch(() => {});
+  };
+
+  return { copied, copyContent };
+}
+
+function handoffDetail(meta: Record<string, unknown>): string {
+  if (meta.source === "ollama") return typeof meta.model === "string" ? `Local Ollama · ${meta.model}` : "Local Ollama";
+  if (meta.source === "deterministic") return "Deterministic summary";
+  switch (meta.reason) {
+    case "provider_switch": return "Provider changed";
+    case "cwd_change": return "Working directory changed";
+    case "coverage_gap": return "Native session missing recent context";
+    case "resume_fallback": return "Couldn’t resume native session";
+    default: return "Conversation context";
+  }
+}
+
+function HandoffDivider(props: TimelineEntryProps) {
+  const expanded = signal(false);
+  const meta = computed(() => parseMetadataObject(props.item.metadataJson));
+  const handoff = computed(() => {
+    const text = meta().handoff;
+    return typeof text === "string" && text.trim() ? text : "";
+  });
+  const title = computed(() => {
+    if (!handoff()) return props.item.content;
+    const size = meta().chars;
+    const chars = typeof size === "number" && size > 0 ? size : Array.from(handoff()).length;
+    return `${props.item.content} · ${chars >= 1000 ? "~" : ""}${formatCompactTokens(chars)} chars`;
+  });
+  const { copied, copyContent } = createCopyAction(handoff);
+  return (
+    <View testID={props.item.kind === "context_checkpoint" ? "context-checkpoint" : "context-handoff"} class="w-full gap-2 py-2">
+      <View class="flex-row items-center gap-2">
         <View class="h-px flex-1 bg-dev-divider" />
-        <Text class="text-xs font-medium text-dev-muted">{props.item.content}</Text>
+        {handoff() ? (
+          <Button embedded
+            accessibilityLabel={`${expanded() ? "Hide" : "Show"} handoff: ${props.item.content}`}
+            onPress={() => expanded.set(!expanded())}
+            class="min-w-0 shrink flex-row items-center gap-1 rounded-md px-2 py-1 hover:bg-dev-hover"
+          >
+            <Icon name={expanded() ? "chevronUp" : "chevron"} size={12} color={token("dev-muted")} />
+            <Text class="min-w-0 shrink text-xs font-medium text-dev-muted">{title()}</Text>
+          </Button>
+        ) : (
+          <Text class="text-xs font-medium text-dev-muted">{title()}</Text>
+        )}
         <View class="h-px flex-1 bg-dev-divider" />
       </View>
-    );
+      {expanded() && handoff() && (
+        <View class="gap-2 border-l-2 border-dev-divider pl-3">
+          <View class="flex-row items-center gap-2">
+            <Text class="min-w-0 flex-1 text-xs text-dev-muted">{handoffDetail(meta())}</Text>
+            <Button variant="ghost" size="xs" accessibilityLabel="Copy handoff" onPress={copyContent}>
+              <Icon name={copied() ? "check" : "copy"} size={12} color={token("dev-muted")} />
+              <Text class="text-xs text-dev-muted">{copied() ? "Copied" : "Copy"}</Text>
+            </Button>
+          </View>
+          <RichMessage
+            markdown={handoff()}
+            workspaceId={props.workspaceId}
+            requestingConversationId={props.requestingConversationId}
+            onOpenFile={props.onOpenFile}
+            onOpenWiki={props.onOpenWiki}
+            onOpenArtifact={props.onOpenArtifactRevision}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function TimelineEntry(props: TimelineEntryProps) {
+  if (untracked(() => props.item.kind === "context_checkpoint" || props.item.kind === "context_handoff")) {
+    return <HandoffDivider {...props} />;
   }
   const card = computed(() => parseCoordinationCard(props.item));
   if (untracked(card)) {
@@ -601,23 +687,7 @@ export function TimelineEntry(props: {
     !!props.onRetry &&
     isRetryableRequest(props.request);
   const isFocused = () => !!props.inboxFocus;
-  const copied = signal(false);
-
-  let copyTimer: ReturnType<typeof setTimeout> | undefined;
-  let disposed = false;
-  cleanup(() => {
-    disposed = true;
-    clearTimeout(copyTimer);
-  });
-  const copyContent = () => {
-    if (!props.item.content) return;
-    void Clipboard.writeText(props.item.content).then(() => {
-      if (disposed) return;
-      clearTimeout(copyTimer);
-      copied.set(true);
-      copyTimer = setTimeout(() => copied.set(false), 1500);
-    }).catch(() => {});
-  };
+  const { copied, copyContent } = createCopyAction(() => props.item.content);
 
   if (isUser) {
     const maxWidthClass = () => props.compact ? "max-w-[90%]" : "max-w-[82%]";

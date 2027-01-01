@@ -225,7 +225,8 @@ impl ClaudeSession {
                         );
                         let request_id = std::mem::take(&mut turn.request_id);
                         let req = self.start.dispatch(turn);
-                        let handoff = if first && !compact {
+                        let fresh_session = first;
+                        let handoff = if fresh_session {
                             req.launch_context
                                 .conversation_handoff
                                 .as_deref()
@@ -259,7 +260,7 @@ impl ClaudeSession {
                         let uuid = Uuid::new_v4().to_string();
                         let frame=image_frame(json!({"type":"user","uuid":uuid,"session_id":sid,"parent_tool_use_id":null,"message":{"role":"user","content":null}}),&prompt,&req.attachments).await?;
                         self.stream.send(&frame).await?;
-                        waiting = Some((uuid, request_id));
+                        waiting = Some((uuid, request_id, fresh_session));
                         continue;
                     }
                     Some(Stop(id)) => {
@@ -319,13 +320,14 @@ impl ClaudeSession {
                     continue;
                 }
                 "user" if msg["isReplay"] == true => {
-                    if let Some((uuid, _)) = &waiting
+                    if let Some((uuid, _, _)) = &waiting
                         && msg["uuid"] == *uuid
                     {
                         ensure!(!active, "user replay during proactive turn");
                         active = true;
-                        let (_, native_turn_id) = waiting.take().unwrap();
+                        let (_, native_turn_id, fresh_session) = waiting.take().unwrap();
                         self.events.send(ProviderEvent::Acknowledged {
+                            fresh_session,
                             native_conversation_id: encode_native_ref(&sid, &self.key),
                             native_turn_id,
                             cwd: canonical_or_normalized(&self.start.cwd),

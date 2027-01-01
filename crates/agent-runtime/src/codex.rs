@@ -680,7 +680,7 @@ async fn run_codex_turn(
     }
     .await;
 
-    let (thread_id, mut turn_id, limits_request) = match setup_result {
+    let (thread_id, mut turn_id, limits_request, fresh_session) = match setup_result {
         Ok(ids) => ids,
         Err(err) => {
             let stop_confirmed = shutdown_child(
@@ -719,6 +719,7 @@ async fn run_codex_turn(
     };
 
     let _ = events.send(ProviderEvent::Acknowledged {
+        fresh_session,
         native_conversation_id: encode_native_ref(&thread_id, &reuse_key),
         native_turn_id: turn_id.clone(),
         cwd: effective_cwd.clone(),
@@ -765,6 +766,7 @@ async fn run_codex_turn(
                         };
                         idle=false;
                         let _=events.send(ProviderEvent::Acknowledged {
+                            fresh_session:false,
                             native_conversation_id:encode_native_ref(&thread_id,&reuse_key),
                             native_turn_id:turn_id.clone(),cwd:effective_cwd.clone(),
                         });
@@ -1131,7 +1133,7 @@ async fn setup_codex_turn(
     force_killed: &AtomicBool,
     events: &mpsc::UnboundedSender<ProviderEvent>,
     timeout: Duration,
-) -> Result<(String, String, Option<i64>)> {
+) -> Result<(String, String, Option<i64>, bool)> {
     // 1. Handshake
     let init_id = rpc
         .send_request(
@@ -1248,6 +1250,7 @@ async fn setup_codex_turn(
         }
     }
 
+    let fresh_session = thread_id.is_none();
     let thread_id = match thread_id {
         Some(id) => id,
         None if req.prompt.trim() == "/compact" => bail!("No resumable Codex thread to compact"),
@@ -1300,7 +1303,7 @@ async fn setup_codex_turn(
         timeout,
     )
     .await?;
-    Ok((thread_id, turn_id, limits_request))
+    Ok((thread_id, turn_id, limits_request, fresh_session))
 }
 
 #[allow(clippy::too_many_arguments)]

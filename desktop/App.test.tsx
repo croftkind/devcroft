@@ -7823,7 +7823,8 @@ for (const fail of [false, true]) {
   });
 }
 
-test("rollover keeps earlier messages and inserts a context divider without submitting a prompt", async () => {
+test("rollover keeps earlier messages and exposes the handoff before submitting a prompt", async () => {
+  const handoff = "## Goal\n\nPreserve **local changes**. 🌱";
   const state = createFixtureState();
   const conversation = state.conversations["conv-session-1"];
   conversation.attempts[0].usageJson = JSON.stringify({ context: { usedTokens: 32_000, capacityTokens: 100_000 } });
@@ -7840,6 +7841,7 @@ test("rollover keeps earlier messages and inserts a context divider without subm
         conversation.items.push({
           ...conversation.items[0], itemId: "checkpoint", itemSeq: 3, role: "system",
           kind: "context_checkpoint", attemptId: "", createdAtMs: Date.now(), content: "Context rolled over into fresh handoff",
+          metadataJson: JSON.stringify({ handoff, source: "deterministic", chars: Array.from(handoff).length }),
         });
         conversation.summary.revision++;
       },
@@ -7851,10 +7853,59 @@ test("rollover keeps earlier messages and inserts a context divider without subm
   await app.press("label:Send message");
   await app.waitFor("id:context-checkpoint");
   expect(app.shows("id:composer-context-trigger")).toBe(false);
-  await app.waitFor("Context rolled over into fresh handoff");
+  const title = "Context rolled over into fresh handoff";
+  await app.waitFor(`${title} · ${Array.from(handoff).length} chars`);
+  expect(app.shows("Preserve local changes. 🌱")).toBe(false);
+  expect(app.shows("label:Copy handoff")).toBe(false);
+  await app.press(`label:Show handoff: ${title}`);
+  await app.waitFor("Deterministic summary");
+  await app.waitFor("Preserve local changes. 🌱");
+  await app.press("label:Copy handoff");
+  await app.waitUntil(() => app.clipboard() === handoff);
+  await app.press(`label:Hide handoff: ${title}`);
+  expect(app.shows("Preserve local changes. 🌱")).toBe(false);
   expect(app.shows("id:user-bubble-item-1")).toBe(true);
   expect(state.calls.some(({ name }) => name === "ThreadHost.enqueueWork")).toBe(false);
   expect(app.value("label:Message")).toBe("");
+});
+
+test("provider switch handoff expands independently and copies the exact checkpoint and delta", async () => {
+  for (const scale of ["small", "xlarge"]) {
+    const state = createFixtureState();
+    const conversation = state.conversations["conv-session-1"];
+    const summary = "## Checkpoint goal\n\nPreserve work";
+    const handoff = `${summary}\n\nSince checkpoint:\n[user]: **Keep the branch**\n\n${"More context. ".repeat(130)}`;
+    conversation.items.push({
+      ...conversation.items[0], itemId: "older", itemSeq: 3, role: "system", kind: "context_checkpoint",
+      attemptId: "", content: "Earlier checkpoint", metadataJson: JSON.stringify({ handoff: summary }),
+    }, {
+      ...conversation.items[0], itemId: "delivery", itemSeq: 4, role: "system", kind: "context_handoff",
+      attemptId: "att-1", content: "Handed off to Codex",
+      metadataJson: JSON.stringify({ handoff, reason: "provider_switch", chars: handoff.length }),
+    });
+    const app = await open("./App.tsx", {
+      width: 1280, height: 900, platform: "macos",
+      modules: {
+        "devcroft/native": buildNativeMocks(state),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? scale : null },
+      },
+    });
+    await app.waitFor("Handed off to Codex · ~1.9k chars");
+    expect(app.shows("Checkpoint goal")).toBe(false);
+    await app.press("label:Show handoff: Handed off to Codex");
+    await app.waitFor("Provider changed");
+    await app.waitFor("Checkpoint goal");
+    await app.waitFor("Since checkpoint: [user]: Keep the branch");
+    await app.press("label:Copy handoff");
+    await app.waitUntil(() => app.clipboard() === handoff);
+    await app.press("label:Hide handoff: Handed off to Codex");
+    expect(app.shows("Since checkpoint: [user]: Keep the branch")).toBe(false);
+    await app.press("label:Show handoff: Earlier checkpoint");
+    await app.waitFor("Checkpoint goal");
+    expect(app.shows("Since checkpoint: [user]: Keep the branch")).toBe(false);
+    await app.press("label:Copy handoff");
+    await app.waitUntil(() => app.clipboard() === summary);
+  }
 });
 
 test("assistant response metadata shows compact token counts, context popover, and /compact preserves drafts", async () => {

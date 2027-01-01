@@ -217,7 +217,7 @@ pub(super) mod tests {
         drop(ws);
         drop(db);
         let ws = reopen();
-        ws.with_conn(|conn| {
+        ws.with_tx(|conn| {
             let (_, handoff) =
                 load_session_and_handoff(conn, "c", "other-provider", Path::new("/tmp"), "next")?;
             let mut prompt = String::from("/compact");
@@ -225,10 +225,24 @@ pub(super) mod tests {
             assert_eq!(prompt, "/compact");
             prompt = "follow-up".into();
             restore_after_compact(conn, "c", "next", &mut prompt)?;
-            for text in [handoff.unwrap(), prompt, recent_media(conn, "c", "next")?] {
+            let media = recent_media(conn, "c", "next")?;
+            for text in [handoff.unwrap(), prompt, media.clone()] {
                 assert!(text.contains(&ids[0].0));
                 assert!(!text.contains(&ids[1].0) && !text.contains(&ids[2].0));
             }
+            let saved = format!("## Goal\nInspect screenshot{media}\n\n## Session checkouts");
+            append_system_timeline_item_in_tx(
+                conn,
+                "c",
+                "context_checkpoint",
+                "Rollover",
+                None,
+                &json!({"handoff": saved}),
+                20,
+            )?;
+            let (_, delivered) =
+                load_session_and_handoff(conn, "c", "pi", Path::new("/tmp"), "next")?;
+            assert_eq!(delivered, Some(saved));
             Ok(())
         })
         .unwrap();
