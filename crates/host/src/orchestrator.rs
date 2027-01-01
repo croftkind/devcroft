@@ -1505,6 +1505,8 @@ mod delegation;
 mod dispatch;
 mod events;
 mod handoff;
+#[cfg(test)]
+mod handoff_evaluation;
 mod history;
 mod mcp_ops;
 mod queue;
