@@ -5795,19 +5795,22 @@ test("the inspector lists children and reviews in creation order under Main and 
   for (const scale of ["default", "xlarge"]) {
     const state = createFixtureState();
     const session = state.sessions["session-1"];
+    const instances = state.profiles[0].providerInstances;
+    instances.push({ ...instances[0], providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Personal Gemini" });
     const child = {
       ...state.conversations[session.mainConversationId].summary,
       parentConversationId: session.mainConversationId, conversationId: "child", kind: "session_child",
+      providerInstanceId: "pi-agy",
       title: "Investigate and fix inconsistent per-account rate limits across regions",
       activeAttemptStatus: "running", pendingRequestCount: 0,
     };
     const start = child.createdAtMs;
     session.childConversations = [
       { ...child, updatedAtMs: start + 3 },
-      { ...child, conversationId: "fix", title: "Fix findings", createdAtMs: start + 2, updatedAtMs: start + 2 },
+      { ...child, conversationId: "fix", title: "Fix findings", blocked: true, createdAtMs: start + 2, updatedAtMs: start + 2 },
     ];
     session.reviewConversations = [{
-      ...child, conversationId: "review", title: "Audit", kind: "session_review", blocked: true,
+      ...child, conversationId: "review", title: "Audit", kind: "session_review", providerInstanceId: "pi-codex-1",
       createdAtMs: start + 1, updatedAtMs: start + 1,
     }];
     const settings = new Map([
@@ -5836,6 +5839,12 @@ test("the inspector lists children and reviews in creation order under Main and 
     expect(app.layout(review)!.x).toBe(app.layout(row)!.x);
     expect(Math.abs(app.layout(row)!.height - app.layout(review)!.height)).toBeLessThanOrEqual(1);
     expect(app.layout(row)!.clipped).toBe(false);
+    expect(app.shows(`${row} >> text:Personal Gemini`)).toBe(false);
+    expect(app.shows(`${review} >> text:Codex Work`)).toBe(false);
+    expect(app.shows(`${fix} >> text:Blocked`)).toBe(true);
+    expect(app.layout(`${review} >> text:Audit`)!.width).toBe(app.layout(`${row} >> text:${child.title}`)!.width);
+    await app.hover(row);
+    await app.waitFor("Personal Gemini · Running");
     await app.press(section);
     await app.waitUntil(() => !app.shows(main));
     expect(app.accessibility(section)?.expanded).toBe(false);
@@ -6152,7 +6161,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   // 2. Right Inspector shows Main, Child (with queued badge), and Review threads.
   await app.waitFor("label:Threads & Reviews");
   expect(app.shows("label:Review session")).toBe(false);
-  expect(app.shows("label:New Child Thread")).toBe(true);
+  expect(app.shows("label:Session inspector >> label:New Child Thread")).toBe(false);
   expect(app.shows("label:Inspector actions")).toBe(true);
   expect(app.shows("label:Inspector thread: Main Thread")).toBe(true);
   expect(app.shows("label:Inspector thread: api limiter")).toBe(true);
@@ -6281,6 +6290,14 @@ test("main thread removes a granted child approval while keeping other pending r
   expect(app.shows("Pending approval — Run the API build")).toBe(true);
 });
 
+async function openChildThreadDialog(app: Awaited<ReturnType<typeof open>>) {
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Search Command Palette");
+  await app.type("label:Search Command Palette", "New Child Thread");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:New Child Thread >> label:Child thread title");
+}
+
 test("Slice 2: launches new cross-provider child thread and independent review via StartReviewDialog", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
@@ -6292,9 +6309,8 @@ test("Slice 2: launches new cross-provider child thread and independent review v
 
   await app.waitFor("Add rate limiting");
 
-  // Launch a new child thread targeting 'web' via the inspector button.
-  await app.press("label:New Child Thread");
-  await app.waitFor("label:New Child Thread >> label:Child thread title");
+  // Launch a new child thread targeting 'web' from the command palette.
+  await openChildThreadDialog(app);
   await app.type("label:Child thread title", "web retry banner");
   await app.type("label:Child thread prompt", "Display retry-after countdown in web.");
   await app.press("label:Target repo: web");
@@ -12853,9 +12869,8 @@ test("Expert review regressions: blocking dialog shortcut isolation, nested scop
 
   // 2. P2 + Nested scope restoration: Full WorkspaceModelPicker inside New Child Thread supports search + Up/Down + Enter and restores parent dialog scope.
   await app.press("label:Sessions");
-  await app.waitFor("label:New Child Thread");
-  await app.press("label:New Child Thread");
-  await app.waitFor("label:New Child Thread >> label:Child thread title");
+  await app.waitFor("label:Threads & Reviews");
+  await openChildThreadDialog(app);
   await app.waitFor("label:Shortcut ⌘↩: Create thread");
   await app.waitFor("label:Shortcut esc: Cancel");
 

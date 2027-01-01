@@ -19,6 +19,7 @@ import {
   type WorkspaceRepoDto,
 } from "devcroft/native";
 import { artifactFormat } from "./ArtifactView";
+import { ProviderIcon } from "./BrandIcons";
 import {
   buildReviewRepoPills,
   providerBadgeLabel,
@@ -375,23 +376,23 @@ function ThreadRow(props: {
   selected: boolean;
   cursor: boolean;
   rowRef: (node: ViewRef | undefined) => void;
-  provider?: string;
+  instances: readonly ProviderInstanceDto[];
   reviewRepos?: readonly SessionRepoDto[];
   onPress: () => void;
 }) {
   const status = computed(() => threadStatusMeta(props.summary));
+  const badge = computed(() => providerBadgeLabel(props.summary?.providerInstanceId, props.instances));
   const queued = () => props.summary?.queuedCount ?? 0;
   const pills = computed(() => props.reviewRepos
     ? buildReviewRepoPills(props.summary?.pinnedRefsJson, props.reviewRepos)
     : []);
-  const stale = () => pills().some((pill) => pill.stale);
   const activity = computed(() => [
     status().tone === "amber" && (props.summary?.blocked ? "Blocked" : "Approval"),
     hasBackgroundWork(props.summary) && "Background",
     queued() && `${queued()} queued`,
   ].filter(Boolean).join(" · "));
   const detail = () => [
-    props.provider, status().label, queued() && `${queued()} queued`,
+    badge()?.name, status().label, queued() && `${queued()} queued`,
     hasBackgroundWork(props.summary) && status().label !== "Background" && "Background",
     ...pills().map(reviewPillText),
   ].filter(Boolean).join(" · ");
@@ -430,15 +431,12 @@ function ThreadRow(props: {
         <Text class={`min-w-0 flex-1 line-clamp-1 text-xs ${props.selected ? "font-medium text-dev-foreground" : "text-dev-body"}`}>
           {props.title}
         </Text>
-        {props.reviewRepos && (
-          <Icon name="shield" size={12} color={stale() ? token("dev-caution") : token("dev-subtle")} />
-        )}
         {activity() ? (
           <Text class={`max-w-24 shrink line-clamp-1 text-(length:--text-meta) ${status().tone === "amber" || queued() ? "text-dev-caution" : "text-dev-link"}`}>
             {activity()}
           </Text>
-        ) : props.provider ? (
-          <Text class="max-w-20 shrink line-clamp-1 text-(length:--text-meta) text-dev-caption">{props.provider}</Text>
+        ) : badge() ? (
+          <ProviderIcon provider={badge()!.provider} size={12} />
         ) : null}
       </View>
     </Button>
@@ -458,7 +456,6 @@ export function SessionInspector(props: {
   overlay: boolean;
   onSelectConversation: (conversationId: string) => void;
   onOpenTask: (taskId: string) => void;
-  onNewChild?: () => void;
   taskRevision: number;
   onRunSubtask: (parent: TaskDetailDto, subtask: SubtaskDto) => void;
   onOpenArtifact: (artifact: ArtifactSummaryDto) => void;
@@ -904,7 +901,7 @@ export function SessionInspector(props: {
                   selected={props.activeConversationId === props.session.mainConversationId}
                   cursor={isRowCursor(mainRowId())}
                   rowRef={bindRowRef(mainRowId())}
-                  provider={providerBadgeLabel(props.mainSummary?.providerInstanceId, props.instances)?.name}
+                  instances={props.instances}
                   onPress={() => props.onSelectConversation(props.session.mainConversationId)}
                 />
               </View>
@@ -927,7 +924,7 @@ export function SessionInspector(props: {
                         selected={props.activeConversationId === thread().conversationId}
                         cursor={isRowCursor(rowId())}
                         rowRef={bindRowRef(rowId())}
-                        provider={providerBadgeLabel(thread().providerInstanceId, props.instances)?.name}
+                        instances={props.instances}
                         reviewRepos={review() ? props.session.repos : undefined}
                         onPress={() => props.onSelectConversation(thread().conversationId)}
                       />
@@ -952,16 +949,6 @@ export function SessionInspector(props: {
               </Text>
               <Text class={`${mono} shrink-0 text-dev-placeholder`}>{1 + branches().length}</Text>
             </Button>
-            {editable() && props.onNewChild && (
-              <Button embedded
-                accessibilityLabel="New Child Thread"
-                onPress={props.onNewChild}
-                class="h-5 shrink-0 flex-row items-center gap-0.5 rounded px-1.5 hover:bg-dev-glass-hover focus-visible:border-dev-focus"
-              >
-                <Icon name="plus" size={10} color={token("dev-muted")} />
-                <Text class="text-(length:--text-meta) font-medium text-dev-caption">Child</Text>
-              </Button>
-            )}
             {inspectorActions().length > 0 && (
               <MenuButton accessibilityLabel="Inspector actions" class="h-5 w-5 items-center justify-center rounded hover:bg-dev-glass-hover"
                 items={inspectorActions().map(({ id, label }) => ({ id, label }))}

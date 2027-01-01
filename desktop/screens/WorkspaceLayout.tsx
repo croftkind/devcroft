@@ -536,7 +536,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         onOpenTask={openTask}
         taskRevision={taskRevision()}
         onRunSubtask={(parent, subtask) => runSubtask(activeSession()!, parent, subtask)}
-        onNewChild={() => createChildDialog.set({})}
         onOpenArtifact={(artifact) => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev, undefined, activeConversationId())}
         onOpenPullRequest={(pullRequestId) => void openPullRequest(workspaceId, pullRequestId)}
         onOpenRepoDiff={(repo) => selectTool("diff", repo.workspaceRepoId)}

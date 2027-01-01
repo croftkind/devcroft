@@ -84,12 +84,13 @@ export function threadStatusMeta(summary?: ConversationSummaryDto | null): Threa
 export function providerBadgeLabel(
   providerInstanceId: string | undefined,
   instances: readonly ProviderInstanceDto[],
-): { name: string; color: string } | null {
+): { provider: string; name: string; color: string } | null {
   if (!providerInstanceId) return null;
   const inst = instances.find((entry) => entry.providerInstanceId === providerInstanceId);
   if (!inst) return null;
   const meta = providerMeta(inst.provider);
   return {
+    provider: inst.provider,
     name: inst.displayName || meta.name,
     color: meta.color,
   };
