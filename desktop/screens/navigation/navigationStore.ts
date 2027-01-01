@@ -374,7 +374,7 @@ export type ActiveDiffVisual = {
 const _activeDiffVisual = signal<ActiveDiffVisual | null>(null);
 
 let restoringJumpDepth = 0;
-let focusedInputRef: InputRef | null = null;
+let focusedInputRef: Pick<InputRef, "blur"> | null = null;
 let focusedVimEditor: ActiveVimEditor | null = null;
 let focusedTerminalRef: GhosttyTerminalRef | null = null;
 let normalFocusSink: ViewRef | null = null;
@@ -569,7 +569,7 @@ export function setPendingKeys(keys: string): void {
   _pendingKeys.set(keys);
 }
 
-export function registerFocusedInput(ref: InputRef): void {
+export function registerFocusedInput(ref: Pick<InputRef, "blur">): void {
   clearActiveDiffVisual();
   focusedInputRef = ref;
   focusedVimEditor = null;
@@ -577,7 +577,7 @@ export function registerFocusedInput(ref: InputRef): void {
   if (_preset() === "neovim") setNavigationMode("insert");
 }
 
-export function unregisterFocusedInput(ref: InputRef): void {
+export function unregisterFocusedInput(ref: Pick<InputRef, "blur">): void {
   if (focusedInputRef !== ref) return;
   focusedInputRef = null;
   if (_mode() === "insert") {
