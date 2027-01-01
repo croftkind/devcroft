@@ -6555,7 +6555,7 @@ test("Slice 2 review fixes: delayed enqueue in Main never reopens Main after swi
   ).toBe(true);
 });
 
-test("Slice 2 review fixes: Address findings preserves unsent Main draft and passes complete findings beyond 240 and 600 chars", async () => {
+function completedReviewFixture() {
   const state = createFixtureState();
   const now = Date.now();
   const longFindingOne = `Finding 1: ${"Detailed explanation of token bucket burst handling. ".repeat(14)}`;
@@ -6661,6 +6661,67 @@ test("Slice 2 review fixes: Address findings preserves unsent Main draft and pas
     createdAtMs: now - 900,
   });
 
+  return { state, fullReviewText, longFindingTwo };
+}
+
+test("Address in Child opens editable review feedback and delegates only after model and effort selection", async () => {
+  const { state, fullReviewText } = completedReviewFixture();
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos",
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  const prompt = `Address the findings from "Deep Audit" (api @ cccc333):\n\n${fullReviewText.trim()}`;
+  await app.waitFor("label:Review card: Deep Audit");
+  await app.type("label:Message", "Keep this Main draft");
+  await app.press("label:Address findings in Child: Deep Audit");
+  await app.waitFor("label:Child thread prompt");
+  expect(app.value("label:Child thread title")).toBe("Address Deep Audit");
+  expect(app.value("label:Child thread prompt")).toBe(prompt);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Child thread prompt"));
+  expect(app.value("label:Message")).toBe("Keep this Main draft");
+
+  await app.press("label:Inspector review: Deep Audit");
+  await app.waitFor("label:Address findings in Child");
+  await app.press("label:Address findings in Child");
+  await app.waitFor("label:Child thread prompt");
+  expect(app.value("label:Child thread prompt")).toBe(prompt);
+  await app.press("label:New Child Thread >> label:Model");
+  await app.waitFor("label:GPT-6.2-Astra · Codex Work · Ultra");
+  await app.press("label:GPT-6.2-Astra · Codex Work · Ultra");
+  expect(state.calls.some((c) => c.name === "ThreadHost.delegateChild" || c.name === "ThreadHost.enqueueWork")).toBe(false);
+  await app.press("label:Create Child Thread");
+  await app.waitFor("label:Pinned child thread header");
+  const calls = state.calls.filter((c) => c.name === "ThreadHost.delegateChild");
+  expect(calls.length).toBe(1);
+  expect(calls[0].args.slice(1, 8)).toEqual([
+    "ws-1", "session-1", "Address Deep Audit", prompt, "pi-codex-1", "gpt-6.2-astra", "ultra",
+  ]);
+});
+
+test("Address in Child uses the card summary when only a different review attempt is available", async () => {
+  const { state, fullReviewText } = completedReviewFixture();
+  const review = state.conversations["conv-review-full"];
+  review.items[0].attemptId = "later-attempt";
+  review.items[0].content = "Unrelated follow-up";
+  review.attempts = [];
+  const app = await open("./App.tsx", {
+    width: 1280, height: 900, platform: "macos",
+    modules: {
+      "devcroft/native": buildNativeMocks(state),
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? "xlarge" : null },
+    },
+  });
+  await app.waitFor("label:Address findings in Child: Deep Audit");
+  await app.press("label:Address findings in Child: Deep Audit");
+  await app.waitFor("label:Child thread prompt");
+  expect(app.value("label:Child thread prompt")).toBe(
+    `Address the findings from "Deep Audit" (api @ cccc333):\n\n${fullReviewText.slice(0, 240).trim()}`,
+  );
+});
+
+test("Slice 2 review fixes: Address findings preserves unsent Main draft and passes complete findings beyond 240 and 600 chars", async () => {
+  const { state, longFindingTwo } = completedReviewFixture();
   const app = await open("./App.tsx", {
     width: 1600,
     height: 900,

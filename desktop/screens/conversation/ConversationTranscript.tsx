@@ -136,7 +136,7 @@ export function createConversationTranscript(controller: ConversationController)
                     onOpenArtifactRevision={props.onOpenArtifactRevision}
                     onOpenThread={props.onOpenThread}
                     onOpenCheckpointDiff={props.onOpenCheckpointDiff}
-                    onAddressReviewInMain={props.onAddressReviewInMain}
+                    onAddressReview={props.onAddressReview}
                   />
                 </View>
               );

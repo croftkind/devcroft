@@ -1610,7 +1610,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     return false;
   };
 
-  const addressReviewInMain = async (req: AddressReviewRequest) => {
+  const addressReview = async (req: AddressReviewRequest) => {
     const ws = activeWorkspace();
     const t = activeSession();
     if (!ws || !t || !t.mainConversationId) return;
@@ -1644,6 +1644,11 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     }
 
     const promptText = buildAddressReviewPrompt(req.reviewTitle, req.pills, findings);
+    if (req.target === "child") {
+      createChildDialog.set({ session: t, title: `Address ${req.reviewTitle}`, prompt: promptText });
+      return;
+    }
+
     const alreadyViewingMain = activeSnapshot()?.summary.conversationId === mainId && !tool();
     batch(() => {
       drafts.update((prev) => {
@@ -3211,7 +3216,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     openPullRequest, stream, sendMessage, sendFirstSessionMessage, activeConversationId, warmCompaction,
     canRollover, coldWake, resumeFullContext, rolloverContext, modelSelections, convActions,
     retrySessionCheckouts, selectSessionConversation, returnToArtifactConversation, openCheckpointDiff,
-    startReviewDialog, addressReviewInMain, createChildDialog, renameTarget, renameBusy, renameValue,
+    startReviewDialog, addressReview, createChildDialog, renameTarget, renameBusy, renameValue,
     submitRename, renameError, openRenameSession, openTask, sessionColumns, sessionSurfaceOpen,
     toggleHeaderDialog, openCommandPalette, workspacePage, codeSearchMode, settingsPage, focusSearch,
     restoreJumpLocation, attentionTargets, jumpAttention, navigate, settingsSection, hasConnection,
