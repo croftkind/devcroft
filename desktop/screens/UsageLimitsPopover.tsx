@@ -11,7 +11,7 @@ import {
   parseUsage,
   subscriptionQuota,
 } from "./providerUsage";
-import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
+import { providerMeta } from "./workspaceModels";
 import { Icon } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 import type { UsageStore } from "./usageStore";
@@ -39,19 +39,15 @@ export function UsageLimitsPopover(props: {
   usage: UsageStore;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  selection?: ThreadModelSelection;
   profiles: ProfileDto[];
-  activeProfileId?: string;
   onManageProfiles: () => void;
 }) {
   const open = () => props.open;
-  const { loading, summaries, lastFetchedMs, nowMs, refreshUsage } = props.usage;
+  const { loading, summaries, lastFetchedMs, nowMs, refreshUsage, activeId, activeInstance, selection } = props.usage;
   const collapsedProfiles = signal<Record<string, boolean>>({});
   const selectedProfileId = signal("");
   const profileRowRefs = new Map<string, ViewRef>();
 
-  const activeId = computed(() => props.profiles.find((p) => p.profileId === props.activeProfileId)?.profileId
-    ?? props.profiles[0]?.profileId);
   const effectiveProfileId = computed(() => {
     const cur = selectedProfileId();
     if (cur && props.profiles.some((p) => p.profileId === cur)) return cur;
@@ -125,17 +121,16 @@ export function UsageLimitsPopover(props: {
   effect(() => open() ? props.usage.observe() : undefined);
 
   const provider = computed(() => {
-    const profile = props.profiles.find((p) => p.profileId === activeId());
-    const { providerInstanceId, model } = props.selection ?? { providerInstanceId: "", model: "" };
-    const instance = profile?.providerInstances.find((i) => i.providerInstanceId === providerInstanceId);
-    const entry = profile && summaries()[profile.profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId);
+    const profileId = activeId();
+    const instance = activeInstance();
+    const entry = profileId ? summaries()[profileId]?.entries.find((e) => e.providerInstanceId === instance?.providerInstanceId) : undefined;
     const limits = usageWindows(instance?.provider, entry, nowMs());
-    const badge = badgeWindow(limits, instance?.provider === "antigravity" ? model : "");
+    const badge = badgeWindow(limits, instance?.provider === "antigravity" ? selection()?.model ?? "" : "");
     const percent = badge ? Math.round(Math.max(0, Math.min(100, 100 - badge.usedPercent!))) : null;
     return { instance, percent, expires: badge?.resetsAtMs };
   });
 
-  // The badge can outlive its cached window while polling is paused.
+  // Hide a window that expires between polls.
   effect(() => {
     const expires = provider().expires;
     if (!expires) return;
@@ -204,7 +199,7 @@ export function UsageLimitsPopover(props: {
               const summary = summaries()[profile.profileId];
               const collapsed = isCollapsed(profile.profileId);
               const isActive = profile.profileId === activeId();
-              const currentId = isActive ? props.selection?.providerInstanceId : undefined;
+              const currentId = isActive ? activeInstance()?.providerInstanceId : undefined;
               const instances = [...profile.providerInstances].sort((a, b) =>
                 Number(b.providerInstanceId === currentId) - Number(a.providerInstanceId === currentId));
 
@@ -252,7 +247,7 @@ export function UsageLimitsPopover(props: {
                         const { usage, windows: activeWindows } = usageWindows(instance.provider, entry, now);
                         const resets = bankedResetLabels(usage, now);
                         const status = entry?.status === "unavailable" ? "Usage unavailable"
-                          : !summary && loading() ? "Loading…" : "No usage yet";
+                          : !entry && loading() ? "Loading…" : "No usage yet";
 
                         return (
                           <View class={`gap-2 py-2 ${index ? "border-t border-dev-divider" : ""}`}>

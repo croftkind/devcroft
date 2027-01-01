@@ -5040,14 +5040,17 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   );
   const instances = state.profiles[0].providerInstances;
   const mocks = buildNativeMocks(state);
-  const getUsageSummary = async () => [{
-    providerInstanceId: "pi-antigravity-1", status: "observed", updatedAtMs: Date.now(),
-    summaryJson: JSON.stringify({ windows: [
-      { group: "Claude and GPT models", durationMinutes: 300, usedPercent: 81 },
-      { group: "Gemini Models", durationMinutes: 10080, usedPercent: 95 },
-      { group: "Gemini Models", durationMinutes: 300, usedPercent: 8 },
-    ] }),
-  }];
+  const getUsageSummary = async ({ providerInstanceId }: import("devcroft/native").AppGetUsageSummaryInput) => {
+    if (providerInstanceId && providerInstanceId !== "pi-antigravity-1") return [];
+    return [{
+      providerInstanceId: "pi-antigravity-1", status: "observed", updatedAtMs: Date.now(),
+      summaryJson: JSON.stringify({ windows: [
+        { group: "Claude and GPT models", durationMinutes: 300, usedPercent: 81 },
+        { group: "Gemini Models", durationMinutes: 10080, usedPercent: 95 },
+        { group: "Gemini Models", durationMinutes: 300, usedPercent: 8 },
+      ] }),
+    }];
+  };
   const listModels = mocks["HostBridge.listProviderModels"];
   mocks["HostBridge.listProviderModels"] = async (request) => {
     if (request.provider === "antigravity") {
@@ -6798,13 +6801,20 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
         providerInstanceId: "pi-codex-1", status: "observed", updatedAtMs: Date.now(),
         summaryJson: JSON.stringify({ plan, windows: [
           { durationMinutes: 300, usedPercent: 0, resetsAtMs: now + 3600_000 },
-          { durationMinutes: 10080, usedPercent: weeklyUsed, resetsAtMs: now + 150_000 },
+          { durationMinutes: 10080, usedPercent: weeklyUsed, resetsAtMs: now + 210_000 },
         ] }),
       }],
     } },
   });
 
   await app.waitFor("label:Usage & Limits >> text:97%");
+  await app.setLifecycle("inactive");
+  weeklyUsed = 4;
+  await app.wait(60_000);
+  expect(app.shows("label:Usage & Limits >> text:97%")).toBe(true);
+  await app.setLifecycle("active");
+  await app.waitFor("label:Usage & Limits >> text:96%");
+  weeklyUsed = 3;
   await app.press("label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover >> text:Weekly");
   await app.waitFor("id:usage-limits-popover >> text:97%");
@@ -6834,18 +6844,20 @@ test("Codex Pro usage badge and details use only the weekly allowance", async ()
   expect(app.shows("label:Usage & Limits >> text:100%")).toBe(false);
 });
 
-test("usage polls only while active and visible, supports keyboard disclosure and hides expired windows", async () => {
+test("usage polls the active provider with the popover closed and all profiles while open", async () => {
   const state = createFixtureState();
   state.profiles.push({ ...state.profiles[0], profileId: "prof-other", name: "Personal", providerInstances: [] });
   const now = Date.now();
   let fiveHourUsedPercent = 42;
   let observedUsed = 42;
+  const requests: string[] = [];
   const app = await open("./App.tsx", {
     width: 1100, height: 760, platform: "macos",
     clock: { time: now },
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
-      "HostBridge.getUsageSummary": async ({ profileId, refreshCodex }: import("devcroft/native").AppGetUsageSummaryInput) => {
+      "HostBridge.getUsageSummary": async ({ profileId, providerInstanceId, refreshCodex }: import("devcroft/native").AppGetUsageSummaryInput) => {
+        requests.push(`${profileId}/${providerInstanceId}`);
         if (profileId === "prof-other") return [];
         expect(profileId).toBe("prof-work");
         if (refreshCodex) observedUsed = fiveHourUsedPercent;
@@ -6875,12 +6887,15 @@ test("usage polls only while active and visible, supports keyboard disclosure an
 
   await app.waitFor("Add rate limiting");
   await app.waitFor("label:Usage & Limits >> text:58%");
-  // The toolbar badge keeps its cached value while no usage view is visible.
+  requests.length = 0;
   fiveHourUsedPercent = 35;
   await app.wait(60_000);
-  expect(observedUsed).toBe(42);
-  await app.press("label:Usage & Limits");
   await app.waitFor("label:Usage & Limits >> text:65%");
+  expect(requests).toEqual(["prof-work/pi-codex-1"]);
+  requests.length = 0;
+  await app.press("label:Usage & Limits");
+  await app.waitFor("Updated just now");
+  expect(requests.sort()).toEqual(["prof-other/", "prof-work/"]);
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
   await app.waitFor("Remaining");
@@ -6928,6 +6943,14 @@ test("usage polls only while active and visible, supports keyboard disclosure an
   expect(observedUsed).toBe(100);
   await app.setLifecycle("active");
   await app.waitUntil(() => observedUsed === 5);
+  await app.waitFor("Updated just now");
+
+  requests.length = 0;
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:usage-limits-popover"));
+  expect(requests).toEqual([]);
+  await app.wait(60_000);
+  expect(requests).toEqual(["prof-work/pi-codex-1"]);
 });
 
 test("cold wake requires a large context and strictly exceeds the provider idle estimate", () => {

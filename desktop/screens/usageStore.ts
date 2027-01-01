@@ -1,10 +1,27 @@
 import { batch, computed, effect, lifecycle, signal } from "nsh";
 import { HostBridge, type ProfileDto, type ProviderUsageEntryDto } from "devcroft/native";
+import type { ThreadModelSelection } from "./workspaceModels";
+
+const POLL_INTERVAL_MS = 60_000;
 
 export type ProfileUsage = { entries: ProviderUsageEntryDto[]; error?: string };
 export type UsageStore = ReturnType<typeof createUsageStore>;
 
-export function createUsageStore(getProfiles: () => ProfileDto[]) {
+export function createUsageStore(
+  getProfiles: () => ProfileDto[],
+  getActiveProfileId: () => string | undefined,
+  selection: () => ThreadModelSelection | undefined,
+) {
+  const activeProfile = computed(() => {
+    const profiles = getProfiles();
+    const id = getActiveProfileId();
+    return profiles.find((profile) => profile.profileId === id) ?? profiles[0];
+  });
+  const activeId = computed(() => activeProfile()?.profileId);
+  const activeInstance = computed(() => {
+    const id = selection()?.providerInstanceId;
+    return activeProfile()?.providerInstances.find((instance) => instance.providerInstanceId === id);
+  });
   const refreshSeq = signal(0);
   const loading = signal(false);
   const lastFetchedMs = signal(0);
@@ -20,10 +37,13 @@ export function createUsageStore(getProfiles: () => ProfileDto[]) {
     viewers.update(n => n + 1);
     return () => viewers.update(n => n - 1);
   };
-  const visible = computed(() => viewers() > 0);
-  let lastProfiles: ProfileDto[] | undefined;
+  const detailsVisible = computed(() => viewers() > 0);
+  let nextFullPollAt = 0;
   effect(() => {
-    const watching = visible();
+    const watching = detailsVisible();
+    // Closing the details view can reuse its last reading until the next poll.
+    const delay = watching ? 0 : nextFullPollAt - Date.now();
+    nextFullPollAt = 0;
     refreshSeq();
     if (lifecycle() !== "active") {
       loading.set(false);
@@ -31,11 +51,6 @@ export function createUsageStore(getProfiles: () => ProfileDto[]) {
     }
     const profiles = getProfiles();
     if (!profiles.length) {
-      if (!lastProfiles) {
-        loading.set(false);
-        return;
-      }
-      lastProfiles = undefined;
       batch(() => {
         summaries.set({});
         loading.set(false);
@@ -43,48 +58,56 @@ export function createUsageStore(getProfiles: () => ProfileDto[]) {
       });
       return;
     }
-    // Fetch once for the toolbar badge. Only open usage views poll.
-    if (!watching && profiles === lastProfiles) {
+    // The toolbar needs just one account. Opening a usage view widens the same poll to all profiles.
+    const providerInstanceId = watching ? "" : activeInstance()?.providerInstanceId ?? "";
+    if (!watching && !providerInstanceId) {
       loading.set(false);
       return;
     }
+    const targets = watching ? profiles : [activeProfile()];
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const fetchAll = async () => {
+    const fetchUsage = async () => {
       loading.set(true);
       try {
         const results = await Promise.all(
-          profiles.map(async ({ profileId }) => {
+          targets.map(async ({ profileId }) => {
             try {
-              return [profileId, { entries: await HostBridge.getUsageSummary({ profileId, refreshCodex: true }) }] as const;
+              const entries = await HostBridge.getUsageSummary({ profileId, providerInstanceId, refreshCodex: true });
+              return [profileId, { entries }] as const;
             } catch (error) {
               return [profileId, { entries: [], error: String(error) }] as const;
             }
           }),
         );
         if (!active) return;
-        lastProfiles = profiles;
         batch(() => {
           summaries.set(Object.fromEntries(results));
           const now = Date.now();
+          if (watching) nextFullPollAt = now + POLL_INTERVAL_MS;
           lastFetchedMs.set(now);
           nowMs.set(now);
           loading.set(false);
         });
       } finally {
-        if (active && watching) {
-          timer = setTimeout(() => void fetchAll(), 60_000);
+        if (active) {
+          timer = setTimeout(() => void fetchUsage(), POLL_INTERVAL_MS);
         }
       }
     };
 
-    void fetchAll();
+    if (delay > 0) {
+      loading.set(false);
+      timer = setTimeout(() => void fetchUsage(), delay);
+    } else {
+      void fetchUsage();
+    }
     return () => {
       active = false;
       if (timer !== undefined) clearTimeout(timer);
     };
   });
 
-  return { observe, loading, summaries, lastFetchedMs, nowMs, refreshUsage };
+  return { activeId, activeInstance, selection, observe, loading, summaries, lastFetchedMs, nowMs, refreshUsage };
 }

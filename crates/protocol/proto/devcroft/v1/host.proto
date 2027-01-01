@@ -143,6 +143,8 @@ message DeleteProfileResponse {
 message GetUsageSummaryRequest {
   string profile_id = 1;
   bool refresh_codex = 2;
+  // When set, only refresh and return this instance within the profile.
+  string provider_instance_id = 3;
 }
 
 message ProviderUsageEntry {

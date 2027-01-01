@@ -104,7 +104,7 @@ export function ProviderUsageSettings(props: { profiles: ProfileDto[]; usage: Us
                     if (usage?.status === "observed") return <UsageDetails provider={instance.provider} entry={usage} />;
                     const message = usage?.status === "unavailable"
                       ? "Usage reporting unavailable."
-                      : !summary() && loading() ? "Loading usage…"
+                      : !usage && loading() ? "Loading usage…"
                       : summary()?.error ? "Usage unavailable." : "No usage observed yet.";
                     return <Text class={subtleClass}>{message}</Text>;
                   }}
