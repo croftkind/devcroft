@@ -12970,6 +12970,90 @@ test("checkout trees group by source and keep ambiguous, detached and circular c
   expect(edgeCases.find((row) => row.label === "child")?.guides).toEqual([false]);
 });
 
+function stackPr(prNumber: number, headRef: string, baseRef: string): PullRequestDto {
+  return {
+    pullRequestId: `pr-${prNumber}`, workspaceId: "ws-1", sessionId: "session-1",
+    workspaceRepoId: "repo-api", repoName: "api", headRef, baseRef, prNumber,
+    title: `Review ${headRef}`, author: "emruz", state: "open", watched: false,
+    baseOid: "aaaa1111", headOid: "cccc3333", syncedAtMs: 1000, updatedAtMs: 1000,
+    isDraft: false, checksJson: "[]", url: "", refreshError: "", body: "", reviewDecision: "",
+    participating: false, authoredByMe: true, reviewRequested: false, taskIds: [], labels: [],
+    additions: 0, deletions: 0, unresolvedThreads: 0,
+  };
+}
+
+test("checkout trees share PR ancestors, reuse real checkouts and isolate sources", () => {
+  const [api, web] = createFixtureState().sessions["session-1"].repos;
+  const prs = [
+    stackPr(4, "right", "shared"), stackPr(2, "shared", "first"), stackPr(1, "first", "main"),
+    stackPr(3, "left", "shared"), stackPr(5, "unrelated", "main"),
+    { ...stackPr(6, "left", "stale"), state: "merged" },
+    { ...stackPr(7, "left", "other"), workspaceRepoId: "repo-web" },
+  ];
+  const groups = checkoutGroups([
+    { ...api, branchName: "left" },
+    { ...api, branchName: "right", workspaceRepoId: "second" },
+    { ...api, branchName: "first", workspaceRepoId: "third" },
+    { ...web, branchName: "left" },
+  ], [], prs);
+  expect(groups[0].count).toBe(3);
+  expect(groups[0].rows.map((row) => [row.label, row.pr?.prNumber ?? 0, row.guides])).toEqual([
+    ["main", 0, []], ["first", 0, [false]], ["shared", 2, [false, false]],
+    ["left", 0, [false, false, true]], ["right", 0, [false, false, false]],
+  ]);
+  expect(groups[0].rows[1].repo?.workspaceRepoId).toBe("third");
+  expect(groups[1].rows.map((row) => row.label)).toEqual(["main", "left"]);
+});
+
+test("checkout trees preserve the configured base for incomplete, ambiguous or circular PR stacks", () => {
+  const repo = { ...createFixtureState().sessions["session-1"].repos[0], branchName: "tip" };
+  const tip = stackPr(2, "tip", "first");
+  const first = stackPr(1, "first", "main");
+  const labels = (prs: PullRequestDto[], baseRef = "origin/main") =>
+    checkoutGroups([{ ...repo, baseRef }], [], prs)[0].rows.map((row) => row.label);
+  expect(labels([tip])).toEqual(["main", "tip"]);
+  expect(labels([tip, { ...first, state: "closed" }])).toEqual(["main", "tip"]);
+  expect(labels([tip, first, stackPr(3, "tip", "other")])).toEqual(["main", "tip"]);
+  expect(labels([tip, stackPr(3, "first", "tip")])).toEqual(["main", "tip"]);
+  expect(labels([tip, first], "release")).toEqual(["release", "tip"]);
+});
+
+test("inspector shows five stacked PRs for one checkout and opens an ancestor review", async () => {
+  const state = createFixtureState();
+  const session = state.sessions["session-1"];
+  session.repos = [{ ...session.repos[0], branchName: "part-5", baseRef: "origin/main" }];
+  const prs = [5, 3, 2, 4, 1].map((n) => stackPr(n, `part-${n}`, n === 1 ? "main" : `part-${n - 1}`));
+  session.pullRequests = prs;
+  let opened = "";
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.listPullRequests": async () => prs,
+      "ContentHost.getPullRequest": async ({ pullRequestId }: import("devcroft/native").ContentGetPullRequestInput) => {
+        opened = pullRequestId;
+        return prs.find((pr) => pr.pullRequestId === pullRequestId)!;
+      },
+    } },
+  });
+  const tree = "label:Repository: api >> ";
+  await app.waitFor(tree + "label:Repository card: api");
+  expect(app.shows(tree + "text:1 checkout")).toBe(true);
+  let previous = app.layout(tree + "text:main")!;
+  for (let n = 1; n <= 5; n++) {
+    const branch = app.layout(tree + `text:part-${n}`)!;
+    expect(branch.x).toBeGreaterThan(previous.x);
+    expect(branch.y).toBeGreaterThan(previous.y);
+    expect(branch.clipped).toBe(false);
+    previous = branch;
+  }
+  expect(app.shows(tree + "label:Repository card: api >> text:part-5")).toBe(true);
+  expect(app.shows(tree + "label:Review PR #3 for part-3 >> text:#3")).toBe(true);
+  await app.press(tree + "label:Review PR #3 for part-3");
+  await app.waitUntil(() => opened === "pr-3");
+  await app.waitFor("label:Watch PR #3");
+});
+
 test("inspector nests checkouts by base, moves them after edits and folds each repository independently", async () => {
   for (const scale of ["default", "xlarge"]) {
     const state = createFixtureState();
@@ -13030,38 +13114,8 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
     writeLockAttemptId: "",
   }];
   session.pullRequests = [
-    {
-      pullRequestId: "pr-23",
-      workspaceRepoId: "repo-api",
-      repoName: "api",
-      prNumber: 23,
-      title: "Slice 1 — Documentation and cutover contract",
-      author: "emruz",
-      state: "open",
-      baseRef: "main",
-      headRef: "devcroft/session-1",
-      watched: false,
-      syncedAtMs: 1000,
-      isDraft: false,
-      checksJson: "[]",
-      url: "https://github.com/example/api/pull/23",
-    },
-    {
-      pullRequestId: "pr-24",
-      workspaceRepoId: "repo-api",
-      repoName: "api",
-      prNumber: 24,
-      title: "Slice 2 — Native ledger amounts",
-      author: "emruz",
-      state: "open",
-      baseRef: "devcroft/session-1",
-      headRef: "feature/second",
-      watched: false,
-      syncedAtMs: 2000,
-      isDraft: false,
-      checksJson: "[]",
-      url: "https://github.com/example/api/pull/24",
-    },
+    stackPr(23, "devcroft/session-1", "main"),
+    stackPr(24, "feature/second", "devcroft/session-1"),
   ];
   const app = await open("./App.tsx", {
     width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
@@ -13069,7 +13123,9 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
   });
   await app.waitFor("label:Repository card: api-second");
   expect(app.shows("label:Repository card: api")).toBe(true);
-  expect(app.shows("feature/second")).toBe(true);
+  expect(app.layout("label:Repository card: api-second >> text:feature/second")!.x)
+    .toBeGreaterThan(app.layout("label:Repository card: api >> text:devcroft/session-1")!.x);
+  expect(app.shows("label:Review PR #23 for devcroft/session-1")).toBe(false);
   expect(app.shows("label:Open Review for PR #23")).toBe(true);
   expect(app.shows("label:Open Review for PR #24")).toBe(true);
   await app.press("label:Base branch: api-second");
