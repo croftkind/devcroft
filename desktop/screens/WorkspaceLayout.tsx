@@ -269,13 +269,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     );
   };
 
-  const Usage = (options: { footer?: boolean }) => (
-    <UsageLimitsPopover usage={usage} footer={options.footer} open={headerDialog() === "usage"}
-      onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
-      profiles={profiles()}
-      onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
-  );
-
   const WorkspaceUtilities = (options: { center?: boolean }) => (
     <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center">
       <ToolbarGroup>
@@ -298,22 +291,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             profileId: "",
             attemptId: session.attemptId,
           })} />
-        {options.center && (!sidebarOpen() || compactHeader()) && headerDialog() !== "usage" && (
+        {options.center && (!sidebarOpen() || compactHeader()) && (
           <Menu align="end" trigger={<ToolbarButton grouped iconOnly accessibilityLabel="More toolbar actions">
             <ToolbarIcon name="more" />
           </ToolbarButton>}>
             {compactHeader() && <MenuItem onSelect={() => toggleTerminal()}>
               <Text class="text-xs text-dev-body">{terminalOpen() ? "Hide terminal" : "Open terminal"}</Text>
             </MenuItem>}
-            {!sidebarOpen() && <MenuItem onSelect={() => toggleHeaderDialog("usage")}>
-              <Text class="text-xs text-dev-body">Usage &amp; Limits</Text>
-            </MenuItem>}
             {!sidebarOpen() && <MenuItem onSelect={() => navigate("settings")}>
               <Text class="text-xs text-dev-body">Settings</Text>
             </MenuItem>}
           </Menu>
         )}
-        {(!sidebarOpen() || !columnTitleBar()) && headerDialog() === "usage" && <Usage />}
         {options.center && <RightToggle />}
       </ToolbarGroup>
     </View>
@@ -692,11 +681,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           return null;
         }}
       </View>
-      <View testID="sidebar-usage" class="shrink-0 flex-row items-center gap-1 border-t border-dev-divider px-2 py-1.5">
-        <Usage footer />
-        <IconButton label="Refresh workspace usage" icon="refresh" iconSize={13} class="size-7"
-          disabled={usage.loading()} onPress={usage.refreshUsage} />
-      </View>
     </View>
   );
 
@@ -1007,7 +991,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           {sessionSurfaceOpen() && workspaceMenuOpen() && (sidebarDocked() || !sidebarOpen()) && (
             <View class="absolute top-2 z-30" style={{ left: windowControlInset() + 8 }}><WorkspacePicker placement="toolbar" /></View>
           )}
-          {sessionSurfaceOpen() && (headerDialog() === "usage" || headerDialog() === "inbox") && (
+          {sessionSurfaceOpen() && headerDialog() === "inbox" && (
             <View class="absolute right-2 top-2 z-30"><WorkspaceUtilities /></View>
           )}
           <View class="relative min-h-0 flex-1 flex-row">
@@ -1205,26 +1189,6 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                         return null;
                       }}
                       </View>
-                      <NavigationStatusBar
-                        paneShortcuts={paneShortcuts}
-                        viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
-                        onHelp={() => toggleHeaderDialog("keybindingsHelp")}
-                        commandOpen={workspaceCommandOpen()}
-                        onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
-                        onCloseCommand={() => workspaceCommandOpen.set(false)}
-                        onQuit={() => {
-                          if (sessionSurfaceOpen()) returnToSessionChat();
-                          else if (terminalOpen()) terminalOpen.set(false);
-                          else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++controller.prTargetNonce });
-                          else navigate("sessions");
-                        }}
-                        registry={actionRegistry}
-                        settingsOpen={!!settingsPage()}
-                        onPress={() => batch(() => {
-                          settingsSection.set("Keybindings");
-                          navigate("settings");
-                        })}
-                      />
                     </View>
                   </ResizablePanel>
                   <ResizablePanel
@@ -1244,6 +1208,32 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </ResizablePanel>
           </ResizablePanelGroup>
           </View>
+          <NavigationStatusBar
+            paneShortcuts={paneShortcuts}
+            viewLabel={workspacePage() ? tabNames[page() as keyof typeof tabNames] : currentGlobalDestination()?.label}
+            onHelp={() => toggleHeaderDialog("keybindingsHelp")}
+            commandOpen={workspaceCommandOpen()}
+            onCommands={() => { if (!modalOpen() && !headerDialog()) workspaceCommandOpen.set(true); }}
+            onCloseCommand={() => workspaceCommandOpen.set(false)}
+            onQuit={() => {
+              if (sessionSurfaceOpen()) returnToSessionChat();
+              else if (terminalOpen()) terminalOpen.set(false);
+              else if (page() === "pull-requests" && activePrId()) prTarget.set({ pullRequestId: "", nonce: ++controller.prTargetNonce });
+              else navigate("sessions");
+            }}
+            registry={actionRegistry}
+            settingsOpen={!!settingsPage()}
+            onPress={() => batch(() => {
+              settingsSection.set("Keybindings");
+              navigate("settings");
+            })}
+            onPalette={() => toggleHeaderDialog("switcher")}
+          >
+            <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
+              onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
+              profiles={profiles()}
+              onManageProfiles={() => { settingsSection.set("Profiles & Providers"); navigate("settings"); }} />
+          </NavigationStatusBar>
         </View>
       )}
 

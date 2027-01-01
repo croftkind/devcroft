@@ -73,7 +73,7 @@ export interface RightPaneSlot {
 
 export const PANE_HEADER_HEIGHT = 52;
 export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
-export const floatingWorkspaceMarginClass = "mx-6 mt-11 mb-6";
+export const floatingWorkspaceMarginClass = "mx-6 mt-11 mb-8";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = () => token("dev-link");
 export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;

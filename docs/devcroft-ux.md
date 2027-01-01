@@ -44,6 +44,8 @@ Global (Not workspace-scoped)
 - Each profile owns its provider accounts, GitHub identity, profile-level agent instructions and skills, and visibility into subscription usage where available.
 
 ### Workspaces
+- The bottom dock spans the window and stays visible when the sidebar collapses. The left side opens the Command Palette in Default mode and shows the current mode and contextual shortcuts in Neovim.
+- The right side shows **Remaining** with up to three provider quotas for the active profile. The active provider stays visible and a count indicates additional accounts. Quotas refresh every minute while the app is active. Click the indicators or press **Cmd+Shift+U** to refresh and see details for all profiles.
 - In Settings, choose a workspace in the sidebar to edit its **General**, **Repositories**, **Storage & Cleanup**, or **PR Watch Rules** tab. The highlight follows the workspace being edited. **Active** marks the workspace open in the main window. Switching between workspaces keeps the current tab and preserves separate drafts while Settings stays open.
 - Under **Repositories**, add a Git URL or local path, refresh the index, or expand its snapshot. **Remove…** asks for confirmation and explains any active agent or terminal blocking removal. Removal deletes the workspace mirror, PR checkouts, and clean or archived session checkouts. It preserves unarchived session checkouts with local commits or uncommitted changes. The source repository and other workspaces are unaffected.
 - A workspace groups related repositories that are often changed together (typically 3–10 repositories) and belongs to exactly one profile.

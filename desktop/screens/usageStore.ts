@@ -31,7 +31,7 @@ export function createUsageStore(
     if (!loading()) refreshSeq.update((v) => v + 1);
   };
 
-  // The sidebar, overflow menu and settings window share one store.
+  // The dock, usage popover and settings window share one store.
   const viewers = signal(0);
   const observe = () => {
     viewers.update(n => n + 1);
