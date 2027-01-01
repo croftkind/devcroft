@@ -3344,14 +3344,19 @@ test("new task dialog stays centered and keeps the draft when the window shrinks
   for (const [width, height] of [[1852, 900], [540, 420]]) {
     await app.setViewport(width, height);
     const form = app.layout("label:Create task form")!;
-    expect(form.width).toBeLessThanOrEqual(600);
     expect(form.x).toBeGreaterThan(0);
     expect(form.y).toBeGreaterThan(0);
     expect(Math.abs(form.x * 2 + form.width - width)).toBeLessThan(2);
     expect(Math.abs(form.y * 2 + form.height - height)).toBeLessThan(2);
     const description = app.layout("label:New task description")!;
     const create = app.layout("label:Create task")!;
-    expect(create.y - description.y).toBeGreaterThan(80);
+    if (width === 1852) {
+      const textInset = description.x - form.x;
+      expect(form.width - 2 * textInset).toBe(668);
+      expect(create.y - description.y).toBeGreaterThan(340);
+    } else {
+      expect(create.y - description.y).toBeGreaterThan(160);
+    }
     expect(create.y + create.height).toBeLessThan(form.y + form.height);
   }
   expect(app.value("label:New task title")).toBe("a");

@@ -35,7 +35,8 @@ export function CreateTaskDialog(props: {
   return (
     <Dialog accessibilityLabel={action + " dialog"} closeOnBackdropPress={false} closeOnEscape={!props.busy}
       onOpenChange={({ open }) => { if (!open) cancel(); }}>
-      <DialogSurface accessibilityLabel={action + " form"} class="w-[576px] max-w-[92%] max-h-[92%] gap-3 p-4">
+      {/* Match the 668pt task text column plus 16pt padding, a 1pt border and 20pt editor inset on each side. */}
+      <DialogSurface accessibilityLabel={action + " form"} class="w-[742px] max-w-[92%] max-h-[92%] gap-3 p-4">
         <View class="shrink-0 flex-row items-center gap-2">
           <Icon name="listView" size={16} color={token("dev-secondary")} />
           <Text role="header" class="shrink-0 text-(length:--text-heading) font-semibold text-foreground">
