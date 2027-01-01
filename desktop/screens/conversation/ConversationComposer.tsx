@@ -1,6 +1,8 @@
+import { MentionInput } from "./MentionInput";
+import { mentionParts } from "./mentions";
 import { PopupRow, ToolbarButton, Button as ActionButton, Button, Popover, Tooltip } from "../../ui";
 import { Scroll, View, token, windowSize } from "nsh";
-import { Text, Input } from "../fontScale";
+import { Text } from "../fontScale";
 import { UserMediaStrip } from "../UserMediaStrip";
 import { ArtifactAttachmentChips } from "../ArtifactAttachmentChips";
 import { parseMessageAnchors } from "../artifactAnchors";
@@ -20,7 +22,7 @@ export function createConversationComposer(controller: ConversationController) {
   const {
     chatColumnClass, props, scrolledAway, showLiveResponse, jumpToLatest, attachError, queuedRequests,
     activeAttempt, editQueuedRequest, background, stopLabel, backgroundOwner, now, canCompact,
-    showEmptyState, composerPlaceholder, composerFocused, pasteFiles, submit,
+    showEmptyState, submit,
     insertMenuOpen, isGeneralChat, insertComposerToken, attachFiles, approvalMenuOpen,
     currentApprovalOption, approvalScopeLabel, activeApprovalOptions, resolvedExecutionOptions,
     isNetworkLockedOn, isSwitchingProvider, isPrReview, composerContext, modelPickerOpen, sendDisabled,
@@ -103,7 +105,7 @@ export function createConversationComposer(controller: ConversationController) {
                     <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-link">{idx + 1}.</Text>
                     <View class="min-w-0 flex-1 gap-0.5">
                       <Text class="line-clamp-2 text-(length:--text-ui) leading-[17px] text-dev-body">
-                        {req.prompt}
+                        {mentionParts(req.prompt, anchors, !!props.onOpenFile, !!props.onOpenWiki).map(p => p.mention?.title ?? p.text).join("")}
                       </Text>
                       {metaParts.length > 0 && (
                         <Text class="font-mono text-(length:--text-meta) text-dev-link">{metaParts.join(" · ")}</Text>
@@ -220,29 +222,16 @@ export function createConversationComposer(controller: ConversationController) {
         >
           <UserMediaStrip anchors={props.draftAnchors} workspaceId={props.workspaceId}
             conversationId={props.snapshot?.summary.conversationId ?? ""} onRemove={props.onRemoveArtifactAnchor} />
-          {props.draftAnchors.length > 0 && (
+          {controller.attachments().length > 0 && (
             <ArtifactAttachmentChips
-              anchors={props.draftAnchors}
+              anchors={controller.attachments()}
               onOpen={props.onOpenArtifactAnchor}
               onRemove={props.onRemoveArtifactAnchor}
             />
           )}
-          <Input
-            ref={(node) => { controller.input = node; }}
-            autoFocus={Boolean(props.composerFocusRequest)}
-            class="min-h-8 max-h-[200px] text-sm leading-[20px] text-dev-foreground placeholder:text-dev-placeholder"
-            accessibilityLabel="Message"
-            placeholder={composerPlaceholder()}
-            value={props.draft}
-            onFocus={() => composerFocused.set(true)}
-            onBlur={() => composerFocused.set(false)}
-            onChange={(event) => controller.edits.changeText(event.value)}
-            pasteMaxSize={12 * 1024 * 1024}
-            onPaste={({ files, uris, tooLarge }) => { void pasteFiles(files, uris, tooLarge.length > 0); }}
-            onSubmit={(event) => controller.autocomplete.visible() ? controller.autocomplete.accept() : submit(event.text)}
-            multiline
-            submitBehavior="submit"
-          />
+          <Each of={[controller.identity()]} key={id => id}>
+            {() => <MentionInput controller={controller} />}
+          </Each>
           <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1.5">
             <View class="min-w-0 max-w-full flex-row items-center gap-1">
               <Popover

@@ -671,7 +671,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       : 0,
   );
   const artifactIndexVisible = computed(() =>
-    page() === "artifacts" || headerDialog() === "switcher",
+    sessionColumns() || page() === "artifacts" || headerDialog() === "switcher",
   );
 
   effect(() => {

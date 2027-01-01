@@ -1,3 +1,4 @@
+import { mentionParts, mentionSource, remainingAttachments } from "./screens/conversation/mentions";
 import { checkoutGroups } from "./screens/checkoutTree";
 import { materialMode } from "./ui/materialPolicy";
 import { createEventCursor } from "./screens/conversationStream";
@@ -3860,16 +3861,21 @@ test("Message composer grows with wrapped text and newlines and shrinks when cle
   });
   const message = "label:Message";
   await app.waitFor(message);
-  const height = () => app.layout(message)!.height;
+  // A rich editor exposes its caret as the accessible input. Measure its enclosing composer.
+  const height = () => app.layout("id:conversation-composer")!.height;
   const initial = height();
   await app.type(message, "A longer message that wraps naturally. ".repeat(6));
   expect(height()).toBeGreaterThan(initial);
   await app.clear(message);
   expect(height()).toBe(initial);
-  await app.type(message, "First line\nSecond line\nThird line");
+  await app.type(message, "First line");
+  await app.keyboard.press("shift+enter");
+  await app.type(message, "Second line");
+  await app.keyboard.press("shift+enter");
+  await app.type(message, "Third line");
   expect(height()).toBeGreaterThan(initial);
-  await app.type(message, "\nAnother line".repeat(20));
-  expect(height()).toBe(200);
+  await app.paste(message, { text: "\nAnother line".repeat(20) });
+  expect(height()).toBe(initial - 32 + 200);
   await app.clear(message);
   expect(height()).toBe(initial);
 });
@@ -8805,7 +8811,7 @@ test("Milestone 4.5 GitHub PR Review lists, filters, reviews, drafts, and submit
   await app.press("label:Reference comment by bob");
   await app.waitFor("label:Open PR diff selection src/limiter.rs L736");
   await app.type("label:Message", "Explain this line");
-  await app.submit("label:Message");
+  await app.keyboard.press("enter");
   const lineRequest = state.calls.find((call) => call.name === "ThreadHost.enqueueWork" && call.args[8] === "Explain this line");
   expect(JSON.parse(String(lineRequest?.args[10]))).toMatchObject([{
     kind: "pr_diff",
@@ -9109,7 +9115,8 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.keyboard.press("down");
   await app.keyboard.press("up");
   await app.keyboard.press("enter");
-  await app.waitUntil(() => app.value("label:Message") === "@api/src/limiter.rs ");
+  await app.waitFor("label:Open file api/src/limiter.rs");
+  expect(app.value("label:Message")).toBe("[@limiter.rs](api/src/limiter.rs) ");
 
   await app.press("label:Add context or attachment");
   await app.waitFor("label:Upload files or images");
@@ -15207,4 +15214,111 @@ test("Completed work with a blocked delegation follows host retry eligibility", 
   });
   await app.waitFor("label:Retry last request");
   await app.waitFor("label:Retry request");
+});
+
+test("inline references preserve exact destinations and leave independent selections attached", () => {
+  const artifact = { kind: "artifact", id: "art-" + "a".repeat(32), title: "RFC · [v2] *handoff*", rev: 2 } as const;
+  const other = { ...artifact, id: "art-" + "b".repeat(32) };
+  const file = { kind: "file", title: "entry (1).ts", path: "api/my files/entry (1).ts" } as const;
+  const wiki = { kind: "wiki", slug: "guide/install", title: "install" } as const;
+  const refs = [artifact, other, file, wiki];
+  const text = refs.map(mentionSource).join(", ");
+  const parts = mentionParts(text, [], true, true);
+  expect(parts.map(p => p.text).join("")).toBe(text);
+  expect(parts.flatMap(p => p.mention ? [p.mention] : [])).toEqual(refs);
+  const doc = { kind: "artifact", artifact_id: artifact.id, rev: 2, selection: { kind: "document", quote: artifact.title } } as const;
+  const selection = { ...doc, selection: { kind: "markdown", quote: "RFC", start: 0, end: 3 } } as const;
+  expect(remainingAttachments([doc, selection], parts)).toEqual([selection]);
+  const old = "Read $" + artifact.title + ".";
+  expect(mentionParts(old, [doc], true, true)[1].mention).toEqual(artifact);
+  expect(mentionParts(old, [doc, { ...doc, artifact_id: other.id }], true, true)).toEqual([{ text: old }]);
+  const literal = ["`@api/file.ts` and \\[[guide/install]]", "~~~", text, "~~~", "@user and $HOME"].join("\n");
+  expect(mentionParts(literal, [doc], true, true)).toEqual([{ text: literal }]);
+});
+
+test("composer inserts, removes and sends inline mentions with the chosen artifact revision", async () => {
+  const state = createFixtureState();
+  const artifact: ArtifactSummaryDto = {
+    artifactId: "art-" + "a".repeat(32), title: "RFC · Unified context handoff", mimeType: "text/markdown",
+    latestRev: 3, updatedAtMs: Date.now(), archived: false, createdByConversationId: "conv-session-1",
+  };
+  const app = await open("./App.tsx", {
+    width: 1400, height: 880, platform: "macos",
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.listArtifacts": async () => [artifact],
+      "WikiHost.search": async () => [{ slug: "guide/install", title: "Install", tags: [] }],
+    } },
+  });
+  await app.waitFor("label:Message");
+  const reference = "label:Open artifact " + artifact.title + " · r3";
+  await app.type("label:Message", "Review $RFC");
+  await app.waitFor("label:Autocomplete $" + artifact.title);
+  await app.keyboard.press("enter");
+  await app.waitFor(reference);
+  expect(app.shows("label:Remove artifact selection")).toBe(false);
+  await app.keyboard.press("backspace");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Message")).toBe("Review ");
+  expect(app.shows(reference)).toBe(false);
+  expect(app.shows("label:Remove artifact selection")).toBe(false);
+  await app.type("label:Message", "$RFC");
+  await app.press("label:Autocomplete $" + artifact.title);
+  await app.type("label:Message", "and [[inst");
+  await app.waitFor("label:Autocomplete [[guide/install]]");
+  await app.keyboard.press("tab");
+  await app.waitFor("label:Open wiki guide/install");
+  await app.type("label:Message", "please.");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => state.calls.some(c => c.name === "ThreadHost.enqueueWork"));
+  const call = state.calls.find(c => c.name === "ThreadHost.enqueueWork")!;
+  expect(call.args[8]).toBe(`Review [$${artifact.title}](devcroft:artifact/${artifact.artifactId}/3) and [[guide/install]] please.`);
+  expect(parseArtifactAnchors(String(call.args[10]))).toEqual([{
+    kind: "artifact", artifact_id: artifact.artifactId, rev: 3, selection: { kind: "document", quote: artifact.title },
+  }]);
+  await app.waitUntil(() => app.value("label:Message") === "");
+  await app.waitFor(reference);
+  expect(app.shows("label:Open artifact selection, revision 3")).toBe(false);
+});
+
+test("legacy user mentions open the original revision and the session file without a second chip", async () => {
+  const state = createFixtureState();
+  const id = "art-" + "a".repeat(32);
+  const artifact: ArtifactSummaryDto = {
+    artifactId: id, latestRev: 4, title: "Renamed plan", mimeType: "text/markdown",
+    updatedAtMs: Date.now(), archived: false, createdByConversationId: "conv-session-1",
+  };
+  const snap = state.conversations["conv-session-1"];
+  const title = "RFC · Unified context handoff for rollover, provider switching and delegation";
+  snap.items[0].content = `Check @api/src/limiter.rs against $${title}.`;
+  snap.items[0].anchorsJson = JSON.stringify([{
+    kind: "artifact", artifact_id: id, rev: 1, selection: { kind: "document", quote: title },
+  }, { kind: "file_attachment", path: "/host/attached.png", name: "attached.png", mime_type: "image/png" }]);
+  const legacy: import("devcroft/native").LegacyImageInput[] = [];
+  const app = await open("./App.tsx", {
+    width: 1280, height: 1200, platform: "macos",
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.getLegacyAttachmentImage": async (request: import("devcroft/native").LegacyImageInput) => {
+        legacy.push(request);
+        return { src: `data:image/png;base64,${artifactPixel}`, filename: "attached.png", width: 100, height: 60 };
+      },
+      "ContentHost.listArtifacts": async () => [artifact],
+      "ContentHost.listArtifactRevisions": async () => [{ rev: 1, summary: "", createdAtMs: 1, authorKind: "user" }],
+      "ContentHost.getArtifact": async ({ artifactId, rev }: import("devcroft/native").ContentGetArtifactInput) => ({
+        artifact, rev, assets: [], title: "", sizeBytes: 0, content: `Opened ${artifactId} revision ${rev}`,
+      }),
+    } },
+  });
+  const link = "label:Open artifact " + title + " · r1";
+  await app.waitFor(link);
+  expect(app.shows("label:Open artifact selection, revision 1")).toBe(false);
+  expect(legacy[0].anchorIndex).toBe(1);
+  expect(app.layout(link)!.width).toBeLessThan(230);
+  await app.press("label:Open file api/src/limiter.rs");
+  await app.waitFor("label:Tab limiter.rs");
+  await app.press("label:Sessions");
+  await app.waitFor(link);
+  await app.press(link);
+  await app.waitFor(`Opened ${id} revision 1`);
 });

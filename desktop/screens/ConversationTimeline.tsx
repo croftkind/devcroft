@@ -1,3 +1,4 @@
+import { mentionParts, remainingAttachments } from "./conversation/mentions";
 import { Clipboard, View, cleanup, computed, effect, signal, token, untracked, windowSize, type ViewRef } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Popover } from "../ui";
@@ -690,6 +691,8 @@ export function TimelineEntry(props: TimelineEntryProps) {
   const { copied, copyContent } = createCopyAction(() => props.item.content);
 
   if (isUser) {
+    const parts = computed(() => mentionParts(props.item.content, anchors(), !!props.onOpenFile, !!props.onOpenWiki));
+    const attachments = computed(() => remainingAttachments(anchors(), parts()));
     const maxWidthClass = () => props.compact ? "max-w-[90%]" : "max-w-[82%]";
     return (
       <View
@@ -699,11 +702,11 @@ export function TimelineEntry(props: TimelineEntryProps) {
         accessibilityLabel={props.inboxFocus?.item.title}
         class={`w-full items-end gap-1.5 ${isFocused() ? "rounded-2xl border border-dev-link/35 p-1" : ""} ${props.compact ? "py-1.5" : "py-2"}`}
       >
-        {anchors().length > 0 && (
+        {attachments().length > 0 && (
           <View class={maxWidthClass()}>
             <UserMediaStrip anchors={anchors()} conversationId={props.requestingConversationId ?? ""}
               workspaceId={props.workspaceId} timelineItemSeq={props.item.itemSeq} />
-            <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />
+            <ArtifactAttachmentChips anchors={attachments()} onOpen={props.onOpenArtifactAnchor} />
           </View>
         )}
         <If when={hasContent()}>
@@ -712,6 +715,7 @@ export function TimelineEntry(props: TimelineEntryProps) {
               markdown={props.item.content}
               workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
               variant="user"
+              parts={parts()}
               onOpenFile={props.onOpenFile}
               onOpenWiki={props.onOpenWiki}
               onOpenArtifact={props.onOpenArtifactRevision}

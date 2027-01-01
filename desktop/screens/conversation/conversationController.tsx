@@ -1,11 +1,13 @@
+import { mentionParts, remainingAttachments, represents, type Mention } from "./mentions";
+import type { RichEditorFile } from "nsh/base";
 import { queuedEdits } from "./queuedEdits";
 import { InboxTargetView, type InboxFocus, type AddressReviewRequest, isRetryableRequest } from "../ConversationTimeline";
 import { createAutocomplete, type Suggestion } from "../../ui/Autocomplete";
-import { batch, cleanup, computed, effect, signal, token, untracked, type InputRef, type ScrollRef, type ViewRef } from "nsh";
+import { batch, cleanup, computed, effect, linkedSignal, signal, token, untracked, type ScrollRef, type ViewRef } from "nsh";
 import { pickFiles } from "../fileDialogs";
 import type { JSX } from "nsh/jsx-runtime";
 import {
-  HostBridge, type DraftFileDto,
+  HostBridge, WikiHost, type WikiSummaryDto, type DraftFileDto,
   type ArtifactPublicationDto,
   type ArtifactSummaryDto,
   type ConversationSnapshotDto,
@@ -110,7 +112,9 @@ export type WorkspaceConversationProps = {
 export type ConversationController = ReturnType<typeof createConversationController>;
 
 export function createConversationController(props: WorkspaceConversationProps) {
-  let input: InputRef | undefined;
+  let input: { focus(): void; complete(query: string, mention: Mention): void } | undefined;
+  const draftParts = computed(() => mentionParts(props.draft, props.draftAnchors, !!props.onOpenFile, !!props.onOpenWiki));
+  const attachments = computed(() => remainingAttachments(props.draftAnchors, draftParts()));
   let timeline: ScrollRef | undefined;
   let followingLatest = true;
   const scrolledAway = signal(false);
@@ -183,13 +187,9 @@ export function createConversationController(props: WorkspaceConversationProps) 
       historyError.set("");
     });
     timeline?.scrollToEnd({ animated: false });
-    if (untracked(() => !props.inactive && !props.emptyState && (props.snapshot?.items.length ?? 0) === 0)) input?.focus();
   });
   effect(() => {
     if (props.inboxFocus) followingLatest = false;
-  });
-  effect(() => {
-    if (props.composerFocusRequest) input?.focus();
   });
 
   const loadEarlier = (preservePosition = true) => {
@@ -526,7 +526,7 @@ export function createConversationController(props: WorkspaceConversationProps) 
   const reportAttachmentIssue = (message: string) => attachmentIssue.set(message ? { draft: identity(), message } : undefined);
 
   type AutocompleteTrigger = {
-    kind: "slash" | "file" | "artifact";
+    kind: "slash" | "file" | "artifact" | "wiki";
     query: string;
     rawQuery: string;
     start: number;
@@ -544,6 +544,8 @@ export function createConversationController(props: WorkspaceConversationProps) 
         end: text.length,
       };
     }
+    const wiki = /\[\[([^\[\]\n]*)$/.exec(text);
+    if (wiki && props.onOpenWiki) return { kind: "wiki", query: wiki[1].toLowerCase(), rawQuery: wiki[1], start: wiki.index, end: text.length };
     const tokenMatch = /(?:^|\s)([@$])([^\s]*)$/.exec(text);
     if (tokenMatch) {
       const sigil = tokenMatch[1];
@@ -609,6 +611,18 @@ export function createConversationController(props: WorkspaceConversationProps) 
     }
   });
 
+  const wikiEntries = linkedSignal((): WikiSummaryDto[] => { activeTrigger(); return []; });
+  effect(() => {
+    const trig = activeTrigger();
+    if (trig?.kind !== "wiki") return;
+    let current = true;
+    const timer = setTimeout(() => {
+      const request = trig.rawQuery ? WikiHost.search(trig.rawQuery, "", 8) : WikiHost.list("");
+      void request.then(entries => { if (current) wikiEntries.set(entries.slice(0, 8)); }).catch(() => {});
+    }, 100);
+    return () => { current = false; clearTimeout(timer); };
+  });
+
   const pendingPastes = signal(0);
   const edits = queuedEdits(props, () => input?.focus());
   const editing = edits.editing;
@@ -657,14 +671,14 @@ export function createConversationController(props: WorkspaceConversationProps) 
     const file = await HostBridge.captureScreenshot();
     return file ? [file] : [];
   });
-  const pasteFiles = (files: File[], uris: string[], tooLarge: boolean) => ingest(async () => {
+  const pasteFiles = (files: RichEditorFile[], uris: string[], tooLarge: boolean) => ingest(async () => {
     if (tooLarge) throw new Error("Images must be 12 MiB or smaller.");
     if (uris.length) return prepareFiles(uris);
     if (files.length > maxArtifactAnchors) throw new Error("Paste up to eight images.");
     const results = [];
     for (const file of files) {
-      if (!file.type.startsWith("image/")) continue;
-      results.push(await HostBridge.savePastedImage({ mime: file.type, data: new Uint8Array(await file.arrayBuffer()) }));
+      if (!file.mime.startsWith("image/")) continue;
+      results.push(await HostBridge.savePastedImage({ mime: file.mime, data: file.data }));
     }
     return results;
   });
@@ -755,6 +769,20 @@ export function createConversationController(props: WorkspaceConversationProps) 
           },
         }));
     }
+    const complete = (mention: Mention) => {
+      if (mention.kind === "artifact" && props.onAddDraftAnchor && props.draftAnchors.length >= maxArtifactAnchors
+        && !props.draftAnchors.some(anchor => represents(mention, anchor))) {
+        reportAttachmentIssue("A message can have up to eight attachments.");
+        return;
+      }
+      input?.complete(props.draft.slice(trig.start, trig.end), mention);
+    };
+    if (trig.kind === "wiki") {
+      return wikiEntries().map(({ slug, title }) => ({
+        id: `wiki:${slug}`, label: `[[${slug}]]`, detail: title,
+        onSelect: () => complete({ kind: "wiki", slug, title: slug.split("/").pop()! }),
+      }));
+    }
     if (trig.kind === "file") {
       return mentionFiles()
         .filter((path) => path.toLowerCase().includes(trig.query))
@@ -763,38 +791,21 @@ export function createConversationController(props: WorkspaceConversationProps) 
           id: `file:${path}`,
           label: `@${path}`,
           detail: "File mention",
-          onSelect: () => {
-            const next = `${props.draft.slice(0, trig.start)}@${path} `;
-            props.onDraft(next);
-          },
+          onSelect: () => complete({ kind: "file", path, title: path.split("/").pop()! }),
         }));
     }
     const artifacts = props.artifacts ?? [];
     return artifacts
-      .filter((art) =>
+      .filter((art) => !art.archived && art.latestRev >= 1 && (
         art.title.toLowerCase().includes(trig.query)
-        || art.artifactId.toLowerCase().includes(trig.query),
+        || art.artifactId.toLowerCase().includes(trig.query)),
       )
       .slice(0, 8)
       .map((art) => ({
         id: `art:${art.artifactId}`,
         label: `$${art.title || art.artifactId}`,
         detail: `r${art.latestRev} · ${art.artifactId}`,
-        onSelect: () => {
-          const next = `${props.draft.slice(0, trig.start)}$${art.title || art.artifactId} `;
-          props.onDraft(next);
-          if (props.onAddDraftAnchor && art.latestRev >= 1) {
-            props.onAddDraftAnchor({
-              kind: "artifact",
-              artifact_id: art.artifactId,
-              rev: art.latestRev,
-              selection: {
-                kind: "document",
-                quote: art.title || art.artifactId,
-              },
-            });
-          }
-        },
+        onSelect: () => complete({ kind: "artifact", title: art.title || art.artifactId, id: art.artifactId, rev: art.latestRev }),
       }));
   });
 
@@ -1028,8 +1039,9 @@ export function createConversationController(props: WorkspaceConversationProps) 
     set historyPosition(value: { firstSeq: number; height: number } | undefined) { historyPosition = value; },
     get timelineHeaderHeight() { return timelineHeaderHeight; },
     set timelineHeaderHeight(value: number) { timelineHeaderHeight = value; },
+    draftParts, attachments, identity,
     get input() { return input; },
-    set input(value: InputRef | undefined) { input = value; },
+    set input(value: typeof input) { input = value; },
     get paneContainerRef() { return paneContainerRef; },
     set paneContainerRef(value: ViewRef | undefined) { paneContainerRef = value; },
   };

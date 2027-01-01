@@ -1,3 +1,5 @@
+import { MentionChip } from "./conversation/MentionChip";
+import type { Mention, MentionPart } from "./conversation/mentions";
 import { fileLinkPath } from "./fileLinks";
 import { renderWikiLinks, wikiLinkTarget } from "./wikiLinks";
 import { Text, TextView } from "./fontScale";
@@ -130,10 +132,14 @@ function hasInlineImage(inlines: TextViewInline[]): boolean {
 
 // TextView.parse returns a fresh document. Only replace actionable inline links,
 // leaving code blocks, images and the rest of the parsed tree intact.
-function bindMessageLinks(doc: TextViewDocument, files: boolean) {
+function bindMessageLinks(doc: TextViewDocument, files: boolean, parts?: MentionPart[]) {
   function visitInlines(inlines: TextViewInline[]) {
     inlines.forEach((node, index) => {
-      if (node.type === "link" && isActionableLink(node.url, files) && !hasInlineImage(node.content)) {
+      const part = node.type === "link" && parts ? /^devcroft:mention\/(\d+)$/.exec(node.url)?.[1] : undefined;
+      const mention = part && parts?.[+part]?.mention;
+      if (mention) {
+        inlines[index] = { type: "custom", name: "mention", text: mention.title, data: mention };
+      } else if (node.type === "link" && isActionableLink(node.url, files) && !hasInlineImage(node.content)) {
         inlines[index] = {
           type: "custom", name: "flashLink",
           text: inlinePlainText(node.content) || node.url,
@@ -427,6 +433,7 @@ export function RichMessage(props: {
   workspaceId: string;
   class?: string;
   variant?: "assistant" | "user";
+  parts?: MentionPart[];
   streaming?: boolean;
   onOpenFile?: (path: string) => void;
   onOpenWiki?: (slug: string) => void;
@@ -478,13 +485,16 @@ export function RichMessage(props: {
 
   const parsedDoc = computed(() => {
     const md = props.streaming ? streamedMarkdown() : props.markdown;
-    const source = props.onOpenWiki ? renderWikiLinks(md) : md;
+    // Keep mention labels out of Markdown parsing (titles may contain arbitrary syntax).
+    const source = props.parts
+      ? props.parts.map(({ text, mention }, i) => mention ? `[reference](devcroft:mention/${i})` : text).join("")
+      : props.onOpenWiki ? renderWikiLinks(md) : md;
     const raw = TextView.parse(
       source,
       { html: false, math: false, streaming: props.streaming },
       mermaidExtension,
     );
-    if (source.includes("[") || source.includes(":")) bindMessageLinks(raw, !!props.onOpenFile);
+    if (source.includes("[") || source.includes(":")) bindMessageLinks(raw, !!props.onOpenFile, props.parts);
     return raw;
   });
 
@@ -498,6 +508,10 @@ export function RichMessage(props: {
   const renderImage = (image: TextViewImage) => <AttachmentImage onPreview={openPreview} image={image} requestingConversationId={props.requestingConversationId} workspaceId={props.workspaceId} />;
 
   const renderCustom = (node: TextViewCustomNode) => {
+    if (node.name === "mention") {
+      return <MentionChip mention={node.data as Mention}
+        onOpenArtifact={props.onOpenArtifact} onOpenFile={props.onOpenFile} onOpenWiki={props.onOpenWiki} />;
+    }
     if (node.name === "flashLink") {
       const url = node.attributes?.url ?? "";
       const label = node.text || url;
