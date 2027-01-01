@@ -1,5 +1,6 @@
 import { formatBranchRef, taskStateToLabel, taskStatusColors } from "./hostUtils";
-import { token, Scroll, View, computed, effect, untracked, keymap, signal, type ScrollRef, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, untracked, keymap, linkedSignal, signal, type ScrollRef, type ViewRef } from "nsh";
+import { checkoutGroups, type CheckoutGroup, type CheckoutRow } from "./checkoutTree";
 import { CreateTaskDialog } from "./CreateTaskDialog";
 import { Input, Text } from "./fontScale";
 import { Collapsible } from "nsh/base";
@@ -105,15 +106,32 @@ function repoActionTooltip(label: string) {
 
 type LockOwner = Pick<AgentSessionDto, "title" | "providerInstanceId" | "status">;
 
-function RepoCard(props: {
+function CheckoutGuides(props: { row: CheckoutRow; indent: number }) {
+  return (
+    <View accessibilityElementsHidden class="flex-row">
+      {props.row.guides.map((continues, index) => (
+        <View class="shrink-0" style={{ width: props.indent }}>
+          {index === props.row.guides.length - 1 ? (
+            <View class="relative left-2 flex-1">
+              <View class="h-4 border-b border-l border-dev-muted/50" style={{ width: Math.max(1, props.indent - 8) }} />
+              {continues && <View class="flex-1 border-l border-dev-muted/50" />}
+            </View>
+          ) : continues ? <View class="relative left-2 flex-1 border-l border-dev-muted/50" /> : null}
+        </View>
+      ))}
+      {props.row.hasChildren && <View class="absolute left-full ml-2 top-6 bottom-0 border-l border-dev-muted/50" />}
+    </View>
+  );
+}
+
+function CheckoutCard(props: {
   owner?: LockOwner;
   instances: readonly ProviderInstanceDto[];
   repo: SessionRepoDto;
-  sourceName?: string;
+  branch: string;
   editable: boolean;
   cursor?: boolean;
   rowRef?: (node: ViewRef | undefined) => void;
-  clipRef?: () => ViewRef | undefined;
   onOpenDiff: (repo: SessionRepoDto) => void;
   onTerminal: (repo: SessionRepoDto) => void;
   onOpenEditor: (repo: SessionRepoDto) => void;
@@ -131,7 +149,6 @@ function RepoCard(props: {
   const failed = () => props.repo.checkoutPhase === "failed";
   const rawBaseRef = () => props.repo.baseRef.trim();
   const baseLabel = () => formatBranchRef(props.repo.baseRef) || "main";
-  const currentBranch = () => props.repo.branchName || "detached";
   const editingBase = signal(false);
   const baseDraft = signal("");
   const draftEdited = signal(false);
@@ -218,18 +235,19 @@ function RepoCard(props: {
     <View
       ref={props.rowRef}
       accessibilityLabel={`Repository card: ${props.repo.repoName}`}
-      class={`group relative gap-1 rounded-lg border px-2 py-1 ${
+      accessibilityHint={`${props.branch} based on ${baseLabel()}`}
+      class={`group relative min-w-0 flex-1 rounded-md ${
         props.cursor
-          ? "border-dev-cursor bg-dev-cursor-fill"
-          : "border-transparent bg-dev-row hover:bg-dev-row-hover"
+          ? "bg-dev-cursor-fill"
+          : "hover:bg-dev-glass-hover"
       }`}
     >
-      <View class="min-w-0 flex-row items-center gap-1.5">
+      <View class="h-8 min-w-0 flex-row items-center gap-1.5 pr-2">
         {props.repo.writeLockAttemptId ? (
           <View
             accessibilityLabel={`Write lock: ${props.repo.repoName}`}
             accessibilityHint={`${lockTitle()} ${lockDetail()}`.trim()}
-            class="h-[18px] w-[18px] items-center justify-center rounded-md bg-dev-caution/10 hover:bg-dev-caution/16"
+            class="h-4 w-4 shrink-0 items-center justify-center rounded-full bg-dev-caution/10 hover:bg-dev-caution/16"
             tooltip={
               <Tooltip delay={250} class="max-w-[280px] gap-0.5 rounded-lg border border-dev-outline bg-dev-card px-2 py-1.5">
                 <View class="flex-row items-center gap-1">
@@ -244,34 +262,21 @@ function RepoCard(props: {
             <Icon name="lock" size={11} color={token("dev-caution")} />
           </View>
         ) : (
-          <Icon name={failed() ? "alert" : "folder"} color={failed() ? token("dev-negative") : token("dev-muted")} size={12} />
+          <View class="h-4 w-4 shrink-0 items-center justify-center">
+            <Icon name={failed() ? "alert" : "branch"} color={failed() ? token("dev-negative") : token("dev-muted")} size={12} />
+          </View>
         )}
-        <Text class={`${rowText} font-medium`}>{props.sourceName || props.repo.repoName}</Text>
-        <View class="shrink-0 flex-row items-center gap-1 group-hover:opacity-0 group-focus-within:opacity-0">
+        <View class="min-w-0 flex-1" tooltip={repoActionTooltip(`${rawBaseRef() || "main"} → ${props.branch}`)}>
+          <Text class={`${mono} line-clamp-1 text-dev-foreground`} style={{ textOverflow: "ellipsis-middle" }}>{props.branch}</Text>
+        </View>
+        <View class="shrink-0 flex-row items-center gap-1 group-hover:min-w-20 group-focus-within:min-w-20 group-hover:opacity-0 group-focus-within:opacity-0">
           {props.repo.linesAdded > 0 && <Text class={`${mono} text-dev-positive`}>+{props.repo.linesAdded}</Text>}
           {props.repo.linesDeleted > 0 && <Text class={`${mono} text-dev-negative`}>-{props.repo.linesDeleted}</Text>}
         </View>
       </View>
 
-      <View class="min-w-0 flex-row flex-wrap items-center gap-1">
-        <Icon name="branch" size={10} color={token("dev-muted")} />
-        <Button embedded
-          accessibilityLabel={`Base branch: ${props.repo.repoName}`}
-          accessibilityHint={props.editable && !failed() ? `Base branch ${baseLabel()}. Press to change base branch.` : `Base branch ${baseLabel()}`}
-          disabled={!props.editable || failed() || !props.onUpdateBase}
-          onPress={openBaseEditor}
-          class="max-w-[115px] flex-row items-center gap-0.5 rounded px-1 py-0.5 hover:border-dev-link/35 hover:bg-dev-glass-hover disabled:opacity-75"
-        >
-          <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{baseLabel()}</Text>
-        </Button>
-        <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">→</Text>
-        <View class="min-w-0 flex-1 rounded px-1 py-0.5">
-          <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-subtle">{currentBranch()}</Text>
-        </View>
-      </View>
-
       {editingBase() && (
-        <View class="gap-1.5 rounded-md border border-dev-link/35 bg-dev-panel p-1.5">
+        <View class="mb-1 ml-4 gap-1.5 rounded-md border border-dev-link/35 bg-dev-panel p-1.5">
           <Text class="text-(length:--text-meta) text-dev-link">Diff & PR base branch</Text>
           {filteredCandidateBases().items.length > 0 && (
             <View class="flex-row flex-wrap items-center gap-1">
@@ -334,12 +339,23 @@ function RepoCard(props: {
       )}
 
       {failed() && (
-        <Text class={`line-clamp-2 ${mono} text-dev-error`}>
+        <Text class={`ml-4 line-clamp-2 ${mono} text-dev-error`}>
           {props.repo.checkoutError || "Checkout failed"}
         </Text>
       )}
 
-      <View class="pointer-events-none absolute right-1 top-1 flex-row items-center gap-0.5 rounded-md bg-dev-panel opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+      <View class="pointer-events-none absolute right-1 top-1.5 flex-row items-center gap-0.5 rounded-md bg-dev-panel opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+        {props.editable && !failed() && props.onUpdateBase && (
+          <Button embedded
+            accessibilityLabel={`Base branch: ${props.repo.repoName}`}
+            accessibilityHint={`Change diff and PR base from ${baseLabel()}`}
+            tooltip={repoActionTooltip(`Change base (${baseLabel()})`)}
+            onPress={openBaseEditor}
+            class="h-5 w-5 items-center justify-center rounded-md hover:bg-dev-glass-hover focus-visible:border-dev-focus"
+          >
+            <Icon name="branch" size={13} />
+          </Button>
+        )}
         <Button embedded
           accessibilityLabel={`Diff: ${props.repo.repoName}`}
           tooltip={repoActionTooltip("Diff")}
@@ -473,6 +489,17 @@ export function SessionInspector(props: {
   const checkedOutRepos = computed(() =>
     props.session.repos.filter((repo) => repo.checkoutPhase === "ready" || repo.checkoutPhase === "failed"),
   );
+  const groups = computed(() => checkoutGroups(checkedOutRepos(), props.activeRepos));
+  const sessionId = computed(() => props.session.summary.sessionId);
+  const foldedRepos = linkedSignal(() => {
+    sessionId();
+    return new Set<string>();
+  });
+  const toggleRepo = (id: string) => foldedRepos.update((previous) => {
+    const next = new Set(previous);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
   const availableRepos = () => props.activeRepos.filter((repo) =>
     !props.session.repos.some((entry) => entry.workspaceRepoId === repo.workspaceRepoId && entry.checkoutPhase !== "failed"));
   const editable = () => props.session.summary.cleanupPhase === "active";
@@ -682,8 +709,6 @@ export function SessionInspector(props: {
 
   type InspectorNavItem = {
     id: string;
-    section: SessionInspectorSection;
-    isHeader?: boolean;
     isOpen?: boolean;
     activate: () => void;
   };
@@ -692,21 +717,17 @@ export function SessionInspector(props: {
     const list: InspectorNavItem[] = [];
     list.push({
       id: "section:threads",
-      section: "threads",
-      isHeader: true,
       isOpen: threadsOpen(),
       activate: () => toggleSection("threads"),
     });
     if (threadsOpen()) {
       list.push({
         id: mainRowId(),
-        section: "threads",
         activate: () => props.onSelectConversation(props.session.mainConversationId),
       });
       for (const thread of branches()) {
         list.push({
           id: `thread:${thread.conversationId}`,
-          section: "threads",
           activate: () => props.onSelectConversation(thread.conversationId),
         });
       }
@@ -714,27 +735,28 @@ export function SessionInspector(props: {
     if (hasRepos()) {
       list.push({
         id: "section:repositories",
-        section: "repositories",
-        isHeader: true,
         isOpen: reposOpen(),
         activate: () => toggleSection("repositories"),
       });
       if (reposOpen()) {
-        for (const repo of checkedOutRepos()) {
+        for (const group of groups()) {
+          const open = !foldedRepos().has(group.id);
           list.push({
-            id: `repo:${repo.workspaceRepoId}`,
-            section: "repositories",
-            isOpen: true,
-            activate: () => props.onOpenRepoDiff(repo),
+            id: `source:${group.id}`,
+            isOpen: open,
+            activate: () => toggleRepo(group.id),
           });
+          if (!open) continue;
+          for (const row of group.rows) {
+            const repo = row.repo;
+            if (repo) list.push({ id: row.id, activate: () => props.onOpenRepoDiff(repo) });
+          }
         }
       }
     }
     if (hasPrs()) {
       list.push({
         id: "section:prs",
-        section: "prs",
-        isHeader: true,
         isOpen: prsOpen(),
         activate: () => toggleSection("prs"),
       });
@@ -742,8 +764,6 @@ export function SessionInspector(props: {
         for (const pr of props.session.pullRequests) {
           list.push({
             id: `pr:${pr.pullRequestId}`,
-            section: "prs",
-            isOpen: true,
             activate: () => props.onOpenPullRequest?.(pr.pullRequestId),
           });
         }
@@ -752,8 +772,6 @@ export function SessionInspector(props: {
     if (hasArtifacts()) {
       list.push({
         id: "section:artifacts",
-        section: "artifacts",
-        isHeader: true,
         isOpen: artifactsOpen(),
         activate: () => toggleSection("artifacts"),
       });
@@ -761,8 +779,6 @@ export function SessionInspector(props: {
         for (const art of artifacts()) {
           list.push({
             id: `artifact:${art.artifactId}`,
-            section: "artifacts",
-            isOpen: true,
             activate: () => props.onOpenArtifact(art),
           });
         }
@@ -771,8 +787,6 @@ export function SessionInspector(props: {
     if (showTasks()) {
       list.push({
         id: "section:tasks",
-        section: "tasks",
-        isHeader: true,
         isOpen: tasksOpen(),
         activate: () => toggleSection("tasks"),
       });
@@ -780,8 +794,6 @@ export function SessionInspector(props: {
         for (const task of linkedTasks()) {
           list.push({
             id: `task:${task.taskId}`,
-            section: "tasks",
-            isOpen: true,
             activate: () => props.onOpenTask(task.taskId),
           });
         }
@@ -847,24 +859,87 @@ export function SessionInspector(props: {
       activate: () => currentItem()?.activate(),
       collapse: () => {
         const item = currentItem();
-        if (!item) return false;
-        if (item.isHeader && item.isOpen) {
-          toggleSection(item.section);
+        if (item?.isOpen === true) {
+          item.activate();
           return true;
         }
         return false;
       },
       expand: () => {
         const item = currentItem();
-        if (!item) return false;
-        if (item.isHeader && !item.isOpen) {
-          toggleSection(item.section);
+        if (item?.isOpen === false) {
+          item.activate();
           return true;
         }
         return false;
       },
     });
   });
+
+  function RepositoryGroup(item: { value: CheckoutGroup }) {
+    const group = () => item.value;
+    // Keep room for branch names and actions when a stack is several levels deep.
+    const indent = computed(() => {
+      const depth = Math.max(1, ...group().rows.map((row) => row.guides.length));
+      return Math.min(16, 64 / depth);
+    });
+    const headerId = () => `source:${group().id}`;
+    const open = () => !foldedRepos().has(group().id);
+    return (
+      <View accessibilityLabel={`Repository: ${group().name}`}>
+        <Button embedded
+          ref={bindRowRef(headerId())}
+          accessibilityLabel={`Checkouts: ${group().name}`}
+          accessibilityState={{ expanded: open() }}
+          class={`${rowFocus} h-7 flex-row items-center gap-1.5 rounded-md border px-1 ${isRowCursor(headerId()) ? "border-dev-cursor bg-dev-cursor-fill" : "border-transparent"}`}
+          onPress={() => {
+            setActivePane("inspector");
+            setCursorByIndex(navItems().findIndex((item) => item.id === headerId()));
+            toggleRepo(group().id);
+          }}
+        >
+          <Icon name={open() ? "chevron" : "right"} size={10} color={token("dev-muted")} />
+          <Icon name="folder" size={13} color={token("dev-muted")} />
+          <Text class={`${rowText} font-medium`}>{group().name}</Text>
+          <Text class="shrink-0 text-(length:--text-meta) text-dev-subtle">
+            {group().count} {group().count === 1 ? "checkout" : "checkouts"}
+          </Text>
+        </Button>
+        {open() && (
+          <Each of={group().rows} key={(row) => row.id}>
+            {(row) => {
+              const repo = () => row().repo!;
+              return (
+                <View class="min-w-0 flex-row pl-3">
+                  <CheckoutGuides row={row()} indent={indent()} />
+                  {row().repo ? (
+                    <CheckoutCard
+                      repo={repo()}
+                      branch={row().label}
+                      owner={repo().writeLockAttemptId ? props.lockOwner(repo().writeLockAttemptId) : undefined}
+                      instances={props.instances}
+                      editable={editable()}
+                      cursor={isRowCursor(row().id)}
+                      rowRef={bindRowRef(row().id)}
+                      onOpenDiff={props.onOpenRepoDiff}
+                      onTerminal={props.onRepoTerminal}
+                      onOpenEditor={props.onOpenRepoEditor}
+                      onUpdateBase={props.onUpdateRepoBase}
+                    />
+                  ) : (
+                    <View class="h-8 min-w-0 flex-1 flex-row items-center gap-1.5 pr-2">
+                      <View class="w-4 items-center"><View class="h-2 w-2 rounded-full border border-dev-muted" /></View>
+                      <Text class={`${mono} min-w-0 flex-1 line-clamp-1 text-dev-muted`} style={{ textOverflow: "ellipsis-middle" }}>{row().label}</Text>
+                    </View>
+                  )}
+                </View>
+              );
+            }}
+          </Each>
+        )}
+      </View>
+    );
+  }
 
   return (
     <View
@@ -966,23 +1041,8 @@ export function SessionInspector(props: {
             class={sessionSectionClass}
             content={
               <View class="gap-0.5 py-1">
-                <Each of={checkedOutRepos()} key={(repo) => repo.workspaceRepoId}>
-                  {(repo) => (
-                    <RepoCard
-                      repo={repo()}
-                      sourceName={props.activeRepos.find((r) => r.workspaceRepoId === repo().sourceRepoId)?.repoName}
-                      owner={repo().writeLockAttemptId ? props.lockOwner(repo().writeLockAttemptId) : undefined}
-                      instances={props.instances}
-                      editable={editable()}
-                      cursor={isRowCursor(`repo:${repo().workspaceRepoId}`)}
-                      rowRef={bindRowRef(`repo:${repo().workspaceRepoId}`)}
-                      clipRef={() => inspectorContainerRef}
-                      onOpenDiff={props.onOpenRepoDiff}
-                      onTerminal={props.onRepoTerminal}
-                      onOpenEditor={props.onOpenRepoEditor}
-                      onUpdateBase={props.onUpdateRepoBase}
-                    />
-                  )}
+                <Each of={groups()} key={(group) => group.id}>
+                  {(group) => <RepositoryGroup value={group()} />}
                 </Each>
               </View>
             }
@@ -1000,7 +1060,7 @@ export function SessionInspector(props: {
                   Repositories
                 </Text>
                 <Text class={`${mono} shrink-0 text-dev-placeholder`}>
-                  {checkedOutRepos().length}
+                  {groups().length}
                 </Text>
               </Button>
               {editable() && props.activeRepos.length > 0 && (
