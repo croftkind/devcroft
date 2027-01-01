@@ -25,6 +25,7 @@ use crate::{
 
 mod anchors;
 mod assets;
+mod topics;
 pub(crate) use anchors::{
     MessageAnchor, extract_prompt_attachments, materialize_file_attachments, parse_message_anchors,
     prompt_with_artifact_anchors, validate_artifact_anchor, validate_provider_attachments,
@@ -37,7 +38,7 @@ use prost::Message;
 const MAX_METADATA_BYTES: usize = 4096;
 const STAGING_PREFIX: &str = ".stage-";
 const ARTIFACT_COLUMNS: &str = "artifact_id, title, mime_type, latest_rev,
-    created_by_conversation_id, created_at_ms, updated_at_ms, archived_at_ms";
+    created_by_conversation_id, created_at_ms, updated_at_ms, archived_at_ms, topic";
 
 #[derive(Clone, Copy)]
 pub(crate) enum SessionArtifactRelation {
@@ -367,6 +368,9 @@ impl ContentManager {
                     }
                     existing
                 };
+                if let Some(topic) = &req.topic {
+                    artifact.topic = topics::resolve(tx, topic)?;
+                }
                 let rev = artifact.latest_rev.checked_add(1).ok_or_else(|| {
                     HostError::FailedPrecondition("artifact revision limit reached".to_owned())
                 })?;
@@ -379,22 +383,22 @@ impl ContentManager {
                     tx.execute(
                         "INSERT INTO main.artifacts
                             (artifact_id, title, mime_type, latest_rev, created_by_conversation_id,
-                             created_at_ms, updated_at_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                             created_at_ms, updated_at_ms, topic)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
                         params![
                             artifact.artifact_id,
                             artifact.title,
                             artifact.mime_type,
                             rev,
                             (!producer_id.is_empty()).then_some(producer_id),
-                            now,
+                            now, artifact.topic,
                         ],
                     )?;
                 } else {
                     tx.execute(
-                        "UPDATE main.artifacts SET title = ?2, latest_rev = ?3, updated_at_ms = ?4
+                        "UPDATE main.artifacts SET title = ?2, latest_rev = ?3, updated_at_ms = ?4, topic = ?5
                          WHERE artifact_id = ?1",
-                        params![artifact.artifact_id, artifact.title, rev, now],
+                        params![artifact.artifact_id, artifact.title, rev, now, artifact.topic],
                     )?;
                 }
                 tx.execute(
@@ -651,6 +655,7 @@ fn map_artifact(row: &Row<'_>, workspace_id: &str) -> rusqlite::Result<ArtifactR
         created_at_ms: row.get(5)?,
         updated_at_ms: row.get(6)?,
         archived_at_ms: row.get(7)?,
+        topic: row.get(8)?,
     })
 }
 

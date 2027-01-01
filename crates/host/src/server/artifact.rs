@@ -2,6 +2,14 @@ use super::*;
 
 #[tonic::async_trait]
 impl ArtifactService for ContentServices {
+    async fn change_artifact_topic(
+        &self,
+        request: Request<devcroft_protocol::v1::ChangeArtifactTopicRequest>,
+    ) -> Result<Response<devcroft_protocol::v1::ChangeArtifactTopicResponse>, Status> {
+        self.execute(move |manager| manager.change_artifact_topic(request.into_inner()))
+            .await
+    }
+
     async fn list_artifacts(
         &self,
         request: Request<ListArtifactsRequest>,

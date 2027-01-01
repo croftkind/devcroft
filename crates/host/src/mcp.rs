@@ -259,7 +259,8 @@ fn execute_mcp_tool(
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
             wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
         }
-        "list_artifacts"
+        "list_artifact_topics"
+        | "list_artifacts"
         | "read_artifact"
         | "read_artifact_asset"
         | "create_artifact"

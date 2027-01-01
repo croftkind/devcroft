@@ -325,6 +325,17 @@ impl LaunchContextMaterializer {
             }
         }
 
+        if matches!(
+            input.conversation_kind,
+            Some(
+                ConversationKindContext::SessionMain
+                    | ConversationKindContext::SessionChild
+                    | ConversationKindContext::PrReview
+            )
+        ) {
+            sections.push("## Artifact topics\nBefore creating artifacts, call `list_artifact_topics`. Pass a matching workspace `topic` to `create_artifact`, or use a short, reusable subject when none fits. Omit `topic` on updates unless asked to move the artifact.".to_owned());
+        }
+
         if let Some(linked_tasks) = input
             .linked_tasks_md
             .as_deref()

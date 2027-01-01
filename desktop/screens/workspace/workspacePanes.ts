@@ -9,7 +9,7 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
     prSurface, selectedArtifactId, settingsSection, sidebarOpen, inspectorOpen,
     settingsNavigationRows, settingsWorkspace, settingsNavRowRefs, sessionSurfaceOpen,
     filteredSidebarEntries, effectiveSidebarCursorId, repoTreeNodes, effectiveRepoFileCursorKey,
-    repoFileCursorKey, repoFileRowRefs, filteredSidebarArtifacts, effectiveArtifactCursorId,
+    repoFileCursorKey, repoFileRowRefs, artifactTopics, effectiveArtifactCursorId,
     artifactCursorId, artifactRowRefs, sidebarCursorId, sidebarRowRefs, repoFolderExpansion,
     selectedWorkspaceRepo, editorStore, editorScope, editorSessionId, closeSidebarDrawer,
     artifactWorkspaceId, openArtifact, chooseEntry, focusSearch, openRenameSession,
@@ -107,15 +107,15 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
             return;
           }
           if (page() === "artifacts") {
-            const list = filteredSidebarArtifacts();
+            const list = artifactTopics.navigable();
             if (!list.length) return;
             const cur = effectiveArtifactCursorId();
-            const idx = Math.max(0, list.findIndex((a) => a.artifactId === cur));
+            const idx = Math.max(0, list.findIndex((a) => a.key === cur));
             const next = list[Math.max(0, Math.min(list.length - 1, idx + delta))];
             if (next) {
-              artifactCursorId.set(next.artifactId);
-              setPaneCursor("sidebar", `artifact:${next.artifactId}`);
-              revealSidebarRow(artifactRowRefs, next.artifactId);
+              artifactCursorId.set(next.key);
+              setPaneCursor("sidebar", `artifact:${next.key}`);
+              revealSidebarRow(artifactRowRefs, next.key);
             }
             return;
           }
@@ -141,11 +141,11 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
             return;
           }
           if (page() === "artifacts") {
-            const first = filteredSidebarArtifacts()[0];
+            const first = artifactTopics.navigable()[0];
             if (first) {
-              artifactCursorId.set(first.artifactId);
-              setPaneCursor("sidebar", `artifact:${first.artifactId}`);
-              revealSidebarRow(artifactRowRefs, first.artifactId);
+              artifactCursorId.set(first.key);
+              setPaneCursor("sidebar", `artifact:${first.key}`);
+              revealSidebarRow(artifactRowRefs, first.key);
             }
             return;
           }
@@ -168,12 +168,12 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
             return;
           }
           if (page() === "artifacts") {
-            const list = filteredSidebarArtifacts();
+            const list = artifactTopics.navigable();
             const last = list[list.length - 1];
             if (last) {
-              artifactCursorId.set(last.artifactId);
-              setPaneCursor("sidebar", `artifact:${last.artifactId}`);
-              revealSidebarRow(artifactRowRefs, last.artifactId);
+              artifactCursorId.set(last.key);
+              setPaneCursor("sidebar", `artifact:${last.key}`);
+              revealSidebarRow(artifactRowRefs, last.key);
             }
             return;
           }
@@ -186,6 +186,16 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
           }
         },
         collapse: () => {
+          if (page() === "artifacts" && !artifactTopics.filtering()) {
+            const row = artifactTopics.navigable().find(item => item.key === effectiveArtifactCursorId());
+            if (!row || (!row.artifact && !row.expanded)) return false;
+            const key = `topic:${row.topic}`;
+            artifactCursorId.set(key);
+            setPaneCursor("sidebar", `artifact:${key}`);
+            artifactTopics.setExpanded(row.topic, false);
+            queueMicrotask(() => revealSidebarRow(artifactRowRefs, key));
+            return true;
+          }
           if (page() !== "editor") return false;
           const node = repoTreeNodes().find((entry) => entry.key === effectiveRepoFileCursorKey());
           if (node?.kind === "folder" && repoFolderExpansion.isOpen(node.path)) {
@@ -195,6 +205,12 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
           return false;
         },
         expand: () => {
+          if (page() === "artifacts" && !artifactTopics.filtering()) {
+            const row = artifactTopics.navigable().find(item => item.key === effectiveArtifactCursorId());
+            if (!row || row.artifact || row.expanded) return false;
+            artifactTopics.setExpanded(row.topic, true);
+            return true;
+          }
           if (page() !== "editor") return false;
           const node = repoTreeNodes().find((entry) => entry.key === effectiveRepoFileCursorKey());
           if (node?.kind === "folder" && !repoFolderExpansion.isOpen(node.path)) {
@@ -220,10 +236,14 @@ export function bindWorkspacePanes(controller: WorkspaceController): void {
           }
           if (page() === "artifacts") {
             const wsId = artifactWorkspaceId();
-            const list = filteredSidebarArtifacts();
-            const target = list.find((a) => a.artifactId === effectiveArtifactCursorId()) ?? list[0];
-            if (wsId && target) {
-              openArtifact(wsId, target.artifactId, target.latestRev);
+            const list = artifactTopics.navigable();
+            const target = list.find((a) => a.key === effectiveArtifactCursorId()) ?? list[0];
+            if (target && !target.artifact) {
+              if (!artifactTopics.filtering()) artifactTopics.setExpanded(target.topic, !target.expanded);
+              return;
+            }
+            if (wsId && target?.artifact) {
+              openArtifact(wsId, target.key, target.artifact.latestRev);
               setActivePane("center");
             }
             return;

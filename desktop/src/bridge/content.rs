@@ -171,6 +171,13 @@ impl ContentHost {
         artifacts::list_artifacts(input).await
     }
 
+    /// Move artifacts or rename, merge or remove a workspace topic.
+    pub async fn change_artifact_topic(
+        input: ContentChangeArtifactTopicInput,
+    ) -> Result<String, String> {
+        artifacts::change_artifact_topic(input).await
+    }
+
     /// Copies an immutable revision to the head, guarded by the observed latest revision.
     pub async fn restore_artifact_revision(
         input: ContentRestoreArtifactInput,

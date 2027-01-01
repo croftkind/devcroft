@@ -127,6 +127,21 @@ message ArtifactRecord {
   int64 created_at_ms = 7;
   int64 updated_at_ms = 8;
   optional int64 archived_at_ms = 9;
+  string topic = 10;
+}
+
+// Move specific artifacts, or operate on a whole named topic, including archived members.
+message ChangeArtifactTopicRequest {
+  string workspace_id = 1;
+  repeated string artifact_ids = 2;
+  string source_topic = 3;
+  // Empty removes the assignment without deleting artifacts.
+  string topic = 4;
+  bool merge = 5;
+}
+
+message ChangeArtifactTopicResponse {
+  string topic = 1;
 }
 
 message ArtifactRevisionRecord {
@@ -204,6 +219,8 @@ message UpsertArtifactRequest {
   string created_by_conversation_id = 8;
   // Zero for creation. Updates must name the current revision.
   int32 expected_rev = 9;
+  // Omission preserves the current assignment. Empty clears it.
+  optional string topic = 10;
 }
 
 message ArtifactUploadHeader {
@@ -583,6 +600,7 @@ service FileService {
 }
 
 service ArtifactService {
+  rpc ChangeArtifactTopic(ChangeArtifactTopicRequest) returns (ChangeArtifactTopicResponse);
   rpc ListArtifacts(ListArtifactsRequest) returns (ListArtifactsResponse);
   rpc GetArtifact(GetArtifactRequest) returns (GetArtifactResponse);
   rpc ListArtifactRevisions(ListArtifactRevisionsRequest) returns (ListArtifactRevisionsResponse);
