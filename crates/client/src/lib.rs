@@ -1,3 +1,4 @@
+pub mod local_fs;
 mod paths;
 
 use std::{
@@ -110,6 +111,13 @@ impl HostClient {
     pub fn file_service(&self) -> FileServiceClient<Channel> {
         FileServiceClient::new(self.channel.clone())
     }
+    pub fn media_service(
+        &self,
+    ) -> devcroft_protocol::v1::media_service_client::MediaServiceClient<Channel> {
+        devcroft_protocol::v1::media_service_client::MediaServiceClient::new(self.channel.clone())
+            .max_decoding_message_size(16 * 1024 * 1024)
+    }
+
     pub fn artifact_service(&self) -> ArtifactServiceClient<Channel> {
         ArtifactServiceClient::new(self.channel.clone())
     }

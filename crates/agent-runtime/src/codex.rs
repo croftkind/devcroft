@@ -494,6 +494,7 @@ struct PendingCodexRequest {
 }
 
 struct CodexRpcIo {
+    turn_images: Option<tempfile::TempDir>,
     stdin: Option<ChildStdin>,
     stdout: BufReader<tokio::process::ChildStdout>,
     partial: Vec<u8>,
@@ -518,6 +519,7 @@ impl CodexRpcIo {
 
     fn new(stdin: ChildStdin, stdout: tokio::process::ChildStdout) -> Self {
         Self {
+            turn_images: None,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout),
             partial: Vec::new(),
@@ -1363,10 +1365,13 @@ async fn start_turn(
     );
     turn_params.insert("approvalPolicy".into(), approval_policy);
     turn_params.insert("sandboxPolicy".into(), sandbox_policy);
-    turn_params.insert(
-        "input".into(),
-        build_codex_turn_input(&req.prompt, &req.attachments),
-    );
+    let prompt = req.prompt.clone();
+    let attachments = req.attachments.clone();
+    let (input, images) =
+        tokio::task::spawn_blocking(move || build_codex_turn_input(&prompt, &attachments))
+            .await??;
+    rpc.turn_images = images;
+    turn_params.insert("input".into(), input);
     if let Some(model) = non_empty(req.model.as_deref()) {
         turn_params.insert("model".into(), Value::String(model.to_owned()));
     }
@@ -1401,17 +1406,41 @@ async fn start_turn(
     Ok(turn_id)
 }
 
-/// Builds the Codex turn input array containing the formatted prompt text and any local image attachments.
-pub fn build_codex_turn_input(prompt: &str, attachments: &[crate::PromptAttachment]) -> Value {
+/// Codex requires localImage paths. Keep a private, read-only copy alive
+/// through the turn, even when the original workspace file disappears.
+fn build_codex_turn_input(
+    prompt: &str,
+    attachments: &[crate::PromptAttachment],
+) -> Result<(Value, Option<tempfile::TempDir>)> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let text = crate::format_non_image_attachments_for_prompt(prompt, attachments);
     let mut items = vec![json!({ "type": "text", "text": text })];
+    let mut dir = None;
     for att in attachments.iter().filter(|a| a.is_image()) {
-        items.push(json!({
-            "type": "localImage",
-            "path": att.path.to_string_lossy(),
-        }));
+        let decoded = crate::image_codec::decode(att.bytes())
+            .with_context(|| format!("Invalid image attachment '{}'", att.name))?;
+        if dir.is_none() {
+            dir = Some(
+                tempfile::Builder::new()
+                    .permissions(std::fs::Permissions::from_mode(0o700))
+                    .tempdir()?,
+            );
+        }
+        let path = dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join(format!("{}.{}", items.len(), decoded.ext));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(&path)?;
+        file.write_all(att.bytes())?;
+        items.push(json!({"type":"localImage","path":path}));
     }
-    Value::Array(items)
+    Ok((Value::Array(items), dir))
 }
 
 pub fn build_codex_approval_policy(policy: ApprovalPolicy) -> Value {
@@ -1495,11 +1524,10 @@ fn build_codex_thread_config(
 
 fn translate_server_request(raw_id: &Value, method: &str, params: &Value) -> Option<ProviderEvent> {
     let native_request_id = json_id_to_string(raw_id);
-    let metadata_json = serde_json::to_string(&json!({
+    let metadata_json = crate::redaction::metadata(json!({
         "method": method,
         "params": params,
-    }))
-    .unwrap_or_else(|_| "{}".to_owned());
+    }));
 
     match method {
         "item/commandExecution/requestApproval" => {
@@ -1804,10 +1832,8 @@ fn codex_item_completed_event(item: Option<&Value>) -> Option<ProviderEvent> {
             let output = item
                 .get("aggregatedOutput")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .chars()
-                .take(4000)
-                .collect();
+                .map(|s| crate::redaction::bounded(s, 4000))
+                .unwrap_or_default();
             let final_status = if matches!(exit_code, Some(code) if code != 0)
                 && status == ToolCallStatus::Completed
             {
@@ -1849,10 +1875,8 @@ fn codex_item_completed_event(item: Option<&Value>) -> Option<ProviderEvent> {
                         .and_then(|e| e.get("message"))
                         .and_then(Value::as_str)
                 })
-                .unwrap_or("")
-                .chars()
-                .take(4000)
-                .collect();
+                .map(|s| crate::redaction::bounded(s, 4000))
+                .unwrap_or_default();
             Some(ProviderEvent::ToolCallFinished {
                 tool_call_id,
                 status,
@@ -2130,24 +2154,31 @@ for line in sys.stdin:
         let temp = tempfile::tempdir().unwrap();
         let img = temp.path().join("shot.png");
         let txt = temp.path().join("notes.txt");
-        std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&img, png.into_inner()).unwrap();
         std::fs::write(&txt, "hello from attached file").unwrap();
 
-        let input = build_codex_turn_input(
+        let (input, _guard) = build_codex_turn_input(
             "Inspect these",
             &[
                 crate::PromptAttachment {
+                    bytes: std::fs::read(&img).unwrap().into(),
                     path: img.clone(),
                     name: "shot.png".into(),
                     mime_type: "image/png".into(),
                 },
                 crate::PromptAttachment {
+                    bytes: std::fs::read(&txt).unwrap().into(),
                     path: txt.clone(),
                     name: "notes.txt".into(),
                     mime_type: "text/plain".into(),
                 },
             ],
-        );
+        )
+        .unwrap();
         let items = input.as_array().expect("input array");
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["type"], "text");
@@ -2155,6 +2186,24 @@ for line in sys.stdin:
         assert!(text.contains("Inspect these"));
         assert!(text.contains("hello from attached file"));
         assert_eq!(items[1]["type"], "localImage");
-        assert_eq!(items[1]["path"], img.to_string_lossy().as_ref());
+        let path = items[1]["path"].as_str().unwrap();
+        assert_ne!(path, img.to_string_lossy().as_ref());
+        assert_eq!(std::fs::read(path).unwrap(), std::fs::read(&img).unwrap());
+        drop(_guard);
+        assert!(!std::path::Path::new(path).exists());
+
+        // Corrupt image bytes fail admission cleanly instead of writing a localImage file.
+        assert!(
+            build_codex_turn_input(
+                "Corrupt",
+                &[crate::PromptAttachment {
+                    bytes: b"\x89PNG\r\n\x1a\ncorrupt".to_vec().into(),
+                    path: img.clone(),
+                    name: "bad.png".into(),
+                    mime_type: "image/png".into(),
+                }]
+            )
+            .is_err()
+        );
     }
 }

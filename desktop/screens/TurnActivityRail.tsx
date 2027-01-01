@@ -273,6 +273,7 @@ const LIVE_VISIBLE_ITEMS = 5;
 export function TurnActivityRail(props: {
   steps: readonly TurnStep[];
   workspaceId: string;
+  requestingConversationId?: string;
   live: boolean;
   nowMs?: number;
   durationText?: string | null;
@@ -318,7 +319,7 @@ export function TurnActivityRail(props: {
           <View class="py-0.5">
             <RichMessage
               markdown={item.step.text}
-              workspaceId={props.workspaceId}
+              workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
               class="text-(length:--text-ui) leading-[19px] text-dev-muted"
               onOpenFile={props.onOpenFile}
               onOpenWiki={props.onOpenWiki}
@@ -392,7 +393,7 @@ export function TurnActivityRail(props: {
       {liveSplit().trailingCommentary && (
         <RichMessage
           markdown={liveSplit().trailingCommentary!.text}
-          workspaceId={props.workspaceId}
+          workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
           onOpenFile={props.onOpenFile}
           onOpenWiki={props.onOpenWiki}
           onOpenArtifact={props.onOpenArtifact}

@@ -300,6 +300,8 @@ function createFixtureState(): MockState {
         status: "running",
         createdAtMs: now - 10000,
         updatedAtMs: now - 5000,
+        cancelledWhileQueued: false,
+        retryable: false,
       },
     ],
     attempts: [
@@ -500,7 +502,7 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 function buildNativeMocks(state: MockState) {
   resetModelCatalogCache();
   const record = (name: string, args: unknown[]) => state.calls.push({ name, args });
-  const enqueueWork = async (args: unknown[]) => {
+  const enqueueWork = async (args: unknown[]): Promise<import("devcroft/native").EnqueueWorkResultDto> => {
   const [, , , convId, providerInstanceId, model, effort, , prompt, targetRepos, anchorsJson] = args as [
     string,
     string,
@@ -551,6 +553,8 @@ function buildNativeMocks(state: MockState) {
         status: "running",
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
+        cancelledWhileQueued: false,
+        retryable: false,
       },
     ];
   }
@@ -754,14 +758,20 @@ function buildNativeMocks(state: MockState) {
       record("HostBridge.openExternalEditor", args);
       return true;
     },
+    "HostBridge.prepareDraftFile": async (path: string) => draftImage(path),
+    "HostBridge.captureScreenshot": async () => draftImage("/tmp/captured.png"),
+    "HostBridge.draftOriginal": async (path: string) => {
+      record("HostBridge.draftOriginal", [path]);
+      return draftImage(path).thumbnailDataUrl;
+    },
     "HostBridge.savePastedImage": async (request: import("devcroft/native").AppSavePastedImageInput) => {
       const args: unknown[] = [request.mime, request.data];
       record("HostBridge.savePastedImage", args);
-      return "/tmp/direct-paste.png";
+      return draftImage("/tmp/direct-paste.png");
     },
     "HostBridge.pasteClipboardImage": async (...args: unknown[]) => {
       record("HostBridge.pasteClipboardImage", args);
-      return "/tmp/clipboard-pasted.png";
+      return draftImage("/tmp/clipboard-pasted.png");
     },
     "HostBridge.detectEnvironment": async () => ({
       gitUserName: "Ada Lovelace",
@@ -1181,6 +1191,8 @@ function buildNativeMocks(state: MockState) {
             status: "running",
             createdAtMs: now,
             updatedAtMs: now,
+            cancelledWhileQueued: false,
+            retryable: false,
           },
         ],
         attempts: [
@@ -1325,6 +1337,8 @@ function buildNativeMocks(state: MockState) {
             status: "running",
             createdAtMs: now,
             updatedAtMs: now,
+            cancelledWhileQueued: false,
+            retryable: false,
           },
         ],
         attempts: [
@@ -1381,6 +1395,7 @@ function buildNativeMocks(state: MockState) {
         const req = conv.workRequests.find((r) => r.requestId === requestId);
         if (req && req.status === "queued") {
           req.status = "cancelled";
+          req.cancelledWhileQueued = true;
           conv.summary.queuedCount = Math.max(0, conv.summary.queuedCount - 1);
           conv.items = conv.items.filter((item) => {
             if (item.role !== "user") return true;
@@ -2630,6 +2645,7 @@ test("streams live text_delta events, retries a failed request, and hides retry 
   const state = createFixtureState();
   const conv = state.conversations["conv-session-1"];
   conv.workRequests[0].status = "failed";
+  conv.workRequests[0].retryable = true;
   conv.attempts[0].status = "failed";
   conv.attempts[0].errorMessage = "provider exited unexpectedly";
   conv.pendingRequests = [];
@@ -2689,6 +2705,7 @@ test("streams live text_delta events, retries a failed request, and hides retry 
     commandId: "cmd-2",
     prompt: "Try a different approach.",
     status: "queued",
+    retryable: false,
     createdAtMs: now,
     updatedAtMs: now,
   });
@@ -2806,6 +2823,10 @@ test("renders the same safe rich content in task and workspace transcripts", asy
     "| --- | --- |",
     "| api | Checks passed |",
     "",
+    "![Scoped image](devcroft:media/med-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
+    "",
+    "![Same image](devcroft:media/med-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
+    "",
     "![Release chart](devcroft:artifact/art-rich/2/img/chart.png)",
     "",
     "![Unavailable screenshot](devcroft:artifact/art-rich/2/missing.png)",
@@ -2831,6 +2852,7 @@ test("renders the same safe rich content in task and workspace transcripts", asy
     const id = snap.summary.conversationId;
     snap.items = [{ ...task.items[0], itemId: `${id}-rich`, role: "assistant", conversationId: id, content: markdown }];
   }
+  const mediaScopes: string[] = [];
   let diagramRenders = 0;
   const app = await open("./App.tsx", {
     width: 1440,
@@ -2839,6 +2861,10 @@ test("renders the same safe rich content in task and workspace transcripts", asy
     host: {},
     modules: { "devcroft/native": {
       ...buildNativeMocks(state),
+      "ContentHost.getConversationMedia": async ({ requestingConversationId }: { requestingConversationId: string }) => {
+        mediaScopes.push(requestingConversationId);
+        return { src: `data:image/png;base64,${png}`, width: 1200, height: 600, filename: "chart.png" };
+      },
       "DiagramRenderer.renderMermaid": async (source: string) => {
         expect(source.trim()).toBe(mermaid);
         diagramRenders += 1;
@@ -2893,6 +2919,8 @@ test("renders the same safe rich content in task and workspace transcripts", asy
   await app.waitFor("label:Mermaid diagram");
   await app.waitFor("Checks passed");
   expect(diagramRenders).toBe(1);
+  await app.waitFor("label:Enlarge Scoped image");
+  expect(mediaScopes).toEqual(["conv-session-1", chatId]);
   await app.press("label:Add rate limiting");
   await app.waitFor("label:Enlarge Release chart");
   await app.press("label:Enlarge Release chart");
@@ -3062,6 +3090,44 @@ test("opens a local session draft and creates the session with its first message
   const followup = state.calls.find(({ name }) => name === "ThreadHost.enqueueWork");
   expect(followup?.args[3]).toBe("conv-session-3");
   expect(followup?.args[7]).toBe(creates[0].args[7]);
+});
+
+test("session creation moves only later text and screenshots into the follow-up draft", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const create = mocks["WorkspaceHost.createSession"];
+  let finish: (() => void) | undefined;
+  mocks["WorkspaceHost.createSession"] = async request => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return create(request);
+  };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": mocks },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:New Session");
+  await app.type("label:Message", "First prompt");
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/first.png"]);
+  await app.waitFor("label:Remove attachment first.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => !!finish);
+  await app.clear("label:Message");
+  await app.type("label:Message", "Follow-up");
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/next.png"]);
+  await app.waitFor("label:Remove attachment next.png");
+  finish!();
+  await app.waitFor("label:Rename session First prompt");
+  await app.waitFor("label:Remove attachment next.png");
+  expect(app.shows("label:Remove attachment first.png")).toBe(false);
+  expect(app.value("label:Message")).toBe("Follow-up");
+  const initial = state.calls.find(c => c.name === "WorkspaceHost.createSession")!;
+  expect(JSON.parse(String(initial.args[8])).map((a: { name: string }) => a.name)).toEqual(["first.png"]);
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some(c => c.name === "ThreadHost.enqueueWork"));
+  const sent = state.calls.find(c => c.name === "ThreadHost.enqueueWork")!;
+  expect(sent.args[3]).toBe("conv-session-3");
+  expect(JSON.parse(String(sent.args[10])).map((a: { name: string }) => a.name)).toEqual(["next.png"]);
 });
 
 test("a session created while viewing Tasks leaves no submitted draft behind", async () => {
@@ -6067,6 +6133,8 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         status: "running",
         createdAtMs: now - 3500,
         updatedAtMs: now - 1000,
+        cancelledWhileQueued: false,
+        retryable: false,
       },
       {
         requestId: "req-child-2",
@@ -6085,6 +6153,8 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
         status: "queued",
         createdAtMs: now - 800,
         updatedAtMs: now - 800,
+        cancelledWhileQueued: false,
+        retryable: false,
       },
     ],
     attempts: [
@@ -8897,7 +8967,12 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   await app.press("label:Close image preview");
   const pasted = state.calls.find(c => c.name === "HostBridge.savePastedImage")!;
   expect(pasted.args[0]).toBe("image/png");
-  expect(String(pasted.args[1]).startsWith("iVBORw0KGgo")).toBe(true);
+  expect((pasted.args[1] as Uint8Array)[0]).toBe(137);
+  expect(state.calls.filter(c => c.name === "HostBridge.draftOriginal").length).toBe(2);
+  await app.press("label:Add context or attachment");
+  await app.press("label:Capture screenshot");
+  await app.waitFor("label:Attached image captured.png");
+  await app.press("label:Remove attachment captured.png");
   await app.paste("label:Message", { text: "Check these screenshots" });
   await app.press("label:Send message");
   await app.waitUntil(() => state.calls.some((c) => c.name === "ThreadHost.enqueueWork"));
@@ -8909,6 +8984,7 @@ test("Phase 2: execution controls, custom MCP servers, composer autocomplete, an
   });
   expect(String(enqueueCall.args[8]).includes("Check these screenshots")).toBe(true);
   const anchorsArr = JSON.parse(enqueueCall.args[10] as string) as Array<{ kind: string; name: string }>;
+  expect(String(enqueueCall.args[10]).includes("base64")).toBe(false);
   expect(anchorsArr.map((a) => `${a.kind}:${a.name}`)).toEqual([
     "file_attachment:clipboard-pasted.png",
     "file_attachment:mock-screenshot.png",
@@ -12051,6 +12127,10 @@ test("PR review conversation streams canonical text_delta, tool_activity, and cl
   await app.waitUntil(() => !app.shows(activityLabel));
   expect(prConvGetCount).toBe(1);
   expect(draftListCount).toBe(1);
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/pr%20review.png"]);
+  await app.waitFor("label:Attached image pr review.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some(c => c.name === "ThreadHost.enqueueWork" && c.args[3] === prConvId && c.args[8] === ""));
 });
 
 test("General Chats batches rapid text_delta chunks and clears live buffers on attempt_settled", async () => {
@@ -13339,6 +13419,8 @@ test("session chat renders queued tray with cancel/edit, live interleaved turn a
     status: "queued",
     createdAtMs: now - 2000,
     updatedAtMs: now - 2000,
+    cancelledWhileQueued: false,
+    retryable: false,
   });
   conv.items.push({
     itemId: "item-queued-user",
@@ -14078,4 +14160,843 @@ test("Run in Child resolves the parent when only a subtask is linked", async () 
   await app.press("label:Run subtask #8 in Child");
   await app.waitFor("label:Child thread prompt");
   expect(app.value("label:Child thread prompt")?.includes("Enforce account quotas.")).toBe(true);
+});
+
+function draftImage(path: string) {
+  return { path, name: path.split("/").pop()!, mimeType: "image/png", width: 1200, height: 600,
+    thumbnailDataUrl: `data:image/png;base64,${artifactPixel}` };
+}
+
+const mediaFixture = {
+  kind: "media", media_id: "med-0123456789abcdef0123456789abcdef",
+  width: 1200, height: 600, name: "screenshot.png", mime_type: "image/png", size_bytes: 1024,
+};
+
+test("Conversation images use scoped thumbnails, legacy locators and on-demand originals", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const requests: import("devcroft/native").ConversationMediaInput[] = [];
+  const legacy: import("devcroft/native").LegacyImageInput[] = [];
+  const image = { src: `data:image/png;base64,${artifactPixel}`, filename: "screenshot.png", width: 1200, height: 600 };
+  const user = conv.items[0];
+  user.content = "";
+  user.anchorsJson = JSON.stringify([mediaFixture, { kind: "file_attachment", path: "/not-readable/old.png", name: "old.png", mime_type: "image/png" }]);
+  conv.items[1].content = `![Agent capture](devcroft:media/${mediaFixture.media_id})\n\n![Image body](devcroft:artifact/art-image/2)`;
+  const app = await open("./App.tsx", {
+    width: 1440, height: 1400, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.getConversationMedia": async (req: import("devcroft/native").ConversationMediaInput) => {
+        requests.push(req);
+        return image;
+      },
+      "ContentHost.getLegacyAttachmentImage": async (req: import("devcroft/native").LegacyImageInput) => {
+        legacy.push(req);
+        return image;
+      },
+      "ContentHost.getArtifact": async () => ({ artifact: { mimeType: "image/png" }, content: image.src }),
+    } },
+  });
+  await app.waitFor("label:Enlarge Agent capture");
+  await app.waitFor("label:Enlarge Image body");
+  await app.waitFor("label:Attached image screenshot.png");
+  expect(app.shows(`id:user-bubble-${user.itemId}`)).toBe(false);
+  expect(requests.every(r => r.requestingConversationId === conv.summary.conversationId && r.maxEdgePx > 0)).toBe(true);
+  expect(legacy[0].timelineItemSeq).toBe(user.itemSeq);
+  expect(legacy[0].anchorIndex).toBe(1);
+  await app.press("label:Enlarge Agent capture");
+  await app.waitFor("label:Copy Image");
+  await app.waitFor("1200×600");
+  expect(requests.filter(r => !r.maxEdgePx).length).toBe(1);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("label:Close image preview"));
+  await app.press("label:Attached image old.png");
+  await app.waitUntil(() => legacy.some(r => !r.maxEdgePx));
+});
+
+test("Queued screenshot editing requires a confirmed cancellation and keeps mixed anchor order", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const anchors = [mediaFixture, { kind: "artifact", artifact_id: "art-" + "b".repeat(32), rev: 2,
+    selection: { kind: "document", quote: "Spec" } }];
+  conv.summary.queuedCount = 1;
+  conv.workRequests.push({ ...conv.workRequests[0], requestId: "edit", commandId: "previous", prompt: "",
+    status: "queued", anchorsJson: JSON.stringify(anchors), ownerAttemptId: "" });
+  const mocks = buildNativeMocks(state);
+  const cancel = mocks["ThreadHost.cancelQueuedWork"];
+  let admitted = true;
+  mocks["ThreadHost.cancelQueuedWork"] = async req => admitted ? { workRequest: null, deduplicated: false } : cancel(req);
+  const app = await open("./App.tsx", {
+    width: 1440, height: 1050, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": { ...mocks,
+      "ContentHost.getConversationMedia": async () => ({ src: draftImage("x").thumbnailDataUrl, width: 1200, height: 600, filename: "screenshot.png" }),
+    } },
+  });
+  await app.waitFor("label:Edit queued message");
+  await app.press("label:Edit queued message");
+  await app.waitFor("The queued message could not be cancelled. Your draft is unchanged.");
+  expect(app.shows("label:Attached image screenshot.png")).toBe(false);
+  admitted = false;
+  await app.press("label:Edit queued message");
+  await app.waitFor("label:Attached image screenshot.png");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some(c => c.name === "ThreadHost.enqueueWork"));
+  const sent = state.calls.find(c => c.name === "ThreadHost.enqueueWork")!;
+  expect(sent.args[0] === "previous").toBe(false);
+  expect(sent.args[8]).toBe("");
+  expect(JSON.parse(String(sent.args[10]))).toEqual(anchors);
+});
+
+function mockCancelledReplay(state: MockState, mocks: ReturnType<typeof buildNativeMocks>) {
+  const enqueue = mocks["ThreadHost.enqueueWork"];
+  const attempts: import("devcroft/native").ThreadEnqueueWorkInput[] = [];
+  mocks["ThreadHost.enqueueWork"] = async request => {
+    attempts.push(request);
+    if (attempts.length === 1) throw new Error("Enqueue interrupted");
+    if (request.commandId !== attempts[0].commandId) return enqueue(request);
+    const conv = state.conversations[request.conversationId];
+    const workRequest = {
+      ...state.conversations["conv-session-1"].workRequests[0],
+      conversationId: request.conversationId, commandId: request.commandId,
+      prompt: request.prompt, anchorsJson: request.anchorsJson,
+      status: "cancelled", cancelledWhileQueued: true,
+    };
+    conv.summary.revision = 42;
+    return { workRequest, attempt: null, userItem: null, conversationRevision: 42, deduplicated: true };
+  };
+  return attempts;
+}
+
+test("General screenshot retries reuse the command until cancellation and refresh the revision before resending", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const attempts = mockCancelledReplay(state, mocks);
+  const app = await open("./App.tsx", { width: 1200, height: 880, platform: "macos", clock: {}, host: {}, modules: { "devcroft/native": mocks } });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:General");
+  await app.waitFor("label:New General Chat");
+  await app.press("label:New General Chat");
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/only.png"]);
+  await app.waitFor("label:Attached image only.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => attempts.length === 1);
+  await app.waitFor("label:Attached image only.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => attempts.length === 2);
+  expect(attempts[0].prompt).toBe("");
+  expect(attempts[1]).toEqual(attempts[0]);
+  await app.waitUntil(() => app.texts().some(t => t.includes("Send again to submit your draft")));
+  expect(app.shows("label:Attached image only.png")).toBe(true);
+  await app.press("label:Send message");
+  await app.waitUntil(() => attempts.length === 3);
+  expect(attempts[2].commandId).not.toBe(attempts[0].commandId);
+  expect(attempts[2].anchorsJson).toBe(attempts[0].anchorsJson);
+  expect(attempts[2].expectedRevision).toBe(42);
+  expect(state.calls.filter(c => c.name === "ThreadHost.createConversation").length).toBe(1);
+});
+
+async function pendingEditFixture(mode: "navigate" | "type" | "lost" | "admit" | "offline") {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const anchors = [{ kind: "file_attachment", path: "/host/attachments/private.png", name: "legacy.png", mime_type: "image/png" }, mediaFixture];
+  conv.summary.queuedCount = 1;
+  const queued = { ...conv.workRequests[0], requestId: "queued-edit", prompt: "Saved text", status: "queued",
+    anchorsJson: JSON.stringify(anchors), ownerAttemptId: "" };
+  conv.workRequests.push(queued);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const mocks = buildNativeMocks(state);
+  const cancel = mocks["ThreadHost.cancelQueuedWork"];
+  let started = false;
+  let offline = false;
+  const snapshot = mocks["ThreadHost.getConversation"];
+  mocks["ThreadHost.getConversation"] = async req => {
+    if (offline) throw new Error("Connection closed");
+    return snapshot(req);
+  };
+  mocks["ThreadHost.cancelQueuedWork"] = async req => {
+    started = true;
+    await gate;
+    if (mode === "admit") {
+      queued.status = "running";
+      throw new Error("already admitted");
+    }
+    const result = await cancel(req);
+    offline = mode === "offline";
+    if (offline || mode === "lost") throw new Error("response lost");
+    return result;
+  };
+  const image = async () => ({ src: draftImage("x").thumbnailDataUrl, width: 1200, height: 600, filename: "legacy.png" });
+  const app = await open("./App.tsx", { width: 1440, height: 1050, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": { ...mocks, "ContentHost.getLegacyAttachmentImage": image, "ContentHost.getConversationMedia": image } } });
+  await app.waitFor("label:Edit queued message");
+  await app.press("label:Edit queued message");
+  await app.waitUntil(() => started);
+  return { app, state, release, queued, reconnect: () => { offline = false; } };
+}
+
+test("Queued edit returns to the originating session after navigation and reuses a typed legacy locator", async () => {
+  const { app, state, release, queued } = await pendingEditFixture("navigate");
+  await app.press("label:Workspace Tasks");
+  await app.waitUntil(() => !app.shows("label:Message"));
+  release();
+  await app.waitUntil(() => queued.status === "cancelled");
+  await app.press("label:Sessions");
+  await app.waitFor("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "Saved text");
+  expect(app.shows("label:Retry last request")).toBe(false);
+  await app.press("label:Send message");
+  await app.waitUntil(() => state.calls.some(c => c.name === "ThreadHost.enqueueWork"));
+  const sent = state.calls.find(c => c.name === "ThreadHost.enqueueWork")!;
+  expect(JSON.parse(String(sent.args[10]))).toEqual([{ kind: "legacy_attachment", request_id: queued.requestId, anchor_index: 0 }, mediaFixture]);
+});
+
+test("Queued edit preserves concurrent typing and offers separate recovery", async () => {
+  const { app, release } = await pendingEditFixture("type");
+  await app.type("label:Message", "New text");
+  release();
+  await app.waitFor("label:Restore queued message");
+  expect(app.value("label:Message")).toBe("New text");
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("backspace");
+  await app.press("label:Restore queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Saved text");
+  await app.waitFor("label:Attached image legacy.png");
+});
+
+test("Queued edit reconciles a lost cancellation response against the host", async () => {
+  const { app, release } = await pendingEditFixture("lost");
+  release();
+  await app.waitUntil(() => app.value("label:Message") === "Saved text");
+  await app.waitFor("label:Attached image legacy.png");
+  expect(app.shows("label:Retry last request")).toBe(false);
+});
+
+test("Queued edit never restores an admitted request", async () => {
+  const { app, release } = await pendingEditFixture("admit");
+  release();
+  await app.waitFor("The queued message could not be cancelled. Your draft is unchanged.");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("label:Restore queued message")).toBe(false);
+});
+
+test("General screenshot draft retries revision conflict with fresh receipt", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const enqueue = mocks["ThreadHost.enqueueWork"];
+  const calls: import("devcroft/native").ThreadEnqueueWorkInput[] = [];
+  mocks["ThreadHost.enqueueWork"] = async req => {
+    calls.push(req);
+    if (calls.length === 1) {
+      state.conversations[req.conversationId].summary.revision = 43;
+      throw new Error("conversation revision mismatch: expected 1, actual 43");
+    }
+    return enqueue(req);
+  };
+  const app = await open("./App.tsx", { width: 1200, height: 880, platform: "macos", clock: {}, host: {}, modules: { "devcroft/native": mocks } });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:General");
+  await app.waitFor("label:New General Chat");
+  await app.press("label:New General Chat");
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/only.png"]);
+  await app.waitFor("label:Attached image only.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 1);
+  await app.waitFor("label:Attached image only.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 2);
+  expect(calls[1].commandId === calls[0].commandId).toBe(false);
+  expect(calls[1].expectedRevision).toBe(43);
+  expect(calls[1].anchorsJson).toBe(calls[0].anchorsJson);
+  expect(calls[1].prompt).toBe("");
+  await app.waitUntil(() => !app.shows("label:Remove attachment only.png"));
+});
+
+test("Queued edit stays recoverable when both cancellation and snapshot responses are lost", async () => {
+  const { app, release, reconnect } = await pendingEditFixture("offline");
+  release();
+  await app.waitFor("label:Check queued message");
+  expect(app.value("label:Message")).toBe("");
+  reconnect();
+  await app.press("label:Check queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Saved text");
+  await app.waitFor("label:Remove attachment legacy.png");
+});
+
+test("Queued edit survives a stale queued snapshot after lost cancellation and restores on late commit", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  conv.summary.queuedCount = 1;
+  const queued = {
+    ...conv.workRequests[0],
+    requestId: "queued-stale-race",
+    commandId: "cmd-stale-race",
+    prompt: "Stale race draft",
+    status: "queued",
+    anchorsJson: JSON.stringify([mediaFixture]),
+    ownerAttemptId: "",
+  };
+  conv.workRequests.push(queued);
+  const mocks = buildNativeMocks(state);
+  let cancelCalls = 0;
+  mocks["ThreadHost.cancelQueuedWork"] = async () => {
+    cancelCalls += 1;
+    // First call times out BEFORE the host commits cancellation, so the immediate
+    // recovery snapshot still sees status === "queued".
+    if (cancelCalls === 1) throw new Error("RPC timed out");
+    queued.status = "cancelled";
+    queued.cancelledWhileQueued = true;
+    conv.summary.queuedCount = 0;
+    return { workRequest: queued, deduplicated: true };
+  };
+  const image = async () => ({ src: draftImage("x").thumbnailDataUrl, width: 1200, height: 600, filename: "shot.png" });
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 1050,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft/native": { ...mocks, "ContentHost.getConversationMedia": image } },
+  });
+  await app.waitFor("label:Edit queued message");
+  await app.press("label:Edit queued message");
+  // Stale "queued" snapshot must keep the edit uncertain/recoverable, NOT discard it.
+  await app.waitFor("label:Check queued message");
+  expect(app.value("label:Message")).toBe("");
+  // Host now commits cancellation late (or retries idempotently on check).
+  queued.status = "cancelled";
+  queued.cancelledWhileQueued = true;
+  conv.summary.queuedCount = 0;
+  await app.press("label:Check queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Stale race draft");
+  await app.waitFor("label:Remove attachment screenshot.png");
+});
+
+test("Cancelling an unrelated queued message preserves another submission's idempotency receipt", async () => {
+  const state = createFixtureState();
+  const mocks = buildNativeMocks(state);
+  const enqueue = mocks["ThreadHost.enqueueWork"];
+  const calls: import("devcroft/native").ThreadEnqueueWorkInput[] = [];
+  let failOnce = true;
+  mocks["ThreadHost.enqueueWork"] = async (req) => {
+    calls.push(req);
+    if (req.prompt === "Queued A") {
+      const res = await enqueue(req);
+      const conv = state.conversations[req.conversationId];
+      const item = conv.workRequests.find((w) => w.prompt === "Queued A");
+      if (item) {
+        item.commandId = req.commandId;
+        item.status = "queued";
+      }
+      conv.summary.queuedCount = 1;
+      return res;
+    }
+    if (req.prompt === "Submission B" && failOnce) {
+      failOnce = false;
+      // Simulate host committing B, then transport failing before client receives response.
+      await enqueue(req);
+      throw new Error("Transport closed after commit");
+    }
+    return enqueue(req);
+  };
+  const app = await open("./App.tsx", {
+    width: 1200,
+    height: 880,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft/native": mocks },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Workspace");
+  await app.press("label:General");
+  await app.waitFor("label:New General Chat");
+  await app.press("label:New General Chat");
+
+  // Seed an already-queued message A in the new general chat.
+  await app.type("label:Message", "Queued A");
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 1);
+  await app.waitFor("label:Remove queued message");
+  const genConv = state.conversations[calls[0].conversationId];
+
+  // Submit B with an image: host commits B, response is lost -> receipt for B retained.
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/b.png"]);
+  await app.waitFor("label:Attached image b.png");
+  await app.type("label:Message", "Submission B");
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 2);
+  const cmdB1 = calls[1].commandId;
+
+  // Cancel unrelated queued message A (different commandId).
+  await app.press("label:Remove queued message");
+  await app.waitUntil(() => genConv.workRequests[0].status === "cancelled");
+
+  // Retry unchanged B -> must reuse B's original commandId so host deduplicates instead of duplicating!
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 3);
+  expect(calls[2].commandId).toBe(cmdB1);
+  expect(calls[2].prompt).toBe("Submission B");
+});
+
+test("PR navigation and cancelled replays preserve a recovered screenshot draft", async () => {
+  const state = createFixtureState();
+  const basePr: PullRequestDto = {
+    taskIds: [],
+    pullRequestId: "pr-101",
+    workspaceId: "ws-1",
+    workspaceRepoId: "repo-1",
+    repoName: "api-server",
+    prNumber: 101,
+    title: "First PR with screenshot draft",
+    body: "Body 1",
+    author: "emruz",
+    state: "open",
+    isDraft: false,
+    baseRef: "main",
+    headRef: "feat/one",
+    baseOid: "aaaa1111",
+    headOid: "bbbb2222",
+    reviewDecision: "REVIEW_REQUIRED",
+    url: "https://github.com/example/api/pull/101",
+    refreshError: "",
+    labels: [],
+    checksJson: "[]",
+    unresolvedThreads: 0,
+    additions: 10,
+    deletions: 2,
+    watched: true,
+    participating: true,
+    authoredByMe: true,
+    reviewRequested: false,
+    sessionId: "",
+    updatedAtMs: Date.now() - 10_000,
+    syncedAtMs: Date.now(),
+  };
+  const secondPr: PullRequestDto = {
+    ...basePr,
+    pullRequestId: "pr-102",
+    prNumber: 102,
+    title: "Second PR for navigation",
+    headRef: "feat/two",
+  };
+  const prConv1 = {
+    ...clone(state.conversations["conv-session-1"]),
+    summary: {
+      ...clone(state.conversations["conv-session-1"].summary),
+      conversationId: "conv-pr-101",
+      kind: "pr_review",
+      sessionId: "",
+      pullRequestId: basePr.pullRequestId,
+      title: "PR #101 review",
+      queuedCount: 1,
+    },
+    items: [],
+    attempts: [],
+    workRequests: [{
+      ...clone(state.conversations["conv-session-1"].workRequests[0]),
+      requestId: "pr-queued-101",
+      commandId: "cmd-pr-queued-101",
+      conversationId: "conv-pr-101",
+      prompt: "Recovered PR screenshot note",
+      status: "queued",
+      anchorsJson: JSON.stringify([mediaFixture]),
+      ownerAttemptId: "",
+    }],
+  };
+  const prConv2 = {
+    ...clone(prConv1),
+    summary: {
+      ...clone(prConv1.summary),
+      conversationId: "conv-pr-102",
+      pullRequestId: secondPr.pullRequestId,
+      title: "PR #102 review",
+      queuedCount: 0,
+    },
+    workRequests: [],
+  };
+  state.conversations["conv-pr-101"] = prConv1;
+  state.conversations["conv-pr-102"] = prConv2;
+
+  const baseMocks = buildNativeMocks(state);
+  const attempts = mockCancelledReplay(state, baseMocks);
+  const image = async () => ({ src: draftImage("x").thumbnailDataUrl, width: 1200, height: 600, filename: "shot.png" });
+  const mocks = {
+    ...baseMocks,
+    "ContentHost.listPullRequests": async () => [{ ...basePr }, { ...secondPr }],
+    "ContentHost.syncPullRequests": async () => [{ ...basePr }, { ...secondPr }],
+    "ContentHost.getPullRequest": async ({ pullRequestId }: import("devcroft/native").ContentGetPullRequestInput) =>
+      pullRequestId === secondPr.pullRequestId ? { ...secondPr } : { ...basePr },
+    "ContentHost.getPullRequestDiff": async ({ pullRequestId }: import("devcroft/native").ContentGetPullRequestDiffInput) => ({
+      pullRequestId,
+      baseOid: basePr.baseOid,
+      headOid: basePr.headOid,
+      diffText: "",
+      files: [],
+    }),
+    "ContentHost.listPullRequestComments": async () => [],
+    "ContentHost.listPrDraftComments": async () => [],
+    "ContentHost.getConversationMedia": image,
+  };
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 1050,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft/native": mocks },
+  });
+  await app.waitFor("label:Pull Requests");
+  await app.press("label:Pull Requests");
+  await app.waitFor("First PR with screenshot draft");
+  await app.press("First PR with screenshot draft");
+  await app.press("First PR with screenshot draft");
+  await app.waitFor("label:Edit queued message");
+  await app.press("label:Edit queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Recovered PR screenshot note");
+  await app.waitFor("label:Remove attachment screenshot.png");
+
+  // Navigate to PR #102, then back to PR #101 -> recovered draft & screenshot must persist!
+  await app.press("label:Back to pull requests");
+  await app.waitFor("Second PR for navigation");
+  await app.press("Second PR for navigation");
+  await app.press("Second PR for navigation");
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Back to pull requests");
+  await app.waitFor("First PR with screenshot draft");
+  await app.press("First PR with screenshot draft");
+  await app.press("First PR with screenshot draft");
+  await app.waitUntil(() => app.value("label:Message") === "Recovered PR screenshot note");
+  await app.waitFor("label:Remove attachment screenshot.png");
+  await app.press("label:Send message");
+  await app.waitUntil(() => attempts.length === 1);
+  await app.press("label:Send message");
+  await app.waitUntil(() => app.texts().some(t => t.includes("Send again to submit your draft")));
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(app.value("label:Message")).toBe("Recovered PR screenshot note");
+  expect(app.shows("label:Remove attachment screenshot.png")).toBe(true);
+  await app.press("label:Send message");
+  await app.waitUntil(() => attempts.length === 3);
+  expect(attempts[2].commandId).not.toBe(attempts[0].commandId);
+  expect(attempts[2].anchorsJson).toBe(attempts[0].anchorsJson);
+});
+
+test("Queued edit of previously admitted retry recovers when cancellation response is lost", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const retryReqId = "queued-retry-with-attempt";
+  conv.summary.queuedCount = 1;
+  const queuedRetry = {
+    ...conv.workRequests[0],
+    requestId: retryReqId,
+    commandId: "cmd-queued-retry",
+    prompt: "Retry screenshot prompt",
+    status: "queued",
+    anchorsJson: JSON.stringify([mediaFixture]),
+    ownerAttemptId: "",
+    cancelledWhileQueued: false,
+    retryable: false,
+  };
+  conv.workRequests.push(queuedRetry);
+  conv.attempts.push({
+    ...conv.attempts[0],
+    attemptId: "att-prior-failed",
+    requestId: retryReqId,
+    attemptNo: 1,
+    status: "failed",
+  });
+  const mocks = buildNativeMocks(state);
+  mocks["ThreadHost.cancelQueuedWork"] = async () => {
+    // Host commits cancellation with authoritative cancelledWhileQueued=true,
+    // then the RPC response is lost on the wire.
+    queuedRetry.status = "cancelled";
+    queuedRetry.cancelledWhileQueued = true;
+    queuedRetry.retryable = true;
+    conv.summary.queuedCount = 0;
+    throw new Error("Transport dropped after commit");
+  };
+  const image = async () => ({ src: draftImage("x").thumbnailDataUrl, width: 1200, height: 600, filename: "shot.png" });
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 1050,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft/native": { ...mocks, "ContentHost.getConversationMedia": image } },
+  });
+  await app.waitFor("label:Edit queued message");
+  await app.press("label:Edit queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Retry screenshot prompt");
+  await app.waitFor("label:Remove attachment screenshot.png");
+  expect(app.shows("The queued message could not be cancelled. Your draft is unchanged.")).toBe(false);
+});
+
+test("Late cancellation via Check queued message invalidates the cancelled workspace receipt", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const seedQueued = {
+    ...conv.workRequests[0],
+    requestId: "seed-media-queued",
+    commandId: "cmd-seed-media",
+    prompt: "Late cancel receipt check",
+    status: "queued",
+    anchorsJson: JSON.stringify([mediaFixture]),
+    ownerAttemptId: "",
+    cancelledWhileQueued: false,
+    retryable: false,
+  };
+  conv.workRequests.push(seedQueued);
+  conv.summary.queuedCount = 1;
+
+  const mocks = buildNativeMocks(state);
+  const baseEnqueue = mocks["ThreadHost.enqueueWork"];
+  const baseCancel = mocks["ThreadHost.cancelQueuedWork"];
+  const calls: import("devcroft/native").ThreadEnqueueWorkInput[] = [];
+  let dropFirstEnqueue = true;
+  let queuedWork: import("devcroft/native").WorkRequestDto | undefined;
+  mocks["ThreadHost.enqueueWork"] = async (req) => {
+    calls.push(req);
+    if (dropFirstEnqueue) {
+      dropFirstEnqueue = false;
+      await baseEnqueue(req);
+      queuedWork = conv.workRequests[conv.workRequests.length - 1];
+      if (queuedWork) {
+        queuedWork.commandId = req.commandId;
+        queuedWork.status = "queued";
+        queuedWork.cancelledWhileQueued = false;
+        queuedWork.retryable = false;
+      }
+      conv.summary.queuedCount = 1;
+      throw new Error("Enqueue response lost after commit");
+    }
+    return baseEnqueue(req);
+  };
+  let lateCancelPhase = false;
+  mocks["ThreadHost.cancelQueuedWork"] = async (req) => {
+    if (!lateCancelPhase) {
+      return baseCancel(req);
+    }
+    // Lose the cancellation response while leaving snapshot stale ("queued").
+    throw new Error("Cancel response lost before snapshot refresh");
+  };
+  const image = async () => ({ src: draftImage("x").thumbnailDataUrl, width: 1200, height: 600, filename: "shot.png" });
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 1050,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft/native": { ...mocks, "ContentHost.getConversationMedia": image } },
+  });
+
+  // 1. Pull an existing MediaAnchor + prompt into the composer so both submissions share
+  //    the exact same (scope, payload) receipt key.
+  await app.waitFor("label:Edit queued message");
+  await app.press("label:Edit queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Late cancel receipt check");
+  await app.waitFor("label:Remove attachment screenshot.png");
+
+  // 2. Submit with lost enqueue response -> host commits queued work, desktop retains receipt.
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 1);
+  const firstCommandId = calls[0].commandId;
+  const firstAnchorsJson = calls[0].anchorsJson;
+
+  // Clear local draft and refresh view so the committed queued message renders in the tray.
+  await app.type("label:Message", "");
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("backspace");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  await app.press("label:Remove attachment screenshot.png");
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-session-1",
+    kind: "work_request_queued",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Edit queued message");
+
+  // 3. Edit the queued message: cancel RPC throws while snapshot still reports "queued".
+  lateCancelPhase = true;
+  await app.press("label:Edit queued message");
+  await app.waitFor("label:Check queued message");
+
+  // 4. Host commits cancellation late; user confirms via "Check queued message".
+  if (queuedWork) {
+    queuedWork.status = "cancelled";
+    queuedWork.cancelledWhileQueued = true;
+    conv.summary.queuedCount = 0;
+  }
+  await app.press("label:Check queued message");
+  await app.waitUntil(() => app.value("label:Message") === "Late cancel receipt check");
+  await app.waitFor("label:Remove attachment screenshot.png");
+
+  // 5. Resubmit identical (MediaAnchor + prompt) -> MUST use a fresh commandId!
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 2);
+  expect(calls[1].anchorsJson).toBe(firstAnchorsJson);
+  expect(calls[1].prompt).toBe("Late cancel receipt check");
+  expect(calls[1].commandId).not.toBe(firstCommandId);
+});
+
+test("Retry affordance follows authoritative host retryable provenance", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  conv.items = [];
+  conv.attempts = [{
+    ...conv.attempts[0],
+    attemptId: "att-legacy-cancelled",
+    requestId: "req-legacy-cancelled",
+    status: "cancelled",
+  }];
+  conv.workRequests = [{
+    ...conv.workRequests[0],
+    requestId: "req-legacy-cancelled",
+    sourceKind: "user",
+    status: "cancelled",
+    ownerAttemptId: "att-legacy-cancelled",
+    cancelledWhileQueued: false,
+    retryable: false,
+  }];
+  const mocks = buildNativeMocks(state);
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 1050,
+    platform: "macos",
+    clock: {},
+    host: {},
+    modules: { "devcroft/native": mocks },
+  });
+  await app.waitFor("label:Message");
+  expect(app.shows("label:Retry last request")).toBe(false);
+
+  // When host marks retryable=true (even when user timeline item is paginated off-screen),
+  // desktop must offer Retry.
+  conv.workRequests[0].retryable = true;
+  await app.host.send("devcroft:event", {
+    seq: 0,
+    scope: "conversation:conv-session-1",
+    kind: "attempt_settled",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", attempt_id: "att-legacy-cancelled" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Retry last request");
+});
+
+async function resendAfterLostRemoval(beforeSnapshot: boolean) {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  const mocks = buildNativeMocks(state);
+  const enqueue = mocks["ThreadHost.enqueueWork"];
+  const read = mocks["ThreadHost.getConversation"];
+  const calls: import("devcroft/native").ThreadEnqueueWorkInput[] = [];
+  const queued = { ...conv.workRequests[0], requestId: "lost-remove", status: "queued" };
+  mocks["ThreadHost.enqueueWork"] = async req => {
+    calls.push(req);
+    if (calls.length > 1) {
+      if (req.commandId !== queued.commandId) return enqueue(req);
+      return { workRequest: { ...queued }, attempt: null, userItem: null, conversationRevision: 2, deduplicated: true };
+    }
+    queued.commandId = req.commandId;
+    queued.prompt = req.prompt;
+    queued.anchorsJson = req.anchorsJson;
+    conv.workRequests.push(queued);
+    conv.summary.queuedCount = 1;
+    throw new Error("Lost enqueue response");
+  };
+  let removing = false;
+  let sawStale = false;
+  mocks["ThreadHost.cancelQueuedWork"] = async () => {
+    removing = true;
+    throw new Error("Lost removal response");
+  };
+  mocks["ThreadHost.getConversation"] = async req => {
+    const snapshot = await read(req);
+    if (removing && snapshot.workRequests.some(r => r.requestId === queued.requestId && r.status === "queued")) {
+      sawStale = true;
+    }
+    return snapshot;
+  };
+  const app = await open("./App.tsx", {
+    width: 1440, height: 1050, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": mocks },
+  });
+  const refresh = (kind: string) => app.host.send("devcroft:event", {
+    seq: 0, scope: "conversation:conv-session-1", kind,
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Message");
+  await app.dropFiles("id:conversation-composer", ["file:///tmp/remove.png"]);
+  await app.waitFor("label:Attached image remove.png");
+  await app.type("label:Message", "Remove and resend");
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === 1);
+  await refresh("work_request_enqueued");
+  await app.waitFor("label:Remove queued message");
+  await app.press("label:Remove queued message");
+  await app.waitUntil(() => sawStale);
+  queued.status = "cancelled";
+  queued.cancelledWhileQueued = true;
+  conv.summary.queuedCount = 0;
+  if (beforeSnapshot) {
+    await app.press("label:Send message");
+    await app.waitUntil(() => calls.length === 2);
+    expect(calls[1].commandId).toBe(calls[0].commandId);
+    await app.waitUntil(() => app.texts().some(t => t.includes("Send again to submit your draft")));
+    expect(app.shows("label:Attached image remove.png")).toBe(true);
+  } else {
+    await refresh("work_request_cancelled");
+    await app.waitUntil(() => !app.shows("label:Remove queued message"));
+  }
+  await app.press("label:Send message");
+  await app.waitUntil(() => calls.length === (beforeSnapshot ? 3 : 2));
+  const fresh = calls.at(-1)!;
+  expect(fresh.prompt).toBe(calls[0].prompt);
+  expect(fresh.anchorsJson).toBe(calls[0].anchorsJson);
+  expect(fresh.commandId).not.toBe(calls[0].commandId);
+}
+
+test("Remove queued message reconciles a late cancellation after both responses are lost", async () => {
+  await resendAfterLostRemoval(false);
+});
+
+test("Replaying a cancelled enqueue before the snapshot preserves the screenshot draft for a fresh send", async () => {
+  await resendAfterLostRemoval(true);
+});
+
+test("Completed work with a blocked delegation follows host retry eligibility", async () => {
+  const state = createFixtureState();
+  const conv = state.conversations["conv-session-1"];
+  conv.summary.activeAttemptStatus = "unspecified";
+  conv.attempts[0].status = "completed";
+  conv.workRequests[0].status = "completed";
+  conv.workRequests[0].retryable = false;
+  conv.delegations.push({
+    delegationId: "del-blocked", sessionId: conv.summary.sessionId,
+    parentConversationId: "parent", parentAttemptId: "parent-attempt",
+    childConversationId: conv.summary.conversationId, childRequestId: conv.workRequests[0].requestId,
+    batchId: "batch", wakeParent: false, status: "blocked", resultSummary: "",
+    createdAtMs: 1, settledAtMs: 2,
+  });
+  const app = await open("./App.tsx", {
+    width: 1440, height: 1050, platform: "macos", clock: {}, host: {},
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("label:Message");
+  expect(app.shows("label:Retry last request")).toBe(false);
+  expect(app.shows("label:Retry request")).toBe(false);
+  conv.workRequests[0].retryable = true;
+  await app.host.send("devcroft:event", {
+    seq: 0, scope: "conversation:conv-session-1", kind: "attempt_settled",
+    payloadJson: JSON.stringify({ conversation_id: "conv-session-1", attempt_id: "att-1" }),
+    resnapshotRequired: false,
+  });
+  await app.waitFor("label:Retry last request");
+  await app.waitFor("label:Retry request");
 });

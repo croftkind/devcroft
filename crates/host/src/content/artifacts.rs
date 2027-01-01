@@ -28,7 +28,7 @@ mod assets;
 mod topics;
 pub(crate) use anchors::{
     MessageAnchor, extract_prompt_attachments, materialize_file_attachments, parse_message_anchors,
-    prompt_with_artifact_anchors, validate_artifact_anchor, validate_provider_attachments,
+    prompt_with_artifact_anchors, validate_artifact_anchor,
 };
 use assets::{UploadedAsset, load_manifest};
 pub(crate) use assets::{prepare_artifact_assets, receive_artifact_upload};
@@ -873,7 +873,7 @@ fn remove_unpublished_revisions(ws: &WorkspaceDb) -> Result<(), HostError> {
     Ok(())
 }
 
-fn is_generated_name(name: &str, prefix: &str) -> bool {
+pub(crate) fn is_generated_name(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix).is_some_and(|value| {
         value.len() == 32
             && value

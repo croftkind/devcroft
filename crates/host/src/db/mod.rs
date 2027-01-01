@@ -79,6 +79,8 @@ fn install_views(conn: &Connection) -> Result<()> {
         "pull_requests",
         "task_pull_requests",
         "conversations",
+        "conversation_media",
+        "review_media",
         "task_comments",
         "delegations",
         "attempt_checkpoints",

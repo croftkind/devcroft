@@ -492,6 +492,87 @@ export function createStreamingBuffers(): StreamingBuffers {
   };
 }
 
+export type EnqueueReceipt = {
+  commandId: string;
+  expectedRevision?: number;
+};
+
+const enqueueReceiptsByScope = new Map<string, Map<string, EnqueueReceipt>>();
+
+export function enqueueScopeKey(workspaceId: string, profileId: string, conversationId: string) {
+  return JSON.stringify([workspaceId, workspaceId ? "" : profileId, conversationId]);
+}
+
+// Reconcile before view-specific freshness checks. A cancellation can commit
+// after a lost response, even after the initiating composer has unmounted.
+export async function getConversationSnapshot(input: import("devcroft/native").ThreadGetConversationInput) {
+  const snapshot = await ThreadHost.getConversation(input);
+  const scope = enqueueScopeKey(input.workspaceId, input.profileId || snapshot.summary.profileId, input.conversationId);
+  const receipts = enqueueReceiptsByScope.get(scope);
+  if (receipts) {
+    const cancelled = new Set(snapshot.workRequests
+      .filter(request => request.status === "cancelled" && request.cancelledWhileQueued === true)
+      .map(request => request.commandId));
+    for (const [key, receipt] of receipts) {
+      if (cancelled.has(receipt.commandId)) clearEnqueueReceipt(scope, key);
+    }
+  }
+  return snapshot;
+}
+
+export function getOrCreateEnqueueReceipt(
+  scopeKey: string,
+  payloadKey: string,
+  create: () => EnqueueReceipt,
+): EnqueueReceipt {
+  let bucket = enqueueReceiptsByScope.get(scopeKey);
+  if (!bucket) {
+    bucket = new Map();
+    enqueueReceiptsByScope.set(scopeKey, bucket);
+  }
+  const existing = bucket.get(payloadKey);
+  if (existing) return existing;
+  const created = create();
+  bucket.set(payloadKey, created);
+  return created;
+}
+
+export class QueuedMessageCancelled extends Error {
+  constructor() {
+    super("This queued message was cancelled. Send again to submit your draft.");
+  }
+}
+
+// A replay can confirm cancellation before the corresponding snapshot arrives.
+// Retire only this command, and let the composer keep its draft on cancellation.
+export async function enqueueWithReceipt(scopeKey: string, input: import("devcroft/native").ThreadEnqueueWorkInput) {
+  const result = await ThreadHost.enqueueWork(input);
+  invalidateEnqueueReceiptByCommandId(scopeKey, input.commandId);
+  const request = result.workRequest;
+  if (request?.status === "cancelled" && request.cancelledWhileQueued) {
+    throw new QueuedMessageCancelled();
+  }
+}
+
+export function clearEnqueueReceipt(scopeKey: string, payloadKey: string) {
+  const bucket = enqueueReceiptsByScope.get(scopeKey);
+  if (!bucket) return;
+  bucket.delete(payloadKey);
+  if (bucket.size === 0) enqueueReceiptsByScope.delete(scopeKey);
+}
+
+export function invalidateEnqueueReceiptByCommandId(scopeKey: string, commandId?: string) {
+  if (!commandId) return;
+  const bucket = enqueueReceiptsByScope.get(scopeKey);
+  if (!bucket) return;
+  for (const [payloadKey, receipt] of bucket.entries()) {
+    if (receipt.commandId === commandId) {
+      bucket.delete(payloadKey);
+    }
+  }
+  if (bucket.size === 0) enqueueReceiptsByScope.delete(scopeKey);
+}
+
 export type ConversationActionKind = "cancel" | "cancel_queued" | "retry" | "resolve" | "answer";
 
 export type ConversationActionScope = {
@@ -504,7 +585,10 @@ export type ConversationActionScope = {
 export type ConversationActionsOptions = {
   scope: () => ConversationActionScope;
   prefix: string;
-  onAfter?: (action: ConversationActionKind, scope: ConversationActionScope) => Promise<void> | void;
+  onAfter?: (
+    action: ConversationActionKind,
+    scope: ConversationActionScope,
+  ) => Promise<void> | void;
   onError: (msg: string, scope: ConversationActionScope) => void;
   setBusy?: (busy: boolean) => void;
   isBusy?: () => boolean;
@@ -513,13 +597,32 @@ export type ConversationActionsOptions = {
 };
 
 export type ConversationActions = {
-  stopBackgroundWork: (ownerAttemptId: string) => Promise<void>;
-  cancelAttempt: (attemptId: string) => Promise<void>;
-  cancelQueuedWork: (requestId: string) => Promise<void>;
-  retryRequest: (requestId: string) => Promise<void>;
-  resolveUncertain: (attemptId: string, resolution: string) => Promise<void>;
-  answerRequest: (runtimeRequestId: string, decision: string, answerJson: string) => Promise<void>;
+  stopBackgroundWork: (ownerAttemptId: string) => Promise<boolean>;
+  cancelAttempt: (attemptId: string) => Promise<boolean>;
+  cancelQueuedWork: (requestId: string, priorAttempts?: number) => Promise<boolean | undefined>;
+  retryRequest: (requestId: string) => Promise<boolean>;
+  resolveUncertain: (attemptId: string, resolution: string) => Promise<boolean>;
+  answerRequest: (runtimeRequestId: string, decision: string, answerJson: string) => Promise<boolean>;
 };
+
+export function queuedCancellation(
+  snapshot: import("devcroft/native").ConversationSnapshotDto,
+  id: string,
+  priorAttempts = 0,
+): boolean | undefined {
+  const request = snapshot.workRequests.find(r => r.requestId === id);
+  if (!request || request.status === "queued") return undefined;
+  if (request.status === "cancelled") {
+    if (typeof request.cancelledWhileQueued === "boolean") {
+      return request.cancelledWhileQueued;
+    }
+    const attempts = snapshot.attempts.filter(a => a.requestId === id).length;
+    return priorAttempts === 0
+      ? !request.ownerAttemptId && attempts === 0
+      : attempts <= priorAttempts;
+  }
+  return false;
+}
 
 export function createConversationActions(opts: ConversationActionsOptions): ConversationActions {
   const run = async (
@@ -527,21 +630,27 @@ export function createConversationActions(opts: ConversationActionsOptions): Con
     id: string,
     call: (scope: ConversationActionScope) => Promise<unknown>,
   ) => {
-    if (opts.isBusy?.()) return;
+    if (opts.isBusy?.()) return false;
     const scope = opts.scope();
-    if ((!scope.workspaceId && !scope.profileId) || !id) return;
+    if ((!scope.workspaceId && !scope.profileId) || !id) return false;
     const isCurrent = opts.isCurrent ?? (() => true);
     opts.setBusy?.(true);
     opts.onError("", scope);
+    let confirmed = false;
     try {
-      await call(scope);
+      const result = await call(scope);
+      if (result === false) return false;
+      // A failed snapshot refresh cannot undo a confirmed cancellation.
+      confirmed = true;
       if (isCurrent()) {
         await opts.onAfter?.(action, scope);
       }
+      return true;
     } catch (error) {
       if (isCurrent()) {
         opts.onError(String(error), scope);
       }
+      return confirmed;
     } finally {
       if (isCurrent()) {
         opts.setBusy?.(false);
@@ -566,14 +675,52 @@ export function createConversationActions(opts: ConversationActionsOptions): Con
           attemptId,
         }),
       ),
-    cancelQueuedWork: (requestId: string) =>
-      run("cancel_queued", requestId, ({ workspaceId, profileId }) =>
-        ThreadHost.cancelQueuedWork({
-          workspaceId,
-          profileId,
-          requestId,
-        }),
-      ),
+    cancelQueuedWork: async (requestId: string, priorAttempts = 0) => {
+      let uncertain = false;
+      const confirmed = await run(
+        "cancel_queued",
+        requestId,
+        async ({ workspaceId, profileId, conversationId }) => {
+          try {
+            const result = await ThreadHost.cancelQueuedWork({ workspaceId, profileId, requestId });
+            if (result.workRequest?.requestId === requestId && result.workRequest.status === "cancelled") {
+              const targetConvId = conversationId || result.workRequest.conversationId;
+              if (targetConvId) {
+                invalidateEnqueueReceiptByCommandId(
+                  enqueueScopeKey(workspaceId, profileId, targetConvId),
+                  result.workRequest.commandId || undefined,
+                );
+              }
+              return true;
+            }
+            return false;
+          } catch {
+            // A transport failure can arrive before or after the transaction commits.
+          }
+          if (!conversationId) return false;
+          uncertain = true;
+          const snapshot = await getConversationSnapshot({
+            workspaceId,
+            profileId,
+            conversationId,
+            limit: 1,
+            beforeItemSeq: 0,
+          });
+          const req = snapshot.workRequests.find(r => r.requestId === requestId);
+          const result = queuedCancellation(snapshot, requestId, priorAttempts);
+          uncertain = result === undefined;
+          if (result === true) {
+            invalidateEnqueueReceiptByCommandId(
+              enqueueScopeKey(workspaceId, profileId, conversationId),
+              req?.commandId || undefined,
+            );
+            return true;
+          }
+          return false;
+        },
+      );
+      return uncertain ? undefined : confirmed;
+    },
     retryRequest: (requestId: string) =>
       run("retry", requestId, ({ workspaceId, profileId }) =>
         ThreadHost.retryAttempt({

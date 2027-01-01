@@ -1,5 +1,5 @@
 pub const CHANNEL: &str = "stable";
-pub const PROTOCOL_MAJOR: u32 = 7;
+pub const PROTOCOL_MAJOR: u32 = 8;
 
 /// Workspace IDs double as a single directory name in the host and desktop.
 pub fn valid_workspace_id(id: &str) -> bool {

@@ -7,23 +7,6 @@ pub(crate) fn pr_checkout_dir(workspace_dir: &Path, repo_name: &str, pr_number: 
         .join(pr_number.to_string())
 }
 
-pub(crate) fn ensure_empty_pr_checkout_dir(
-    workspace_dir: &Path,
-    repo_name: &str,
-    pr_number: i64,
-) -> Result<PathBuf, HostError> {
-    let dir = pr_checkout_dir(workspace_dir, repo_name, pr_number);
-    if !dir.exists() {
-        fs::create_dir_all(&dir).map_err(|err| {
-            HostError::Internal(anyhow::anyhow!(
-                "create PR checkout directory {}: {err}",
-                dir.display()
-            ))
-        })?;
-    }
-    Ok(dir)
-}
-
 pub(super) fn prune_pr_checkout(workspace_dir: &Path, repo_name: &str, pr_number: i64) {
     let dir = pr_checkout_dir(workspace_dir, repo_name, pr_number);
     if fs::symlink_metadata(&dir).is_ok() {

@@ -114,7 +114,7 @@ export function createConversationTranscript(controller: ConversationController)
                   <TimelineEntry
                     item={timelineItem()}
                     inboxFocus={focus()}
-                    workspaceId={props.workspaceId}
+                    workspaceId={props.workspaceId} requestingConversationId={conversationId()}
                     compact={compactConversation()}
                     attempt={attempt()}
                     request={request()}
@@ -194,7 +194,7 @@ export function createConversationTranscript(controller: ConversationController)
               {effectiveLiveSteps().length > 0 && (
                 <TurnActivityRail
                   steps={effectiveLiveSteps()}
-                  workspaceId={props.workspaceId}
+                  workspaceId={props.workspaceId} requestingConversationId={conversationId()}
                   live={true}
                   nowMs={now()}
                   onOpenFile={props.onOpenFile}

@@ -28,6 +28,7 @@ portable-pty.workspace = true
 prost.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 rusqlite.workspace = true
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -42,4 +43,5 @@ yaml-rust2 = { version = "0.13", default-features = false }
 dev-seed = ["devcroft-agent-runtime/dev-seed"]
 
 [dev-dependencies]
+image.workspace = true
 devcroft-host = { path = ".", features = ["dev-seed"] }

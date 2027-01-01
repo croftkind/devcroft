@@ -2,7 +2,7 @@ import { View, batch } from "nsh";
 import { Text, Input } from "../fontScale";
 import { Choice, MenuButton, Button } from "../../ui";
 import { ContentHost, type ConversationSnapshotDto, type SessionDto } from "devcroft/native";
-import { maxArtifactAnchors } from "../artifactAnchors";
+import { duplicateAnchor, maxArtifactAnchors } from "../artifactAnchors";
 import type { ChildDraft } from "../sessionStore";
 import { WorkspaceConversation } from "../WorkspaceConversation";
 import { Icon, toolbarButtonClass } from "../workspaceUI";
@@ -211,13 +211,18 @@ export function createSessionConversation(controller: WorkspaceController) {
             providerLogin.set({ profileId: profile.profileId, instance });
           });
         }}
+        onRestoreDraft={(text, anchors) => {
+          const id = convId();
+          drafts.update(all => ({ ...all, [id]: text }));
+          draftAnchors.update(all => ({ ...all, [id]: anchors }));
+        }}
         onAddDraftAnchor={childDraft() ? undefined : (anchor) => {
           const cid = convId();
           if (!cid) return;
           draftAnchors.update((prev) => {
             const list = prev[cid] ?? [];
             if (list.length >= maxArtifactAnchors) return prev;
-            if (anchor.kind === "file_attachment" && list.some((a) => a.kind === "file_attachment" && a.path === anchor.path)) {
+            if (duplicateAnchor(list, anchor)) {
               return prev;
             }
             return { ...prev, [cid]: [...list, anchor] };
@@ -228,6 +233,7 @@ export function createSessionConversation(controller: WorkspaceController) {
           if (!cid) return;
           draftAnchors.update((prev) => ({ ...prev, [cid]: [] }));
         }}
+        draftIdentity={props.snapshot ? convId() : String(sessionDraft()?.focus)}
         draft={drafts()[convId()] ?? ""}
         draftAnchors={draftAnchors()[convId()] ?? []}
         onOpenArtifactAnchor={(anchor) => {
@@ -259,7 +265,7 @@ export function createSessionConversation(controller: WorkspaceController) {
         onSelectionChange={(sel) => modelSelections.update((prev) => ({ ...prev, [convId()]: sel }))}
         onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
         onCancelAttempt={(attId) => void convActions.cancelAttempt(attId)}
-        onCancelQueuedWork={(reqId) => void convActions.cancelQueuedWork(reqId)}
+        onCancelQueuedWork={(reqId, priorAttempts) => convActions.cancelQueuedWork(reqId, priorAttempts)}
         onRetryRequest={(reqId) => void convActions.retryRequest(reqId)}
         onResolveUncertain={(attId, res) => void convActions.resolveUncertain(attId, res)}
         onAnswerRequest={(reqId, dec, ans) => void convActions.answerRequest(reqId, dec, ans)}

@@ -238,6 +238,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
     if let Err(error) = workspace_manager.recover_interrupted_operations() {
         eprintln!("Recover interrupted workspace setup: {error:#}");
     }
+    if let Err(error) = content_manager.recover_media_storage() {
+        eprintln!("Recover media storage: {error}");
+    }
     if let Err(error) = content_manager.recover_artifact_storage() {
         eprintln!("Recover artifact storage on startup: {error:#}");
     }
@@ -350,6 +353,12 @@ pub fn serve(paths: &Paths) -> Result<()> {
             .add_service(ThreadServiceServer::new(thread_svc))
             .add_service(TerminalServiceServer::new(terminal_svc))
             .add_service(FileServiceServer::new(content_svc.clone()))
+            .add_service(
+                devcroft_protocol::v1::media_service_server::MediaServiceServer::new(
+                    content_svc.clone(),
+                )
+                .max_encoding_message_size(16 * 1024 * 1024),
+            )
             .add_service(ArtifactServiceServer::new(content_svc.clone()))
             .add_service(PullRequestServiceServer::new(content_svc))
             .add_service(WikiServiceServer::new(WikiServiceImpl(wiki)))
@@ -567,5 +576,6 @@ impl ContentServices {
 mod file;
 
 mod artifact;
+mod media;
 
 mod pull_request;

@@ -13,6 +13,7 @@ import type {
 } from "nsh/base";
 import { Button } from "../ui";
 import { ContentHost, DiagramRenderer } from "devcroft/native";
+import { fetchImage, peekCachedImage, type MediaSource } from "./conversation/media";
 import { ImagePreview } from "./ImagePreview";
 import { showToast } from "./navigation/navigationStore";
 
@@ -171,28 +172,38 @@ function bindMessageLinks(doc: TextViewDocument, files: boolean) {
   doc.footnotes?.forEach(fn => visitBlocks(fn.children));
 }
 
-export type PreviewImage = { src: string; alt: string; trigger?: ViewRef | null };
+export type PreviewImage = {
+  kind?: "media" | "legacy" | "local" | "artifact";
+  source?: MediaSource;
+  filename?: string;
+  width?: number;
+  height?: number;
+  path?: string;
+  src: string; alt: string; trigger?: ViewRef | null };
 type OpenPreview = (image: PreviewImage) => void;
 
 export function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
-  const size = signal<{ width: number; height: number }>();
+  const loaded = signal<{ src: string; width: number; height: number }>();
+  const size = computed(() => {
+    const pixels = loaded()?.src === props.src ? loaded() : props;
+    if (!pixels?.width || !pixels.height) return { width: 480, height: 120 };
+    const scale = Math.min(1, 680 / pixels.width, 380 / pixels.height);
+    return { width: pixels.width * scale, height: pixels.height * scale };
+  });
   const failedSrc = signal("");
   let trigger: ViewRef | null = null;
   return (
     <>
       {failedSrc() === props.src ? <Text>{props.alt}</Text> : (
         <Button embedded ref={(node) => { trigger = node; }} accessibilityLabel={`Enlarge ${props.alt}`}
-          onPress={() => props.onPreview({ src: props.src, alt: props.alt, trigger })}
-          class="max-w-full self-start rounded-md focus-visible:bg-dev-hover">
+          onPress={() => props.onPreview({ src: props.src, alt: props.alt, trigger, kind: props.kind, filename: props.filename, source: props.source, width: props.width, height: props.height })}
+          class="max-w-full self-start rounded-md hover:bg-dev-hover focus-visible:outline-2 focus-visible:outline-ring">
           <Image
             src={props.src}
             accessibilityLabel={props.alt}
             class="max-w-full self-start rounded-md object-contain"
-            style={{ width: size()?.width ?? 480, height: size()?.height ?? 120 }}
-            onLoad={({ size: pixels }) => {
-              const scale = Math.min(1, 680 / pixels.width, 380 / pixels.height);
-              size.set({ width: pixels.width * scale, height: pixels.height * scale });
-            }}
+            style={size()}
+            onLoad={({ size: pixels }) => loaded.set({ src: props.src, width: pixels.width, height: pixels.height })}
             onError={() => failedSrc.set(props.src)}
           />
         </Button>
@@ -201,15 +212,28 @@ export function MessageImage(props: PreviewImage & { onPreview: OpenPreview }) {
   );
 }
 
+// Artifact bodies and assets are immutable by revision. Keep these separate
+// from conversation-scoped media and bound their data URLs by bytes too.
 const attachmentImageCache = new Map<string, string>();
-const MAX_ATTACHMENT_IMAGE_CACHE = 100;
+const artifactImageLimit = 24 * 1024 * 1024;
+let artifactBytes = 0;
 
 function cacheAttachmentImage(key: string, uri: string) {
-  if (attachmentImageCache.size >= MAX_ATTACHMENT_IMAGE_CACHE) {
+  const previous = attachmentImageCache.get(key);
+  if (previous) {
+    attachmentImageCache.delete(key);
+    artifactBytes -= previous.length * 2;
+  }
+  const cost = uri.length * 2;
+  if (cost > artifactImageLimit) return;
+  while (artifactBytes + cost > artifactImageLimit) {
     const oldest = attachmentImageCache.keys().next().value;
-    if (oldest !== undefined) attachmentImageCache.delete(oldest);
+    if (oldest === undefined) break;
+    artifactBytes -= attachmentImageCache.get(oldest)!.length * 2;
+    attachmentImageCache.delete(oldest);
   }
   attachmentImageCache.set(key, uri);
+  artifactBytes += cost;
 }
 
 const mermaidRenderCache = new Map<string, string | null>();
@@ -225,10 +249,21 @@ function cacheMermaidRender(source: string, image: string | null) {
 
 async function loadArtifactImage(workspaceId: string, request: string) {
   const target = artifactTarget(request);
-  if (!workspaceId || !target?.path) return;
+  if (!workspaceId || !target) return;
   const cacheKey = `${workspaceId}:${request}`;
   const cached = attachmentImageCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    cacheAttachmentImage(cacheKey, cached);
+    return cached;
+  }
+  if (!target.path) {
+    const body = await ContentHost.getArtifact({ workspaceId, artifactId: target.artifactId, rev: target.rev });
+    if (/^image\/(png|jpeg|gif|webp)$/.test(body.artifact.mimeType) && allowedImage(body.content)) {
+      cacheAttachmentImage(cacheKey, body.content);
+      return body.content;
+    }
+    return;
+  }
   const [entry] = await ContentHost.getArtifactAssets({
     workspaceId, artifactId: target.artifactId, rev: target.rev,
     paths: [target.path], rasterizeSvg: true,
@@ -240,20 +275,117 @@ async function loadArtifactImage(workspaceId: string, request: string) {
   return uri;
 }
 
-export function AttachmentImage(props: { image: TextViewImage; workspaceId: string; onPreview: OpenPreview }) {
-  const asset = signal<{ request: string; src: string }>();
-  const src = computed(() => props.image.src);
+export function AttachmentImage(props: { image: TextViewImage; workspaceId: string; requestingConversationId?: string; onPreview: OpenPreview }) {
+  const asset = signal<{ key: string; src?: string; failed?: boolean; width?: number; height?: number; filename?: string; source?: MediaSource }>();
+  const failedSrc = signal("");
+  const key = computed(() => JSON.stringify([props.workspaceId, props.requestingConversationId, props.image.src]));
+  const mediaSource = computed((): MediaSource | undefined => {
+    const mediaId = /^devcroft:media\/(med-[a-f0-9]{32})$/.exec(props.image.src)?.[1];
+    const conversationId = props.requestingConversationId;
+    if (!mediaId || !conversationId) return undefined;
+    return { kind: "media", mediaId, workspaceId: props.workspaceId, conversationId };
+  });
+  const isAsyncTarget = computed(() => !!mediaSource() || !!artifactTarget(props.image.src));
+  const initialCached = computed(() => {
+    const source = mediaSource();
+    if (source) {
+      const cached = peekCachedImage(source, 960);
+      if (cached) return { ...cached, source };
+    } else if (artifactTarget(props.image.src) && props.workspaceId) {
+      const cached = attachmentImageCache.get(`${props.workspaceId}:${props.image.src}`);
+      if (cached) return { src: cached };
+    }
+    return undefined;
+  });
+
   effect(() => {
-    const request = src();
+    const request = props.image.src;
+    const identity = key();
+    const source = mediaSource();
     let current = true;
-    void loadArtifactImage(props.workspaceId, request).then((src) => {
-      if (current && src) asset.set({ request, src });
-    }).catch(() => {});
+    if (source) {
+      const cached = peekCachedImage(source, 960);
+      if (cached) {
+        asset.set({ ...cached, key: identity, source });
+      } else {
+        void fetchImage(source, 960).then(image => {
+          if (current) asset.set({ ...image, key: identity, source });
+        }).catch(() => {
+          if (current) asset.set({ key: identity, failed: true, source });
+        });
+      }
+    } else if (artifactTarget(request)) {
+      const cached = props.workspaceId ? attachmentImageCache.get(`${props.workspaceId}:${request}`) : undefined;
+      if (cached) {
+        asset.set({ key: identity, src: cached });
+      } else {
+        void loadArtifactImage(props.workspaceId, request).then(src => {
+          if (current) asset.set(src ? { key: identity, src } : { key: identity, failed: true });
+        }).catch(() => {
+          if (current) asset.set({ key: identity, failed: true });
+        });
+      }
+    }
     return () => { current = false; };
   });
-  const imageSource = computed(() => allowedImage(src()) ? src() : asset()?.request === src() ? asset()?.src : undefined);
+
+  const resolved = computed(() => {
+    const cur = asset();
+    if (cur?.key === key()) return cur;
+    const cached = initialCached();
+    return cached ? { ...cached, key: key() } : undefined;
+  });
+  const imageSource = computed(() => allowedImage(props.image.src) ? props.image.src : resolved()?.src);
   const alt = () => props.image.alt || "Image attachment";
-  return <>{imageSource() ? <MessageImage onPreview={props.onPreview} alt={alt()} src={imageSource()!} /> : <Text>{alt()}</Text>}</>;
+  // Reserve a bounded, geometrically stable frame across loading, loaded, and failed states.
+  const reservedFrame = computed(() => {
+    const cached = initialCached();
+    if (cached && "width" in cached && cached.width && cached.height) {
+      const scale = Math.min(1, 680 / cached.width, 380 / cached.height);
+      return { width: cached.width * scale, height: cached.height * scale };
+    }
+    return { width: 360, height: 220 };
+  });
+
+  let trigger: ViewRef | null = null;
+  return (
+    <>
+      {allowedImage(props.image.src) ? (
+        <MessageImage onPreview={props.onPreview} alt={alt()} src={props.image.src} kind="artifact" />
+      ) : isAsyncTarget() ? (
+        imageSource() && failedSrc() !== imageSource() ? (
+          <Button embedded ref={(node) => { trigger = node; }} accessibilityLabel={`Enlarge ${alt()}`}
+            onPress={() => props.onPreview({
+              src: imageSource()!,
+              alt: alt(),
+              trigger,
+              kind: resolved()?.source ? "media" : "artifact",
+              filename: resolved()?.filename,
+              source: resolved()?.source,
+              width: resolved()?.width,
+              height: resolved()?.height,
+            })}
+            class="max-w-full self-start items-center justify-center overflow-hidden rounded-md border border-dev-divider bg-dev-panel hover:border-dev-focus focus-visible:outline-2 focus-visible:outline-ring"
+            style={reservedFrame()}>
+            <Image
+              src={imageSource()!}
+              accessibilityLabel={alt()}
+              class="h-full w-full object-contain"
+              onError={() => failedSrc.set(imageSource()!)}
+            />
+          </Button>
+        ) : (
+          <View
+            class="max-w-full self-start items-center justify-center overflow-hidden rounded-md border border-dev-divider bg-dev-panel px-3"
+            style={reservedFrame()}>
+            <Text class="text-xs text-dev-muted">{alt()}</Text>
+          </View>
+        )
+      ) : (
+        <Text>{alt()}</Text>
+      )}
+    </>
+  );
 }
 
 export function MermaidDiagram(props: { source: string; streaming: boolean; onPreview: OpenPreview }) {
@@ -291,6 +423,7 @@ export function MermaidDiagram(props: { source: string; streaming: boolean; onPr
 
 export function RichMessage(props: {
   markdown: string;
+  requestingConversationId?: string;
   workspaceId: string;
   class?: string;
   variant?: "assistant" | "user";
@@ -327,32 +460,24 @@ export function RichMessage(props: {
     if (external) void openUrl(external).catch(() => {});
   };
 
-  const throttledMarkdown = signal(props.markdown);
+  const streamedMarkdown = signal(props.markdown);
   let lastStreamCommitMs = 0;
   effect(() => {
-    const next = props.markdown;
-    const isStreaming = Boolean(props.streaming);
-    if (!isStreaming) {
+    if (!props.streaming) {
       lastStreamCommitMs = 0;
-      throttledMarkdown.set(next);
       return;
     }
-    const now = Date.now();
-    const elapsed = now - lastStreamCommitMs;
-    if (elapsed >= 80) {
-      lastStreamCommitMs = now;
-      throttledMarkdown.set(next);
-      return;
-    }
+    const next = props.markdown;
+    const elapsed = Date.now() - lastStreamCommitMs;
     const timer = setTimeout(() => {
       lastStreamCommitMs = Date.now();
-      throttledMarkdown.set(next);
-    }, 80 - elapsed);
+      streamedMarkdown.set(next);
+    }, Math.max(0, 80 - elapsed));
     return () => clearTimeout(timer);
   });
 
   const parsedDoc = computed(() => {
-    const md = throttledMarkdown();
+    const md = props.streaming ? streamedMarkdown() : props.markdown;
     const source = props.onOpenWiki ? renderWikiLinks(md) : md;
     const raw = TextView.parse(
       source,
@@ -370,7 +495,7 @@ export function RichMessage(props: {
     preview.set(undefined);
     trigger?.focus();
   };
-  const renderImage = (image: TextViewImage) => <AttachmentImage onPreview={openPreview} image={image} workspaceId={props.workspaceId} />;
+  const renderImage = (image: TextViewImage) => <AttachmentImage onPreview={openPreview} image={image} requestingConversationId={props.requestingConversationId} workspaceId={props.workspaceId} />;
 
   const renderCustom = (node: TextViewCustomNode) => {
     if (node.name === "flashLink") {
@@ -443,7 +568,7 @@ export function RichMessage(props: {
         links="report"
         onLinkPress={({ url }) => activateLink(url)}
       />
-      {preview() && <ImagePreview src={preview()!.src} alt={preview()!.alt} onClose={closePreview} />}
+      {preview() && <ImagePreview src={preview()!.src} alt={preview()!.alt} image={preview()} onClose={closePreview} />}
     </>
   );
 }

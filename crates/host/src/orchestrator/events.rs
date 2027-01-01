@@ -9,6 +9,8 @@ impl Orchestrator {
         mut session: Option<live::LiveProviderSession>,
     ) {
         let mut streamed_text = String::new();
+        let mut text_sanitizer = devcroft_agent_runtime::redaction::StreamSanitizer::new();
+        let mut thought_sanitizer = devcroft_agent_runtime::redaction::StreamSanitizer::new();
         let mut terminal: Option<Result<SettlementOutcome, (Option<i64>, String)>> = None;
 
         while let Some(event) = crate::orchestrator::live::next(
@@ -18,6 +20,8 @@ impl Orchestrator {
             &mut rx,
             &mut dispatch.request_id,
             &mut streamed_text,
+            &mut text_sanitizer,
+            &mut thought_sanitizer,
         )
         .await
         {
@@ -49,6 +53,7 @@ impl Orchestrator {
                     .expect("provider event worker");
                 }
                 ProviderEvent::ThoughtDelta { text } => {
+                    let text = thought_sanitizer.push(&text);
                     if !text.is_empty() {
                         let now = now_ms();
                         runtime
@@ -75,30 +80,33 @@ impl Orchestrator {
                     }
                 }
                 ProviderEvent::TextDelta { text } => {
-                    let now = now_ms();
-                    streamed_text.push_str(&text);
-                    runtime
-                        .live_trace
-                        .lock()
-                        .expect("live_trace lock")
-                        .push_text(&text, now);
-                    // Ephemeral delta (`seq = 0`) never hits SQLite.
-                    self.events.publish_workspace(
-                        &dispatch.workspace_id,
-                        EventEnvelope {
-                            seq: 0,
-                            scope: format!("conversation:{}", dispatch.conversation_id),
-                            kind: "text_delta".to_owned(),
-                            payload_json: json!({
-                                "conversation_id": dispatch.conversation_id,
-                                "attempt_id": dispatch.attempt_id,
-                                "text": text,
-                                "timestamp_ms": now,
-                            })
-                            .to_string(),
-                            resnapshot_required: false,
-                        },
-                    );
+                    let text = text_sanitizer.push(&text);
+                    if !text.is_empty() {
+                        let now = now_ms();
+                        streamed_text.push_str(&text);
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .push_text(&text, now);
+                        // Ephemeral delta (`seq = 0`) never hits SQLite.
+                        self.events.publish_workspace(
+                            &dispatch.workspace_id,
+                            EventEnvelope {
+                                seq: 0,
+                                scope: format!("conversation:{}", dispatch.conversation_id),
+                                kind: "text_delta".to_owned(),
+                                payload_json: json!({
+                                    "conversation_id": dispatch.conversation_id,
+                                    "attempt_id": dispatch.attempt_id,
+                                    "text": text,
+                                    "timestamp_ms": now,
+                                })
+                                .to_string(),
+                                resnapshot_required: false,
+                            },
+                        );
+                    }
                 }
                 ProviderEvent::ToolCallStarted {
                     tool_call_id,
@@ -106,6 +114,9 @@ impl Orchestrator {
                     title,
                     target,
                 } => {
+                    let tool_call_id = trace::provider_id(&tool_call_id);
+                    let title = trace::redact_image(title);
+                    let target = trace::redact_image(target);
                     let now = now_ms();
                     runtime
                         .live_trace
@@ -145,6 +156,10 @@ impl Orchestrator {
                     target,
                     detail,
                 } => {
+                    let tool_call_id = trace::provider_id(&tool_call_id);
+                    let title = title.map(trace::redact_image);
+                    let target = target.map(trace::redact_image);
+                    let detail = detail.map(trace::redact_image);
                     let now = now_ms();
                     runtime
                         .live_trace
@@ -178,6 +193,8 @@ impl Orchestrator {
                     exit_code,
                     output,
                 } => {
+                    let tool_call_id = trace::provider_id(&tool_call_id);
+                    let output = trace::redact_image(output);
                     let now = now_ms();
                     runtime
                         .live_trace
@@ -206,24 +223,80 @@ impl Orchestrator {
                     );
                 }
                 ProviderEvent::Completed { final_text } => {
-                    let steps = runtime.finalize_trace(&final_text, now_ms());
+                    let now = now_ms();
+                    let tail_thought = thought_sanitizer.finish();
+                    if !tail_thought.is_empty() {
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .push_thought(&tail_thought, now);
+                        self.events.publish_workspace(
+                            &dispatch.workspace_id,
+                            EventEnvelope {
+                                seq: 0,
+                                scope: format!("conversation:{}", dispatch.conversation_id),
+                                kind: "thought_delta".to_owned(),
+                                payload_json: json!({
+                                    "conversation_id": dispatch.conversation_id,
+                                    "attempt_id": dispatch.attempt_id,
+                                    "text": tail_thought,
+                                    "timestamp_ms": now,
+                                })
+                                .to_string(),
+                                resnapshot_required: false,
+                            },
+                        );
+                    }
+                    let tail_text = text_sanitizer.finish();
+                    if !tail_text.is_empty() {
+                        streamed_text.push_str(&tail_text);
+                        runtime
+                            .live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .push_text(&tail_text, now);
+                        self.events.publish_workspace(
+                            &dispatch.workspace_id,
+                            EventEnvelope {
+                                seq: 0,
+                                scope: format!("conversation:{}", dispatch.conversation_id),
+                                kind: "text_delta".to_owned(),
+                                payload_json: json!({
+                                    "conversation_id": dispatch.conversation_id,
+                                    "attempt_id": dispatch.attempt_id,
+                                    "text": tail_text,
+                                    "timestamp_ms": now,
+                                })
+                                .to_string(),
+                                resnapshot_required: false,
+                            },
+                        );
+                    }
+                    let final_text = trace::redact_image(final_text);
+                    let streamed_clean = trace::redact_image(streamed_text.clone());
+                    let steps = runtime.finalize_trace(&final_text, now);
                     terminal = Some(Ok(SettlementOutcome::completed_with_steps(
-                        &streamed_text,
+                        &streamed_clean,
                         final_text,
                         steps,
                     )));
                     break;
                 }
                 ProviderEvent::Cancelled => {
+                    let _ = thought_sanitizer.finish();
+                    streamed_text.push_str(&text_sanitizer.finish());
                     terminal = Some(Ok(SettlementOutcome::Cancelled {
-                        partial_text: streamed_text.clone(),
+                        partial_text: trace::redact_image(streamed_text.clone()),
                     }));
                     break;
                 }
                 ProviderEvent::Failed { message } => {
+                    let _ = thought_sanitizer.finish();
+                    streamed_text.push_str(&text_sanitizer.finish());
                     terminal = Some(Ok(SettlementOutcome::Failed {
-                        message,
-                        partial_text: streamed_text.clone(),
+                        message: trace::redact_image(message),
+                        partial_text: trace::redact_image(streamed_text.clone()),
                     }));
                     break;
                 }
@@ -246,7 +319,7 @@ impl Orchestrator {
                     let pid_opt = (process_pid > 0)
                         .then_some(process_pid as i64)
                         .or_else(|| runtime.process_info().map(|(p, _)| p as i64));
-                    terminal = Some(Err((pid_opt, message)));
+                    terminal = Some(Err((pid_opt, trace::redact_image(message))));
                     break;
                 }
             }
@@ -356,6 +429,13 @@ impl Orchestrator {
             } => {
                 if let Ok(ws_db) = self.workspaces.conversation_db(&dispatch.workspace_id) {
                     let cwd_str = cwd.to_string_lossy().into_owned();
+                    let unsafe_ref = !trace::safe_native_ref(&native_conversation_id);
+                    let native_conversation_id = if unsafe_ref {
+                        String::new()
+                    } else {
+                        native_conversation_id
+                    };
+                    let native_turn_id = trace::provider_id(&native_turn_id);
                     let _ = ws_db.with_tx_post_commit(
                             |tx| {
                                 let now = now_ms();
@@ -373,7 +453,15 @@ impl Orchestrator {
                                         dispatch.attempt_id
                                     ],
                                 )?;
-                                if !native_conversation_id.trim().is_empty() {
+                                if unsafe_ref {
+                                    // Don't advance a previous session's coverage on settlement.
+                                    clear_native_session_in_tx(
+                                        tx,
+                                        &dispatch.conversation_id,
+                                        &dispatch.provider_instance_id,
+                                        &cwd_str,
+                                    )?;
+                                } else if !native_conversation_id.trim().is_empty() {
                                     let (scope_hash, tasks_hash) = runtime
                                         .delivered_scope_hashes
                                         .lock()
@@ -418,16 +506,28 @@ impl Orchestrator {
                 options,
                 metadata_json: _,
             } => {
+                let public_id = trace::provider_id(&native_request_id);
+                if public_id != native_request_id {
+                    runtime
+                        .request_ids
+                        .lock()
+                        .expect("request_ids lock")
+                        .insert(public_id.clone(), native_request_id);
+                }
                 self.handle_runtime_request(
                     dispatch,
-                    &native_request_id,
+                    &public_id,
                     kind,
-                    &title,
-                    &detail,
-                    &options,
+                    &trace::redact_image(title),
+                    &trace::redact_image(detail),
+                    &options
+                        .into_iter()
+                        .map(trace::redact_image)
+                        .collect::<Vec<_>>(),
                 );
             }
             ProviderEvent::TitleUpdated(title) => {
+                let title = trace::redact_image(title);
                 if dispatch.conversation_kind == "session_main"
                     && let Some(session_id) = &dispatch.session_id
                     && let Err(error) = self.workspace_manager.apply_provider_title(

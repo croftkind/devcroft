@@ -635,3 +635,61 @@ service PullRequestService {
   rpc MergePullRequest(MergePullRequestRequest) returns (PullRequestRecord);
   rpc RerunPrChecks(RerunPrChecksRequest) returns (RerunPrChecksResponse);
 }
+
+message ConversationMediaRecord {
+  string media_id = 1;
+  string workspace_id = 2;
+  string conversation_id = 3;
+  string attempt_id = 4;
+  string source_kind = 5; // "user" | "agent"
+  string filename = 6;
+  string alt_text = 7;
+  string mime_type = 8;
+  uint32 width = 9;
+  uint32 height = 10;
+  uint64 size_bytes = 11;
+  string content_sha256 = 12;
+  int64 created_at_ms = 13;
+}
+
+message GetConversationMediaRequest {
+  string workspace_id = 1;            // "" for general chat
+  string requesting_conversation_id = 2; // Required for host-side authorization (B2)
+  string media_id = 3;
+  uint32 max_edge_px = 4;             // 0 = original bytes; clamped to [64, 4096] when > 0
+}
+
+message GetConversationMediaResponse {
+  ConversationMediaRecord media = 1;  // Original media metadata (width, height, mime_type)
+  bytes content = 2;
+  string content_mime_type = 3;       // Actual returned rendition MIME type
+  uint32 content_width = 4;
+  uint32 content_height = 5;
+}
+
+// Narrow host-side reader for historical legacy FileAttachment image anchors (G7)
+message GetLegacyAttachmentImageRequest {
+  string workspace_id = 1;
+  string conversation_id = 2;
+  oneof container {
+    int64 timeline_item_seq = 3;
+    string work_request_id = 4;
+  }
+  uint32 anchor_index = 5;
+  uint32 max_edge_px = 6;
+}
+
+message GetLegacyAttachmentImageResponse {
+  string filename = 1;
+  string content_mime_type = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  bytes content = 5;
+}
+
+service MediaService {
+  rpc GetConversationMedia(GetConversationMediaRequest)
+      returns (GetConversationMediaResponse);
+  rpc GetLegacyAttachmentImage(GetLegacyAttachmentImageRequest)
+      returns (GetLegacyAttachmentImageResponse);
+}

@@ -37,18 +37,25 @@ impl Orchestrator {
         let ((work_request, deduplicated), _) = ws_db.with_tx_post_commit(
             |tx| {
 
-                let row: Option<(String, String)> = tx
+                let row: Option<(String, String, bool, bool)> = tx
                     .query_row(
-                        "SELECT conversation_id, status FROM work_requests WHERE request_id = ?1",
+                        "SELECT conversation_id, status, cancelled_while_queued != 0,
+                                (owner_attempt_id IS NOT NULL
+                                 OR EXISTS(SELECT 1 FROM attempts WHERE request_id = ?1))
+                         FROM work_requests WHERE request_id = ?1",
                         params![request_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                let Some((conversation_id, status)) = row else {
+                let Some((conversation_id, status, cancelled_while_queued, previously_admitted)) = row else {
                     return Err(HostError::NotFound(format!(
                         "work request '{request_id}' was not found"
                     )));
                 };
+                if status == "cancelled" && (cancelled_while_queued || !previously_admitted) {
+                    let rec = load_work_request_record(tx, request_id)?;
+                    return Ok(((rec, true), Vec::new()));
+                }
                 if status != "queued" {
                     return Err(HostError::FailedPrecondition(format!(
                         "work request '{request_id}' is '{status}', not queued"
@@ -56,16 +63,20 @@ impl Orchestrator {
                 }
                 let now = now_ms();
                 tx.execute(
-                    "UPDATE main.work_requests SET status = 'cancelled', updated_at_ms = ?1 WHERE request_id = ?2",
+                    "UPDATE main.work_requests
+                     SET status = 'cancelled', cancelled_while_queued = 1, updated_at_ms = ?1
+                     WHERE request_id = ?2",
                     params![now, request_id],
                 )?;
-                tx.execute(
-                    "DELETE FROM main.timeline_items
-                     WHERE conversation_id = ?1
-                       AND role = 'user'
-                       AND json_extract(metadata_json, '$.request_id') = ?2",
-                    params![conversation_id, request_id],
-                )?;
+                if !previously_admitted {
+                    tx.execute(
+                        "DELETE FROM main.timeline_items
+                         WHERE conversation_id = ?1
+                           AND role = 'user'
+                           AND json_extract(metadata_json, '$.request_id') = ?2",
+                        params![conversation_id, request_id],
+                    )?;
+                }
                 tx.execute(
                     "UPDATE main.conversations SET revision = revision + 1, updated_at_ms = ?1 WHERE conversation_id = ?2",
                     params![now, conversation_id],
@@ -113,8 +124,11 @@ impl Orchestrator {
         let session_id = format!("ses-{}", &key[..24]);
         let conversation_id = format!("conv-{}", &key[..24]);
         let title = if req.title.trim().is_empty() {
-            let prompt = require_text(&req.initial_prompt, "initial_prompt is required")?;
-            session_prompt_title(prompt)
+            if req.initial_prompt.trim().is_empty() {
+                "Screenshot".into()
+            } else {
+                session_prompt_title(req.initial_prompt.trim())
+            }
         } else {
             req.title.trim().to_owned()
         };
@@ -167,18 +181,36 @@ impl Orchestrator {
             let ws_id = req.workspace_id.trim().to_owned();
             let conversation_id = req.conversation_id.trim().to_owned();
             let key = format!("enqueue:{ws_id}:{}", req.command_id.trim());
+            let anchors = parse_message_anchors(&req.anchors_json)?;
+            let has_files = anchors.iter().any(|a| {
+                matches!(
+                    a,
+                    MessageAnchor::FileAttachment { .. } | MessageAnchor::LegacyAttachment { .. }
+                )
+            });
+            let permit = if has_files {
+                Some(crate::content::media::IMAGE_JOBS.acquire().await.unwrap())
+            } else {
+                None
+            };
             let enqueued = host
                 .worker(move |host| {
+                    let _permit = permit;
                     host.with_command_lock(&key, || {
                         if let Some(session) = new_session {
                             let id = session.id.clone();
                             let ws = req.workspace_id.trim().to_owned();
                             host.checkout_io_locks
                                 .with_session_layout_lock(&ws, &id, || {
-                                    host.persist_work(req, Some(session), idle_attempt.as_deref())
+                                    host.persist_work(
+                                        req,
+                                        anchors,
+                                        Some(session),
+                                        idle_attempt.as_deref(),
+                                    )
                                 })
                         } else {
-                            host.persist_work(req, None, idle_attempt.as_deref())
+                            host.persist_work(req, anchors, None, idle_attempt.as_deref())
                         }
                     })
                 })
@@ -214,17 +246,17 @@ impl Orchestrator {
     fn persist_work(
         &self,
         req: EnqueueWorkRequest,
+        mut anchors: Vec<MessageAnchor>,
         session: Option<NewSession>,
         idle_attempt: Option<&str>,
     ) -> Result<Enqueued, HostError> {
         let command_id = require_text(&req.command_id, "command_id is required")?.to_owned();
         let conversation_id =
             require_text(&req.conversation_id, "conversation_id is required")?.to_owned();
-        let requested_prompt = require_text(&req.prompt, "prompt is required")?;
+        let requested_prompt = req.prompt.trim();
         let ws_id = req.workspace_id.trim().to_owned();
 
         let options_json = validate_json_object(&req.options_json, "options_json")?;
-        let mut anchors = parse_message_anchors(&req.anchors_json)?;
         let requested_pi_id = req.provider_instance_id.trim().to_owned();
         let requested_model = req.model.trim().to_owned();
         let requested_effort = req.effort.trim().to_owned();
@@ -282,9 +314,17 @@ impl Orchestrator {
         // Copy attached local files/images into workspace-owned storage so queued/retried turns
         // remain self-contained even if the original file is moved or deleted. Dropped copies are
         // cleaned up automatically if validation or the transaction fails.
-        let attachments_dir = ws_db.workspace_dir().join("attachments");
-        let staged_attachments = materialize_file_attachments(&attachments_dir, &mut anchors)?;
-        let anchors_json = serde_json::to_string(&anchors)?;
+        let staged_attachments =
+            materialize_file_attachments(&ws_db, &conversation_id, &mut anchors)?;
+        if requested_prompt.is_empty()
+            && !anchors
+                .iter()
+                .any(|a| matches!(a, MessageAnchor::Media { .. }))
+        {
+            return Err(HostError::InvalidArgument(
+                "A prompt or screenshot is required".into(),
+            ));
+        }
 
         // Load workspace profile before opening the workspace write tx
         // (respecting lock order: host.db before checkout work).
@@ -314,12 +354,10 @@ impl Orchestrator {
         let profile = self.profiles.get(&profile_id)?;
 
         if let Some((id, _, _, _)) = new_session {
-            std::fs::create_dir_all(
-                ws_db
-                    .workspace_dir()
-                    .join("sessions")
-                    .join(id)
-                    .join("repos"),
+            crate::content::storage::directory(
+                &ws_db,
+                &Path::new("sessions").join(id).join("repos"),
+                true,
             )?;
         }
         if let Some(checkout) = &mut continuation {
@@ -487,8 +525,7 @@ impl Orchestrator {
                             driver.as_str()
                         )));
                     }
-                    validate_provider_attachments(driver, requested_prompt, &anchors)?;
-
+                    let anchors_json = staged_attachments.persist(tx, &conversation_id, &mut anchors)?;
                     let resolved_model = if !requested_model.is_empty() {
                         requested_model.clone()
                     } else if !resolved_instance.default_model.trim().is_empty() {
@@ -899,6 +936,24 @@ impl Orchestrator {
                         )));
                     };
 
+                    if status == "cancelled"
+                        && !tx.query_row(
+                            "SELECT source_kind <> 'user'
+                                 OR ((owner_attempt_id IS NOT NULL
+                                      OR EXISTS(SELECT 1 FROM attempts WHERE request_id = ?2))
+                                     AND EXISTS(SELECT 1 FROM timeline_items
+                                                WHERE conversation_id = ?1
+                                                  AND role = 'user'
+                                                  AND json_extract(metadata_json, '$.request_id') = ?2))
+                             FROM work_requests WHERE request_id = ?2",
+                            params![conversation_id, request_id],
+                            |r| r.get::<_, bool>(0),
+                        )?
+                    {
+                        return Err(HostError::FailedPrecondition(
+                            "Cancelled queued work must be submitted as a new message".into(),
+                        ));
+                    }
                     match status.as_str() {
                         "failed" | "cancelled" | "interrupted" => {}
                         "completed" => {
@@ -969,7 +1024,7 @@ impl Orchestrator {
                     let now = now_ms();
                     tx.execute(
                         "UPDATE main.work_requests
-                         SET status = 'queued', updated_at_ms = ?1
+                         SET status = 'queued', cancelled_while_queued = 0, updated_at_ms = ?1
                          WHERE request_id = ?2",
                         params![now, request_id],
                     )?;

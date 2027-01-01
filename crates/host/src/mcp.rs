@@ -29,6 +29,7 @@ use crate::{
 
 mod artifacts;
 mod fence;
+mod media;
 mod pull_requests;
 mod router;
 mod schema;
@@ -49,6 +50,8 @@ const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Default)]
 pub struct McpAttemptContext {
+    pub execution_cwd: std::path::PathBuf,
+    pub scratch_dir: std::path::PathBuf,
     pub provider: String,
     pub workspace_id: String,
     pub profile_id: Option<String>,
@@ -154,6 +157,12 @@ impl McpServer {
         self.test_hooks.lock().expect("mcp test_hooks lock").clone()
     }
 
+    #[cfg(any(test, feature = "dev-seed"))]
+    #[doc(hidden)]
+    pub fn clear_recent_calls(&self) {
+        self.state.lock().unwrap().recent_calls.clear();
+    }
+
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.listener
             .lock()
@@ -256,6 +265,7 @@ fn execute_mcp_tool(
     // same call ID for a different tool or different arguments produces `command_conflict`.
     let shared_command_id = format!("mcp:{}:{tool_call_id}", ctx.attempt_id);
     match tool_name {
+        "attach_screenshot" => media::attach(content, ctx, args, tool_call_id),
         wiki::SEARCH | wiki::READ | wiki::UPSERT | wiki::DELETE => {
             wiki::execute(wiki, ctx, tool_name, args, &shared_command_id)
         }

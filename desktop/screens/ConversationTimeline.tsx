@@ -13,6 +13,7 @@ import type {
   TimelineItemDto,
   WorkRequestDto,
 } from "devcroft/native";
+import { UserMediaStrip } from "./UserMediaStrip";
 import { ArtifactAttachmentChips } from "./ArtifactAttachmentChips";
 import { artifactFormat } from "./ArtifactView";
 import { parseMessageAnchors, type MessageAnchor } from "./artifactAnchors";
@@ -538,12 +539,15 @@ function CoordinationCard(props: {
   };
 }
 
-export const RETRYABLE_REQUEST_STATUSES = new Set(["failed", "interrupted", "cancelled"]);
+export function isRetryableRequest(request: WorkRequestDto) {
+  return request.retryable ?? ["failed", "interrupted", "cancelled"].includes(request.status);
+}
 
 export function TimelineEntry(props: {
   item: TimelineItemDto;
   inboxFocus?: InboxFocus;
   workspaceId: string;
+  requestingConversationId?: string;
   compact: boolean;
   attempt?: AttemptDto;
   request?: WorkRequestDto;
@@ -595,7 +599,7 @@ export function TimelineEntry(props: {
   const canRetry = () =>
     !!props.request &&
     !!props.onRetry &&
-    RETRYABLE_REQUEST_STATUSES.has(props.request.status);
+    isRetryableRequest(props.request);
   const isFocused = () => !!props.inboxFocus;
   const copied = signal(false);
 
@@ -627,6 +631,8 @@ export function TimelineEntry(props: {
       >
         {anchors().length > 0 && (
           <View class={maxWidthClass()}>
+            <UserMediaStrip anchors={anchors()} conversationId={props.requestingConversationId ?? ""}
+              workspaceId={props.workspaceId} timelineItemSeq={props.item.itemSeq} />
             <ArtifactAttachmentChips anchors={anchors()} onOpen={props.onOpenArtifactAnchor} />
           </View>
         )}
@@ -634,7 +640,7 @@ export function TimelineEntry(props: {
           <View testID={`user-bubble-${props.item.itemId}`} class={`${maxWidthClass()} rounded-[16px] border border-dev-message-outline bg-dev-message px-3.5 py-2.5`} style={{ borderCurve: "continuous" }}>
             <RichMessage
               markdown={props.item.content}
-              workspaceId={props.workspaceId}
+              workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
               variant="user"
               onOpenFile={props.onOpenFile}
               onOpenWiki={props.onOpenWiki}
@@ -665,7 +671,7 @@ export function TimelineEntry(props: {
         <If when={hasContent()}>
           <RichMessage
             markdown={props.item.content}
-            workspaceId={props.workspaceId}
+            workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
             onOpenFile={props.onOpenFile}
             onOpenWiki={props.onOpenWiki}
             onOpenArtifact={props.onOpenArtifactRevision}
@@ -753,7 +759,7 @@ export function TimelineEntry(props: {
       {turnSteps().length > 0 ? (
         <TurnActivityRail
           steps={turnSteps()}
-          workspaceId={props.workspaceId}
+          workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
           live={false}
           durationText={turnDurationText()}
           onOpenFile={props.onOpenFile}
@@ -774,7 +780,7 @@ export function TimelineEntry(props: {
             <View class="ml-2 border-l-2 border-dev-link/35 py-1 pl-3">
               <RichMessage
                 markdown={progress()}
-                workspaceId={props.workspaceId}
+                workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
                 onOpenFile={props.onOpenFile}
                 onOpenWiki={props.onOpenWiki}
                 onOpenArtifact={props.onOpenArtifactRevision}
@@ -786,7 +792,7 @@ export function TimelineEntry(props: {
       <If when={hasContent()}>
         <RichMessage
           markdown={props.item.content}
-          workspaceId={props.workspaceId}
+          workspaceId={props.workspaceId} requestingConversationId={props.requestingConversationId}
           onOpenFile={props.onOpenFile}
           onOpenWiki={props.onOpenWiki}
           onOpenArtifact={props.onOpenArtifactRevision}
@@ -805,7 +811,7 @@ export function TimelineEntry(props: {
             </Button>
           )}
         </View>
-      ) : canRetry() && props.attempt?.status !== "completed" ? (
+      ) : canRetry() && (props.request?.retryable === true || props.attempt?.status !== "completed") ? (
         <View class="flex-row items-center gap-2">
           <Text class="font-mono text-(length:--text-meta) text-dev-muted">Status: {props.request!.status}</Text>
           <Button embedded

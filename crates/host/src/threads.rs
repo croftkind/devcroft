@@ -189,7 +189,7 @@ impl ThreadManager {
         // The host DB transaction below also serializes the active check and deletion.
         let _cleanup = self.workspaces.admission.write().unwrap();
 
-        let (response, _) = self.host_db.with_tx_post_commit(
+        let (response, _,media) = self.host_db.with_tx_post_commit(
             |tx| {
 
                 let profile_id: Option<String> = tx
@@ -225,6 +225,7 @@ impl ThreadManager {
                             .to_owned(),
                     ));
                 }
+                let media=crate::content::media::collect_media(tx,None,Some(conv_id))?;
                 let now = now_ms();
                 let resolved_inbox = tx.execute(
                     "UPDATE inbox_items
@@ -255,15 +256,16 @@ impl ThreadManager {
                         &json!({ "workspace_id": "", "conversation_id": conv_id }),
                     )?);
                 }
-                Ok((DeleteGeneralChatResponse { deleted: true }, events))
+                Ok((DeleteGeneralChatResponse { deleted: true }, events,media))
             },
-            |(_, events)| {
+            |(_, events,_)| {
                 for evt in events {
                     self.events.publish_host(evt.clone());
                 }
                 Ok(())
             },
         )?;
+        crate::content::media::unlink(&self.workspaces.general(), media);
         Ok(response)
     }
 
@@ -720,38 +722,13 @@ pub(crate) fn load_workspace_conversation_snapshot(
         })?
         .collect::<Result<_, _>>()?;
 
-    let mut wr_stmt = conn.prepare(
-        "SELECT request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                model, effort, options_json, target_repos_json, anchors_json, prompt,
-                wake_depth, status, created_at_ms, updated_at_ms, COALESCE(owner_attempt_id,'')
-         FROM work_requests
-         WHERE conversation_id = ?1
-         ORDER BY created_at_ms ASC, rowid ASC",
-    )?;
+    let mut wr_stmt = conn.prepare(&format!(
+        "{WORK_REQUEST_SELECT} WHERE wr.conversation_id = ?1 ORDER BY wr.created_at_ms ASC, wr.rowid ASC"
+    ))?;
     let mut work_requests = Vec::new();
     let mut rows = wr_stmt.query(params![conversation_id])?;
     while let Some(row) = rows.next()? {
-        let source_str: String = row.get(3)?;
-        let target_repos_json: String = row.get(8)?;
-        let status_str: String = row.get(12)?;
-        work_requests.push(WorkRequestRecord {
-            owner_attempt_id: row.get(15)?,
-            request_id: row.get(0)?,
-            command_id: row.get(1)?,
-            conversation_id: row.get(2)?,
-            source_kind: work_request_source_from_db(&source_str) as i32,
-            provider_instance_id: row.get(4)?,
-            model: row.get(5)?,
-            effort: row.get(6)?,
-            options_json: row.get(7)?,
-            target_repos: serde_json::from_str(&target_repos_json).unwrap_or_default(),
-            anchors_json: row.get(9)?,
-            prompt: row.get(10)?,
-            wake_depth: row.get(11)?,
-            status: work_request_status_from_db(&status_str) as i32,
-            created_at_ms: row.get(13)?,
-            updated_at_ms: row.get(14)?,
-        });
+        work_requests.push(map_work_request_record(row)?);
     }
 
     let mut att_stmt = conn.prepare(
@@ -787,7 +764,7 @@ pub(crate) fn load_workspace_conversation_snapshot(
             runtime_request_id: row.get(0)?,
             attempt_id: row.get(1)?,
             conversation_id: row.get(2)?,
-            native_request_id: row.get(3)?,
+            native_request_id: crate::orchestrator::trace::stored_id(&row.get::<_, String>(3)?),
             kind: runtime_request_kind_from_db(&kind_str) as i32,
             status: runtime_request_status_from_db(&status_str) as i32,
             title: row.get(6)?,
@@ -978,40 +955,78 @@ fn row_to_timeline_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<TimelineIte
     })
 }
 
+const WORK_REQUEST_SELECT: &str = "
+    SELECT wr.request_id, wr.command_id, wr.conversation_id, wr.source_kind,
+           wr.provider_instance_id, wr.model, wr.effort, wr.options_json,
+           wr.target_repos_json, wr.anchors_json, wr.prompt, wr.wake_depth,
+           wr.status, wr.created_at_ms, wr.updated_at_ms, COALESCE(wr.owner_attempt_id, ''),
+           (wr.status = 'cancelled' AND (
+               wr.cancelled_while_queued != 0
+               OR (wr.owner_attempt_id IS NULL
+                   AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.request_id = wr.request_id))
+           )) AS cancelled_while_queued,
+           (
+               (
+                   wr.status IN ('failed', 'interrupted')
+                   OR (wr.status = 'cancelled' AND (
+                       wr.source_kind <> 'user'
+                       OR ((wr.owner_attempt_id IS NOT NULL
+                            OR EXISTS(SELECT 1 FROM attempts a WHERE a.request_id = wr.request_id))
+                           AND EXISTS(SELECT 1 FROM timeline_items t
+                                      WHERE t.conversation_id = wr.conversation_id
+                                        AND t.role = 'user'
+                                        AND json_valid(t.metadata_json)
+                                        AND CAST(json_extract(t.metadata_json, '$.request_id') AS TEXT) = wr.request_id))
+                   ))
+                   OR (wr.status = 'completed' AND EXISTS(
+                       SELECT 1 FROM delegations d
+                       WHERE d.child_request_id = wr.request_id AND d.status = 'blocked'
+                   ))
+               )
+               AND (c.session_id IS NULL
+                    OR EXISTS(SELECT 1 FROM sessions s
+                              WHERE s.session_id = c.session_id AND s.cleanup_phase = 'active'))
+               AND NOT EXISTS(SELECT 1 FROM attempts a
+                              WHERE a.request_id = wr.request_id
+                                AND a.status IN ('dispatching', 'running', 'background_running', 'waiting_for_input', 'cancelling', 'uncertain'))
+           ) AS retryable
+    FROM work_requests wr
+    JOIN conversations c ON c.conversation_id = wr.conversation_id";
+
+fn map_work_request_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkRequestRecord> {
+    let source_str: String = row.get(3)?;
+    let target_repos_json: String = row.get(8)?;
+    let status_str: String = row.get(12)?;
+    Ok(WorkRequestRecord {
+        owner_attempt_id: row.get(15)?,
+        request_id: row.get(0)?,
+        command_id: row.get(1)?,
+        conversation_id: row.get(2)?,
+        source_kind: work_request_source_from_db(&source_str) as i32,
+        provider_instance_id: row.get(4)?,
+        model: row.get(5)?,
+        effort: row.get(6)?,
+        options_json: row.get(7)?,
+        target_repos: serde_json::from_str(&target_repos_json).unwrap_or_default(),
+        anchors_json: row.get(9)?,
+        prompt: row.get(10)?,
+        wake_depth: row.get(11)?,
+        status: work_request_status_from_db(&status_str) as i32,
+        created_at_ms: row.get(13)?,
+        updated_at_ms: row.get(14)?,
+        cancelled_while_queued: row.get(16)?,
+        retryable: row.get(17)?,
+    })
+}
+
 pub fn load_work_request_record(
     conn: &Connection,
     request_id: &str,
 ) -> Result<WorkRequestRecord, HostError> {
     conn.query_row(
-        "SELECT request_id, command_id, conversation_id, source_kind, provider_instance_id,
-                model, effort, options_json, target_repos_json, anchors_json, prompt,
-                wake_depth, status, created_at_ms, updated_at_ms, COALESCE(owner_attempt_id,'')
-         FROM work_requests
-         WHERE request_id = ?1",
+        &format!("{WORK_REQUEST_SELECT} WHERE wr.request_id = ?1"),
         params![request_id],
-        |row| {
-            let source_str: String = row.get(3)?;
-            let target_repos_json: String = row.get(8)?;
-            let status_str: String = row.get(12)?;
-            Ok(WorkRequestRecord {
-                owner_attempt_id: row.get(15)?,
-                request_id: row.get(0)?,
-                command_id: row.get(1)?,
-                conversation_id: row.get(2)?,
-                source_kind: work_request_source_from_db(&source_str) as i32,
-                provider_instance_id: row.get(4)?,
-                model: row.get(5)?,
-                effort: row.get(6)?,
-                options_json: row.get(7)?,
-                target_repos: serde_json::from_str(&target_repos_json).unwrap_or_default(),
-                anchors_json: row.get(9)?,
-                prompt: row.get(10)?,
-                wake_depth: row.get(11)?,
-                status: work_request_status_from_db(&status_str) as i32,
-                created_at_ms: row.get(13)?,
-                updated_at_ms: row.get(14)?,
-            })
-        },
+        map_work_request_record,
     )
     .optional()?
     .ok_or_else(|| HostError::NotFound(format!("work request '{request_id}' was not found")))
@@ -1047,8 +1062,11 @@ fn map_workspace_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<AttemptRec
         locked_repos: serde_json::from_str(&locked_json).unwrap_or_default(),
         process_pid: row.get(6)?,
         process_start_ms: row.get(7)?,
-        native_conversation_id: row.get(8)?,
-        native_turn_id: row.get(9)?,
+        native_conversation_id: row
+            .get::<_, Option<String>>(8)?
+            .filter(|id| crate::orchestrator::trace::safe_native_ref(id))
+            .unwrap_or_default(),
+        native_turn_id: crate::orchestrator::trace::stored_id(&row.get::<_, String>(9)?),
         summary: row.get(10)?,
         error_message: row.get(11)?,
         created_at_ms: row.get(12)?,
@@ -1093,7 +1111,7 @@ pub fn load_runtime_request_record(
                 runtime_request_id: row.get(0)?,
                 attempt_id: row.get(1)?,
                 conversation_id: row.get(2)?,
-                native_request_id: row.get(3)?,
+                native_request_id: crate::orchestrator::trace::stored_id(&row.get::<_, String>(3)?),
                 kind: runtime_request_kind_from_db(&kind_str) as i32,
                 status: runtime_request_status_from_db(&status_str) as i32,
                 title: row.get(6)?,
@@ -1271,4 +1289,20 @@ mod cold_wake_tests {
         conn.execute("DELETE FROM native_sessions", []).unwrap();
         assert!(wake(9999999).is_none());
     }
+}
+
+#[test]
+fn retry_membership_seeks_both_conversation_and_request() {
+    let root = tempfile::tempdir().unwrap();
+    let db = crate::db::HostDb::open(root.path()).unwrap();
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(&format!(
+            "EXPLAIN QUERY PLAN {WORK_REQUEST_SELECT} WHERE wr.conversation_id = ?1 ORDER BY wr.created_at_ms ASC, wr.rowid ASC"
+        ))?;
+        let plan = stmt.query_map(["conv"], |row| row.get::<_, String>(3))?
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(plan.iter().any(|line| line.contains("idx_user_timeline_request") &&
+            line.contains("conversation_id=? AND <expr>=?")), "{plan:#?}");
+        Ok(())
+    }).unwrap();
 }

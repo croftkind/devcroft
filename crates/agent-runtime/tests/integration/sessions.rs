@@ -1074,7 +1074,13 @@ for line in sys.stdin:
     elif method == "session/set_config_option":
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
     elif method == "session/prompt":
-        log({{"method": method, "prompt": params["prompt"][0]["text"]}})
+        assert len(line.encode()) <= 4*1024*1024
+        if params["prompt"][0]["text"].startswith("First turn"):
+            assert len(params["prompt"]) == 4
+            assert all(p["type"] == "image" and p["mimeType"] == "image/jpeg" and p["data"].startswith("/9j/") for p in params["prompt"][1:])
+        else:
+            assert len(params["prompt"]) == 1
+        log({{"method": method, "prompt": params["prompt"][0]["text"].replace("x"*4000000,"")}})
         send({{"jsonrpc": "2.0", "id": mid, "result": {{"stopReason": "end_turn"}}}})
     elif method == "session/close":
         send({{"jsonrpc": "2.0", "id": mid, "result": {{}}}})
@@ -1150,7 +1156,8 @@ for line in sys.stdin:
             make_req("conv-stable", None),
             SendTurnRequest {
                 request_id: "r1".into(),
-                prompt: "First turn".into(),
+                prompt: format!("First turn{}", "x".repeat(4_000_000)),
+                attachments: noisy_images(),
                 turn_scope_refresh_md: Some("initial-scope".into()),
                 ..Default::default()
             },
@@ -1223,4 +1230,221 @@ for line in sys.stdin:
             "{driver:?} resumed turn with unchanged scope must not re-append developer instructions"
         );
     }
+}
+
+fn noisy_images() -> Vec<PromptAttachment> {
+    let mut pixels = image::RgbaImage::new(192, 192);
+    let mut state = 123456789u32;
+    for byte in pixels.as_mut() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = state as u8;
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    assert!(buf.get_ref().len() > 140_000);
+    vec![
+        PromptAttachment::new(
+            "gone.png".into(),
+            "noise.png".into(),
+            "image/png".into(),
+            buf.into_inner()
+        );
+        3
+    ]
+}
+
+fn noisy_large_image() -> (Vec<u8>, Vec<PromptAttachment>) {
+    // 2200x1100 high-entropy RGB PNG (~7.3 MiB: >4 MiB frame limit, <=12 MiB media limit,
+    // and width 2200 > 2048) forces actual geometric downscaling and JPEG encoding.
+    let mut pixels = image::RgbImage::new(2200, 1100);
+    let mut state = 123456789u32;
+    for byte in pixels.as_mut() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *byte = state as u8;
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    let original = buf.into_inner();
+    assert!(
+        original.len() > 4 * 1024 * 1024 && original.len() <= image_codec::MAX_MEDIA_IMAGE_BYTES,
+        "high-entropy 2200x1100 PNG should be 4..=12 MiB ({})",
+        original.len()
+    );
+    let att = PromptAttachment::new(
+        "gone.png".into(),
+        "large-noise.png".into(),
+        "image/png".into(),
+        original.clone(),
+    );
+    (original, vec![att])
+}
+
+#[tokio::test]
+async fn resident_claude_preserves_compact_defers_scope_and_sends_bounded_jpeg_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let (original_bytes, attachments) = noisy_large_image();
+    let (handle, mut rx) = launch(
+        dir.path(),
+        r#"
+import base64, struct
+def jpeg_dims(raw):
+    i = 2
+    while i < len(raw):
+        assert raw[i] == 0xff
+        marker = raw[i + 1]
+        i += 2
+        if marker in (0xc0, 0xc1, 0xc2):
+            h, w = struct.unpack(">HH", raw[i+3:i+7])
+            return w, h
+        seg = struct.unpack(">H", raw[i:i+2])[0]
+        i += seg
+    raise AssertionError("no SOF marker")
+
+x=read()
+assert x["message"]["content"]=="/compact"
+replay(x)
+result("compacted")
+line=input()
+assert len(line.encode())<4*1024*1024
+x=json.loads(line)
+blocks=x["message"]["content"]
+assert len(blocks)==2 and "scope-changed" in blocks[0]["text"]
+b=blocks[1]
+assert b["type"]=="image" and b["source"]["media_type"]=="image/jpeg"
+assert b["source"]["data"].startswith("/9j/")
+raw=base64.b64decode(b["source"]["data"])
+w, h = jpeg_dims(raw)
+assert w < 2200 and h < 1100 and max(w, h) <= 2048, (w, h)
+replay(x)
+result("inspected")
+x=read()
+assert x["message"]["content"]=="follow up"
+replay(x)
+result("done")
+sys.stdin.read()
+"#,
+    )
+    .await;
+    for (request, answer) in [
+        (
+            SendTurnRequest {
+                prompt: "/compact".into(),
+                ..turn("changed")
+            },
+            "compacted",
+        ),
+        (
+            SendTurnRequest {
+                prompt: "inspect the large screenshot".into(),
+                attachments: attachments.clone(),
+                turn_scope_refresh_md: None,
+                ..turn("ordinary")
+            },
+            "inspected",
+        ),
+        (
+            SendTurnRequest {
+                prompt: "follow up".into(),
+                turn_scope_refresh_md: None,
+                ..turn("next")
+            },
+            "done",
+        ),
+    ] {
+        handle.send_turn(request).unwrap();
+        let event = next(&mut rx).await;
+        assert!(
+            matches!(event, ProviderEvent::Acknowledged { .. }),
+            "{event:?}"
+        );
+        assert_eq!(
+            next(&mut rx).await,
+            ProviderEvent::TurnCompleted {
+                final_text: answer.into()
+            }
+        );
+    }
+    // Original attachment bytes remain untouched after transport downscaling.
+    assert_eq!(attachments[0].bytes(), original_bytes.as_slice());
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
+}
+
+#[tokio::test]
+async fn resident_claude_rejects_fresh_compact_and_limits_task_patch_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = mock(
+        dir.path(),
+        r#"
+send(type="system",subtype="task_progress",task_id="bg",patch=dict(description="use content_base64",raw=dict(data="SECRET"),extra="SECRET"))
+x=read()
+assert x["message"]["content"]=="/compact"
+replay(x)
+result("compacted")
+sys.stdin.read()
+"#,
+    );
+
+    // 1. Fresh resident session without resume_session rejects initial /compact so
+    // historical handoff can never be silently skipped across host restarts.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut fresh = start(dir.path(), ProviderDriver::Claude);
+    fresh.launch_context.conversation_handoff = Some("historical handoff".into());
+    let fresh_handle = adapter.start_session(fresh, tx).unwrap();
+    fresh_handle
+        .send_turn(SendTurnRequest {
+            prompt: "/compact".into(),
+            ..turn("first")
+        })
+        .unwrap();
+    let failed = next(&mut rx).await;
+    assert!(
+        matches!(&failed, ProviderEvent::TurnFailed { message } if message.contains("No resumable Claude session to compact")),
+        "expected fresh /compact rejection, got {failed:?}"
+    );
+
+    // 2. After an initial turn establishes a session, task_progress strips unknown
+    // payload fields and /compact is delivered literally.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let handle = adapter
+        .start_session(start(dir.path(), ProviderDriver::Claude), tx)
+        .unwrap();
+    handle.send_turn(turn("first")).unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::BackgroundTaskStarted { .. }
+    ));
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted { .. }
+    ));
+    assert!(
+        matches!(next(&mut rx).await, ProviderEvent::BackgroundTaskUpdated { detail, .. } if detail == "use content_base64")
+    );
+    handle
+        .send_turn(SendTurnRequest {
+            prompt: "/compact".into(),
+            ..turn("second")
+        })
+        .unwrap();
+    assert!(matches!(
+        next(&mut rx).await,
+        ProviderEvent::Acknowledged { .. }
+    ));
+    assert_eq!(
+        next(&mut rx).await,
+        ProviderEvent::TurnCompleted {
+            final_text: "compacted".into()
+        }
+    );
+    handle.shutdown(false).unwrap();
+    assert_eq!(next(&mut rx).await, ProviderEvent::SessionClosed);
 }

@@ -24,8 +24,44 @@ export type FileAttachmentAnchor = {
   path: string;
   name: string;
   mime_type?: string;
+  width?: number;
+  height?: number;
+  thumbnailDataUrl?: string;
+  selectedPath?: string;
+  legacyRequestId?: string;
+  legacyIndex?: number;
 };
-export type MessageAnchor = ArtifactAnchor | PrDiffAnchor | FileAttachmentAnchor;
+export type MediaAnchor = {
+  kind: "media";
+  media_id: string;
+  name: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  size_bytes: number;
+};
+export type MessageAnchor = ArtifactAnchor | PrDiffAnchor | FileAttachmentAnchor | MediaAnchor;
+
+export function isVisual(anchor: MessageAnchor): boolean {
+  return anchor.kind === "media" || (anchor.kind === "file_attachment"
+    && (!!anchor.mime_type?.startsWith("image/") || /\.(png|jpe?g|gif|webp)$/i.test(anchor.name)));
+}
+
+export function duplicateAnchor(list: MessageAnchor[], anchor: MessageAnchor) {
+  return list.some(a => (anchor.kind === "media" && a.kind === "media" && a.media_id === anchor.media_id)
+    || (anchor.kind === "file_attachment" && a.kind === "file_attachment"
+      && (a.selectedPath ?? a.path) === (anchor.selectedPath ?? anchor.path)));
+}
+
+type LegacyAttachmentLocator = { kind: "legacy_attachment"; request_id: string; anchor_index: number };
+
+// Reuse host-owned files only through the owning request. Omit preview data.
+export function serializeAnchors(anchors: MessageAnchor[]) {
+  return JSON.stringify(anchors.map(a => a.kind === "file_attachment"
+    ? a.legacyRequestId && a.legacyIndex !== undefined
+      ? { kind: "legacy_attachment", request_id: a.legacyRequestId, anchor_index: a.legacyIndex } satisfies LegacyAttachmentLocator
+      : { kind: a.kind, path: a.path, name: a.name, mime_type: a.mime_type } : a));
+}
 
 export const maxArtifactAnchors = 8;
 const maxQuoteBytes = 1024;
@@ -100,6 +136,11 @@ export function parseMessageAnchors(json: string): MessageAnchor[] {
           && Number.isSafeInteger(entry.line_start) && entry.line_start >= 1
           && Number.isSafeInteger(entry.line_end) && entry.line_end >= entry.line_start
           && utf8Length(quote) <= maxQuoteBytes;
+      }
+      if (entry.kind === "media") {
+        return typeof entry.media_id === "string" && /^med-[a-f0-9]{32}$/.test(entry.media_id)
+          && typeof entry.name === "string" && /^image\/(png|jpeg|gif|webp)$/.test(entry.mime_type)
+          && [entry.width, entry.height, entry.size_bytes].every(n => Number.isSafeInteger(n) && n > 0);
       }
       if (entry.kind === "file_attachment") {
         return typeof entry.path === "string" && !!entry.path.trim()

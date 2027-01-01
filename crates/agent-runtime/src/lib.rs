@@ -4,6 +4,7 @@ mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod context;
+pub mod image_codec;
 mod opencode;
 pub mod process;
 mod rpc_session;
@@ -306,17 +307,39 @@ pub enum ProviderEvent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct PromptAttachment {
     pub path: PathBuf,
     pub name: String,
     pub mime_type: String,
+    bytes: std::sync::Arc<[u8]>,
+}
+
+impl std::fmt::Debug for PromptAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PromptAttachment")
+            .field("name", &self.name)
+            .field("size", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl PromptAttachment {
+    pub fn new(path: PathBuf, name: String, mime_type: String, bytes: Vec<u8>) -> Self {
+        Self {
+            path,
+            name,
+            mime_type,
+            bytes: bytes.into(),
+        }
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn is_image(&self) -> bool {
         let mime = self.mime_type.trim().to_ascii_lowercase();
-        if mime.starts_with("image/") {
+        if mime.starts_with("image/") || crate::image_codec::looks_like_image(&self.bytes) {
             return true;
         }
         let lower = self.name.to_ascii_lowercase();
@@ -327,39 +350,16 @@ impl PromptAttachment {
             || lower.ends_with(".webp")
     }
 
-    pub fn effective_image_mime(&self) -> &str {
-        let mime = self.mime_type.trim();
-        if mime.starts_with("image/") {
-            return mime;
-        }
-        let lower = self.name.to_ascii_lowercase();
-        if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-            "image/jpeg"
-        } else if lower.ends_with(".gif") {
-            "image/gif"
-        } else if lower.ends_with(".webp") {
-            "image/webp"
-        } else {
-            "image/png"
-        }
-    }
-
-    pub fn read_base64(&self) -> Result<String> {
-        let bytes = std::fs::read(&self.path)?;
-        use base64::Engine;
-        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
-    }
-
     pub fn read_utf8_text(&self, max_bytes: usize) -> Option<String> {
         if self.is_image() {
             return None;
         }
-        let bytes = std::fs::read(&self.path).ok()?;
+        let bytes = self.bytes();
         let truncated = bytes.len() > max_bytes;
         let slice = if truncated {
             &bytes[..max_bytes]
         } else {
-            &bytes
+            bytes
         };
         let text = match std::str::from_utf8(slice) {
             Ok(s) => s,
@@ -603,6 +603,7 @@ mod tests {
         std::fs::write(&utf8_file, content.as_bytes()).unwrap();
 
         let att = PromptAttachment {
+            bytes: std::fs::read(&utf8_file).unwrap().into(),
             path: utf8_file,
             name: "boundary.txt".to_owned(),
             mime_type: "text/plain".to_owned(),
@@ -617,6 +618,7 @@ mod tests {
         let bin_file = dir.path().join("binary.bin");
         std::fs::write(&bin_file, [0xff, 0xfe, 0x00, 0x41]).unwrap();
         let bin_att = PromptAttachment {
+            bytes: std::fs::read(&bin_file).unwrap().into(),
             path: bin_file,
             name: "binary.bin".to_owned(),
             mime_type: "application/octet-stream".to_owned(),
@@ -627,6 +629,7 @@ mod tests {
 
 mod binary;
 pub use binary::find_binary;
+pub mod redaction;
 mod transport;
 mod turn_handle;
 

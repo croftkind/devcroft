@@ -1,3 +1,4 @@
+use super::clipboard::DraftFileDto;
 use super::{
     client::*,
     env::{binary_exists, run_git_config},
@@ -318,7 +319,7 @@ pub struct AppOpenExternalEditorInput {
 #[derive(JsObject)]
 pub struct AppSavePastedImageInput {
     pub mime: String,
-    pub data: String,
+    pub data: Vec<u8>,
 }
 
 /// Owns the notification registration for one mounted desktop application.
@@ -464,6 +465,9 @@ impl HostBridge {
         .await
         .map_err(|error| format!("connection worker: {error}"))??;
         let version = info.version.unwrap_or_default();
+        if !version.is_compatible() {
+            return Err("Please restart Devcroft to update the host protocol".into());
+        }
         let host_update_available = match expected_sha.as_deref() {
             Some(expected) if !expected.is_empty() && !info.host_binary_sha256.is_empty() => {
                 expected != info.host_binary_sha256
@@ -693,18 +697,28 @@ impl HostBridge {
         .map_err(|error| format!("editor launcher: {error}"))?
     }
 
-    /// Saves image bytes from an input paste event and returns the local attachment path.
-    pub async fn save_pasted_image(input: AppSavePastedImageInput) -> Result<String, String> {
-        tokio::task::spawn_blocking(move || super::clipboard::save_image(&input.mime, &input.data))
-            .await
-            .map_err(|e| format!("image attachment task: {e}"))?
+    /// Stage pasted bytes and generate a thumbnail.
+    pub async fn save_pasted_image(input: AppSavePastedImageInput) -> Result<DraftFileDto, String> {
+        crate::media::convert(move || super::clipboard::save_image(&input.mime, &input.data)).await
     }
-
-    /// Reads an image from the OS clipboard, or null if it has no image.
-    pub async fn paste_clipboard_image() -> Result<Option<String>, String> {
-        tokio::task::spawn_blocking(super::clipboard::paste_image)
+    /// Import the clipboard image into the active draft.
+    pub async fn paste_clipboard_image() -> Result<Option<DraftFileDto>, String> {
+        crate::media::convert(super::clipboard::paste_image).await
+    }
+    /// Interactively capture a screenshot. Escape cancels the capture.
+    pub async fn capture_screenshot() -> Result<Option<DraftFileDto>, String> {
+        let path = tokio::task::spawn_blocking(super::clipboard::capture)
             .await
-            .map_err(|e| format!("clipboard image task: {e}"))?
+            .map_err(|e| e.to_string())??;
+        crate::media::convert(move || path.map(super::clipboard::saved).transpose()).await
+    }
+    /// Prepare a file from the local picker or drop event.
+    pub async fn prepare_draft_file(path: String) -> Result<DraftFileDto, String> {
+        crate::media::convert(move || super::clipboard::selected(&path)).await
+    }
+    /// Read a temporary staged image for the draft preview.
+    pub async fn draft_original(path: String) -> Result<String, String> {
+        crate::media::convert(move || super::clipboard::original(&path)).await
     }
 
     /// Detects local Git identity, installed provider CLIs, and existing credential directories for onboarding defaults.

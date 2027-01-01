@@ -696,12 +696,7 @@ fn form_value(schema: &Value, value: &Value) -> bool {
 }
 
 fn summarize(value: &Value, fallback: &str) -> String {
-    value
-        .as_str()
-        .unwrap_or(fallback)
-        .chars()
-        .take(500)
-        .collect()
+    crate::redaction::bounded(value.as_str().unwrap_or(fallback), 500)
 }
 
 fn user_request(provider: Provider, packet: &Value) -> Option<(Pending, ProviderEvent)> {
@@ -728,10 +723,8 @@ fn user_request(provider: Provider, packet: &Value) -> Option<(Pending, Provider
                     ],
                 ),
             }
-            .unwrap_or_default()
-            .chars()
-            .take(500)
-            .collect();
+            .map(|s| crate::redaction::bounded(s, 500))
+            .unwrap_or_default();
             (
                 Request::Permission(options.clone()),
                 RuntimeRequestKind::Permission,
@@ -788,7 +781,7 @@ fn user_request(provider: Provider, packet: &Value) -> Option<(Pending, Provider
         title,
         detail,
         options,
-        metadata_json: metadata.to_string(),
+        metadata_json: crate::redaction::metadata(metadata),
     };
     Some((Pending { id, request }, event))
 }
@@ -819,26 +812,16 @@ async fn send_prompt(
                 |context| format!("{}\n\n{context}", req.prompt),
             )
     };
-    let prompt_text = crate::format_non_image_attachments_for_prompt(&prompt, &req.attachments);
-    let mut prompt_blocks = vec![json!({"type": "text", "text": prompt_text})];
-    for att in req.attachments.iter().filter(|a| a.is_image()) {
-        if let Ok(data) = att.read_base64() {
-            prompt_blocks.push(json!({
-                "type": "image",
-                "mimeType": att.effective_image_mime(),
-                "data": data,
-            }));
-        }
-    }
-
-    let id = acp
-        .request(
-            "session/prompt",
-            json!({
-                "sessionId": session.id, "prompt": prompt_blocks
-            }),
-        )
-        .await?;
+    let id = acp.next_id;
+    acp.next_id += 1;
+    let frame = image_frame(
+        json!({"jsonrpc":"2.0","id":id,"method":"session/prompt",
+        "params":{"sessionId":session.id,"prompt":[]}}),
+        &prompt,
+        &req.attachments,
+    )
+    .await?;
+    acp.send(frame).await?;
     let _ = events.send(ProviderEvent::Acknowledged {
         native_conversation_id: encode_native_ref(&session.id, key),
         native_turn_id: turn_id,
@@ -948,10 +931,8 @@ fn extract_acp_tool_target(update: &Value) -> String {
             "Url",
         ],
     )
+    .map(|s| crate::redaction::bounded(s, 240))
     .unwrap_or_default()
-    .chars()
-    .take(240)
-    .collect()
 }
 
 fn extract_acp_tool_output(update: &Value) -> String {
@@ -966,14 +947,14 @@ fn extract_acp_tool_output(update: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n");
         if !joined.is_empty() {
-            return joined.chars().take(4000).collect();
+            return crate::redaction::bounded(&joined, 4000);
         }
     }
     if let Some(s) = update["rawOutput"].as_str() {
-        return s.chars().take(4000).collect();
+        return crate::redaction::bounded(s, 4000);
     }
     if let Some(s) = update["rawOutput"]["output"].as_str() {
-        return s.chars().take(4000).collect();
+        return crate::redaction::bounded(s, 4000);
     }
     String::new()
 }
@@ -1031,7 +1012,7 @@ fn emit_acp_tool_call_update(update: &Value, events: &mpsc::UnboundedSender<Prov
             let title = update["title"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(500).collect());
+                .map(|s| crate::redaction::bounded(s, 500));
             let target = {
                 let t = extract_acp_tool_target(update);
                 (!t.is_empty()).then_some(t)

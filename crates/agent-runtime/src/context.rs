@@ -49,6 +49,8 @@ pub struct DiscoveredSkill {
 
 #[derive(Debug, Clone, Default)]
 pub struct LaunchContextInput {
+    pub execution_cwd: Option<PathBuf>,
+    pub scratch_dir: Option<PathBuf>,
     pub conversation_kind: Option<ConversationKindContext>,
     pub profile_instructions_md: String,
     pub profile_skills_dir: Option<PathBuf>,
@@ -274,7 +276,7 @@ impl LaunchContextMaterializer {
                     ));
                 }
                 lines.push(
-                    "- In chat, link repository files as `[label](repo/path/to/file)` using the repository name and URL-encoded spaces. For screenshots, use `create_artifact` with a PNG, JPEG, GIF or WebP asset (up to 2 MiB) and paste the asset’s returned `chat_markdown` into your reply."
+                    "- In chat, link repository files as `[label](repo/path/to/file)` using the repository name and URL-encoded spaces."
                         .to_owned(),
                 );
                 if !input.locked_repos.is_empty() {
@@ -334,6 +336,31 @@ impl LaunchContextMaterializer {
             )
         ) {
             sections.push("## Artifact topics\nBefore creating artifacts, call `list_artifact_topics`. Pass a matching workspace `topic` to `create_artifact`, or use a short, reusable subject when none fits. Omit `topic` on updates unless asked to move the artifact.".to_owned());
+        }
+
+        if let Some(scratch) = &input.scratch_dir {
+            env_vars.insert(
+                "DEVCROFT_SCRATCH_DIR".into(),
+                scratch.to_string_lossy().into_owned(),
+            );
+        }
+        if input.conversation_kind.is_some() || input.session_repos_root.is_some() {
+            let mut guidance = String::from(
+                "To show a screenshot in chat, save it inside your workspace/checkout or `$DEVCROFT_SCRATCH_DIR`, call `attach_screenshot`, and paste the returned `chat_markdown` into your reply. Use `read_media` to inspect a referenced `med-...` image. Share selected images with a child or independent review by including explicit `devcroft:media/<id>` references in the prompt. Reserve `create_artifact` for durable, versioned reports or visual deliverables.",
+            );
+            if let (Some(cwd), Some(scratch)) = (&input.execution_cwd, &input.scratch_dir) {
+                guidance.push_str(&format!(
+                    " Execution directory `{}`, private scratch `{}`.",
+                    cwd.display(),
+                    scratch.display()
+                ));
+            }
+            if let Some((scope, _)) = turn_scope.as_mut() {
+                scope.push('\n');
+                scope.push_str(&guidance)
+            } else {
+                sections.push(guidance)
+            }
         }
 
         if let Some(linked_tasks) = input

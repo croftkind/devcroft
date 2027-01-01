@@ -50,6 +50,7 @@ pub(crate) struct LiveProviderSession {
     policy: ApprovalPolicy,
     config: String,
     cwd: PathBuf,
+    scratch_dir: Option<PathBuf>,
     last_scope_hash: String,
     last_tasks_hash: String,
     tasks: HashSet<String>,
@@ -77,6 +78,11 @@ impl Orchestrator {
         events: mpsc::UnboundedSender<ProviderEvent>,
     ) -> anyhow::Result<(Box<dyn ProviderTurnHandle>, Option<LiveProviderSession>)> {
         let config = req.account.config_json.clone().unwrap_or_default();
+        let scratch_dir = req
+            .launch_context
+            .env_vars
+            .get("DEVCROFT_SCRATCH_DIR")
+            .map(PathBuf::from);
         let start = StartSessionRequest {
             owner_attempt_id: req.attempt_id,
             conversation_id: req.conversation_id,
@@ -91,7 +97,15 @@ impl Orchestrator {
             mcp_servers: req.mcp_servers,
             options_json: String::new(),
         };
+        #[cfg(any(test, feature = "dev-seed"))]
+        let claude_override = self
+            .test_hooks()
+            .and_then(|h| h.claude_binary.clone())
+            .map(ClaudeAdapter::with_binary);
         let adapter: &dyn ProviderSession = match rt.driver {
+            #[cfg(any(test, feature = "dev-seed"))]
+            ProviderDriver::Claude => claude_override.as_ref().unwrap_or(&self.claude),
+            #[cfg(not(any(test, feature = "dev-seed")))]
             ProviderDriver::Claude => &self.claude,
             ProviderDriver::Codex => &self.codex,
             ProviderDriver::Antigravity => &self.antigravity,
@@ -116,6 +130,7 @@ impl Orchestrator {
                 config,
                 policy: req.approval_policy,
                 cwd: req.cwd,
+                scratch_dir,
                 last_scope_hash: scope_hashes.0,
                 last_tasks_hash: scope_hashes.1,
                 tasks: HashSet::new(),
@@ -149,63 +164,8 @@ impl ActiveAttemptRuntime {
     }
     fn task_event(&self, host: &Orchestrator, event: &ProviderEvent) -> Result<(), HostError> {
         let id = &self.conversation_id;
-        let tasks = self.tx(host, |tx| {
-            match event {
-                ProviderEvent::BackgroundTaskStarted {
-                    task_id,
-                    kind,
-                    title,
-                } => {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO background_tasks
-                        VALUES (?1,?2,?3,?4,'',?5)",
-                        params![id, task_id, kind, title, now_ms()],
-                    )?;
-                }
-                ProviderEvent::BackgroundTaskUpdated { task_id, detail } => {
-                    tx.execute(
-                        "UPDATE background_tasks SET detail=?3
-                        WHERE conversation_id=?1 AND task_id=?2",
-                        params![id, task_id, detail],
-                    )?;
-                }
-                ProviderEvent::BackgroundTaskCompleted { task_id, .. } => {
-                    tx.execute(
-                        "DELETE FROM background_tasks
-                        WHERE conversation_id=?1 AND task_id=?2",
-                        params![id, task_id],
-                    )?;
-                }
-                _ => {
-                    tx.execute(
-                        "DELETE FROM background_tasks WHERE conversation_id=?1",
-                        [id],
-                    )?;
-                }
-            }
-            Ok(crate::threads::load_background_tasks(tx, id)?)
-        })?;
-        let tasks: Vec<_> = tasks
-            .into_iter()
-            .map(|t| {
-                json!({
-                    "task_id":t.task_id,"kind":t.kind,"title":t.title,"status":t.status,
-                    "detail":t.detail,"started_at_ms":t.started_at_ms
-                })
-            })
-            .collect();
-        self.publish(
-            host,
-            EventEnvelope {
-                scope: format!("conversation:{id}"),
-                kind: "background_tasks_updated".into(),
-                payload_json: json!({
-                    "conversation_id":id,"attempt_id":self.attempt_id,"background_tasks":tasks
-                })
-                .to_string(),
-                ..Default::default()
-            },
-        );
+        let event = self.tx(host, |tx| background_event(tx, id, &self.attempt_id, event))?;
+        self.publish(host, event);
         Ok(())
     }
 
@@ -298,6 +258,12 @@ impl ActiveAttemptRuntime {
     }
 }
 
+struct ClaimedTurn {
+    request: SendTurnRequest,
+    event: EventEnvelope,
+    scope_hashes: Option<(String, String)>,
+}
+
 impl LiveProviderSession {
     // Claim a visible request under the same SQLite transaction as the cleanup
     // and owner checks. A queued request that cannot reuse this scope stays put.
@@ -341,11 +307,47 @@ impl LiveProviderSession {
                 "proactive admission denied".into(),
             ));
         }
+        let ws = host.workspaces.conversation_db(&rt.workspace_id)?;
+        let prepared = if proactive {
+            None
+        } else {
+            loop {
+                let next = ws.with_conn(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT request_id,anchors_json,prompt FROM work_requests
+                         WHERE conversation_id=?1 AND status='queued' ORDER BY created_at_ms,rowid LIMIT 1",
+                        [id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)),
+                    ).optional()?)
+                })?;
+                let Some((request, anchors, prompt)) = next else {
+                    return Ok(());
+                };
+                if let Some(files) =
+                    super::admission::resolve_queued(&ws, &host.events, id, &request, &anchors)?
+                {
+                    let mut prompt = prompt_with_artifact_anchors(prompt, &anchors);
+                    ws.with_conn(|conn| {
+                        super::warm::restore_after_compact(conn, id, &request, &mut prompt)
+                    })?;
+                    break Some(SendTurnRequest {
+                        request_id: request,
+                        prompt,
+                        attachments: files,
+                        ..Default::default()
+                    });
+                }
+            }
+        };
         let claim = {
             let _admission = host.workspaces.admission.read().unwrap();
-            rt.tx(host, |tx| self.claim(tx, rt, trigger))?
+            rt.tx(host, |tx| self.claim(tx, rt, trigger, prepared))?
         };
-        if let Some((turn, event, next_hashes)) = claim {
+        if let Some(ClaimedTurn {
+            request: turn,
+            event,
+            scope_hashes: next_hashes,
+        }) = claim
+        {
             *current = turn.request_id.clone();
             rt.publish(host, event);
             if proactive && !host.mcp.resume_turn_calls(id, owner) {
@@ -375,7 +377,8 @@ impl LiveProviderSession {
         tx: &Transaction<'_>,
         rt: &ActiveAttemptRuntime,
         trigger: Option<&str>,
-    ) -> Result<Option<(SendTurnRequest, EventEnvelope, Option<(String, String)>)>, HostError> {
+        prepared: Option<SendTurnRequest>,
+    ) -> Result<Option<ClaimedTurn>, HostError> {
         let proactive = trigger.is_some();
         let owner = &rt.attempt_id;
         let id = &rt.conversation_id;
@@ -419,6 +422,8 @@ impl LiveProviderSession {
                 }
             }
             let input = LaunchContextInput {
+                execution_cwd: Some(self.cwd.clone()),
+                scratch_dir: self.scratch_dir.clone(),
                 session_repos_root: Some(self.cwd.clone()),
                 checked_out_repos: locked.iter().chain(&sibling).cloned().collect(),
                 locked_repos: locked.clone(),
@@ -440,11 +445,12 @@ impl LiveProviderSession {
         let now = now_ms();
         let turn = if let Some(task_id) = trigger {
             let request_id = format!("wr-{}", Uuid::new_v4());
+            let clean_task_id = trace::provider_id(task_id);
             tx.execute("INSERT INTO main.work_requests(request_id,command_id,conversation_id,source_kind,
                         provider_instance_id,model,effort,options_json,prompt,status,owner_attempt_id,created_at_ms,updated_at_ms)
                      SELECT ?1,?1,conversation_id,'provider_proactive',provider_instance_id,model,effort,
                         ?5,'','running',?2,?3,?3 FROM work_requests WHERE request_id=?4",
-                    params![request_id,owner,now,rt.request_id,json!({"trigger_task_id":task_id}).to_string()])?;
+                    params![request_id,owner,now,rt.request_id,json!({"trigger_task_id":clean_task_id}).to_string()])?;
             SendTurnRequest {
                 request_id,
                 ..Default::default()
@@ -458,7 +464,7 @@ impl LiveProviderSession {
             let candidate = tx
                 .query_row(
                     &format!(
-                        "SELECT w.request_id,w.prompt,w.anchors_json,w.options_json,{targets},
+                        "SELECT w.request_id,w.options_json,{targets},
                             w.source_kind='user' AND w.provider_instance_id=o.provider_instance_id
                             AND w.model=o.model AND w.effort=o.effort
                      FROM work_requests w JOIN work_requests o ON o.request_id=?1
@@ -471,14 +477,16 @@ impl LiveProviderSession {
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,
                             r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, bool>(5)?,
+                            r.get::<_, bool>(3)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((request_id, prompt, anchors, options_json, targets, true)) = candidate else {
+            let Some((request_id, options_json, targets, true)) = candidate else {
+                return Ok(None);
+            };
+            let Some(prepared) = prepared.filter(|turn| turn.request_id == request_id) else {
+                rt.queued.notify_one();
                 return Ok(None);
             };
             let instance = ProviderInstance {
@@ -495,12 +503,15 @@ impl LiveProviderSession {
             tx.execute("UPDATE main.work_requests SET status='running',owner_attempt_id=?1,updated_at_ms=?2
                      WHERE request_id=?3",params![owner,now,request_id])?;
             promote_admitted_user_item_in_tx(tx, id, &request_id, now)?;
+            if prepared.prompt.trim() == "/compact" {
+                // Recompute against the last delivered hashes on the next ordinary turn.
+                next_hashes = None;
+                refresh = None;
+            }
             SendTurnRequest {
-                request_id,
-                prompt: prompt_with_artifact_anchors(prompt, &anchors),
-                attachments: extract_prompt_attachments(&anchors),
                 options_json,
                 turn_scope_refresh_md: refresh,
+                ..prepared
             }
         };
         tx.execute(
@@ -516,7 +527,11 @@ impl LiveProviderSession {
                 "provider_proactive":proactive
             }),
         )?;
-        Ok(Some((turn, event, next_hashes)))
+        Ok(Some(ClaimedTurn {
+            request: turn,
+            event,
+            scope_hashes: next_hashes,
+        }))
     }
 }
 
@@ -530,6 +545,7 @@ async fn persist_task(
     host.worker(move |host| rt.task_event(host, &event)).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn next(
     host: &Arc<Orchestrator>,
     rt: &Arc<ActiveAttemptRuntime>,
@@ -537,6 +553,8 @@ pub(crate) async fn next(
     rx: &mut mpsc::UnboundedReceiver<ProviderEvent>,
     current: &mut String,
     stream: &mut String,
+    text_sanitizer: &mut devcroft_agent_runtime::redaction::StreamSanitizer,
+    thought_sanitizer: &mut devcroft_agent_runtime::redaction::StreamSanitizer,
 ) -> Option<ProviderEvent> {
     use ProviderEvent::*;
     let Some(live) = session else {
@@ -625,21 +643,38 @@ pub(crate) async fn next(
                     ))
                 } else if live.tasks.is_empty() {
                     live.terminal = Some(Completed {
-                        final_text: final_text.clone(),
+                        final_text: trace::redact_image(final_text.clone()),
                     });
                     let _ = live.handle.shutdown(false);
                     Ok(())
                 } else {
-                    let outcome = SettlementOutcome::completed(stream, final_text.clone());
-                    let text = if final_text.is_empty() {
-                        stream.as_str()
+                    let now = now_ms();
+                    let tail_thought = thought_sanitizer.finish();
+                    if !tail_thought.is_empty() {
+                        rt.live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .push_thought(&tail_thought, now);
+                    }
+                    let tail_text = text_sanitizer.finish();
+                    if !tail_text.is_empty() {
+                        stream.push_str(&tail_text);
+                        rt.live_trace
+                            .lock()
+                            .expect("live_trace lock")
+                            .push_text(&tail_text, now);
+                    }
+                    let clean_final = trace::redact_image(final_text.clone());
+                    let clean_stream = trace::redact_image(stream.clone());
+                    let outcome = SettlementOutcome::completed(&clean_stream, clean_final.clone());
+                    let text = if clean_final.is_empty() {
+                        clean_stream
                     } else {
-                        final_text
+                        clean_final
                     };
-                    let steps = rt.finalize_trace(text, now_ms());
+                    let steps = rt.finalize_trace(&text, now);
                     let rt_bg = rt.clone();
                     let request = current.clone();
-                    let text = text.to_owned();
                     let result = host
                         .worker(move |host| {
                             rt_bg.background(host, &request, &text, outcome.progress(), &steps)
@@ -651,7 +686,9 @@ pub(crate) async fn next(
                     result
                 }
             }
-            TurnFailed { message } => Err(HostError::FailedPrecondition(message.clone())),
+            TurnFailed { message } => Err(HostError::FailedPrecondition(trace::redact_image(
+                message.clone(),
+            ))),
             TurnCancelled => {
                 live.terminal = Some(Cancelled);
                 let _ = live.handle.shutdown(true);
@@ -693,5 +730,107 @@ pub(crate) async fn next(
             });
             let _ = live.handle.shutdown(true);
         }
+    }
+}
+fn background_event(
+    tx: &Transaction<'_>,
+    id: &str,
+    attempt_id: &str,
+    event: &ProviderEvent,
+) -> Result<EventEnvelope, HostError> {
+    match event {
+        ProviderEvent::BackgroundTaskStarted {
+            task_id,
+            kind,
+            title,
+        } => {
+            tx.execute(
+                "INSERT OR REPLACE INTO background_tasks
+                        VALUES (?1,?2,?3,?4,'',?5)",
+                params![
+                    id,
+                    trace::provider_id(task_id),
+                    trace::redact_image(kind.clone()),
+                    trace::redact_image(title.clone()),
+                    now_ms()
+                ],
+            )?;
+        }
+        ProviderEvent::BackgroundTaskUpdated { task_id, detail } => {
+            tx.execute(
+                "UPDATE background_tasks SET detail=?3
+                        WHERE conversation_id=?1 AND task_id=?2",
+                params![
+                    id,
+                    trace::provider_id(task_id),
+                    trace::redact_image(detail.clone())
+                ],
+            )?;
+        }
+        ProviderEvent::BackgroundTaskCompleted { task_id, .. } => {
+            tx.execute(
+                "DELETE FROM background_tasks
+                        WHERE conversation_id=?1 AND task_id=?2",
+                params![id, trace::provider_id(task_id)],
+            )?;
+        }
+        _ => {
+            tx.execute(
+                "DELETE FROM background_tasks WHERE conversation_id=?1",
+                [id],
+            )?;
+        }
+    }
+    let tasks = crate::threads::load_background_tasks(tx, id)?;
+    let tasks: Vec<_> = tasks
+        .into_iter()
+        .map(|t| {
+            json!({
+                "task_id":t.task_id,"kind":t.kind,"title":t.title,"status":t.status,
+                "detail":t.detail,"started_at_ms":t.started_at_ms
+            })
+        })
+        .collect();
+    Ok(EventEnvelope {
+        scope: format!("conversation:{id}"),
+        kind: "background_tasks_updated".into(),
+        payload_json: json!({
+            "conversation_id":id,"attempt_id":attempt_id,"background_tasks":tasks
+        })
+        .to_string(),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn background_images_never_enter_sql_snapshots_or_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(HostDb::open(dir.path()).unwrap());
+        let ws = WorkspaceDb::new(db, "w".into(), dir.path().join("w"));
+        ws.with_tx(|tx|{
+            tx.execute_batch("INSERT INTO profiles(profile_id,name,created_at_ms,updated_at_ms) VALUES ('p','P',1,1);
+            INSERT INTO workspaces(workspace_id,profile_id,name,created_at_ms,updated_at_ms) VALUES ('w','p','W',1,1);
+            INSERT INTO main.sessions(session_id,session_rel_path,created_at_ms,updated_at_ms) VALUES ('s','sessions/s',1,1);
+            INSERT INTO main.conversations(conversation_id,kind,session_id,created_at_ms,updated_at_ms) VALUES ('c','session_main','s',1,1)")?;
+            let prose="Use content_base64 to attach images";
+            let sentinel="U0VOVElORUxfUEFZTE9BRA==";
+            let nested=json!({"type":"image","data":sentinel}).to_string();
+            for event in [
+                ProviderEvent::BackgroundTaskStarted{task_id:"job".into(),kind:"shell".into(), title:json!({"description":prose,"content_base64":sentinel}).to_string()},
+                ProviderEvent::BackgroundTaskUpdated{task_id:"job".into(),detail:json!({"wrapped":nested}).to_string()}
+            ]{
+                let payload=background_event(tx,"c","attempt",&event)?.payload_json;
+                assert!(!payload.contains(sentinel) && payload.contains(prose));
+                let stored:String=tx.query_row("SELECT title||detail FROM background_tasks WHERE conversation_id='c'",[],|r|r.get(0))?;
+                assert!(stored.contains(prose) && !stored.contains(sentinel));
+                let snapshot=crate::threads::load_workspace_conversation_snapshot(tx,"w","c",10,0)?;
+                assert_eq!(snapshot.background_tasks.len(),1);
+                assert!(!format!("{snapshot:?}").contains(sentinel));
+            }
+            Ok(())
+        }).unwrap();
     }
 }

@@ -283,7 +283,7 @@ Ok((phase,repos))
             warnings: Vec::new(),
             artifacts: Vec::new(),
         };
-        let (_, removed_artifacts) = ws_db.with_tx_post_commit(
+        let (_, removed_artifacts,media) = ws_db.with_tx_post_commit(
             |tx| {
                 let removed_artifacts = if req.delete_artifacts {
                     let artifacts = cleanup_artifacts(tx, Some(session_id), None)?;
@@ -292,6 +292,7 @@ Ok((phase,repos))
                 } else {
                     Vec::new()
                 };
+                let media=if is_delete {crate::content::media::collect_media(tx,Some(session_id),None)?}else{vec![]};
                 let evt = if is_delete {
                     tx.execute(
                         "DELETE FROM main.stream_events WHERE scope IN (
@@ -309,13 +310,14 @@ Ok((phase,repos))
                 } else {
                     mark_session_archived(tx, workspace_id, session_id)?
                 };
-                Ok((evt, removed_artifacts))
+                Ok((evt, removed_artifacts,media))
             },
-            |(evt, _)| {
+            |(evt, _,_)| {
                 self.events.publish_workspace(workspace_id, evt.clone());
                 Ok(())
             },
         )?;
+        crate::content::media::unlink(&ws_db,media);
         remove_deleted_artifact_storage(&ws_db, &removed_artifacts);
 
         let _ = self.host_db.with_tx_post_commit(

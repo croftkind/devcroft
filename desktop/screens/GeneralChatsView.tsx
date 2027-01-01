@@ -20,15 +20,21 @@ import { nextCommandId, formatRelativeTime } from "./hostUtils";
 import {
   TURN_END_EVENTS,
   CONVERSATION_LIFECYCLE_EVENTS,
+  clearEnqueueReceipt,
+  enqueueWithReceipt,
+  QueuedMessageCancelled,
   createConversationActions,
   createStreamingBuffers,
+  enqueueScopeKey,
+  getOrCreateEnqueueReceipt,
   listenHostEvents,
   parseEventPayload,
   routeStreamEvent,
   payloadString,
+  getConversationSnapshot,
 } from "./conversationStream";
 import { applyContextUpdate } from "./providerUsage";
-import { maxArtifactAnchors, type MessageAnchor } from "./artifactAnchors";
+import { duplicateAnchor, maxArtifactAnchors, serializeAnchors, type MessageAnchor } from "./artifactAnchors";
 import { recordModelUse } from "./recentModels";
 import { WorkspaceConversation } from "./WorkspaceConversation";
 import {
@@ -177,7 +183,7 @@ export function createGeneralChatsView(props: {
       return;
     }
     try {
-      const snap = initial ?? await ThreadHost.getConversation({
+      const snap = initial ?? await getConversationSnapshot({
         workspaceId: "",
         profileId,
         conversationId,
@@ -525,19 +531,22 @@ export function createGeneralChatsView(props: {
   const submitPrompt = async (text: string) => {
     const profile = selectedProfile();
     let snap = activeSnapshot();
-    if (!profile || (snap && snap.summary.conversationId !== activeConversationId()) || (!snap && !composing()) || !text.trim() || actionBusy()) return;
+    if (!profile || (snap && snap.summary.conversationId !== activeConversationId()) || (!snap && !composing()) || (!text.trim() && !currentDraftAnchors().length) || actionBusy()) return;
     const sel = selection();
     const piId = sel.providerInstanceId || snap?.summary.providerInstanceId || profile.providerInstances[0]?.providerInstanceId || "";
     let anchorKey = currentAnchorKey();
     const compacting = text === "/compact";
     const anchors = compacting ? [] : draftAnchorsByKey()[anchorKey] ?? [];
-    const anchorsJson = JSON.stringify(anchors);
-    actionBusy.set(true);
-    actionError.set("");
-    if (!compacting) {
-      setDraft(anchorKey, "");
-      draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: [] }));
-    }
+    const anchorsJson = serializeAnchors(anchors);
+    const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
+    const opts = executionOptions() ?? defaultExecutionOptionsForInstance(inst);
+    const optionsJson = serializeTurnExecutionOptions({ ...opts, networkAccess: true });
+    let scopeKey = "";
+    const payloadKey = JSON.stringify([piId, sel, optionsJson, text, anchorsJson]);
+    batch(() => {
+      actionBusy.set(true);
+      actionError.set("");
+    });
     try {
       if (!snap) {
         const created = await ThreadHost.createConversation({
@@ -546,46 +555,60 @@ export function createGeneralChatsView(props: {
         });
         if (disposed) return;
         snap = created;
+        const previousKey = anchorKey;
         anchorKey = `${profile.profileId}:${created.summary.conversationId}`;
-        if (selectedProfileId() === profile.profileId && composing()) {
-          batch(() => {
+        batch(() => {
+          if (!compacting) {
+            setDraft(anchorKey, drafts()[previousKey] ?? text);
+            setDraft(previousKey, "");
+            draftAnchorsByKey.update(prev => ({ ...prev, [anchorKey]: prev[previousKey] ?? anchors, [previousKey]: [] }));
+          }
+          if (selectedProfileId() === profile.profileId && composing()) {
             composing.set(false);
             activeConversationId.set(created.summary.conversationId);
             activeSnapshot.set(created);
             chats.update((items) => [created.summary, ...items.filter((c) => c.conversationId !== created.summary.conversationId)]);
-          });
-        }
+          }
+        });
       }
       stream.clearConversation(snap.summary.conversationId);
-      const inst = profile.providerInstances.find((p) => p.providerInstanceId === piId);
-      const opts = executionOptions() ?? defaultExecutionOptionsForInstance(inst);
-      await ThreadHost.enqueueWork({
+      scopeKey = enqueueScopeKey("", profile.profileId, snap.summary.conversationId);
+      const receipt = getOrCreateEnqueueReceipt(scopeKey, payloadKey, () => ({
         commandId: nextCommandId("enqueue-general"),
+        expectedRevision: snap!.summary.revision,
+      }));
+      await enqueueWithReceipt(scopeKey, {
+        commandId: receipt.commandId,
         workspaceId: "",
         profileId: profile.profileId,
         conversationId: snap.summary.conversationId,
         providerInstanceId: piId,
         model: sel.model,
         effort: sel.effort,
-        optionsJson: serializeTurnExecutionOptions({ ...opts, networkAccess: true }),
+        optionsJson,
         prompt: text,
         targetRepos: [],
         anchorsJson,
-        expectedRevision: snap.summary.revision,
-      }
-      );
+        expectedRevision: receipt.expectedRevision ?? snap.summary.revision,
+      });
+      if (!compacting && !disposed) batch(() => {
+        if (drafts()[anchorKey]?.trim() === text) setDraft(anchorKey, "");
+        draftAnchorsByKey.update(prev => ({ ...prev, [anchorKey]: (prev[anchorKey] ?? []).filter(a => !anchors.includes(a)) }));
+      });
       recordModelUse(inst, sel);
       if (!disposed && activeConversationId() === snap.summary.conversationId) {
         await loadSnapshot(profile.profileId, snap.summary.conversationId);
       }
     } catch (error) {
-      if (!disposed) {
-        if (!compacting) {
-          setDraft(anchorKey, text);
-          draftAnchorsByKey.update((prev) => ({ ...prev, [anchorKey]: anchors }));
+      const message = String(error);
+      const revisionMismatch = /conversation revision mismatch: expected \d+, actual \d+/.test(message);
+      if (snap && (error instanceof QueuedMessageCancelled || revisionMismatch)) {
+        if (scopeKey && revisionMismatch) clearEnqueueReceipt(scopeKey, payloadKey);
+        if (!disposed && activeConversationId() === snap.summary.conversationId) {
+          await loadSnapshot(profile.profileId, snap.summary.conversationId);
         }
-        actionError.set(String(error));
       }
+      if (!disposed) actionError.set(message);
     } finally {
       if (!disposed) actionBusy.set(false);
     }
@@ -617,7 +640,7 @@ export function createGeneralChatsView(props: {
     const snap = activeSnapshot();
     if (!profile || !snap || snap.items.length === 0) return;
     const beforeSeq = snap.items[0]!.itemSeq;
-    const earlier = await ThreadHost.getConversation({
+    const earlier = await getConversationSnapshot({
       workspaceId: "",
       profileId: profile.profileId,
       conversationId: snap.summary.conversationId,
@@ -863,15 +886,21 @@ export function createGeneralChatsView(props: {
             selection={selection()}
             executionOptions={executionOptions()}
             onExecutionOptionsChange={(next) => executionOptions.set(next)}
+            draftIdentity={currentAnchorKey() + (composing() ? focusRequest() : "")}
             draft={drafts()[currentAnchorKey()] ?? ""}
             draftAnchors={currentDraftAnchors()}
+            onRestoreDraft={(text, anchors) => {
+              const key = currentAnchorKey();
+              setDraft(key, text);
+              draftAnchorsByKey.update(all => ({ ...all, [key]: anchors }));
+            }}
             onAddDraftAnchor={(anchor) => {
               const key = currentAnchorKey();
               if (!key) return;
               draftAnchorsByKey.update((prev) => {
                 const list = prev[key] ?? [];
                 if (list.length >= maxArtifactAnchors) return prev;
-                if (anchor.kind === "file_attachment" && list.some((a) => a.kind === "file_attachment" && a.path === anchor.path)) {
+                if (duplicateAnchor(list, anchor)) {
                   return prev;
                 }
                 return { ...prev, [key]: [...list, anchor] };
@@ -904,7 +933,7 @@ export function createGeneralChatsView(props: {
             onSelectionChange={(next) => selection.set(next)}
             onStopBackgroundWork={(owner) => void convActions.stopBackgroundWork(owner)}
             onCancelAttempt={(attemptId) => void convActions.cancelAttempt(attemptId)}
-            onCancelQueuedWork={(requestId) => void convActions.cancelQueuedWork(requestId)}
+            onCancelQueuedWork={(requestId, priorAttempts) => convActions.cancelQueuedWork(requestId, priorAttempts)}
             onRetryRequest={(requestId) => void convActions.retryRequest(requestId)}
             onResolveUncertain={(attemptId, res) => void convActions.resolveUncertain(attemptId, res)}
             onAnswerRequest={(rrId, decision, answerJson) => void convActions.answerRequest(rrId, decision, answerJson)}

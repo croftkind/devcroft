@@ -24,6 +24,7 @@ pub struct ScriptSpec {
     pub background_tasks: Vec<ScriptBackgroundTask>,
     pub ack_delay_ms: u64,
     pub crash_before_ack: bool,
+    pub thought_chunks: Vec<ScriptChunk>,
     pub chunks: Vec<ScriptChunk>,
     pub write_files_before_requests: Vec<ScriptFileWrite>,
     pub requests: Vec<ScriptRequest>,
@@ -358,6 +359,24 @@ async fn run_scripted_turn(
     });
 
     let mut assembled = String::new();
+    for chunk in &spec.thought_chunks {
+        if sleep_or_cancel(
+            chunk.delay_ms,
+            &cancelled,
+            &force_killed,
+            spec.ignore_cancel,
+            &cancel_notify,
+        )
+        .await
+        {
+            let _ = events.send(ProviderEvent::Cancelled);
+            maybe_send_late_completion(&spec, &events).await;
+            return;
+        }
+        let _ = events.send(ProviderEvent::ThoughtDelta {
+            text: chunk.text.clone(),
+        });
+    }
     for chunk in &spec.chunks {
         if sleep_or_cancel(
             chunk.delay_ms,

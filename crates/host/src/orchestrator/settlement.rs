@@ -324,25 +324,34 @@ impl Settlement<'_> {
         let mut evts = Vec::new();
 
         let (assistant_text, summary_text, error_text) = match outcome {
-            SettlementOutcome::Completed { final_text, .. } => (
-                Some(final_text.as_str()),
-                truncate_summary(final_text),
-                String::new(),
-            ),
+            SettlementOutcome::Completed { final_text, .. } => {
+                let clean = trace::redact_image(final_text.clone());
+                let summary = truncate_summary(&clean);
+                (Some(clean), summary, String::new())
+            }
             SettlementOutcome::Failed {
                 message,
                 partial_text,
-            } => (
-                non_empty(partial_text.trim()),
-                String::new(),
-                message.clone(),
-            ),
-            SettlementOutcome::Cancelled { partial_text } => (
-                non_empty(partial_text.trim()),
-                "Cancelled".to_owned(),
-                String::new(),
-            ),
-            SettlementOutcome::Interrupted { message } => (None, String::new(), message.clone()),
+            } => {
+                let clean_partial = trace::redact_image(partial_text.clone());
+                let clean_msg = trace::redact_image(message.clone());
+                (
+                    non_empty(clean_partial.trim()).map(str::to_owned),
+                    String::new(),
+                    clean_msg,
+                )
+            }
+            SettlementOutcome::Cancelled { partial_text } => {
+                let clean_partial = trace::redact_image(partial_text.clone());
+                (
+                    non_empty(clean_partial.trim()).map(str::to_owned),
+                    "Cancelled".to_owned(),
+                    String::new(),
+                )
+            }
+            SettlementOutcome::Interrupted { message } => {
+                (None, String::new(), trace::redact_image(message.clone()))
+            }
         };
 
         let (already_completed, proactive, compacting): (bool, bool, bool) = tx.query_row(
@@ -354,7 +363,7 @@ impl Settlement<'_> {
 
         self.record_response(
             tx,
-            assistant_text.filter(|_| !already_completed),
+            assistant_text.as_deref().filter(|_| !already_completed),
             compacting,
             &prepared.changed_stats,
             now,

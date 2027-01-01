@@ -4944,6 +4944,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         conversation_kind: "session_main".to_owned(),
         session_id: Some(session_id.clone()),
         attempt_id: "artifact-attempt-a".to_owned(),
+        ..Default::default()
     };
     let lease_a = harness.mcp.register_attempt(context.clone()).unwrap();
     let list = ListArtifactsRequest {
@@ -5274,6 +5275,10 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
     let id = image["result"]["structuredContent"]["artifact"]["artifact_id"]
         .as_str()
         .unwrap();
+    assert_eq!(
+        image["result"]["structuredContent"]["revision"]["chat_markdown"],
+        format!("![Chart](devcroft:artifact/{id}/1)")
+    );
     let (_, updated) = mcp_post_json(addr,&lease_b.token,call(31,"update_artifact",json!({
         "artifact_id":id,"expected_rev":1,"title":"Chart","mime_type":"image/png","content_base64":"/w=="
     }))).await;
@@ -5955,6 +5960,7 @@ async fn m2_5_review_cancel_before_mcp_registration_prevents_fresh_token() {
                 conversation_kind: "session_main".to_owned(),
                 session_id: None,
                 attempt_id: att_id.clone(),
+                ..Default::default()
             })
             .is_err(),
         "a cancelled/fenced attempt must never be allowed to register a fresh MCP token"
@@ -8954,6 +8960,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
                 conversation_kind: "session_main".to_owned(),
                 session_id: Some(session_id.clone()),
                 attempt_id: main_att_id.clone(),
+                ..Default::default()
             },
             None,
             Some(&del_a_id),
@@ -9036,6 +9043,7 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
                 conversation_kind: "session_main".to_owned(),
                 session_id: Some(session_id.clone()),
                 attempt_id: main_att_id,
+                ..Default::default()
             },
             None,
             Some(&del_a_id),
@@ -9063,6 +9071,14 @@ async fn m2_8_delegate_child_queueing_parallel_disjoint_same_repo_and_followup_i
         "follow-up blocker must not appear in original delegation result"
     );
 
+    super::support::assert_screenshot_followup(
+        &harness.orchestrator,
+        &harness.threads,
+        &ws_id,
+        &child_a_conv,
+        &scripted_pi,
+    )
+    .await;
     harness.mcp.shutdown();
 }
 
@@ -11388,6 +11404,8 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             "read_wiki_entry",
             "upsert_wiki_entry",
             "delete_wiki_entry",
+            "attach_screenshot",
+            "read_media",
             "list_tasks",
             "get_task",
             "add_task_comment",
@@ -12115,7 +12133,7 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
             workspace_id: ws_id.clone(),
             profile_id: String::new(),
             conversation_id: main_conv_id.clone(),
-            provider_instance_id: scripted_pi,
+            provider_instance_id: scripted_pi.clone(),
             model: "scripted".to_owned(),
             effort: String::new(),
             options_json: serde_json::to_string(&ScriptSpec {
@@ -12289,6 +12307,14 @@ async fn m2_9_mcp_start_review_from_task_main_runs_in_parallel_with_zero_impl_hi
         &main_conv_id,
         &main_att,
         &[AttemptStatus::Completed],
+    )
+    .await;
+    super::support::assert_screenshot_followup(
+        &harness.orchestrator,
+        &harness.threads,
+        &ws_id,
+        &rev_conv_id,
+        &scripted_pi,
     )
     .await;
     harness.mcp.shutdown();
@@ -12663,6 +12689,7 @@ async fn mcp_wiki_tools_snapshot_external_edits_and_fence_writes() {
         conversation_id: "conv-wiki".into(),
         conversation_kind: "session_review".into(),
         attempt_id: "attempt-wiki".into(),
+        ..Default::default()
     };
     let lease = harness.mcp.register_attempt(context.clone()).unwrap();
     let call = |id: u32, name: &str, arguments: serde_json::Value| {
@@ -13171,6 +13198,7 @@ async fn general_chat_lifecycle_unsandboxed_recovery_inbox_and_delete() {
             conversation_kind: "general".into(),
             session_id: None,
             attempt_id: "att-gc-wiki".into(),
+            ..Default::default()
         })
         .unwrap();
     let (_, saved) = mcp_post_json(
@@ -13644,10 +13672,14 @@ async fn background_idle_denies_list_and_mutation_then_reopens_same_owner() {
 #[tokio::test]
 async fn background_compatible_user_turn_and_autonomous_result_share_one_owner() {
     let h = HostHarness::new();
-    let req = background_fixture(
+    let mut req = background_fixture(
         &h,
         json!({"task_id":"progress","delay_ms":150,"proactive_text":"autonomous"}),
     );
+    let mut spec: serde_json::Value = serde_json::from_str(&req.options_json).unwrap();
+    spec["script_spec"]["ack_delay_ms"] = json!(250);
+    req.options_json = spec.to_string();
+    let addr = h.mcp.start().await.unwrap();
     let ws = &req.workspace_id;
     let c = &req.conversation_id;
     let owner = h
@@ -13658,14 +13690,23 @@ async fn background_compatible_user_turn_and_autonomous_result_share_one_owner()
         .attempt
         .unwrap()
         .attempt_id;
+    let (_, token) = h.mcp.active_endpoint_for_attempt(&owner).unwrap();
+    let (_,resp)=mcp_post_json(addr,&token,json!({"id":1,"jsonrpc":"2.0","method":"tools/call","params":{
+        "name":"attach_screenshot","arguments":{"content_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}
+    }})).await;
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+    let unused = resp["result"]["structuredContent"]["media_id"]
+        .as_str()
+        .unwrap();
     wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::BackgroundRunning])
         .await;
+    let with_image = format!("reply ![one](devcroft:media/{unused})");
     let response = h
         .orchestrator
         .enqueue_work(EnqueueWorkRequest {
             command_id: "follow".into(),
             prompt: "follow".into(),
-            options_json: json!({"approval_policy":"never","chunks":[{"text":"reply"}]})
+            options_json: json!({"approval_policy":"never","chunks":[{"text":with_image}]})
                 .to_string(),
             ..req.clone()
         })
@@ -13683,13 +13724,24 @@ async fn background_compatible_user_turn_and_autonomous_result_share_one_owner()
     let snap =
         wait_for_attempt_status_in_harness(&h, ws, c, &owner, &[AttemptStatus::Completed]).await;
     assert_eq!(snap.attempts.len(), 1);
+    let replies = snap
+        .items
+        .iter()
+        .filter(|i| i.role == "assistant")
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 3);
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply.attempt_id, owner);
+        assert_eq!(reply.content.contains(unused), index == 1);
+        assert!(!reply.metadata_json.contains(unused) && !reply.anchors_json.contains(unused));
+    }
     assert_eq!(
         snap.items
             .iter()
             .filter(|i| i.role == "assistant")
             .map(|i| i.content.as_str())
             .collect::<Vec<_>>(),
-        vec!["launched", "reply", "autonomous"]
+        vec!["launched", &with_image, "autonomous"]
     );
 }
 
@@ -14221,4 +14273,1571 @@ fn unified_database_scopes_reads_writes_and_cascades_workspace_deletion() {
         Ok(())
     })
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn screenshots_are_transactional_scoped_and_replayable() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use devcroft_protocol::v1::{CancelQueuedWorkRequest, CreateSessionRequest};
+    let host = HostHarness::new();
+    let addr = host.mcp.start().await.unwrap();
+    let (profile_id, provider_instance_id) = host.create_scripted_profile("Screenshots");
+    let workspace_id = host
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "screenshots".into(),
+            profile_id,
+            name: "Images".into(),
+            clone_urls: host.seed_repos(&["api"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let db = host.registry.open(&workspace_id).unwrap();
+    let root = db.workspace_dir();
+    let media = root.join(".devcroft-media");
+    let source = host.data_root.join("capture.png");
+    let bytes=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    let anchors_json =
+        json!([{"kind":"file_attachment","path":source,"name":"capture.png"}]).to_string();
+    let request = CreateSessionRequest {
+        command_id: "image-only".into(),
+        workspace_id: workspace_id.clone(),
+        provider_instance_id: provider_instance_id.clone(),
+        anchors_json,
+        options_json: serde_json::to_string(&ScriptSpec {
+            requests: vec![ScriptRequest {
+                native_request_id: "hold".into(),
+                kind: "permission".into(),
+                title: "Hold".into(),
+                detail: String::new(),
+                options: vec!["approve".into()],
+                duplicate_once: false,
+                delay_ms: 0,
+            }],
+            ..Default::default()
+        })
+        .unwrap(),
+        ..Default::default()
+    };
+    for invalid in [b"not an image".to_vec(), vec![0; 12 * 1024 * 1024 + 1]] {
+        fs::write(&source, invalid).unwrap();
+        assert!(
+            host.orchestrator
+                .create_session(request.clone())
+                .await
+                .is_err()
+        );
+    }
+    fs::write(&source, &bytes).unwrap();
+    db.with_tx(|tx| {
+        tx.execute_batch(
+            "CREATE TEMP TRIGGER reject_after_media BEFORE INSERT ON main.work_requests
+            WHEN EXISTS (SELECT 1 FROM main.conversation_media)
+            BEGIN SELECT RAISE(ABORT,'injected after media insert'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let err = host
+        .orchestrator
+        .create_session(request.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("injected after media insert"),
+        "{err}"
+    );
+    db.with_tx(|tx| {
+        tx.execute_batch("DROP TRIGGER reject_after_media")?;
+        assert!(!tx.prepare("SELECT 1 FROM conversation_media")?.exists([])?);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(fs::read_dir(&media).unwrap().count(), 0);
+    let session = host
+        .orchestrator
+        .create_session(request.clone())
+        .await
+        .unwrap();
+    let conversation_id = session.main_conversation_id;
+    let summary = session.summary.unwrap();
+    assert_eq!(summary.title, "Screenshot");
+    let session_id = summary.session_id;
+    fs::remove_file(&source).unwrap();
+    assert_eq!(
+        host.orchestrator
+            .create_session(request)
+            .await
+            .unwrap()
+            .main_conversation_id,
+        conversation_id
+    );
+    let snap = host
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: workspace_id.clone(),
+            conversation_id: conversation_id.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    let user = snap.items.iter().find(|i| i.role == "user").unwrap();
+    assert!(user.content.is_empty());
+    assert_eq!(user.anchors_json, snap.work_requests[0].anchors_json);
+    let mut anchors: serde_json::Value = serde_json::from_str(&user.anchors_json).unwrap();
+    assert_eq!(anchors[0]["kind"], "media");
+    let id = anchors[0]["media_id"].as_str().unwrap().to_owned();
+    let path = media.join(format!("{id}.png"));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let attempt = snap.attempts[0].attempt_id.clone();
+    wait_for_attempt_status_in_harness(
+        &host,
+        &workspace_id,
+        &conversation_id,
+        &attempt,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    let (_, token) = host.mcp.active_endpoint_for_attempt(&attempt).unwrap();
+    let call = |id: u64, name: &str, args: serde_json::Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let repos = root.join("sessions").join(&session_id).join("repos");
+    let scratch = repos
+        .parent()
+        .unwrap()
+        .join(".devcroft-scratch")
+        .join(&conversation_id);
+    fs::write(repos.join("shot.png"), &bytes).unwrap();
+    fs::write(scratch.join("private.png"), &bytes).unwrap();
+    std::os::unix::fs::symlink(&scratch, repos.join("escape")).unwrap();
+    for (n, file) in ["/tmp/capture.png", "../shot.png", "escape/private.png"]
+        .iter()
+        .enumerate()
+    {
+        let (_, resp) = mcp_post_json(
+            addr,
+            &token,
+            call(
+                n as u64 + 10,
+                "attach_screenshot",
+                json!({"file_path":file}),
+            ),
+        )
+        .await;
+        assert_eq!(resp["result"]["isError"], true, "{resp}");
+    }
+    let args = json!({"file_path":"shot.png","caption":"a]\\[\nb","tool_call_id":"stable"});
+    let (_, resp) = mcp_post_json(addr, &token, call(1, "attach_screenshot", args.clone())).await;
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+    let result = &resp["result"]["structuredContent"];
+    let agent_id = result["media_id"].as_str().unwrap();
+    assert_eq!(
+        result["chat_markdown"],
+        format!(r"![a\]\\\[ b](devcroft:media/{agent_id})")
+    );
+    fs::remove_file(repos.join("shot.png")).unwrap();
+    host.mcp.clear_recent_calls();
+    let (_, again) = mcp_post_json(addr, &token, call(2, "attach_screenshot", args)).await;
+    assert_eq!(again["result"]["structuredContent"], *result);
+    host.mcp.clear_recent_calls();
+    let (_, conflict) = mcp_post_json(
+        addr,
+        &token,
+        call(
+            3,
+            "attach_screenshot",
+            json!({"file_path":"other.png","tool_call_id":"stable"}),
+        ),
+    )
+    .await;
+    assert_eq!(conflict["result"]["isError"], true);
+    let (_, private) = mcp_post_json(
+        addr,
+        &token,
+        call(
+            4,
+            "attach_screenshot",
+            json!({"file_path":scratch.join("private.png")}),
+        ),
+    )
+    .await;
+    assert_eq!(private["result"]["isError"], false, "{private}");
+    let raw = format!("data:image/png;base64,{}", STANDARD.encode(&bytes));
+    let public = format!("opaque-{}", sha256_hex(raw.as_bytes()));
+    let attach = |id, key: &str| {
+        let mut request = call(
+            id,
+            "attach_screenshot",
+            json!({"file_path":scratch.join("private.png")}),
+        );
+        request["params"]["_meta"] = json!({"tool_call_id":key});
+        request
+    };
+    let (_, first) = mcp_post_json(addr, &token, attach(21, &raw)).await;
+    let first_id = first["result"]["structuredContent"]["media_id"]
+        .as_str()
+        .unwrap();
+    let stored: String = db
+        .with_conn(|conn| {
+            Ok(conn.query_row(
+                "SELECT tool_call_id FROM conversation_media WHERE media_id = ?1",
+                [first_id],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(stored, public);
+    let (_, distinct) = mcp_post_json(addr, &token, attach(22, &public)).await;
+    assert_eq!(distinct["result"]["isError"], false);
+    assert_ne!(
+        distinct["result"]["structuredContent"]["media_id"],
+        first_id
+    );
+    host.mcp.clear_recent_calls();
+    let (_, replay) = mcp_post_json(addr, &token, attach(23, &raw)).await;
+    assert_eq!(replay["result"]["structuredContent"]["media_id"], first_id);
+    let (_, read) =
+        mcp_post_json(addr, &token, call(5, "read_media", json!({"media_id":id}))).await;
+    assert_eq!(read["result"]["content"][0]["type"], "image");
+    assert_eq!(
+        read.to_string().matches(&STANDARD.encode(&bytes)).count(),
+        1
+    );
+    assert_eq!(read["result"]["structuredContent"]["media_id"], id);
+    // The ACP stdio adapter must forward exactly the same native block.
+    let mut bridge = tokio::process::Command::new(env!("CARGO_BIN_EXE_devcroft-host"))
+        .arg("mcp-stdio")
+        .env(
+            "DEVCROFT_MCP_BRIDGE_ENDPOINT",
+            format!("http://{addr}/mcp/{token}"),
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use tokio::io::AsyncWriteExt;
+    let frame = format!("{}\n", call(5, "read_media", json!({"media_id":id})));
+    bridge
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(frame.as_bytes())
+        .await
+        .unwrap();
+    let response = bridge.wait_with_output().await.unwrap();
+    assert!(response.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&response.stdout).unwrap(),
+        read
+    );
+    anchors[0]["name"] = json!("spoofed");
+    let mut next = EnqueueWorkRequest {
+        workspace_id: workspace_id.clone(),
+        conversation_id: conversation_id.clone(),
+        provider_instance_id,
+        command_id: "edit".into(),
+        anchors_json: anchors.to_string(),
+        ..Default::default()
+    };
+    let edited = host
+        .orchestrator
+        .enqueue_work(next.clone())
+        .await
+        .unwrap()
+        .work_request
+        .unwrap();
+    assert_eq!(edited.anchors_json, user.anchors_json);
+    host.orchestrator
+        .cancel_queued_work(CancelQueuedWorkRequest {
+            workspace_id: workspace_id.clone(),
+            request_id: edited.request_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        host.orchestrator
+            .retry_attempt(RetryAttemptRequest {
+                workspace_id: workspace_id.clone(),
+                request_id: edited.request_id,
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+    anchors[0]["media_id"] = json!(agent_id);
+    next.command_id = "reject-agent".into();
+    next.anchors_json = anchors.to_string();
+    assert!(host.orchestrator.enqueue_work(next).await.is_err());
+    assert_eq!(fs::read_dir(&media).unwrap().count(), 5);
+    host.orchestrator
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: workspace_id.clone(),
+            attempt_id: attempt.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &host,
+        &workspace_id,
+        &conversation_id,
+        &attempt,
+        &[AttemptStatus::Cancelled],
+    )
+    .await;
+    let cleanup = CleanupSessionRequest {
+        workspace_id,
+        session_id,
+        delete_artifacts: false,
+    };
+    host.workspaces.archive_session(cleanup.clone()).unwrap();
+    assert!(path.exists());
+    host.workspaces.delete_session(cleanup).unwrap();
+    assert_eq!(fs::read_dir(&media).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn admission_rejects_redirected_roots_for_every_conversation_kind() {
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id":"unused"}));
+    let ws = &req.workspace_id;
+    let db = h.registry.open(ws).unwrap();
+    let root = db.workspace_dir();
+    let profile = db.profile_id().unwrap().unwrap();
+    let target = root.join("repos");
+    db.with_tx(|tx|{
+        tx.execute_batch("INSERT INTO main.pull_requests(pull_request_id,workspace_repo_id,pr_number,title,author,state,base_ref,head_ref,base_oid,head_oid,synced_at_ms)
+        SELECT 'pr',workspace_repo_id,42,'Title','author','open','main','head','abc','def',1 FROM workspace_repos LIMIT 1;
+        INSERT INTO main.conversations(conversation_id,kind,session_id,pull_request_id,created_at_ms,updated_at_ms) VALUES
+            ('child','session_child','bg-session',NULL,1,1),('review','session_review','bg-session',NULL,1,1),('pr-chat','pr_review',NULL,'pr',1,1)")?;
+        tx.execute("UPDATE main.conversations SET pinned_refs_json=?1,snapshot_rel_path='sessions/bg-session/review-snapshots/review' WHERE conversation_id='review'",
+            [json!({"api":{"repo_name":"api","canonical_rel_path":"sessions/bg-session/repos/api","base_oid":"abc","pinned_oid":"def","modified":false}}).to_string()])?;
+        Ok(())
+    }).unwrap();
+    let general = h
+        .threads
+        .create_conversation(CreateConversationRequest {
+            profile_id: profile.clone(),
+            kind: ConversationKind::General as i32,
+            provider_instance_id: req.provider_instance_id.clone(),
+            title: "Alias".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .conversation_id;
+    for (conversation, dir) in [
+        (
+            req.conversation_id.as_str(),
+            root.join("sessions/bg-session/repos"),
+        ),
+        ("child", root.join("sessions/bg-session/repos")),
+        ("pr-chat", root.join("pr-checkouts/api/42")),
+        (
+            "review",
+            root.join("sessions/bg-session/review-snapshots/review"),
+        ),
+        (&general, h.data_root.join("general-scratch").join(&profile)),
+    ] {
+        let scope = if conversation == general { "" } else { ws };
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        let saved = dir.with_extension("saved");
+        if dir.exists() {
+            fs::rename(&dir, &saved).unwrap();
+        }
+        let other_profile = h.data_root.join("general-scratch/other-profile");
+        let redirect = if conversation == general {
+            fs::create_dir_all(&other_profile).unwrap();
+            &other_profile
+        } else {
+            &target
+        };
+        std::os::unix::fs::symlink(redirect, &dir).unwrap();
+        let err = h
+            .orchestrator
+            .enqueue_work(EnqueueWorkRequest {
+                command_id: format!("alias-{conversation}"),
+                workspace_id: scope.to_owned(),
+                conversation_id: conversation.into(),
+                options_json: "{}".into(),
+                ..req.clone()
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("os error"),
+            "{conversation}: {err}"
+        );
+        let snap = h
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: scope.into(),
+                conversation_id: conversation.into(),
+                profile_id: if scope.is_empty() {
+                    profile.clone()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(snap.attempts.is_empty());
+        assert_eq!(
+            snap.work_requests[0].status,
+            WorkRequestStatus::Queued as i32
+        );
+        fs::remove_file(&dir).unwrap();
+        if saved.exists() {
+            fs::rename(&saved, &dir).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn queued_review_grants_wait_for_admission_and_cancel_preserves_previous_grants() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id":"unused"}));
+    let ws = &req.workspace_id;
+    let db = h.registry.open(ws).unwrap();
+    let src = h.data_root.join("screen.png");
+    fs::write(&src,STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap()).unwrap();
+    let first=h.orchestrator.enqueue_work(EnqueueWorkRequest{
+        options_json:json!({"chunks":[{"text":"done"}]}).to_string(),
+        anchors_json:json!([{"kind":"file_attachment","name":"a.png","path":src},{"kind":"file_attachment","name":"b.png","path":src}]).to_string(),..req.clone()
+    }).await.unwrap();
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        &req.conversation_id,
+        &first.attempt.unwrap().attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    let files: serde_json::Value =
+        serde_json::from_str(&first.work_request.unwrap().anchors_json).unwrap();
+    let a = files[0]["media_id"].as_str().unwrap();
+    let b = files[1]["media_id"].as_str().unwrap();
+    let review = h
+        .orchestrator
+        .start_review(StartReviewRequest {
+            command_id: "grant-review".into(),
+            workspace_id: ws.clone(),
+            session_id: "bg-session".into(),
+            prompt: format!("inspect devcroft:media/{a}"),
+            provider_instance_id: req.provider_instance_id.clone(),
+            model: "scripted".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .conversation
+        .unwrap();
+    let id = review.summary.unwrap().conversation_id;
+    let attempt = &review.attempts[0].attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, &id, attempt, &[AttemptStatus::WaitingForInput])
+        .await;
+    let grants = || {
+        db.with_conn(|c| {
+            Ok(
+                c.prepare("SELECT media_id FROM review_media WHERE conversation_id=?1")?
+                    .query_map([&id], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?,
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(grants(), [a]);
+    let followup = EnqueueWorkRequest {
+        command_id: "later-review".into(),
+        conversation_id: id.clone(),
+        prompt: format!("devcroft:media/{b} ").repeat(1000),
+        options_json: "{}".into(),
+        ..req.clone()
+    };
+    let queued = h
+        .orchestrator
+        .enqueue_work(followup.clone())
+        .await
+        .unwrap()
+        .work_request
+        .unwrap();
+    assert_eq!(queued.status, WorkRequestStatus::Queued as i32);
+    assert_eq!(grants(), [a]);
+    h.orchestrator
+        .cancel_queued_work(devcroft_protocol::v1::CancelQueuedWorkRequest {
+            request_id: queued.request_id,
+            workspace_id: ws.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // A lost response replay reports cancellation without scheduling or admitting work.
+    let replay = h.orchestrator.enqueue_work(followup).await.unwrap();
+    assert!(replay.deduplicated);
+    assert!(replay.user_item.is_none() && replay.attempt.is_none());
+    let cancelled = replay.work_request.unwrap();
+    assert_eq!(cancelled.status, WorkRequestStatus::Cancelled as i32);
+    assert!(cancelled.cancelled_while_queued);
+    assert_eq!(grants(), [a]);
+    h.orchestrator
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: ws.clone(),
+            attempt_id: attempt.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(&h, ws, &id, attempt, &[AttemptStatus::Cancelled]).await;
+}
+
+#[tokio::test]
+async fn split_image_payloads_and_proactive_ids_are_redacted_while_prose_is_preserved() {
+    let h = HostHarness::new();
+    let secret = "U0VOVElORUxfUEFZTE9BRF9MRUFL";
+    let media_ref = "devcroft:media/med-0123456789abcdef0123456789abcdef";
+    let prose = "When using data:image/png;base64, include the comma";
+    let task_id_payload = json!({"content_base64": secret}).to_string();
+    let req = background_fixture(
+        &h,
+        json!({
+            "task_id": task_id_payload,
+            "delay_ms": 20,
+            "proactive_text": format!("{prose} | See data:image/png;base64,{secret} and {media_ref}")
+        }),
+    );
+    let ws = &req.workspace_id;
+    let conv_id = &req.conversation_id;
+    let mut live_rx = h.events.subscribe_workspace(ws);
+
+    let first = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "split-redact".into(),
+            options_json: json!({
+                "chunks": [
+                    {"text": format!("{prose}\n{{\"type\":\"image\",\"mimeType\":\"image/png\",\"da")},
+                    {"text": format!("ta\":\"{secret}\"}} and {media_ref}")}
+                ],
+                "background_tasks": [{
+                    "task_id": task_id_payload,
+                    "delay_ms": 20,
+                    "proactive_text": format!("Proactive: {{\"type\":\"image\",\"data\":\"{secret}\"}} {prose}")
+                }]
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    let attempt_id = first.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &attempt_id, &[AttemptStatus::Completed])
+        .await;
+
+    // 1. Live event stream must never have carried the secret payload.
+    let mut saw_delta = false;
+    while let Ok(evt) = live_rx.try_recv() {
+        assert!(
+            !evt.payload_json.contains(secret),
+            "live event {} leaked secret: {}",
+            evt.kind,
+            evt.payload_json
+        );
+        if evt.kind == "text_delta" {
+            saw_delta = true;
+        }
+    }
+    assert!(saw_delta, "expected streamed text_delta events");
+
+    // 2. Persisted SQLite tables (`timeline_items`, `work_requests`) must be clean.
+    let db = h.registry.open(ws).unwrap();
+    db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT content, metadata_json FROM timeline_items WHERE conversation_id = ?1",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([conv_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let combined: String = rows
+            .iter()
+            .map(|(c, m)| format!("{c}\n{m}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!combined.contains(secret), "timeline_items leaked secret: {combined}");
+        assert!(combined.contains(prose), "prose was erased: {combined}");
+        assert!(combined.contains(media_ref), "media ref was erased: {combined}");
+
+        let mut wr_stmt = conn.prepare(
+            "SELECT options_json FROM work_requests WHERE conversation_id = ?1 AND source_kind = 'provider_proactive'",
+        )?;
+        let proactive_opts: Vec<String> = wr_stmt
+            .query_map([conv_id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        assert!(!proactive_opts.is_empty(), "expected proactive work request");
+        for opt in &proactive_opts {
+            assert!(!opt.contains(secret), "proactive options_json leaked secret: {opt}");
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    // 3. Reloaded conversation snapshot (items, attempts, background tasks, live trace,
+    // and proactive work requests — excluding the test's own scripted input options_json)
+    // must be clean and preserve prose & media refs.
+    let snap = h
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut rendered = format!(
+        "{:?}\n{:?}\n{:?}\n{:?}\n{}",
+        snap.summary, snap.items, snap.attempts, snap.background_tasks, snap.live_trace_json
+    );
+    for wr in &snap.work_requests {
+        if wr.command_id != "split-redact" {
+            rendered.push_str(&format!("\n{wr:?}"));
+        }
+    }
+    assert!(
+        !rendered.contains(secret),
+        "snapshot leaked secret: {rendered}"
+    );
+    assert!(rendered.contains(prose), "snapshot lost prose");
+    assert!(rendered.contains(media_ref), "snapshot lost media ref");
+}
+
+#[tokio::test]
+async fn cancelling_queued_retry_preserves_admitted_history_and_is_idempotent() {
+    use devcroft_protocol::v1::CancelQueuedWorkRequest;
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id": "unused"}));
+    let ws = &req.workspace_id;
+    let conv_id = &req.conversation_id;
+
+    // 1. Run an initial request that fails so it becomes retryable with admitted history.
+    let first = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "initial-fail".into(),
+            prompt: "Original admitted prompt".into(),
+            options_json: json!({
+                "chunks": [{"text": "partial before failure"}],
+                "fail_message": "boom"
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    let req_id = first.work_request.unwrap().request_id;
+    let attempt_id = first.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &attempt_id, &[AttemptStatus::Failed])
+        .await;
+
+    // 2. Start a blocking turn so the manual retry stays queued.
+    let blocker = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "blocker".into(),
+            prompt: "Hold conversation".into(),
+            options_json: json!({
+                "requests": [{"native_request_id": "hold", "title": "Hold"}]
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    let blocker_attempt = blocker.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &blocker_attempt,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    // 3. Requeue the previously admitted failed request via RetryAttempt.
+    let retried = h
+        .orchestrator
+        .retry_attempt(RetryAttemptRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        retried.work_request.unwrap().status,
+        WorkRequestStatus::Queued as i32
+    );
+
+    // 4. Cancel the queued retry; user timeline item from attempt 1 must survive.
+    let cancelled = h
+        .orchestrator
+        .cancel_queued_work(CancelQueuedWorkRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!cancelled.deduplicated);
+    assert_eq!(
+        cancelled.work_request.unwrap().status,
+        WorkRequestStatus::Cancelled as i32
+    );
+
+    // 5. Repeating CancelQueuedWork is idempotent (deduplicated: true).
+    let replay = h
+        .orchestrator
+        .cancel_queued_work(CancelQueuedWorkRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(replay.deduplicated);
+    assert_eq!(
+        replay.work_request.unwrap().status,
+        WorkRequestStatus::Cancelled as i32
+    );
+
+    // 6. Original user timeline item is preserved and the request remains retryable.
+    let snap = h
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        snap.items
+            .iter()
+            .any(|item| item.role == "user" && item.content == "Original admitted prompt"),
+        "cancelling queued retry must preserve previously admitted user timeline item"
+    );
+
+    let retried_again = h
+        .orchestrator
+        .retry_attempt(RetryAttemptRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        retried_again.work_request.unwrap().status,
+        WorkRequestStatus::Queued as i32
+    );
+
+    // Clean up active blocker.
+    h.orchestrator
+        .cancel_queued_work(CancelQueuedWorkRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    h.orchestrator
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: ws.clone(),
+            attempt_id: blocker_attempt.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &blocker_attempt,
+        &[AttemptStatus::Cancelled],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn host_managed_fresh_claude_compact_preserves_handoff_for_next_ordinary_turn() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let h = HostHarness::new();
+    let base_req = background_fixture(&h, json!({"task_id": "unused"}));
+    let ws = &base_req.workspace_id;
+    let conv_id = &base_req.conversation_id;
+
+    // Seed a completed historical turn using the scripted provider so the conversation
+    // has prior timeline history without a Claude native session.
+    let prior = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "prior-history".into(),
+            prompt: "Historical context marker ALPHA_HANDOFF_42".into(),
+            options_json: json!({"chunks": [{"text": "Noted ALPHA_HANDOFF_42"}]}).to_string(),
+            ..base_req.clone()
+        })
+        .await
+        .unwrap();
+    let prior_attempt = prior.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &prior_attempt,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+
+    // Add a Claude provider instance backed by a local mock binary that records every prompt.
+    let db = h.registry.open(ws).unwrap();
+    let profile_id = db.profile_id().unwrap().unwrap();
+    let claude_pi = "pi-mock-claude".to_owned();
+    h.host_db
+        .with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO provider_instances (
+                     provider_instance_id, profile_id, provider, display_name,
+                     default_model, default_effort, config_json, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, 'claude', 'Mock Claude', 'claude-sonnet', 'medium', '{}', 1, 1)",
+                rusqlite::params![claude_pi, profile_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let prompt_log = h.data_root.join("claude-prompts.log");
+    let mock_claude = h.data_root.join("mock-claude");
+    fs::write(
+        &mock_claude,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+def send(**kw): print(json.dumps(kw), flush=True)
+def read(): return json.loads(input())
+assert read()['request']['hooks']['PreToolUse']
+send(type='control_response', response=dict(subtype='success', request_id='init', response={{}}))
+x = read()
+with open({log:?}, 'a') as f:
+    f.write(json.dumps(x['message']['content']) + '\n')
+send(type='system', subtype='init', session_id='claude-sess-1')
+send(type='user', isReplay=True, uuid=x['uuid'])
+send(type='result', subtype='success', result='ack-from-claude')
+sys.stdin.read()
+"#,
+            log = prompt_log.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_claude, fs::Permissions::from_mode(0o755)).unwrap();
+    h.orchestrator
+        .set_test_hooks(Some(Arc::new(OrchestratorTestHooks {
+            claude_binary: Some(mock_claude),
+            ..Default::default()
+        })));
+
+    // 1. Fresh /compact without a resumable Claude native session must fail cleanly
+    // and must NOT advance native_sessions.coverage_item_seq.
+    let compact = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "fresh-claude-compact".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: claude_pi.clone(),
+            model: "claude-sonnet".into(),
+            prompt: "/compact".into(),
+            options_json: "{}".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let compact_attempt = compact.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &compact_attempt, &[AttemptStatus::Failed])
+        .await;
+
+    // 2. Next ordinary turn after resident shutdown/restart must still receive the
+    // full historical handoff containing ALPHA_HANDOFF_42.
+    let next = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "next-ordinary-claude".into(),
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            provider_instance_id: claude_pi,
+            model: "claude-sonnet".into(),
+            prompt: "Continue after failed compact".into(),
+            options_json: "{}".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let next_attempt = next.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &next_attempt, &[AttemptStatus::Completed])
+        .await;
+
+    let logged = fs::read_to_string(&prompt_log).unwrap();
+    assert!(
+        logged.contains("ALPHA_HANDOFF_42"),
+        "next ordinary turn after fresh compact lost historical handoff:\n{logged}"
+    );
+    assert!(logged.contains("Continue after failed compact"));
+}
+
+#[tokio::test]
+async fn unsafe_acknowledgement_never_becomes_a_resume_token() {
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id":"unused"}));
+    let ws = &req.workspace_id;
+    let conv = &req.conversation_id;
+    let run = |cmd: &str, options: serde_json::Value| {
+        h.orchestrator.enqueue_work(EnqueueWorkRequest {
+            command_id: cmd.into(),
+            options_json: options.to_string(),
+            ..req.clone()
+        })
+    };
+    let first = run("first", json!({"native_conversation_id":"safe"}))
+        .await
+        .unwrap()
+        .attempt
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv,
+        &first.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    let mut events = h.events.subscribe_workspace(ws);
+    let bad = "data:image/png;base64,iVBORw0KGgoAU0VOVElORUw=";
+    let request = run(
+        "unsafe",
+        json!({"native_conversation_id":bad, "native_turn_id":bad}),
+    )
+    .await
+    .unwrap()
+    .work_request
+    .unwrap();
+    let snap = wait_for_request_status_in_harness(
+        &h,
+        ws,
+        conv,
+        &request.request_id,
+        &[WorkRequestStatus::Completed],
+    )
+    .await;
+    let ack = snap
+        .attempts
+        .iter()
+        .find(|a| a.request_id == request.request_id)
+        .unwrap();
+    assert!(ack.native_conversation_id.is_empty());
+    let turn = format!("opaque-{}", sha256_hex(bad.as_bytes()));
+    assert_eq!(ack.native_turn_id, turn);
+    let mut seen = false;
+    while let Ok(evt) = events.try_recv() {
+        if evt.kind == "attempt_acknowledged" {
+            let payload: serde_json::Value = serde_json::from_str(&evt.payload_json).unwrap();
+            assert_eq!(payload["native_conversation_id"], "");
+            assert_eq!(payload["native_turn_id"], turn);
+            seen = true;
+        }
+    }
+    assert!(seen);
+    h.registry
+        .open(ws)
+        .unwrap()
+        .with_conn(|conn| {
+            let ids: (String, String) = conn.query_row(
+                "SELECT native_conversation_id, native_turn_id FROM attempts WHERE attempt_id=?1",
+                [&ack.attempt_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(ids, (String::new(), turn));
+            assert!(
+                !conn
+                    .prepare("SELECT 1 FROM native_sessions WHERE conversation_id=?1")?
+                    .exists([conv])?
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn approval_ids_are_opaque_in_storage_and_snapshots_but_answers_use_the_provider_id() {
+    let h = HostHarness::new();
+    let mut req = background_fixture(&h, json!({"task_id": "unused"}));
+    let ws = req.workspace_id.clone();
+    let conv = req.conversation_id.clone();
+    let id = r"request-data:image\/png;base64,SECRET";
+    let collision = format!("opaque-{}", sha256_hex(id.as_bytes()));
+    req.options_json = json!({"requests": [
+        {"native_request_id": id, "title": "Allow?", "duplicate_once": true},
+        {"native_request_id": collision, "title":"Again?", "duplicate_once":true}
+    ]})
+    .to_string();
+    let attempt = h
+        .orchestrator
+        .enqueue_work(req)
+        .await
+        .unwrap()
+        .attempt
+        .unwrap();
+    for expected in [
+        collision.clone(),
+        format!("opaque-{}", sha256_hex(collision.as_bytes())),
+    ] {
+        let snap = wait_for_attempt_status_in_harness(
+            &h,
+            &ws,
+            &conv,
+            &attempt.attempt_id,
+            &[AttemptStatus::WaitingForInput],
+        )
+        .await;
+        assert_eq!(snap.pending_requests.len(), 1);
+        let pending = &snap.pending_requests[0];
+        let stored: String = h
+            .registry
+            .open(&ws)
+            .unwrap()
+            .with_conn(|conn| {
+                Ok(conn.query_row(
+                    "SELECT native_request_id FROM runtime_requests WHERE runtime_request_id=?1",
+                    [&pending.runtime_request_id],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(!stored.contains("SECRET"));
+        assert_eq!(stored, expected);
+        assert_eq!(pending.native_request_id, stored);
+        let answered = h
+            .orchestrator
+            .answer_request(AnswerRequestRequest {
+                workspace_id: ws.clone(),
+                runtime_request_id: pending.runtime_request_id.clone(),
+                decision: "approve".into(),
+                answer_json: "{}".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .request
+            .unwrap();
+        assert_eq!(answered.native_request_id, stored);
+    }
+    // The scripted provider waits for an answer keyed by the exact original ID.
+    let snap = wait_for_attempt_status_in_harness(
+        &h,
+        &ws,
+        &conv,
+        &attempt.attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    assert!(
+        snap.items
+            .iter()
+            .all(|item| !item.content.contains("SECRET"))
+    );
+}
+
+#[tokio::test]
+async fn large_nested_data_uris_are_redacted_across_completed_failed_cancelled_thoughts_and_resident_turns()
+ {
+    use devcroft_protocol::v1::EventEnvelope;
+    use serde_json::Value;
+
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id": "unused"}));
+    let ws = &req.workspace_id;
+    let conv_id = &req.conversation_id;
+
+    let diagnostics = |sentinel: &str| {
+        let image = json!({"type":"image","data":format!("{sentinel}=")});
+        let twice = json!({"diagnostic": json!({"diagnostic":image.to_string()}).to_string()});
+        let thrice = json!({"diagnostic":twice.to_string()});
+        format!(
+            r#"{twice}
+{thrice}
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=
+data:image/png;base64, iVBORw0KGgoA\u0020{sentinel}=
+{{"diagnostic":"{{\"url\":\"data:image\\\/png;base64,iVBORw0KGgoA{sentinel}=\"}}"}}
+{{"diagnostic":"{{\"url\":\"data:image/png;base64,iVBORw0KGgoA\\\/{sentinel}=\"}}"}}
+{{"url":"data:image\/png;base64,iVBORw0KGgoA\n{sentinel}="}}
+{{"diagnostic":"{{\"type\":\"image\",\"data\":\n \"{sentinel}=\"}}"}}"#
+        )
+    };
+    let make_nested_chunks = |sentinel: &str| -> Vec<Value> {
+        // Force both JSON escapes to straddle provider deltas.
+        let mut chunks: Vec<_> = diagnostics(sentinel)
+            .as_bytes()
+            .chunks(7)
+            .map(|chunk| json!({"text": std::str::from_utf8(chunk).unwrap()}))
+            .collect();
+        chunks.push(json!({"text": format!(r#"{{"data":"QUJD\n{sentinel}=",{}"type":"image"}}"#, " ".repeat(9000))}));
+        for slash in ["/", r"\/", r"\u002f"] {
+            chunks.push(json!({"text": format!(r#"Before {{"nested":{{"url":"data:image{}"#, &slash[..slash.len()-1])}));
+            chunks.push(json!({"text": format!("{}png;base64,iVBORw0KGgo{}\\", &slash[slash.len()-1..], "A".repeat(16_384))}));
+            chunks.push(
+                json!({"text": format!(r#"u002F{sentinel}{}"}}}} after"#, "B".repeat(16_384))}),
+            );
+        }
+        chunks
+    };
+
+    let assert_clean = |h: &HostHarness,
+                        live_rx: &mut tokio::sync::broadcast::Receiver<EventEnvelope>,
+                        sentinels: &[&str],
+                        label: &str| {
+        let leaked = |s: &str| {
+            sentinels.iter().any(|marker| s.contains(marker))
+                || s.contains("A8AAQUBAScY42Y")
+                || s.contains("AAAAAAAAAAAAAAAA")
+                || s.contains("BBBBBBBBBBBBBBBB")
+        };
+        let mut text = String::new();
+        let mut thought = String::new();
+        while let Ok(evt) = live_rx.try_recv() {
+            if matches!(evt.kind.as_str(), "text_delta" | "thought_delta") {
+                let payload: Value = serde_json::from_str(&evt.payload_json).unwrap();
+                let stream = if evt.kind == "text_delta" {
+                    &mut text
+                } else {
+                    &mut thought
+                };
+                stream.push_str(payload["text"].as_str().unwrap());
+                assert!(!leaked(&evt.payload_json), "{label}: leaked {}", evt.kind);
+            }
+        }
+        assert!(
+            text.contains("[image omitted]") && !leaked(&text),
+            "{label}: live text"
+        );
+        assert!(
+            thought.contains("[image omitted]") && !leaked(&thought),
+            "{label}: live thought"
+        );
+        let db = h.registry.open(ws).unwrap();
+        db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT content, metadata_json FROM timeline_items WHERE conversation_id = ?1",
+            )?;
+            let rows: Vec<(String, String)> = stmt
+                .query_map([conv_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (content, meta) in rows {
+                assert!(
+                    !leaked(&content),
+                    "{label}: timeline content leaked sentinel"
+                );
+                assert!(
+                    !leaked(&meta),
+                    "{label}: timeline metadata_json leaked sentinel"
+                );
+            }
+            let mut att_stmt = conn.prepare(
+                "SELECT summary, error_message FROM attempts a
+                 JOIN work_requests wr ON wr.request_id = a.request_id
+                 WHERE wr.conversation_id = ?1",
+            )?;
+            let att_rows: Vec<(String, String)> = att_stmt
+                .query_map([conv_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (summary, err) in att_rows {
+                assert!(
+                    !leaked(&summary),
+                    "{label}: attempt summary leaked sentinel"
+                );
+                assert!(!leaked(&err), "{label}: attempt error leaked sentinel");
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let mut snap = h
+            .threads
+            .get_conversation(&GetConversationRequest {
+                workspace_id: ws.clone(),
+                conversation_id: conv_id.clone(),
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap();
+        // The scripted provider receives its test inputs via options_json.
+        for request in &mut snap.work_requests {
+            if request.command_id.starts_with("nested-") {
+                request.options_json.clear();
+            }
+        }
+        let rendered = format!("{snap:?}");
+        assert!(
+            !leaked(&rendered),
+            "{label}: reloaded snapshot leaked sentinel"
+        );
+    };
+
+    // 1. Completed one-shot turn with large nested data URI in both thoughts and text.
+    let s_completed_text = "U0VOVElORUxfQ09NUExFVEVEX1RFWFQ";
+    let s_completed_thought = "U0VOVElORUxfQ09NUExFVEVEX1RIT1VHSFQ";
+    let mut live_rx = h.events.subscribe_workspace(ws);
+    let completed = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "nested-completed".into(),
+            options_json: json!({
+                "thought_chunks": make_nested_chunks(s_completed_thought),
+                "chunks": make_nested_chunks(s_completed_text),
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &completed.attempt.unwrap().attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    assert_clean(
+        &h,
+        &mut live_rx,
+        &[s_completed_text, s_completed_thought],
+        "completed",
+    );
+
+    // 2. Failed one-shot turn streaming a large nested data URI before failing.
+    let s_failed = "U0VOVElORUxfRkFJTEVEX1BBUlRJQUw";
+    let mut live_rx = h.events.subscribe_workspace(ws);
+    let failed = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "nested-failed".into(),
+            options_json: json!({
+                "thought_chunks": make_nested_chunks(s_failed),
+                "chunks": make_nested_chunks(s_failed),
+                "fail_message": format!("fail {}", diagnostics(s_failed))
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &failed.attempt.unwrap().attempt_id,
+        &[AttemptStatus::Failed],
+    )
+    .await;
+    assert_clean(&h, &mut live_rx, &[s_failed], "failed");
+
+    // 3. Cancelled one-shot turn streaming a large nested data URI before cancellation.
+    let s_cancelled = "U0VOVElORUxfQ0FOQ0VMTEVEX1BBUlRJQUw";
+    let mut live_rx = h.events.subscribe_workspace(ws);
+    let cancelled = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "nested-cancelled".into(),
+            options_json: json!({
+                "thought_chunks": make_nested_chunks(s_cancelled),
+                "chunks": make_nested_chunks(s_cancelled),
+                "requests": [{"native_request_id": "hold-cancel", "title": "Hold"}]
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    let cancel_att = cancelled.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &cancel_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+    h.orchestrator
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: ws.clone(),
+            attempt_id: cancel_att.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &cancel_att, &[AttemptStatus::Cancelled])
+        .await;
+    assert_clean(&h, &mut live_rx, &[s_cancelled], "cancelled");
+
+    // 4. Resident TurnCompleted (via background_tasks) with large nested data URI in text & thought.
+    let s_resident_text = "U0VOVElORUxfUkVTSURFTlRfVEVYVA";
+    let s_resident_thought = "U0VOVElORUxfUkVTSURFTlRfVEhPVUdIVA";
+    let mut live_rx = h.events.subscribe_workspace(ws);
+    let resident = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "nested-resident".into(),
+            options_json: json!({
+                "thought_chunks": make_nested_chunks(s_resident_thought),
+                "chunks": make_nested_chunks(s_resident_text),
+                "background_tasks": [{
+                    "task_id": "bg-clean",
+                    "delay_ms": 15,
+                    "proactive_text": format!(r#"{} {{"url":"data:image\u002fpng;base64,iVBORw0KGgo{}\/{s_resident_text}"}}"#, diagnostics(s_resident_text), "C".repeat(16_384))
+                }]
+            })
+            .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &resident.attempt.unwrap().attempt_id,
+        &[AttemptStatus::Completed],
+    )
+    .await;
+    assert_clean(
+        &h,
+        &mut live_rx,
+        &[s_resident_text, s_resident_thought],
+        "resident",
+    );
+}
+
+#[tokio::test]
+async fn work_request_provenance_exposes_authoritative_queued_cancel_and_retry_eligibility() {
+    use devcroft_protocol::v1::CancelQueuedWorkRequest;
+
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id": "unused"}));
+    let ws = &req.workspace_id;
+    let conv_id = &req.conversation_id;
+
+    // 1. Failed admitted work request -> retryable = true, cancelled_while_queued = false.
+    let first = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "prov-initial".into(),
+            prompt: "Retry provenance test".into(),
+            options_json: json!({"fail_message": "boom"}).to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    let req_id = first.work_request.unwrap().request_id;
+    let att_id = first.attempt.unwrap().attempt_id;
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &att_id, &[AttemptStatus::Failed]).await;
+
+    // 2. Block conversation, retry, then cancel while queued.
+    let blocker = h
+        .orchestrator
+        .enqueue_work(EnqueueWorkRequest {
+            command_id: "prov-blocker".into(),
+            prompt: "Hold".into(),
+            options_json: json!({"requests": [{"native_request_id": "h1", "title": "Hold"}]})
+                .to_string(),
+            ..req.clone()
+        })
+        .await
+        .unwrap();
+    // Settlement can admit this request before enqueue's own admission pass.
+    let blocker_req = blocker.work_request.unwrap().request_id;
+    let running = wait_for_request_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &blocker_req,
+        &[WorkRequestStatus::Running],
+    )
+    .await;
+    let blocker_att = running
+        .attempts
+        .into_iter()
+        .find(|a| a.request_id == blocker_req)
+        .unwrap()
+        .attempt_id;
+    wait_for_attempt_status_in_harness(
+        &h,
+        ws,
+        conv_id,
+        &blocker_att,
+        &[AttemptStatus::WaitingForInput],
+    )
+    .await;
+
+    h.orchestrator
+        .retry_attempt(RetryAttemptRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let cancelled = h
+        .orchestrator
+        .cancel_queued_work(CancelQueuedWorkRequest {
+            workspace_id: ws.clone(),
+            request_id: req_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .work_request
+        .unwrap();
+    assert!(cancelled.cancelled_while_queued);
+    assert!(cancelled.retryable);
+
+    // 3. Cancel the running blocker attempt -> cancelled_while_queued must be FALSE.
+    h.orchestrator
+        .cancel_attempt(CancelAttemptRequest {
+            workspace_id: ws.clone(),
+            attempt_id: blocker_att.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for_attempt_status_in_harness(&h, ws, conv_id, &blocker_att, &[AttemptStatus::Cancelled])
+        .await;
+
+    let snap = h
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    let wr_retry = snap
+        .work_requests
+        .iter()
+        .find(|r| r.request_id == req_id)
+        .unwrap();
+    assert!(wr_retry.cancelled_while_queued);
+    assert!(wr_retry.retryable);
+    let wr_blocker = snap
+        .work_requests
+        .iter()
+        .find(|r| r.request_id == blocker_req)
+        .unwrap();
+    assert!(!wr_blocker.cancelled_while_queued);
+    assert!(wr_blocker.retryable);
+
+    // 4. Simulate a legacy database where the admitted user timeline item was deleted:
+    // host snapshot must report retryable = false, matching RetryAttempt rejection.
+    let db = h.registry.open(ws).unwrap();
+    db.with_tx(|tx| {
+        tx.execute(
+            "DELETE FROM main.timeline_items
+             WHERE conversation_id = ?1
+               AND role = 'user'
+               AND json_extract(metadata_json, '$.request_id') = ?2",
+            rusqlite::params![conv_id, req_id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let snap_legacy = h
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: ws.clone(),
+            conversation_id: conv_id.clone(),
+            limit: 50,
+            ..Default::default()
+        })
+        .unwrap();
+    let wr_legacy = snap_legacy
+        .work_requests
+        .iter()
+        .find(|r| r.request_id == req_id)
+        .unwrap();
+    assert!(
+        !wr_legacy.retryable,
+        "legacy cancelled user work missing its user timeline item must not be advertised as retryable"
+    );
+    assert!(
+        h.orchestrator
+            .retry_attempt(RetryAttemptRequest {
+                workspace_id: ws.clone(),
+                request_id: req_id,
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn cancelled_request_history_preserves_retry_provenance_on_one_item_pages() {
+    let h = HostHarness::new();
+    let req = background_fixture(&h, json!({"task_id": "unused"}));
+    let db = h.registry.open(&req.workspace_id).unwrap();
+    db.with_tx(|tx| {
+        tx.execute(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<2000)
+             INSERT INTO main.work_requests(request_id, command_id, conversation_id, provider_instance_id,
+                 model, prompt, status, created_at_ms, updated_at_ms, cancelled_while_queued)
+             SELECT 'history-'||i, 'cmd-'||i, ?1, ?2, 'scripted', 'test', 'cancelled', i, i, i%4=0 FROM ids",
+            rusqlite::params![req.conversation_id, req.provider_instance_id],
+        )?;
+        tx.execute(
+            "INSERT INTO main.attempts(attempt_id, request_id, attempt_no, status, cwd, created_at_ms)
+             SELECT 'att-'||request_id, request_id, 1, 'cancelled', '', created_at_ms
+             FROM work_requests WHERE conversation_id=?1 AND created_at_ms%4<>1",
+            [&req.conversation_id],
+        )?;
+        tx.execute(
+            "INSERT INTO main.timeline_items(item_id, conversation_id, item_seq, role, kind, content, metadata_json, created_at_ms)
+             SELECT 'item-'||request_id, conversation_id, created_at_ms+100,
+                CASE WHEN created_at_ms%4=2 THEN 'assistant' ELSE 'user' END,
+                'message', 'test', json_object('request_id',request_id), created_at_ms
+             FROM work_requests WHERE conversation_id=?1",
+            [&req.conversation_id],
+        )?;
+        Ok(())
+    }).unwrap();
+    let start = std::time::Instant::now();
+    let snapshot = h
+        .threads
+        .get_conversation(&GetConversationRequest {
+            workspace_id: req.workspace_id,
+            conversation_id: req.conversation_id,
+            limit: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    eprintln!("2,000 cancelled requests, limit=1: {:?}", start.elapsed());
+    assert_eq!(snapshot.items.len(), 1);
+    assert_eq!(snapshot.work_requests.len(), 2000);
+    for request in snapshot.work_requests {
+        // Queued retry, never admitted, missing user item, admitted cancellation.
+        let case = request.created_at_ms % 4;
+        assert_eq!(request.cancelled_while_queued, matches!(case, 0 | 1));
+        assert_eq!(request.retryable, matches!(case, 0 | 3));
+    }
 }

@@ -5769,6 +5769,8 @@ for line in sys.stdin:
                 "read_wiki_entry",
                 "upsert_wiki_entry",
                 "delete_wiki_entry",
+                "attach_screenshot",
+                "read_media",
                 "list_tasks",
                 "get_task",
                 "add_task_comment",
@@ -7903,4 +7905,210 @@ for raw in sys.stdin:
         AttemptStatus::Uncertain,
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn media_rpc_round_trips_large_original_with_scoped_retries() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use devcroft_protocol::v1::{DeleteGeneralChatRequest, GetConversationMediaRequest};
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let (profile_id, provider_instance_id, _) =
+        create_scripted_and_codex_profile(&client, &fixture, &fixture.home).await;
+    let mut threads = client.thread_service();
+    let mut ids = Vec::new();
+    for title in ["Pictures", "Other"] {
+        ids.push(
+            threads
+                .create_conversation(CreateConversationRequest {
+                    kind: ConversationKind::General as i32,
+                    title: title.into(),
+                    profile_id: profile_id.clone(),
+                    provider_instance_id: provider_instance_id.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner()
+                .summary
+                .unwrap()
+                .conversation_id,
+        );
+    }
+    let conversation_id = ids[0].clone();
+    // Incompressible RGB pixels bring the actual PNG close to the 12 MiB
+    // original limit and well over tonic's default 4 MiB decode limit.
+    let mut pixels = image::RgbImage::new(2048, 2040);
+    let mut seed = 0xa510c37du32;
+    for byte in pixels.as_mut() {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        *byte = seed as u8;
+    }
+    let mut output = std::io::Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut output, image::ImageFormat::Png)
+        .unwrap();
+    let png = output.into_inner();
+    let limit = 12 * 1024 * 1024;
+    assert!(
+        (limit - 64 * 1024..=limit).contains(&png.len()),
+        "{}",
+        png.len()
+    );
+    let path = fixture.home.join("local.bin");
+    std::fs::write(&path, &png).unwrap();
+    let mut req = EnqueueWorkRequest {
+        command_id: "original".into(),
+        profile_id: profile_id.clone(),
+        conversation_id: conversation_id.clone(),
+        provider_instance_id,
+        anchors_json: serde_json::json!([{"kind":"file_attachment","name":"file.bin","path":path}])
+            .to_string(),
+        ..Default::default()
+    };
+    req.options_json =
+        serde_json::json!({"script_spec":{"chunks":[{"text":"image received"}]}}).to_string();
+    let response = threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    let first = response.work_request.unwrap();
+    wait_grpc_attempt_status(
+        &client,
+        "",
+        &conversation_id,
+        &response.attempt.unwrap().attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+    std::fs::remove_file(&path).unwrap();
+    let replay = threads
+        .enqueue_work(req.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(replay.deduplicated);
+    assert_eq!(
+        replay.work_request.unwrap().anchors_json,
+        first.anchors_json
+    );
+    let anchors: serde_json::Value = serde_json::from_str(&first.anchors_json).unwrap();
+    let media_id = anchors[0]["media_id"].as_str().unwrap().to_owned();
+    let mut get = GetConversationMediaRequest {
+        requesting_conversation_id: conversation_id.clone(),
+        media_id: media_id.clone(),
+        ..Default::default()
+    };
+    let mut service = client.media_service();
+    assert_eq!(
+        service
+            .get_conversation_media(get.clone())
+            .await
+            .unwrap()
+            .into_inner()
+            .content,
+        png
+    );
+    get.max_edge_px = 120;
+    let thumb = service
+        .get_conversation_media(get.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(thumb.content.len() < 64 * 1024);
+    assert_eq!((thumb.content_width, thumb.content_height), (120, 120));
+    get.requesting_conversation_id = ids[1].clone();
+    assert!(service.get_conversation_media(get).await.is_err());
+    req.conversation_id = ids[1].clone();
+    req.command_id = "hijack".into();
+    req.anchors_json = first.anchors_json;
+    assert!(threads.enqueue_work(req.clone()).await.is_err());
+    let blob = fixture
+        .root
+        .join("general-scratch/.devcroft-media")
+        .join(format!("{media_id}.png"));
+    assert!(blob.exists());
+    // Simulate a pre-migration timeline. Neither paths nor filenames are RPC inputs.
+    use devcroft_protocol::v1::{
+        GetLegacyAttachmentImageRequest, get_legacy_attachment_image_request::Container,
+    };
+    let legacy = fixture
+        .root
+        .canonicalize()
+        .unwrap()
+        .join("general-scratch/attachments/old.png");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    let legacy_png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    std::fs::write(&legacy, &legacy_png).unwrap();
+    let conn = rusqlite::Connection::open(fixture.root.join("host.db")).unwrap();
+    let old=serde_json::json!([{"kind":"file_attachment","name":"old.png","path":legacy,"mime_type":"image/png"}]).to_string();
+    conn.execute(
+        "UPDATE timeline_items SET anchors_json=?1 WHERE conversation_id=?2 AND role='user'",
+        rusqlite::params![old, conversation_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE work_requests SET anchors_json=?1 WHERE request_id=?2",
+        rusqlite::params![old, first.request_id],
+    )
+    .unwrap();
+    let seq = conn
+        .query_row(
+            "SELECT item_seq FROM timeline_items WHERE conversation_id=?1 AND role='user'",
+            [&conversation_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for container in [
+        Container::TimelineItemSeq(seq),
+        Container::WorkRequestId(first.request_id.clone()),
+    ] {
+        let mut request = GetLegacyAttachmentImageRequest {
+            conversation_id: conversation_id.clone(),
+            container: Some(container),
+            ..Default::default()
+        };
+        assert_eq!(
+            service
+                .get_legacy_attachment_image(request.clone())
+                .await
+                .unwrap()
+                .into_inner()
+                .content,
+            legacy_png
+        );
+        request.conversation_id = ids[1].clone();
+        assert!(service.get_legacy_attachment_image(request).await.is_err());
+    }
+    req.anchors_json = old;
+    req.command_id = "raw-path".into();
+    assert!(threads.enqueue_work(req.clone()).await.is_err());
+    req.anchors_json=serde_json::json!([{"kind":"legacy_attachment","request_id":first.request_id,"anchor_index":0}]).to_string();
+    req.command_id = "wrong-owner".into();
+    assert!(threads.enqueue_work(req.clone()).await.is_err());
+    req.command_id = "legacy-edit".into();
+    req.conversation_id = conversation_id.clone();
+    let reused = threads.enqueue_work(req).await.unwrap().into_inner();
+    let saved = reused.work_request.unwrap().anchors_json;
+    assert!(saved.contains("media_id") && !saved.contains("path"));
+    wait_grpc_attempt_status(
+        &client,
+        "",
+        &conversation_id,
+        &reused.attempt.unwrap().attempt_id,
+        AttemptStatus::Completed,
+    )
+    .await;
+    threads
+        .delete_general_chat(DeleteGeneralChatRequest {
+            profile_id,
+            conversation_id,
+        })
+        .await
+        .unwrap();
+    assert!(!blob.exists());
 }
