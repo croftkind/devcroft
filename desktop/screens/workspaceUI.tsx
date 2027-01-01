@@ -77,12 +77,11 @@ export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = () => token("dev-link");
 export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;
 export const rightPaneSurfaceClass = () => `border-l border-dev-divider ${chromePaneSurfaceClass()}`;
-export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
-export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircle border border-dev-divider bg-dev-field px-1 py-0.5";
+export { inspectorSectionClass as sessionSectionClass } from "../ui/Chrome";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
 export const sidebarFilterClass = "min-h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] corner-squircle bg-dev-row px-2.5";
-export { toolbarButtonClass, glassControlClass, headerIconButtonClass, headerPillButtonClass } from "../ui/toolbar";
-export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolbar-outline bg-dev-toolbar";
+export { toolbarButtonClass, glassControlClass, headerIconButtonClass } from "../ui/toolbar";
+export const sidebarControlSurfaceClass = "rounded-full border border-transparent bg-dev-row";
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${iconButtonPressClass}`;
 
 export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-dev-link/16 group-active:bg-dev-link";
@@ -158,10 +157,10 @@ export function WorkspaceMark(props: { initials: string; color: string; size?: "
   const dimensions = () => large() ? "h-10 w-10" : props.size === "small" ? "h-4 w-4" : "h-[19px] w-[19px]";
   return (
     <View
-      class={`shrink-0 items-center justify-center ${dimensions()} ${props.round ? "rounded-full" : large() ? "rounded-[10px]" : "rounded-[5px]"}`}
+      class={`shrink-0 items-center justify-center ${dimensions()} ${props.round ? "rounded-full" : large() ? "rounded-(--radius-row)" : "rounded-[5px]"}`}
       style={{ backgroundColor: props.color }}
     >
-      <Text class={`font-bold text-dev-badge-label ${large() ? "text-[13px]" : "text-[10px]"}`}>{props.initials}</Text>
+      <Text class={`font-bold text-dev-badge-label ${large() ? "text-(length:--text-ui)" : "text-(length:--text-meta)"}`}>{props.initials}</Text>
     </View>
   );
 }
@@ -169,7 +168,7 @@ export function WorkspaceMark(props: { initials: string; color: string; size?: "
 export function WorkspaceBadge(props: { label: string; compact?: boolean }) {
   const isWork = () => props.label.toLowerCase().includes("work");
   return (
-    <Text class={`shrink-0 rounded border text-[10px] ${props.compact ? "max-w-[78px] line-clamp-1 px-1 font-medium" : "px-1.5 py-0.5 font-semibold"} ${isWork()
+    <Text class={`shrink-0 rounded border text-(length:--text-meta) ${props.compact ? "max-w-[78px] line-clamp-1 px-1 font-medium" : "px-1.5 py-0.5 font-semibold"} ${isWork()
       ? "border-dev-link/35 bg-dev-link/10 text-dev-link"
       : "border-dev-violet/35 bg-dev-violet/10 text-dev-violet"}`}>
       {props.label}

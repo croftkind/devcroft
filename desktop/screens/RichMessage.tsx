@@ -20,9 +20,9 @@ const maxBase64Length = Math.ceil(2 * 1024 * 1024 / 3) * 4;
 const imageData = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
 export const mermaidExtension: MarkdownExtension[] = [{ name: "mermaid", language: "mermaid" }];
 
-const bodyType = "text-[14px]";
+const bodyType = "text-sm";
 const paragraphType = `m-0 ${bodyType} leading-[22px]`;
-const codeType = "font-mono text-[13px]";
+const codeType = "font-mono text-(length:--text-ui)";
 
 const inlineCode = `rounded border-0 bg-dev-inline-code px-1 py-0.5 ${codeType}`;
 
@@ -408,13 +408,13 @@ export function RichMessage(props: {
         class="my-1 overflow-hidden rounded-lg border border-dev-divider bg-dev-panel"
       >
         <View class="flex-row items-center justify-between border-b border-dev-divider bg-dev-card px-2.5 py-1">
-          <Text class="font-mono text-[10.5px] text-dev-muted">{block.language || "code"}</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-muted">{block.language || "code"}</Text>
           <Button embedded
             accessibilityLabel={`Copy ${label}`}
             onPress={copyCode}
             class="h-5 items-center justify-center rounded px-1.5 hover:bg-dev-hover"
           >
-            <Text class="font-mono text-[10px] text-dev-muted">Copy</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-muted">Copy</Text>
           </Button>
         </View>
         <Scroll horizontal scrollbar={false} class="px-3 py-2">

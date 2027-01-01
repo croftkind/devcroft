@@ -1,7 +1,7 @@
 import { isPaneFocused, registerPane } from "../navigation/paneRegistry";
 import { setActivePane } from "../navigation/navigationStore";
 import { Scroll, View, computed, effect, signal, token, type InputRef, type ViewRef } from "nsh";
-import { MenuButton, Button } from "../../ui";
+import { Choice, SidebarRow, ToolbarButton, Button } from "../../ui";
 import { Input, Text } from "../fontScale";
 import { taskStateToLabel, taskStatusColors } from "../hostUtils";
 import {
@@ -9,13 +9,11 @@ import {
   IconButton,
   Spinner,
   StatusDot,
-  glassControlStyle,
   sidebarIconButtonClass,
-  toolbarButtonClass,
   sidebarFilterClass,
   type SidebarSlot,
 } from "../workspaceUI";
-import { pill, statusFilters, labelClass, rowLabel, TaskProgress } from "./taskPresentation";
+import { statusFilters, labelClass, rowLabel, TaskProgress } from "./taskPresentation";
 import type { TaskController } from "./taskController";
 
 export function createTaskSidebar(controller: TaskController) {
@@ -69,11 +67,11 @@ export function createTaskSidebar(controller: TaskController) {
   };
 
   const NewTaskButton = () => (
-    <Button embedded accessibilityLabel="New Task" disabled={busy()} class={pill} style={glassControlStyle()}
+    <ToolbarButton accessibilityLabel="New Task" disabled={busy()}
       onPress={newTask}>
       <Icon name="plus" size={12} color={token("dev-link")} />
-      <Text class="text-[12px] font-medium text-dev-foreground">New Task</Text>
-    </Button>
+      <Text class="text-xs font-medium text-dev-foreground">New Task</Text>
+    </ToolbarButton>
   );
 
   const TaskListBody = () => (
@@ -82,8 +80,8 @@ export function createTaskSidebar(controller: TaskController) {
         <View class={sidebarFilterClass}>
           <Icon name="search" size={12} />
           <Input ref={(node) => { taskSearch = node; }} accessibilityLabel="Search tasks" placeholder="Filter tasks…" value={search()}
-            onChange={({ value }) => search.set(value)} class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-subtle" />
-          <Text class="font-mono text-[10px] text-dev-placeholder">⌘F</Text>
+            onChange={({ value }) => search.set(value)} class="h-full min-w-0 flex-1 text-xs text-dev-foreground placeholder:text-dev-subtle" />
+          <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">⌘F</Text>
         </View>
         <IconButton icon="sliders" label="Search tasks and filters" iconSize={13} selected={filtersOpen()}
           badgeColor={status() !== "all" ? token("dev-link") : undefined} class={sidebarIconButtonClass}
@@ -91,19 +89,17 @@ export function createTaskSidebar(controller: TaskController) {
       </View>
       {filtersOpen() && <View class="px-3 pb-2">
         <View class="flex-row items-center gap-2">
-          <MenuButton accessibilityLabel="Filter task status" class={toolbarButtonClass}
-            items={statusFilters.map((entry) => ({ ...entry, checked: status() === entry.id }))}
-            onSelect={({ id }) => status.set(id)}>
+          <Choice label="Filter task status" value={status()} items={statusFilters} onChange={status.set}>
             <Text class={labelClass}>{statusFilters.find((entry) => entry.id === status())?.label}</Text>
             <Icon name="chevron" size={10} />
-          </MenuButton>
+          </Choice>
         </View>
       </View>}
-      <Scroll class="min-h-0 flex-1" contentClass="gap-2 px-1.5 pb-14">
+      <Scroll fadingEdgeLength={12} class="min-h-0 flex-1" contentClass="gap-2 px-1.5 pb-14">
         {loading() && <Spinner />}
-        {!!listError() && <Text role="alert" class="px-2 py-2 text-[12px] text-dev-error-label">{listError()}</Text>}
+        {!!listError() && <Text role="alert" class="px-2 py-2 text-xs text-dev-error-label">{listError()}</Text>}
         {!loading() && !listError() && !visibleTasks().length && (
-          <Text class="px-2 py-2 text-[12px] text-dev-muted">{status() === "all" && !search() ? "No tasks yet." : "No matching tasks."}</Text>
+          <Text class="px-2 py-2 text-xs text-dev-muted">{status() === "all" && !search() ? "No tasks yet." : "No matching tasks."}</Text>
         )}
         {taskGroups().map(({ id, label, rows }) => {
           const groupKey = `group:${id}`;
@@ -113,31 +109,29 @@ export function createTaskSidebar(controller: TaskController) {
             <Button embedded
               ref={(node) => { if (node) taskSidebarRowRefs.set(groupKey, node); else taskSidebarRowRefs.delete(groupKey); }}
               accessibilityLabel={`Toggle ${label} tasks`}
-              class={`h-6 flex-row items-center gap-1 rounded border px-1 hover:bg-dev-hover ${
+              class={`h-6 flex-row items-center gap-1 rounded border px-1 hover:bg-dev-glass-hover ${
                 groupCursor() ? "border-dev-cursor bg-dev-link/10" : "border-transparent"
               }`}
               onPress={() => toggleTaskGroup(id)}>
               <Icon name={collapsed().has(id) ? "right" : "chevron"} size={10} color={token("dev-caption")} />
               <Icon name={id === "done" ? "checkCircle" : "circle"} size={12} color={taskStatusColors[taskStateToLabel(id)]} />
-              <Text class="text-[10px] font-semibold uppercase tracking-[0.8px] text-dev-subtle">{label}</Text>
-              <Text class="font-mono text-[10px] text-dev-caption">{rows.length}</Text>
+              <Text class="text-(length:--text-meta) font-semibold uppercase tracking-[0.8px] text-dev-subtle">{label}</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-caption">{rows.length}</Text>
             </Button>
             {!collapsed().has(id) && rows.map((task) => {
               const rowKey = `task:${task.taskId}`;
               const rowCursor = () => isPaneFocused("sidebar") && effectiveTaskSidebarCursor() === rowKey;
               return (
-              <Button embedded
+              <SidebarRow
                 ref={(node) => { if (node) taskSidebarRowRefs.set(rowKey, node); else taskSidebarRowRefs.delete(rowKey); }}
                 accessibilityLabel={`Open task ${rowLabel(task)}`} selected={props.taskId === task.taskId}
-                class={`min-h-8 min-w-0 flex-row items-start gap-1.5 rounded-[10px] border px-2 py-1.5 hover:bg-dev-row-hover selected:bg-dev-row-selected ${
-                  rowCursor() && props.taskId !== task.taskId ? "border-dev-cursor bg-dev-link/10" : "border-transparent"
-                }`}
+                cursor={rowCursor() && props.taskId !== task.taskId} class="items-start"
                 onPress={() => openTask(task.taskId)}>
                 <TaskProgress task={task} />
-                <Text class="min-w-0 flex-1 line-clamp-2 text-[12.5px] leading-[17px] font-medium text-dev-body"
+                <Text class="min-w-0 flex-1 line-clamp-2 text-(length:--text-ui) leading-[17px] font-medium text-dev-body"
                   style={task.status === "done" ? { textDecorationLine: "line-through", color: token("dev-muted") } : undefined}>{task.title}</Text>
                 {runningTasks().has(task.taskId) && <View accessibilityLabel="Agent running"><StatusDot color={token("dev-link")} /></View>}
-              </Button>
+              </SidebarRow>
               );
             })}
           </View>

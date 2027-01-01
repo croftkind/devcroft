@@ -119,22 +119,22 @@ export function FileEditor(props: {
     <>
       <View class="min-h-[33px] shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-dev-divider bg-dev-canvas px-3">
         <View class="min-w-0 flex-1 flex-row items-center">
-          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-caption">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
-          <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] font-medium text-dev-body">{name()}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-caption">{props.location} / {props.buffer.relPath.slice(0, -name().length)}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) font-medium text-dev-body">{name()}</Text>
         </View>
-        <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">
+        <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-muted">
           {language()} · {lineCount()} {lineCount() === 1 ? "line" : "lines"}
         </Text>
         {props.readOnly ? (
           <View class="h-6 shrink-0 flex-row items-center gap-1 border-l border-dev-divider pl-2">
             <Icon name="lock" size={10} color={token("dev-caution")} />
-            <Text class="text-[11px] text-dev-caution">Read-only</Text>
+            <Text class="text-xs text-dev-caution">Read-only</Text>
           </View>
-        ) : <Text class="shrink-0 text-[11px] text-dev-muted">{isDirty() ? "Modified" : "Writable"}</Text>}
+        ) : <Text class="shrink-0 text-xs text-dev-muted">{isDirty() ? "Modified" : "Writable"}</Text>}
         {props.onAsk && (
           <Button embedded accessibilityLabel="Ask about file" onPress={ask}
             class="h-6 flex-row items-center gap-1 border-l border-dev-divider pl-2 hover:bg-dev-row-hover">
-            <Icon name="bubble" size={11} color={token("dev-link")} /><Text class="text-[11px] text-dev-link">Ask</Text>
+            <Icon name="bubble" size={11} color={token("dev-link")} /><Text class="text-xs text-dev-link">Ask</Text>
           </Button>
         )}
         {isMarkdown() && (
@@ -143,7 +143,7 @@ export function FileEditor(props: {
             onPress={props.onTogglePreview}
             class="h-5 shrink-0 items-center justify-center rounded border border-dev-link/35 bg-dev-hover px-2 hover:bg-dev-link/20"
           >
-            <Text class="text-[10.5px] font-medium text-dev-link">{previewOpen() ? "Raw Markdown" : "Preview"}</Text>
+            <Text class="text-(length:--text-meta) font-medium text-dev-link">{previewOpen() ? "Raw Markdown" : "Preview"}</Text>
           </Button>
         )}
       </View>
@@ -185,7 +185,7 @@ export function FileEditor(props: {
             accessibilityLabel={promptKind() === "command" ? "Editor ex command bar" : "Editor search bar"}
             class="h-7 shrink-0 flex-row items-center gap-1.5 border-t border-dev-link/35 bg-dev-panel px-2.5"
           >
-            <Text class="font-mono text-[12px] font-semibold text-dev-link">
+            <Text class="font-mono text-xs font-semibold text-dev-link">
               {promptKind() === "command" ? ":" : promptKind() === "search-forward" ? "/" : "?"}
             </Text>
             <Input
@@ -202,7 +202,7 @@ export function FileEditor(props: {
               onSubmit={submitPrompt}
               onBlur={cancelPrompt}
               placeholder={promptKind() === "command" ? "w, q, wq, or line number…" : "Search in buffer…"}
-              class="h-6 min-w-0 flex-1 bg-transparent font-mono text-[11.5px] text-dev-foreground placeholder:text-dev-link"
+              class="h-6 min-w-0 flex-1 bg-transparent font-mono text-(length:--text-meta) text-dev-foreground placeholder:text-dev-link"
             />
           </View>
         )}

@@ -52,9 +52,9 @@ const providerCards: { kind: ProviderKindId; tagline: string }[] = [
 
 const cardClass = "gap-4 rounded-2xl border border-dev-outline bg-dev-panel p-5";
 const inputClass =
-  "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-[12.5px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
+  "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 text-(length:--text-ui) text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-focus";
 const monoInputClass =
-  "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-[12px] text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
+  "h-9 rounded-lg border border-dev-outline bg-dev-field px-3 font-mono text-xs text-dev-body placeholder:text-dev-placeholder focus:border-dev-focus";
 const secondaryBtnClass =
   "h-9 shrink-0 flex-row items-center justify-center gap-1.5 rounded-lg border border-dev-field-outline bg-dev-card px-3 hover:bg-dev-hover disabled:opacity-45";
 const primaryBtnClass =
@@ -463,8 +463,8 @@ export function OnboardingView(props: {
           <View class="flex-row items-center gap-3">
             <AppLogo size={36} />
             <View class="min-w-0 flex-1">
-              <Text class="text-[20px] font-semibold text-dev-foreground">Welcome to Devcroft</Text>
-              <Text class="text-[12.5px] text-dev-muted">
+              <Text class="text-(length:--text-page) font-semibold text-dev-foreground">Welcome to Devcroft</Text>
+              <Text class="text-(length:--text-ui) text-dev-muted">
                 Set up your profile, storage folder, and first workspace to get started.
               </Text>
             </View>
@@ -488,10 +488,10 @@ export function OnboardingView(props: {
                 {activeProfile() ? (
                   <Icon name="check" size={10} color={token("dev-positive")} />
                 ) : (
-                  <Text class="font-mono text-[10px] font-semibold text-dev-foreground">1</Text>
+                  <Text class="font-mono text-(length:--text-meta) font-semibold text-dev-foreground">1</Text>
                 )}
               </View>
-              <Text class={`text-[11.5px] font-medium ${step() === "profile" ? "text-dev-foreground" : "text-dev-secondary"}`}>
+              <Text class={`text-xs font-medium ${step() === "profile" ? "text-dev-foreground" : "text-dev-secondary"}`}>
                 Profile &amp; Storage
               </Text>
             </Button>
@@ -513,9 +513,9 @@ export function OnboardingView(props: {
                   step() === "workspace" ? "bg-dev-link" : "bg-dev-selected"
                 }`}
               >
-                <Text class="font-mono text-[10px] font-semibold text-dev-foreground">2</Text>
+                <Text class="font-mono text-(length:--text-meta) font-semibold text-dev-foreground">2</Text>
               </View>
-              <Text class={`text-[11.5px] font-medium ${step() === "workspace" ? "text-dev-foreground" : "text-dev-secondary"}`}>
+              <Text class={`text-xs font-medium ${step() === "workspace" ? "text-dev-foreground" : "text-dev-secondary"}`}>
                 First Workspace
               </Text>
             </Button>
@@ -527,7 +527,7 @@ export function OnboardingView(props: {
             <View class={cardClass}>
               <View class="gap-1.5">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[13px] font-semibold text-dev-foreground">Profile Name</Text>
+                  <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Profile Name</Text>
                   <View class="flex-row items-center gap-1.5">
                     {presetProfiles.map((preset) => (
                       <Button embedded
@@ -536,7 +536,7 @@ export function OnboardingView(props: {
                         onPress={() => profileName.set(preset)}
                         class="h-6 items-center justify-center rounded-full border border-dev-outline bg-dev-card px-2.5 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
                       >
-                        <Text class="text-[10.5px] text-dev-body">{preset}</Text>
+                        <Text class="text-(length:--text-meta) text-dev-body">{preset}</Text>
                       </Button>
                     ))}
                   </View>
@@ -548,15 +548,15 @@ export function OnboardingView(props: {
                   placeholder="Personal"
                   class={inputClass}
                 />
-                <Text class="text-[11.5px] text-dev-subtle">
+                <Text class="text-xs text-dev-subtle">
                   Profiles group your AI provider accounts and Git identity (e.g. separate Work and Personal profiles).
                 </Text>
               </View>
 
               <View class="gap-2.5 border-t border-dev-outline pt-4">
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-semibold text-dev-foreground">AI Providers</Text>
-                  <Text class="text-[11.5px] text-dev-subtle">
+                  <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">AI Providers</Text>
+                  <Text class="text-xs text-dev-subtle">
                     Choose agents for this profile. After saving, sign in from Profiles & Providers or type /login in a workspace thread.
                   </Text>
                 </View>
@@ -584,12 +584,12 @@ export function OnboardingView(props: {
                               {active() && <Icon name="check" size={10} color={token("dev-foreground")} />}
                             </View>
                             <ProviderIcon provider={kind} size={15} />
-                            <Text class="text-[12.5px] font-semibold text-dev-foreground">
+                            <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">
                               {providers[kind].name}
                             </Text>
                           </View>
                           <Text
-                            class={`rounded-full px-2 py-0.5 font-mono text-[9.5px] ${
+                            class={`rounded-full px-2 py-0.5 font-mono text-(length:--text-meta) ${
                               status().tone === "green"
                                 ? "bg-dev-positive/10 text-dev-positive"
                                 : status().tone === "blue"
@@ -600,7 +600,7 @@ export function OnboardingView(props: {
                             {status().label}
                           </Text>
                         </View>
-                        <Text class="pl-6 text-[11px] text-dev-muted">{tagline}</Text>
+                        <Text class="pl-6 text-xs text-dev-muted">{tagline}</Text>
                       </Button>
                     );
                   })}
@@ -622,13 +622,13 @@ export function OnboardingView(props: {
                         ?? chosenModel.efforts[0];
                       return (
                         <View class="flex-row flex-wrap items-center gap-2 rounded-xl border border-dev-outline bg-dev-canvas px-3 py-2">
-                          <Text class="min-w-[120px] flex-1 text-[11.5px] font-medium text-dev-body">
+                          <Text class="min-w-[120px] flex-1 text-xs font-medium text-dev-body">
                             {providers[inst.kind].name} defaults
                             {cacheEntry?.status === "loading" ? " (loading…)" : ""}
                           </Text>
                           {availBadge && (
                             <Text
-                              class={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                              class={`shrink-0 rounded-md border px-1.5 py-0.5 text-(length:--text-meta) font-medium ${
                                 availBadge.tone === "green"
                                   ? "border-dev-positive/35 bg-dev-positive/10 text-dev-positive"
                                   : availBadge.tone === "amber"
@@ -665,7 +665,7 @@ export function OnboardingView(props: {
                             popupMinWidth={200}
                             trigger={(
                               <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                                <Text class="text-[11px] font-medium text-dev-foreground">{chosenModel.label}</Text>
+                                <Text class="text-xs font-medium text-dev-foreground">{chosenModel.label}</Text>
                                 <Icon name="chevron" size={10} color={token("dev-caption")} />
                               </View>
                             )}
@@ -681,7 +681,7 @@ export function OnboardingView(props: {
                               popupMinWidth={120}
                               trigger={(
                                 <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
-                                  <Text class="text-[11px] font-medium text-dev-foreground">
+                                  <Text class="text-xs font-medium text-dev-foreground">
                                     {chosenEffort?.label ?? "Default"}
                                   </Text>
                                   <Icon name="chevron" size={10} color={token("dev-caption")} />
@@ -699,8 +699,8 @@ export function OnboardingView(props: {
 
               <View class="gap-2 border-t border-dev-outline pt-4">
                 <View class="gap-0.5">
-                  <Text class="text-[13px] font-semibold text-dev-foreground">Storage Folder</Text>
-                  <Text class="text-[11.5px] text-dev-subtle">
+                  <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Storage Folder</Text>
+                  <Text class="text-xs text-dev-subtle">
                     Stores your workspaces, cloned repositories, isolated session checkouts, provider accounts, and local databases.
                   </Text>
                 </View>
@@ -722,17 +722,17 @@ export function OnboardingView(props: {
                     class={secondaryBtnClass}
                   >
                     <Icon name="folder" size={13} color={token("dev-link")} />
-                    <Text class="text-[12px] font-medium text-dev-foreground">Browse…</Text>
+                    <Text class="text-xs font-medium text-dev-foreground">Browse…</Text>
                   </Button>
                 </View>
 
                 {props.dataDir?.overriddenByEnv ? (
-                  <Text class="text-[11px] text-dev-caution">
+                  <Text class="text-xs text-dev-caution">
                     DEVCROFT_DATA_DIR is currently set in your environment ({props.dataDir.activeDir}).
                   </Text>
                 ) : props.dataDir?.restartRequired ? (
                   <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-lg border border-dev-positive/35 bg-dev-positive/10 px-3 py-2">
-                    <Text class="min-w-0 flex-1 text-[11.5px] text-dev-positive">
+                    <Text class="min-w-0 flex-1 text-xs text-dev-positive">
                       Restart Devcroft to initialize your profile in {props.dataDir.savedDir}.
                     </Text>
                     <Button embedded
@@ -742,18 +742,18 @@ export function OnboardingView(props: {
                       class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2.5 hover:bg-dev-positive/20"
                     >
                       <Icon name="refresh" size={11} color={token("dev-positive")} />
-                      <Text class="text-[11px] font-medium text-dev-positive">Restart &amp; Continue</Text>
+                      <Text class="text-xs font-medium text-dev-positive">Restart &amp; Continue</Text>
                     </Button>
                   </View>
                 ) : (
-                  <Text class="font-mono text-[10.5px] text-dev-caption">
+                  <Text class="font-mono text-(length:--text-meta) text-dev-caption">
                     Default: {props.dataDir?.defaultDir || "$HOME/devcroft"}
                   </Text>
                 )}
 
-                {storageError() ? <Text role="alert" class="text-[11.5px] text-dev-error">{storageError()}</Text> : null}
+                {storageError() ? <Text role="alert" class="text-xs text-dev-error">{storageError()}</Text> : null}
                 {storageMessage() && !props.dataDir?.restartRequired ? (
-                  <Text class="text-[11.5px] text-dev-positive">{storageMessage()}</Text>
+                  <Text class="text-xs text-dev-positive">{storageMessage()}</Text>
                 ) : null}
               </View>
 
@@ -764,7 +764,7 @@ export function OnboardingView(props: {
                   class="flex-row items-center gap-1.5 self-start py-1"
                 >
                   <Icon name={showAdvanced() ? "chevron" : "right"} size={11} color={token("dev-muted")} />
-                  <Text class="text-[11.5px] font-medium text-dev-secondary">
+                  <Text class="text-xs font-medium text-dev-secondary">
                     Advanced (Git identity, GitHub config &amp; separate accounts)
                   </Text>
                 </Button>
@@ -773,7 +773,7 @@ export function OnboardingView(props: {
                   <View class="gap-3 rounded-xl border border-dev-outline bg-dev-canvas p-3.5">
                     <View class="flex-row flex-wrap gap-3">
                       <View class="min-w-[200px] flex-1 gap-1">
-                        <Text class="text-[11px] text-dev-muted">Git Author Name</Text>
+                        <Text class="text-xs text-dev-muted">Git Author Name</Text>
                         <Input
                           accessibilityLabel="Onboarding git author name"
                           value={gitAuthorName()}
@@ -783,7 +783,7 @@ export function OnboardingView(props: {
                         />
                       </View>
                       <View class="min-w-[200px] flex-1 gap-1">
-                        <Text class="text-[11px] text-dev-muted">Git Author Email</Text>
+                        <Text class="text-xs text-dev-muted">Git Author Email</Text>
                         <Input
                           accessibilityLabel="Onboarding git author email"
                           value={gitAuthorEmail()}
@@ -797,7 +797,7 @@ export function OnboardingView(props: {
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-dev-muted">Custom GitHub CLI config folder</Text>
+                      <Text class="text-xs text-dev-muted">Custom GitHub CLI config folder</Text>
                       <View class="flex-row items-center gap-2">
                         <Input
                           accessibilityLabel="Onboarding GH_CONFIG_DIR"
@@ -813,13 +813,13 @@ export function OnboardingView(props: {
                           onPress={() => void browseFieldDir("Choose GH_CONFIG_DIR", ghConfigDir(), (dir) => ghConfigDir.set(dir))}
                           class={secondaryBtnClass}
                         >
-                          <Text class="text-[11.5px] text-dev-body">Browse…</Text>
+                          <Text class="text-xs text-dev-body">Browse…</Text>
                         </Button>
                       </View>
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-dev-muted">GIT_SSH_COMMAND (optional)</Text>
+                      <Text class="text-xs text-dev-muted">GIT_SSH_COMMAND (optional)</Text>
                       <Input
                         accessibilityLabel="Onboarding GIT_SSH_COMMAND"
                         value={sshCommand()}
@@ -832,26 +832,26 @@ export function OnboardingView(props: {
                     </View>
 
                     <View class="gap-1">
-                      <Text class="text-[11px] text-dev-muted">Profile Instructions (AGENTS.md, optional)</Text>
+                      <Text class="text-xs text-dev-muted">Profile Instructions (AGENTS.md, optional)</Text>
                       <Input
                         accessibilityLabel="Onboarding profile instructions"
                         multiline
                         value={instructionsMd()}
                         onChange={({ value }) => instructionsMd.set(value)}
                         placeholder="Shared coding standards or conventions for this profile…"
-                        class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
+                        class="h-20 rounded-lg border border-dev-outline bg-dev-field p-2.5 text-xs text-dev-foreground placeholder:text-dev-placeholder"
                       />
                     </View>
                   </View>
                 )}
               </View>
 
-              {profileError() ? <Text role="alert" class="text-[12px] text-dev-error">{profileError()}</Text> : null}
+              {profileError() ? <Text role="alert" class="text-xs text-dev-error">{profileError()}</Text> : null}
 
               <View class="flex-row items-center justify-between gap-2 pt-1">
                 {props.onSkip ? (
                   <Button accessibilityLabel="Skip for now" embedded onPress={props.onSkip} class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card">
-                    <Text class="text-[12px] text-dev-muted">Skip for now</Text>
+                    <Text class="text-xs text-dev-muted">Skip for now</Text>
                   </Button>
                 ) : (
                   <View />
@@ -862,7 +862,7 @@ export function OnboardingView(props: {
                   onPress={() => void submitProfileStep()}
                   class={primaryBtnClass}
                 >
-                  <Text class="text-[12.5px] font-semibold text-dev-on-primary">
+                  <Text class="text-(length:--text-ui) font-semibold text-dev-on-primary">
                     {profileBusy() ? "Saving Profile…" : "Continue to Workspace"}
                   </Text>
                 </Button>
@@ -876,7 +876,7 @@ export function OnboardingView(props: {
                 <View class="flex-row items-center justify-between gap-2 rounded-xl border border-dev-positive/35 bg-dev-positive/10 px-3 py-2">
                   <View class="min-w-0 flex-1 flex-row items-center gap-2">
                     <Icon name="checkCircle" size={13} color={token("dev-positive")} />
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-positive">
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-positive">
                       Profile ready: <Text class="font-semibold text-dev-foreground">{activeProfile()!.name}</Text>
                       {" · "}
                       {activeProfile()!.providerInstances.map((p) => p.displayName).join(", ") || "No providers"}
@@ -887,13 +887,13 @@ export function OnboardingView(props: {
                     onPress={() => step.set("profile")}
                     class="h-6 items-center justify-center rounded-md px-2 hover:bg-dev-positive/20"
                   >
-                    <Text class="text-[11px] font-medium text-dev-positive">Edit</Text>
+                    <Text class="text-xs font-medium text-dev-positive">Edit</Text>
                   </Button>
                 </View>
               )}
 
               <View class="gap-2">
-                <Text class="text-[13px] font-semibold text-dev-foreground">Workspace Name</Text>
+                <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Workspace Name</Text>
                 <View class="flex-row items-center gap-2.5">
                   <WorkspaceMark
                     initials={workspaceInitials(wsName().trim() || "WS")}
@@ -912,7 +912,7 @@ export function OnboardingView(props: {
                 {props.dataDir?.activeDir ? (
                   <View class="min-w-0 flex-row items-center gap-1.5 pl-[46px]">
                     <Icon name="folder" size={11} color={token("dev-caption")} />
-                    <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-caption">
+                    <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-caption">
                       {props.dataDir.activeDir}/workspaces/{workspaceSlug(wsName())}
                     </Text>
                   </View>
@@ -934,8 +934,8 @@ export function OnboardingView(props: {
 
               <View class="gap-2 border-t border-dev-outline pt-4">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="text-[13px] font-semibold text-dev-foreground">Repositories</Text>
-                  <Text class="font-mono text-[10.5px] text-dev-subtle">
+                  <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Repositories</Text>
+                  <Text class="font-mono text-(length:--text-meta) text-dev-subtle">
                     {() => {
                       const statuses = Object.values(cloneStatusByUrl());
                       if (wsBusy() && repos().length > 0) {
@@ -946,7 +946,7 @@ export function OnboardingView(props: {
                     }}
                   </Text>
                 </View>
-                <Text class="text-[11.5px] text-dev-subtle">
+                <Text class="text-xs text-dev-subtle">
                   Paste a Git clone URL or browse for a local Git repository folder on your machine.
                 </Text>
 
@@ -963,7 +963,7 @@ export function OnboardingView(props: {
                       autoCorrect={false}
                       autoCapitalize="none"
                       readonly={wsBusy()}
-                      class="h-full min-w-0 flex-1 font-mono text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
+                      class="h-full min-w-0 flex-1 font-mono text-xs text-dev-foreground placeholder:text-dev-placeholder"
                     />
                     <Button embedded
                       accessibilityLabel="Add onboarding repository"
@@ -971,7 +971,7 @@ export function OnboardingView(props: {
                       onPress={() => appendRepo(repoInput())}
                       class="h-7 shrink-0 items-center justify-center rounded-md bg-dev-hover px-2.5 hover:bg-dev-hover disabled:opacity-45"
                     >
-                      <Text class="text-[11.5px] font-medium text-dev-body">Add</Text>
+                      <Text class="text-xs font-medium text-dev-body">Add</Text>
                     </Button>
                   </View>
                   <Button embedded
@@ -981,11 +981,11 @@ export function OnboardingView(props: {
                     class={secondaryBtnClass}
                   >
                     <Icon name="folder" size={13} color={token("dev-link")} />
-                    <Text class="text-[12px] font-medium text-dev-foreground">Browse…</Text>
+                    <Text class="text-xs font-medium text-dev-foreground">Browse…</Text>
                   </Button>
                 </View>
 
-                {repoError() ? <Text role="alert" class="text-[11.5px] text-dev-error">{repoError()}</Text> : null}
+                {repoError() ? <Text role="alert" class="text-xs text-dev-error">{repoError()}</Text> : null}
 
                 {repos().length > 0 ? (
                   <View class="gap-1.5 pt-1">
@@ -1005,10 +1005,10 @@ export function OnboardingView(props: {
                           }`}
                         >
                           <Icon name="branch" size={12} color={token("dev-link")} />
-                          <Text class="shrink-0 font-mono text-[11.5px] font-medium text-dev-foreground">
+                          <Text class="shrink-0 font-mono text-(length:--text-meta) font-medium text-dev-foreground">
                             {label}
                           </Text>
-                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-subtle">{url}</Text>
+                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-dev-subtle">{url}</Text>
                           {() => {
                             const current = phase();
                             if (current === "cloning") {
@@ -1072,14 +1072,14 @@ export function OnboardingView(props: {
                   </View>
                 ) : (
                   <View class="rounded-lg border border-dashed border-dev-outline bg-dev-canvas px-3 py-2.5">
-                    <Text class="text-[11.5px] text-dev-caption">
+                    <Text class="text-xs text-dev-caption">
                       Start with a single repo or group multiple related repositories together in one workspace.
                     </Text>
                   </View>
                 )}
               </View>
 
-              {wsError() ? <Text role="alert" class="text-[12px] text-dev-error">{wsError()}</Text> : null}
+              {wsError() ? <Text role="alert" class="text-xs text-dev-error">{wsError()}</Text> : null}
 
               <View class="flex-row items-center justify-between gap-2 pt-1">
                 {props.onSkip ? (
@@ -1089,7 +1089,7 @@ export function OnboardingView(props: {
                     onPress={props.onSkip}
                     class="h-8 items-center justify-center rounded-lg px-2.5 hover:bg-dev-card"
                   >
-                    <Text class="text-[12px] text-dev-muted">Skip for now</Text>
+                    <Text class="text-xs text-dev-muted">Skip for now</Text>
                   </Button>
                 ) : (
                   <View />
@@ -1105,7 +1105,7 @@ export function OnboardingView(props: {
                   ) : (
                     <Icon name="check" size={13} color={token("primary-foreground")} />
                   )}
-                  <Text class="text-[12.5px] font-semibold text-dev-on-primary">
+                  <Text class="text-(length:--text-ui) font-semibold text-dev-on-primary">
                     {wsBusy() ? "Cloning Repositories…" : "Create Workspace"}
                   </Text>
                 </Button>

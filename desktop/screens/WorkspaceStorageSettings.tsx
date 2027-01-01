@@ -237,7 +237,7 @@ export function WorkspaceStorageSettings(props: {
         <View class="flex-row items-start justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
             <View class="flex-row flex-wrap items-center gap-1.5">
-              <Text class="text-[12.5px] font-medium text-foreground">
+              <Text class="text-(length:--text-ui) font-medium text-foreground">
                 {entry.title || entry.sessionId}
               </Text>
               {entry.hasActiveAttempts ? (
@@ -263,9 +263,9 @@ export function WorkspaceStorageSettings(props: {
                 <Badge label="PR open" tone="neutral" />
               ) : null}
             </View>
-            <Text class="text-[11px] text-muted-foreground">{metaParts}</Text>
+            <Text class="text-xs text-muted-foreground">{metaParts}</Text>
             {entry.buildArtifactDirs.length > 0 && (
-              <Text class="font-mono text-[10.5px] text-muted-foreground">
+              <Text class="font-mono text-(length:--text-meta) text-muted-foreground">
                 Build caches ({formatStorageBytes(entry.buildArtifactBytes)}): {entry.buildArtifactDirs.slice(0, 4).join(", ")}
                 {entry.buildArtifactDirs.length > 4 ? ` +${entry.buildArtifactDirs.length - 4}` : ""}
               </Text>
@@ -273,7 +273,7 @@ export function WorkspaceStorageSettings(props: {
           </View>
 
           <View class="shrink-0 items-end gap-1.5">
-            <Text class="font-mono text-[12px] font-medium tabular-nums text-foreground">
+            <Text class="font-mono text-xs font-medium tabular-nums text-foreground">
               {formatStorageBytes(entry.checkoutBytes)}
             </Text>
             <View class="flex-row items-center gap-1.5">
@@ -285,7 +285,7 @@ export function WorkspaceStorageSettings(props: {
                   disabled={busy()}
                   onPress={() => void runBulkAction("clean_build_artifacts", [entry.sessionId])}
                 >
-                  <Text class="text-[11px] text-foreground">Clean cache</Text>
+                  <Text class="text-xs text-foreground">Clean cache</Text>
                 </Button>
               )}
               {entry.safeToArchive && (
@@ -297,7 +297,7 @@ export function WorkspaceStorageSettings(props: {
                   onPress={() => void runBulkAction("archive_clean_sessions", [entry.sessionId])}
                 >
                   <Icon name="archive" size={11} />
-                  <Text class="text-[11px] text-secondary-foreground">Archive</Text>
+                  <Text class="text-xs text-secondary-foreground">Archive</Text>
                 </Button>
               )}
             </View>
@@ -312,8 +312,8 @@ export function WorkspaceStorageSettings(props: {
       <Surface>
         <View class="flex-row items-center justify-between gap-2">
           <View class="gap-0.5">
-            <Text class="text-[13px] font-semibold text-foreground">Disk Usage</Text>
-            <Text class="text-[11.5px] text-muted-foreground">
+            <Text class="text-(length:--text-ui) font-semibold text-foreground">Disk Usage</Text>
+            <Text class="text-xs text-muted-foreground">
               Allocated storage across session checkouts, build caches, PR checkouts, and mirrors.
             </Text>
           </View>
@@ -333,26 +333,26 @@ export function WorkspaceStorageSettings(props: {
           <>
             <View class="flex-row flex-wrap gap-2">
               <View class="min-w-[125px] flex-1 gap-0.5 rounded-lg corner-squircle border border-border bg-dev-field px-3 py-2">
-                <Text class="text-[11px] text-muted-foreground">Session Checkouts</Text>
-                <Text class="font-mono text-[14px] font-semibold tabular-nums text-foreground">
+                <Text class="text-xs text-muted-foreground">Session Checkouts</Text>
+                <Text class="font-mono text-sm font-semibold tabular-nums text-foreground">
                   {formatStorageBytes(report()!.totalSessionBytes)}
                 </Text>
               </View>
               <View class="min-w-[125px] flex-1 gap-0.5 rounded-lg corner-squircle border border-border bg-dev-field px-3 py-2">
-                <Text class="text-[11px] text-muted-foreground">Build Caches</Text>
-                <Text class="font-mono text-[14px] font-semibold tabular-nums text-foreground">
+                <Text class="text-xs text-muted-foreground">Build Caches</Text>
+                <Text class="font-mono text-sm font-semibold tabular-nums text-foreground">
                   {formatStorageBytes(report()!.totalBuildArtifactBytes)}
                 </Text>
               </View>
               <View class="min-w-[125px] flex-1 gap-0.5 rounded-lg corner-squircle border border-border bg-dev-field px-3 py-2">
-                <Text class="text-[11px] text-muted-foreground">PR Checkouts ({report()!.prCheckoutCount})</Text>
-                <Text class="font-mono text-[14px] font-semibold tabular-nums text-foreground">
+                <Text class="text-xs text-muted-foreground">PR Checkouts ({report()!.prCheckoutCount})</Text>
+                <Text class="font-mono text-sm font-semibold tabular-nums text-foreground">
                   {formatStorageBytes(report()!.prCheckoutsBytes)}
                 </Text>
               </View>
               <View class="min-w-[125px] flex-1 gap-0.5 rounded-lg corner-squircle border border-border bg-dev-field px-3 py-2">
-                <Text class="text-[11px] text-muted-foreground">Repo Mirrors</Text>
-                <Text class="font-mono text-[14px] font-semibold tabular-nums text-foreground">
+                <Text class="text-xs text-muted-foreground">Repo Mirrors</Text>
+                <Text class="font-mono text-sm font-semibold tabular-nums text-foreground">
                   {formatStorageBytes(report()!.discoveryReposBytes)}
                 </Text>
               </View>
@@ -361,7 +361,7 @@ export function WorkspaceStorageSettings(props: {
             <Separator />
 
             <View class="gap-2">
-              <Text class="text-[12px] font-semibold text-foreground">Bulk Actions</Text>
+              <Text class="text-xs font-semibold text-foreground">Bulk Actions</Text>
               <View class="flex-row flex-wrap items-center gap-2">
                 <Button
                   accessibilityLabel="Archive clean merged sessions"
@@ -423,14 +423,14 @@ export function WorkspaceStorageSettings(props: {
           </View>
         )}
 
-        {error() ? <Text role="alert" class="text-xs text-destructive">{error()}</Text> : null}
+        {error() ? <Text role="alert" class="text-xs text-dev-negative">{error()}</Text> : null}
         {message() ? <Text class="text-xs text-success">{message()}</Text> : null}
       </Surface>
 
       <Surface>
         <View class="gap-0.5">
-          <Text class="text-[13px] font-semibold text-foreground">Automatic Retention Policy</Text>
-          <Text class="text-[11.5px] leading-[17px] text-muted-foreground">
+          <Text class="text-(length:--text-ui) font-semibold text-foreground">Automatic Retention Policy</Text>
+          <Text class="text-xs leading-[17px] text-muted-foreground">
             Runs on host startup and hourly. Only archives clean sessions with zero uncommitted files, zero local-only commits, no running agents, and no open terminals. Conversations, tasks, and artifacts stay readable.
           </Text>
         </View>
@@ -438,10 +438,10 @@ export function WorkspaceStorageSettings(props: {
         <View class="gap-3">
           <View class="flex-row items-center justify-between gap-3">
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-medium text-foreground">
+              <Text class="text-(length:--text-ui) font-medium text-foreground">
                 Auto-archive clean sessions after PR merges or closes
               </Text>
-              <Text class="text-[11px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 Applies when all linked pull requests are merged or closed.
               </Text>
             </View>
@@ -455,7 +455,7 @@ export function WorkspaceStorageSettings(props: {
 
           {autoArchiveMergedPrs() && (
             <View class="flex-row items-center justify-between gap-3 pl-2">
-              <Text class="text-[11.5px] text-secondary-foreground">Grace period after merge/close</Text>
+              <Text class="text-xs text-secondary-foreground">Grace period after merge/close</Text>
               <Select
                 accessibilityLabel="Merged PR grace period"
                 items={GRACE_HOUR_OPTIONS}
@@ -480,10 +480,10 @@ export function WorkspaceStorageSettings(props: {
 
           <View class="flex-row items-center justify-between gap-3">
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-medium text-foreground">
+              <Text class="text-(length:--text-ui) font-medium text-foreground">
                 Auto-archive clean idle sessions
               </Text>
-              <Text class="text-[11px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 Archives clean sessions with no activity for the selected duration.
               </Text>
             </View>
@@ -497,7 +497,7 @@ export function WorkspaceStorageSettings(props: {
 
           {autoArchiveIdleEnabled() && (
             <View class="flex-row items-center justify-between gap-3 pl-2">
-              <Text class="text-[11.5px] text-secondary-foreground">Idle threshold</Text>
+              <Text class="text-xs text-secondary-foreground">Idle threshold</Text>
               <Select
                 accessibilityLabel="Idle session threshold"
                 items={IDLE_DAY_OPTIONS}
@@ -522,10 +522,10 @@ export function WorkspaceStorageSettings(props: {
 
           <View class="flex-row items-center justify-between gap-3">
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text class="text-[12.5px] font-medium text-foreground">
+              <Text class="text-(length:--text-ui) font-medium text-foreground">
                 Prune stale unwatched PR checkouts
               </Text>
-              <Text class="text-[11px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 Removes read-only PR review checkouts that have been idle; re-materialized on demand.
               </Text>
             </View>
@@ -539,7 +539,7 @@ export function WorkspaceStorageSettings(props: {
 
           {pruneStalePrCheckouts() && (
             <View class="flex-row items-center justify-between gap-3 pl-2">
-              <Text class="text-[11.5px] text-secondary-foreground">PR checkout idle threshold</Text>
+              <Text class="text-xs text-secondary-foreground">PR checkout idle threshold</Text>
               <Select
                 accessibilityLabel="PR checkout idle threshold"
                 items={IDLE_DAY_OPTIONS}
@@ -592,7 +592,7 @@ export function WorkspaceStorageSettings(props: {
 
       <Surface>
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="text-[13px] font-semibold text-foreground">
+          <Text class="text-(length:--text-ui) font-semibold text-foreground">
             Active Sessions ({sessions().length})
           </Text>
           {report() && report()!.orphanedSessionDirCount > 0 && (

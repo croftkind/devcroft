@@ -12,8 +12,8 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   default: "border border-input bg-secondary text-secondary-foreground hover:bg-accent active:bg-accent/80",
   primary: "border border-transparent bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80",
   secondary: "border border-border bg-card text-card-foreground hover:bg-accent active:bg-accent/80",
-  outline: "border border-border bg-transparent text-foreground hover:bg-accent active:bg-accent/80",
-  ghost: "border border-transparent bg-transparent text-foreground hover:bg-accent active:bg-accent/80",
+  outline: "border border-border bg-transparent text-foreground hover:bg-dev-glass-hover active:bg-dev-glass-pressed",
+  ghost: "border border-transparent bg-transparent text-foreground hover:bg-dev-glass-hover active:bg-dev-glass-pressed",
   danger: "border border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80",
 };
 
@@ -87,7 +87,7 @@ export interface IconButtonProps {
 
 export function IconButton(props: IconButtonProps) {
   const classes = () =>
-    `relative shrink-0 items-center justify-center corner-squircle focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 selected:bg-accent ${iconButtonPressClass} ${VARIANT_CLASSES[props.variant ?? "ghost"]} ${ICON_SIZE_CLASSES[props.size ?? "md"]} ${props.class ?? ""}`;
+    `relative shrink-0 items-center justify-center corner-squircle focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45 selected:bg-dev-glass-selected ${iconButtonPressClass} ${VARIANT_CLASSES[props.variant ?? "ghost"]} ${ICON_SIZE_CLASSES[props.size ?? "md"]} ${props.class ?? ""}`;
   return (
     <BaseButton
       ref={props.buttonRef}

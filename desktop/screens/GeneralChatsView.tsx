@@ -1,5 +1,5 @@
 import { Menu as DesktopMenu } from "nsh/desktop";
-import { Menu, MenuItem, Select, Button, Dialog, DialogSurface } from "../ui";
+import { Menu, MenuItem, Select, confirmAlert, Button, Dialog, DialogSurface } from "../ui";
 import { activityBuckets, sidebarRowBase, sidebarRowTone } from "./SidebarConversationRow";
 import { SidebarSearch } from "./SidebarSearch";
 import { hasBackgroundWork } from "./threadUiHelpers";
@@ -463,6 +463,28 @@ export function createGeneralChatsView(props: {
     }
   };
 
+  const confirmDeleteChat = async (chat: ConversationSummaryDto) => {
+    if (actionBusy() || deleting()) return;
+    const profileId = selectedProfileId();
+    deleting.set(chat);
+    try {
+      const result = await confirmAlert({
+        title: `Permanently delete “${chat.title || "New general chat"}”?`,
+        description: "This removes the entire conversation and cannot be undone.",
+        closeOnEscape: true,
+        actions: [{ id: "cancel", label: "Cancel", role: "cancel" },
+          { id: "delete", label: "Delete permanently", role: "destructive" }],
+      });
+      if (!disposed && result.action === "delete" && profileId === selectedProfileId()) {
+        await deleteChat(chat.conversationId);
+      }
+    } catch (error) {
+      if (!disposed) actionError.set(String(error));
+    } finally {
+      if (!disposed) deleting.set(undefined);
+    }
+  };
+
   const commitRename = async () => {
     const profile = selectedProfile();
     const snap = renaming();
@@ -612,15 +634,15 @@ export function createGeneralChatsView(props: {
 
   const noProfiles = () => (
     <View class="flex-1 items-center justify-center gap-3 p-6">
-      <Text class="text-[14px] font-medium text-dev-foreground">No profiles configured</Text>
-      <Text class="text-[12.5px] text-dev-muted">
+      <Text class="text-sm font-medium text-dev-foreground">No profiles configured</Text>
+      <Text class="text-(length:--text-ui) text-dev-muted">
         Create a profile and connect a provider to start a General Chat.
       </Text>
       <Button accessibilityLabel="Open Profiles and Providers" embedded
         class="rounded-md bg-dev-link/10 px-3 py-1.5 hover:bg-dev-link/16"
         onPress={props.onOpenProfiles}
       >
-        <Text class="text-[12.5px] font-medium text-dev-foreground">Open Profiles &amp; Providers</Text>
+        <Text class="text-(length:--text-ui) font-medium text-dev-foreground">Open Profiles &amp; Providers</Text>
       </Button>
     </View>
   );
@@ -696,7 +718,7 @@ export function createGeneralChatsView(props: {
             }}
             trigger={<View class="h-8 flex-row items-center gap-2 rounded-lg px-2 hover:bg-dev-row-hover">
               <Icon name="user" size={13} />
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-medium text-dev-foreground">{selectedProfile()?.name}</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) font-medium text-dev-foreground">{selectedProfile()?.name}</Text>
               <Icon name="chevron" size={11} />
             </View>} />
           <View class="flex-row">
@@ -712,11 +734,11 @@ export function createGeneralChatsView(props: {
           style={paneBorderStyle("sidebar")}
           onFocusIn={() => setActivePane("sidebar")}
         >
-          <Scroll class="min-h-0 flex-1 p-2">
+          <Scroll fadingEdgeLength={12} class="min-h-0 flex-1" contentClass="p-2">
             <View class="gap-1">
               {() => groups().map(({ label, items }) => (
                 <View class="gap-0.5">
-                  <Text class="px-2 py-1 text-[11px] font-medium text-dev-muted">{label}</Text>
+                  <Text class="px-2 py-1 text-xs font-medium text-dev-muted">{label}</Text>
                   {items.map((chat) => {
                     const selected = activeConversationId() === chat.conversationId;
                     const isCursor = isPaneFocused("sidebar") && (cursorChatId() || activeConversationId()) === chat.conversationId;
@@ -727,11 +749,11 @@ export function createGeneralChatsView(props: {
                         onContextMenu={({ pagePosition }) => {
                           if (!actionBusy()) void DesktopMenu.popup([
                             { label: "Rename", onSelect: () => rename(chat) },
-                            { label: "Delete", onSelect: () => deleting.set(chat) },
+                            { label: "Delete", onSelect: () => void confirmDeleteChat(chat) },
                           ], pagePosition);
                         }}
                       >
-                        <Button accessibilityLabel={chat.title || "New general chat"} embedded
+                        <Button accessibilityLabel={chat.title || "New general chat"} selected={selected} embedded
                           class="min-w-0 flex-1 flex-row items-center gap-2 text-left"
                           onPress={() => {
                             actionError.set("");
@@ -748,14 +770,14 @@ export function createGeneralChatsView(props: {
                             <Icon name="chat" color={token("dev-caption")} size={13} />
                           )}
                           <Text
-                            class={`min-w-0 flex-1 truncate text-[12.5px] ${
+                            class={`min-w-0 flex-1 truncate text-(length:--text-ui) ${
                               selected ? "font-medium text-dev-foreground" : "text-dev-secondary"
                             }`}
                           >
                             {chat.title || "New general chat"}{hasBackgroundWork(chat) ? " · Background" : ""}
                           </Text>
                         </Button>
-                        <Text class="font-mono text-[10.5px] text-dev-caption">{formatRelativeTime(chat.updatedAtMs || chat.createdAtMs)}</Text>
+                        <Text class="font-mono text-(length:--text-meta) text-dev-caption">{formatRelativeTime(chat.updatedAtMs || chat.createdAtMs)}</Text>
                         <Menu align="end" trigger={<View role="button" accessibilityLabel={`Chat actions for ${chat.title}`}
                           class="h-6 w-6 items-center justify-center rounded-md hover:bg-dev-row-selected focus-visible:border-dev-focus">
                           <Icon name="more" size={13} />
@@ -763,7 +785,7 @@ export function createGeneralChatsView(props: {
                           <MenuItem accessibilityLabel="Rename chat" disabled={actionBusy()} onSelect={() => rename(chat)}>
                             <Text class="text-xs text-dev-body">Rename</Text>
                           </MenuItem>
-                          <MenuItem accessibilityLabel={`Delete ${chat.title}`} disabled={actionBusy()} onSelect={() => deleting.set(chat)}>
+                          <MenuItem accessibilityLabel={`Delete ${chat.title}`} disabled={actionBusy()} onSelect={() => void confirmDeleteChat(chat)}>
                             <Text class="text-xs text-dev-negative">Delete</Text>
                           </MenuItem>
                         </Menu>
@@ -773,7 +795,7 @@ export function createGeneralChatsView(props: {
                 </View>
               ))}
               {!loadingList() && filteredChats().length === 0 && (
-                <Text class="px-2 py-4 text-[12px] text-dev-caption">
+                <Text class="px-2 py-4 text-xs text-dev-caption">
                   {filterQuery().trim() ? "No matching chats." : "No general chats in this profile yet."}
                 </Text>
               )}
@@ -786,8 +808,8 @@ export function createGeneralChatsView(props: {
   const hostNotice = () => (
     <View class="flex-row items-center justify-center gap-1.5 py-1">
       <StatusDot color={token("dev-caution")} />
-      <Text class="text-[11px] font-medium text-dev-caution">Host access (unsandboxed)</Text>
-      <Text class="text-[11px] text-dev-caption">· {selectedProfile()?.name}</Text>
+      <Text class="text-xs font-medium text-dev-caution">Host access (unsandboxed)</Text>
+      <Text class="text-xs text-dev-caption">· {selectedProfile()?.name}</Text>
     </View>
   );
   return { sidebar, selectedProfileId, selection, header: {
@@ -795,28 +817,13 @@ export function createGeneralChatsView(props: {
     scrollToTop: () => startRequested.set(true),
   }, render: () => !selectedProfile() ? noProfiles() : (
       <View class="min-h-0 min-w-0 flex-1">
-        {props.visible && deleting() && <Dialog accessibilityLabel="Delete general chat confirmation" class="absolute inset-0 items-center justify-center"
-          backdropClass="bg-dev-scrim" onOpenChange={({ open }) => { if (!open) deleting.set(undefined); }}>
-          <DialogSurface class="w-[380px] gap-3 p-4">
-            <Text class="text-sm font-semibold text-dev-body">Permanently delete “{deleting()!.title || "New general chat"}”?</Text>
-            <Text class="text-xs text-dev-caption">This removes the entire conversation and cannot be undone.</Text>
-            <View class="flex-row justify-end gap-3">
-              <Button embedded accessibilityLabel="Cancel chat deletion" onPress={() => deleting.set(undefined)}><Text class="text-dev-body">Cancel</Text></Button>
-              <Button embedded accessibilityLabel="Permanently delete chat" disabled={actionBusy()} onPress={() => {
-                const id = deleting()!.conversationId;
-                deleting.set(undefined);
-                void deleteChat(id);
-              }}><Text class="text-dev-error">Delete permanently</Text></Button>
-            </View>
-          </DialogSurface>
-        </Dialog>}
         {props.visible && renaming() && (
           <Dialog accessibilityLabel="Rename chat dialog" class="absolute inset-0 items-center justify-center"
             onOpenChange={({ open }) => { if (!open) renaming.set(undefined); }}>
             <DialogSurface class="w-[420px] flex-row items-center gap-2 p-4">
               <Input
                 autoFocus accessibilityLabel="Rename general chat"
-                class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-dev-link/35 bg-dev-panel px-2 text-[13px] text-dev-foreground"
+                class="h-7 min-w-[180px] max-w-[360px] flex-1 rounded-md border border-dev-link/35 bg-dev-panel px-2 text-(length:--text-ui) text-dev-foreground"
                 value={renamingTitle()}
                 onChange={(e) => renamingTitle.set(e.value)}
                 onSubmit={() => void commitRename()}
@@ -827,14 +834,14 @@ export function createGeneralChatsView(props: {
                 disabled={actionBusy()}
                 onPress={() => void commitRename()}
               >
-                <Text class="text-[11.5px] font-medium text-dev-foreground">Save</Text>
+                <Text class="text-xs font-medium text-dev-foreground">Save</Text>
               </Button>
               <Button embedded
                 accessibilityLabel="Cancel rename"
-                class="rounded-md bg-dev-hover px-2 py-1 hover:bg-dev-hover"
+                class="rounded-md bg-dev-hover px-2 py-1 hover:bg-dev-glass-hover"
                 onPress={() => renaming.set(undefined)}
               >
-                <Text class="text-[11.5px] text-dev-muted">Cancel</Text>
+                <Text class="text-xs text-dev-muted">Cancel</Text>
               </Button>
             </DialogSurface>
           </Dialog>
@@ -908,7 +915,7 @@ export function createGeneralChatsView(props: {
         ) : (
           <View class="flex-1 items-center justify-center gap-3 p-6">
             {actionError() && (
-              <Text class="text-[12.5px] text-dev-negative">{actionError()}</Text>
+              <Text class="text-(length:--text-ui) text-dev-negative">{actionError()}</Text>
             )}
             {loadingList() && <Text class="text-xs text-dev-muted">Opening chats…</Text>}
           </View>

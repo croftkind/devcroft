@@ -1,6 +1,6 @@
 import { View, computed, signal } from "nsh";
 import { WorkspaceHost, type ProfileDto, type WorkspaceDto } from "devcroft/native";
-import { Button, Icon, Select, Separator, Surface, Switch } from "../ui";
+import { Field, Button, Icon, Select, Separator, Surface, Switch } from "../ui";
 import { Input, Text } from "./fontScale";
 import { autoRollover, toggleAutoRollover } from "./coldWake";
 import type { WorkspaceSettingsDraft } from "./workspaceSettingsDrafts";
@@ -81,13 +81,11 @@ export function WorkspaceGeneralSettings(props: {
     <View class="gap-4">
       <Surface>
         <View class="flex-row flex-wrap gap-3">
-          <View class="min-w-44 flex-1 gap-1">
-            <Text class="text-xs font-medium text-foreground">Workspace name</Text>
+          <Field class="min-w-44 flex-1" label="Workspace name">
             <Input accessibilityLabel="Workspace name" value={form().name}
               onChange={({ value }) => edit({ name: value })} class={field} />
-          </View>
-          <View class="min-w-44 flex-1 gap-1">
-            <Text class="text-xs font-medium text-foreground">Profile</Text>
+          </Field>
+          <Field class="min-w-44 flex-1" label="Profile">
             <Select accessibilityLabel="Workspace bound profile"
               items={props.profiles.map((p) => ({ value: p.profileId, title: p.name }))}
               value={form().profileId} onChange={({ value }) => { if (value) edit({ profileId: value }); }}
@@ -99,9 +97,9 @@ export function WorkspaceGeneralSettings(props: {
                   <Icon name="chevron" size={10} />
                 </View>
               )} />
-          </View>
+          </Field>
         </View>
-        <Text class="font-mono text-[11px] text-muted-foreground">ID: {id}</Text>
+        <Text class="font-mono text-(length:--text-meta) text-muted-foreground">ID: {id}</Text>
       </Surface>
       <Text class="text-sm font-semibold text-foreground">Session context</Text>
       <Surface>
@@ -131,7 +129,7 @@ export function WorkspaceGeneralSettings(props: {
             onChange={() => edit({ idleCompaction: !form().idleCompaction })} />
         </View>
       </Surface>
-      {!!error() && <Text role="alert" class="text-xs text-destructive">{error()}</Text>}
+      {!!error() && <Text role="alert" class="text-xs text-dev-negative">{error()}</Text>}
       {!!message() && <Text class="text-xs text-success">{message()}</Text>}
       {!!draft() && (
         <View class="flex-row items-center justify-end gap-2">
@@ -144,7 +142,7 @@ export function WorkspaceGeneralSettings(props: {
         </View>
       )}
       <Surface class="border-destructive/40">
-        <Text class="text-sm font-semibold text-destructive">Delete workspace</Text>
+        <Text class="text-sm font-semibold text-dev-negative">Delete workspace</Text>
         <Text class="text-xs text-muted-foreground">Deleting this workspace removes its cloned repositories, session checkouts, and local workspace database.</Text>
         <View class="flex-row flex-wrap gap-2">
           {deleting() ? (
@@ -158,7 +156,7 @@ export function WorkspaceGeneralSettings(props: {
             </>
           ) : (
             <Button accessibilityLabel="Delete Workspace" variant="outline" disabled={pending()} onPress={() => deleting.set(true)}>
-              <Text class="text-xs text-destructive">Delete workspace…</Text>
+              <Text class="text-xs text-dev-negative">Delete workspace…</Text>
             </Button>
           )}
         </View>

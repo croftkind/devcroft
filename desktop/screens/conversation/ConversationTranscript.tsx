@@ -73,8 +73,8 @@ export function createConversationTranscript(controller: ConversationController)
           {fallbackInboxFocus() && (
             <InboxTargetView target={props.inboxFocus!}>
               <View class="gap-1 p-3">
-                <Text class="text-[12px] font-semibold text-dev-foreground">{inboxItem()!.title}</Text>
-                {inboxItem()!.body && <Text class="text-[12px] text-dev-secondary">{inboxItem()!.body}</Text>}
+                <Text class="text-xs font-semibold text-dev-foreground">{inboxItem()!.title}</Text>
+                {inboxItem()!.body && <Text class="text-xs text-dev-secondary">{inboxItem()!.body}</Text>}
               </View>
             </InboxTargetView>
           )}
@@ -85,9 +85,9 @@ export function createConversationTranscript(controller: ConversationController)
                 disabled={!!historyRequest()}
                 onPress={() => void loadEarlier()}
               >
-                <Text class="text-[12px] text-dev-secondary">{historyRequest() ? "Loading earlier messages…" : "Load earlier messages"}</Text>
+                <Text class="text-xs text-dev-secondary">{historyRequest() ? "Loading earlier messages…" : "Load earlier messages"}</Text>
               </Button>
-              {historyError() && <Text role="alert" class="text-[11px] text-dev-error-label">{historyError()}</Text>}
+              {historyError() && <Text role="alert" class="text-xs text-dev-error-label">{historyError()}</Text>}
             </View>
           )}
           <Each of={transcript()} key={entry => `${conversationId()}:${transcriptKey(entry)}`}>
@@ -143,7 +143,7 @@ export function createConversationTranscript(controller: ConversationController)
             }}
           </Each>
           {transcript().length === 0 && !props.emptyState && (
-            <Text class="py-5 text-[13px] text-dev-muted">
+            <Text class="py-5 text-(length:--text-ui) text-dev-muted">
               {isGeneralChat()
                 ? "Start a general chat with full host access (no workspace repository context; actions require approval)."
 
@@ -159,17 +159,17 @@ export function createConversationTranscript(controller: ConversationController)
             <View class={`gap-2 ${compactConversation() ? "py-2" : "py-3"}`}>
               <View class="flex-row items-center gap-1.5">
                 <StatusDot color={activeAttempt()?.status === "waiting_for_input" ? token("dev-caution") : runningColor()} />
-                <Text class="shrink-0 text-[11.5px] font-medium text-dev-link">{activeProviderName()}</Text>
+                <Text class="shrink-0 text-xs font-medium text-dev-link">{activeProviderName()}</Text>
                 {activeRunMeta() ? (
                   <>
-                    <Text class="text-[11.5px] text-dev-caption">·</Text>
-                    <Text class="shrink-0 font-mono text-[11px] text-dev-link">{activeRunMeta()}</Text>
+                    <Text class="text-xs text-dev-caption">·</Text>
+                    <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-link">{activeRunMeta()}</Text>
                   </>
                 ) : null}
                 {activeRunStatus() ? (
                   <>
-                    <Text class="text-[11.5px] text-dev-caption">·</Text>
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-link">
+                    <Text class="text-xs text-dev-caption">·</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-link">
                       {activeRunStatus()}
                     </Text>
                   </>
@@ -207,7 +207,7 @@ export function createConversationTranscript(controller: ConversationController)
 
           {!activeAttempt() && latestRetryableRequest() && (
             <View class="flex-row items-center justify-between gap-2 rounded-xl border border-dev-negative/35 bg-dev-card px-3 py-2">
-              <Text class="min-w-0 flex-1 text-[11.5px] text-dev-negative">
+              <Text class="min-w-0 flex-1 text-xs text-dev-negative">
                 Last work request ended with status "{latestRetryableRequest()!.status}".
               </Text>
               <Button embedded
@@ -217,7 +217,7 @@ export function createConversationTranscript(controller: ConversationController)
                 class="h-7 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-link/35 bg-dev-link/10 px-2.5 hover:bg-dev-link/16"
               >
                 <Icon name="refresh" size={11} color={token("dev-link")} />
-                <Text class="text-[11px] font-medium text-dev-link">Retry</Text>
+                <Text class="text-xs font-medium text-dev-link">Retry</Text>
               </Button>
             </View>
           )}

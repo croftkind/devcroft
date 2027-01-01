@@ -16,7 +16,7 @@ import {
 import { buildFileTree, FileTree } from "./FileTree";
 import { Input, Text, scaleLineHeight, scaleFont } from "./fontScale";
 import { TitleBar, DiffView, type DiffLineRange, type DiffViewRef } from "nsh/base";
-import { Button, Menu, MenuItem, Tabs, Tab } from "../ui";
+import { Button, Menu, MenuItem, Tabs, Tab, ToolbarButton } from "../ui";
 import { WorkspaceHost, type AttemptDto, type RepoDiffDto, type SessionDto } from "devcroft/native";
 import { formatBranchRef, extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
 import { Icon, IconButton, type SidebarSlot } from "./workspaceUI";
@@ -37,7 +37,7 @@ const diffModes: readonly DiffModeOption[] = [
 ];
 
 function DiffCounts(props: { additions: number; deletions: number; size?: "sm" | "md" }) {
-  const textClass = () => props.size === "md" ? "font-mono text-[11px] font-medium" : "font-mono text-[10px]";
+  const textClass = () => props.size === "md" ? "font-mono text-(length:--text-meta) font-medium" : "font-mono text-(length:--text-meta)";
   return (
     <View class="shrink-0 flex-row items-center gap-1">
       {props.additions > 0 && <Text class={`${textClass()} text-dev-positive`}>+{props.additions}</Text>}
@@ -497,7 +497,7 @@ export function createSessionDiff(props: {
         <Icon name="search" size={12} color={token("dev-caption")} />
         <Input ref={(node) => { filterInputRef = node; }} accessibilityLabel="Filter changed files" placeholder="Filter changed files…" value={filter()}
           onChange={({ value }) => filter.set(value)} autoCorrect={false} autoCapitalize="none"
-          class="h-full min-w-0 flex-1 text-[11.5px] text-dev-body placeholder:text-dev-subtle" />
+          class="h-full min-w-0 flex-1 text-xs text-dev-body placeholder:text-dev-subtle" />
         {filter() && <IconButton label="Clear file filter" icon="close" iconSize={10} onPress={() => filter.set("")} />}
       </View>
       {mode() === "attempt_checkpoint" && orderedAttempts().length > 0 && (
@@ -511,7 +511,7 @@ export function createSessionDiff(props: {
               accessibilityLabel="Select checkpoint attempt"
               class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2 hover:bg-dev-violet/20"
             >
-              <Text class="font-mono text-[10.5px] text-dev-violet">
+              <Text class="font-mono text-(length:--text-meta) text-dev-violet">
                 Attempt {selectedAttemptId().slice(0, 8)}
               </Text>
               <Icon name="chevron" size={10} color={token("dev-violet")} />
@@ -523,12 +523,12 @@ export function createSessionDiff(props: {
               accessibilityLabel={`Checkpoint attempt ${att.attemptId}`}
               role="menuitemradio"
               checked={att.attemptId === selectedAttemptId()}
-              class="relative h-7 flex-row items-center gap-2 rounded-md px-2 pr-6 hover:bg-dev-hover checked:bg-dev-hover"
+              class="relative pr-6 checked:bg-dev-glass-selected"
               indicatorClass="absolute right-2"
               indicator={<View>{att.attemptId === selectedAttemptId() && <Icon name="check" size={11} color={token("dev-positive")} />}</View>}
               onSelect={() => selectedAttemptId.set(att.attemptId)}
             >
-              <Text class="font-mono text-[10.5px] text-dev-body">
+              <Text class="font-mono text-(length:--text-meta) text-dev-body">
                 #{att.attemptNo} · {att.attemptId.slice(0, 8)} ({att.status})
               </Text>
             </MenuItem>
@@ -537,26 +537,26 @@ export function createSessionDiff(props: {
       )}
 
       <View class="h-8 shrink-0 flex-row items-center gap-1 px-2.5">
-        <Text class="text-[11px] font-medium text-dev-muted">Changed files</Text>
-        <Text class="font-mono text-[10px] text-dev-caption">{loading() ? "…" : allFiles().length}</Text>
+        <Text class="text-xs font-medium text-dev-muted">Changed files</Text>
+        <Text class="font-mono text-(length:--text-meta) text-dev-caption">{loading() ? "…" : allFiles().length}</Text>
         <View class="flex-1" />
         <DiffCounts additions={totalAdditions()} deletions={totalDeletions()} />
         <IconButton label="Search in Files" icon="search" iconSize={11} onPress={props.onSearch} />
         <Button iconOnly embedded accessibilityLabel="Diff options" accessibilityState={{ expanded: optionsOpen() }}
           onPress={() => optionsOpen.update((open) => !open)}
-          class="h-6 w-5 items-center justify-center rounded-md hover:bg-dev-hover">
+          class="h-6 w-5 items-center justify-center rounded-md hover:bg-dev-glass-hover">
           <Icon name="more" size={13} />
         </Button>
       </View>
       {optionsOpen() && (
         <View class="mx-1.5 mb-1 shrink-0 flex-row items-center rounded-lg border border-dev-outline bg-dev-card p-0.5">
-          <Button embedded accessibilityLabel="Checkpoints" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-dev-hover"
+          <Button embedded accessibilityLabel="Checkpoints" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-dev-glass-hover"
             onPress={() => batch(() => { optionsOpen.set(false); mode.set("attempt_checkpoint"); selectedLines.set(null); })}>
-            <Text class="text-[11px] text-dev-body">Checkpoints</Text>
+            <Text class="text-xs text-dev-body">Checkpoints</Text>
           </Button>
-          <Button embedded accessibilityLabel="Refresh diff" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-dev-hover"
+          <Button embedded accessibilityLabel="Refresh diff" class="h-6 flex-1 items-center justify-center rounded-md hover:bg-dev-glass-hover"
             onPress={() => { optionsOpen.set(false); void loadDiff(); }}>
-            <Text class="text-[11px] text-dev-body">Refresh diff</Text>
+            <Text class="text-xs text-dev-body">Refresh diff</Text>
           </Button>
         </View>
       )}
@@ -571,12 +571,12 @@ export function createSessionDiff(props: {
                 accessibilityLabel={`Diff repository ${repoDiff.repoName}`}
                 accessibilityState={{ expanded: open() }}
                 onPress={() => toggleNode(repoKey)}
-                class={`min-h-6 flex-row items-center gap-1 rounded-md px-1 py-0.5 hover:bg-dev-hover ${isActiveRepo() ? "bg-dev-card" : ""}`}
+                class={`min-h-6 flex-row items-center gap-1 rounded-md px-1 py-0.5 hover:bg-dev-glass-hover ${isActiveRepo() ? "bg-dev-card" : ""}`}
               >
                 <Icon name={open() ? "chevron" : "right"} size={10} color={token("dev-caption")} />
                 <Icon name="folder" size={11} color={isActiveRepo() ? token("dev-link") : token("dev-caption")} />
                 <View class="min-w-0 flex-1">
-                  <Text class={`line-clamp-1 font-mono text-[11px] ${isActiveRepo() ? "font-semibold text-dev-foreground" : "font-medium text-dev-secondary"}`}>
+                  <Text class={`line-clamp-1 font-mono text-(length:--text-meta) ${isActiveRepo() ? "font-semibold text-dev-foreground" : "font-medium text-dev-secondary"}`}>
                     {repoDiff.repoName}
                   </Text>
                 </View>
@@ -598,10 +598,10 @@ export function createSessionDiff(props: {
                           accessibilityLabel={`Diff file ${file.name}`}
                           selected={selected()}
                           onPress={() => selectFile(file)}
-                          class="h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-dev-hover selected:bg-dev-selected"
+                          class="h-6 flex-row items-center gap-1 rounded-md px-1 hover:bg-dev-glass-hover selected:bg-dev-glass-selected"
                         >
                           <Icon name="file" size={11} color={selected() ? token("dev-link") : token("dev-caption")} />
-                          <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[11px] ${selected() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
+                          <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) ${selected() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
                             {file.name}
                           </Text>
                           <DiffCounts additions={file.additions} deletions={file.deletions} />
@@ -622,23 +622,23 @@ export function createSessionDiff(props: {
   const Toolbar = () => (
     <TitleBar accessibilityLabel="Session diff toolbar" class="h-[52px] shrink-0 items-center gap-2 border-b border-dev-divider px-3">
       <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
-        <IconButton label={props.sidebarOpen ? "Hide sidebar" : "Show sidebar"} icon="panelLeft" onPress={props.onToggleSidebar} />
+        <ToolbarButton iconOnly accessibilityLabel={props.sidebarOpen ? "Hide sidebar" : "Show sidebar"} selected={props.sidebarOpen} onPress={props.onToggleSidebar}><Icon name="panelLeft" size={14} /></ToolbarButton>
         <Menu align="start" popupWidth={220}
-          trigger={<View role="button" accessibilityLabel="Diff repository picker" class="min-w-0 shrink flex-row items-center gap-1">
+          trigger={<View role="button" accessibilityLabel="Diff repository picker" class="min-w-0 shrink flex-row items-center gap-1 rounded-(--radius) px-1 py-1 hover:bg-dev-glass-hover aria-expanded:bg-dev-glass-selected focus-visible:outline-2 focus-visible:outline-ring">
             <Icon name={isWriteLocked() ? "lock" : "folder"} size={12} color={isWriteLocked() ? token("dev-caution") : token("dev-link")} />
-            <Text class="shrink line-clamp-1 font-mono text-[12px] font-semibold text-dev-body">{activeRepoDiff()?.repoName || "Repositories"}</Text>
+            <Text class="shrink line-clamp-1 font-mono text-xs font-semibold text-dev-body">{activeRepoDiff()?.repoName || "Repositories"}</Text>
             <Icon name="chevron" size={10} />
           </View>}>
           {visibleEntries().map(({ repoDiff, files }) => (
-            <MenuItem class="h-7 justify-center rounded-md px-2 hover:bg-dev-hover" onSelect={() => selectFile(files[0])}>
-              <Text class="text-[12px] text-dev-body">{repoDiff.repoName}</Text>
+            <MenuItem onSelect={() => selectFile(files[0])}>
+              <Text class="text-xs text-dev-body">{repoDiff.repoName}</Text>
             </MenuItem>
           ))}
         </Menu>
-        {windowSize().width >= 980 && <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11px] text-dev-muted">{activeBaseLabel() || "base"} → {activeBranchLabel() || "HEAD"}</Text>}
+        {windowSize().width >= 980 && <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{activeBaseLabel() || "base"} → {activeBranchLabel() || "HEAD"}</Text>}
         <Button embedded accessibilityLabel="Go to beginning of chat" onPress={props.onChatStart} class="min-w-0 flex-1 flex-row items-center gap-1">
           {isWriteLocked() && <Icon name="lock" size={10} color={token("dev-caution")} />}
-          <Text class="shrink line-clamp-1 text-[11px] text-dev-caution">{props.session.summary.title}</Text>
+          <Text class="shrink line-clamp-1 text-xs text-dev-caution">{props.session.summary.title}</Text>
         </Button>
       </View>
       <Tabs variant="navigation" accessibilityLabel="Diff mode">
@@ -649,24 +649,23 @@ export function createSessionDiff(props: {
             onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
             class="h-6 px-2"
           >
-            <Text class={`text-[11px] ${mode() === option.id ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
+            <Text class={`text-xs ${mode() === option.id ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
               {option.label}
             </Text>
           </Tab>
         ))}
       </Tabs>
       <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1.5">
-        <IconButton label="Editor" icon="code" onPress={props.onEditor} />
+        <ToolbarButton iconOnly accessibilityLabel="Editor" onPress={props.onEditor}><Icon name="code" size={14} /></ToolbarButton>
         {windowSize().width >= 840 && <ExternalEditorButton workspaceId={props.workspaceId} targetRel={activeSessionRepo()?.canonicalRelPath || props.session.sessionRelPath} />}
-        <Button embedded iconOnly={compactToolbar()} accessibilityLabel="Toggle session inspector" selected={props.chatOpen} onPress={props.onToggleChat}
-          class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-outline px-2 selected:bg-dev-selected">
+        <ToolbarButton iconOnly={compactToolbar()} accessibilityLabel="Toggle session inspector" selected={props.chatOpen} onPress={props.onToggleChat}>
           <Icon name="panelRight" size={12} />
-          {!compactToolbar() && <Text class="text-[11px] text-dev-body">Chat</Text>}
-        </Button>
-        <Button embedded iconOnly={compactToolbar()} accessibilityLabel="Close session tools" onPress={props.onClose} class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-divider bg-dev-card px-2">
-          {!compactToolbar() && <Text class="font-mono text-[10px] text-dev-muted">Esc</Text>}
+          {!compactToolbar() && <Text class="text-xs text-dev-body">Chat</Text>}
+        </ToolbarButton>
+        <ToolbarButton iconOnly={compactToolbar()} accessibilityLabel="Close session tools" onPress={props.onClose}>
+          {!compactToolbar() && <Text class="font-mono text-(length:--text-meta) text-dev-muted">Esc</Text>}
           <Icon name="close" size={11} />
-        </Button>
+        </ToolbarButton>
       </View>
     </TitleBar>
   );
@@ -696,12 +695,12 @@ export function createSessionDiff(props: {
           <Button embedded accessibilityLabel={`${expanded() ? "Collapse" : "Expand"} diff ${props.file.path}`}
             onPress={() => toggleCard(props.file)} class="min-w-0 flex-1 flex-row items-center gap-1.5">
             <Icon name={expanded() ? "chevron" : "right"} size={11} />
-            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11.5px] text-dev-muted">{props.file.repo} / {props.file.path.slice(0, -props.file.name.length)}</Text>
-            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11.5px] font-medium text-dev-foreground">{props.file.name}</Text>
+            <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{props.file.repo} / {props.file.path.slice(0, -props.file.name.length)}</Text>
+            <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) font-medium text-dev-foreground">{props.file.name}</Text>
             <DiffCounts additions={props.file.additions} deletions={props.file.deletions} size="md" />
           </Button>
           {active() && selectedLines() && (
-            <Text class="shrink-0 text-[10.5px] text-dev-caption">
+            <Text class="shrink-0 text-(length:--text-meta) text-dev-caption">
               {selectedFileLines()
                 ? selectedFileLines()!.startLine === selectedFileLines()!.endLine
                   ? `Line ${selectedFileLines()!.startLine} selected`
@@ -722,7 +721,7 @@ export function createSessionDiff(props: {
                   onPress={discardActiveFile}
                   class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-negative/35 bg-dev-negative/10 px-2 hover:bg-dev-negative/20 disabled:opacity-45"
                 >
-                  <Text class="text-[11px] font-medium text-dev-negative">
+                  <Text class="text-xs font-medium text-dev-negative">
                     {reverting() ? "Reverting…" : "Confirm revert"}
                   </Text>
                 </Button>
@@ -730,9 +729,9 @@ export function createSessionDiff(props: {
                   accessibilityLabel="Cancel revert file"
                   disabled={reverting()}
                   onPress={() => confirmRevertFile.set(false)}
-                  class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
+                  class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-glass-hover"
                 >
-                  <Text class="text-[11px] text-dev-muted">Cancel</Text>
+                  <Text class="text-xs text-dev-muted">Cancel</Text>
                 </Button>
               </View>
             ) : (
@@ -743,22 +742,22 @@ export function createSessionDiff(props: {
                 class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-negative/35 bg-dev-negative/10 px-2 hover:bg-dev-negative/20 disabled:opacity-40"
               >
                 <Icon name="refresh" size={10} color={token("dev-negative")} />
-                <Text class="text-[11px] font-medium text-dev-negative">Revert file</Text>
+                <Text class="text-xs font-medium text-dev-negative">Revert file</Text>
               </Button>
             )
           )}
           <Button embedded accessibilityLabel={`Ask about ${props.file.path}`} onPress={() => {
             activate(props.file);
             referenceActiveDiff();
-          }} class="h-6 shrink-0 flex-row items-center gap-1 rounded-md px-1 hover:bg-dev-hover">
+          }} class="h-6 shrink-0 flex-row items-center gap-1 rounded-md px-1 hover:bg-dev-glass-hover">
             <Icon name="bubble" size={11} color={token("dev-link")} />
-            <Text class="text-[11px] text-dev-link">Ask</Text>
+            <Text class="text-xs text-dev-link">Ask</Text>
           </Button>
         </View>
         {expanded() && (
           <View accessibilityLabel={`Diff viewer: ${props.file.name}`} class="shrink-0 border-t border-dev-divider">
             <View class="h-[26px] shrink-0 justify-center border-b border-dev-outline bg-dev-card px-3">
-              <Text class="line-clamp-1 font-mono text-[11px] text-dev-link">{props.file.hunkHeader}</Text>
+              <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-link">{props.file.hunkHeader}</Text>
             </View>
             <DiffView
               ref={(node) => { viewers.set(id, node); }}
@@ -782,13 +781,13 @@ export function createSessionDiff(props: {
                       class="h-5 shrink-0 flex-row items-center gap-1 rounded border border-dev-negative/35 bg-dev-negative/10 px-1.5 hover:bg-dev-negative/20 disabled:opacity-40"
                     >
                       <Icon name="refresh" size={9} color={token("dev-negative")} />
-                      <Text class="text-[10px] font-medium text-dev-negative">Revert hunk</Text>
+                      <Text class="text-(length:--text-meta) font-medium text-dev-negative">Revert hunk</Text>
                     </Button>
                   )
                   : undefined
               }
               classes={{
-                separator: "border-y border-dev-outline bg-dev-card font-mono text-[11px] text-dev-link",
+                separator: "border-y border-dev-outline bg-dev-card font-mono text-(length:--text-meta) text-dev-link",
                 side: "bg-dev-canvas",
                 gutter: "bg-dev-canvas px-2",
                 lineNumber: "text-dev-subtle",
@@ -820,7 +819,7 @@ export function createSessionDiff(props: {
   return { sidebar: sidebarSlot, render: () => (
     <View accessibilityLabel="Session diff" class="relative min-h-0 min-w-0 flex-1 bg-dev-canvas">
         {props.provisional && (
-          <Text class="shrink-0 bg-dev-caution/10 px-3 py-2 text-[12px] text-dev-caution">
+          <Text class="shrink-0 bg-dev-caution/10 px-3 py-2 text-xs text-dev-caution">
             Provisional diff · Background work can still change files in this checkout.
           </Text>
         )}
@@ -834,14 +833,14 @@ export function createSessionDiff(props: {
           >
             {error() ? (
               <View class="shrink-0 border-b border-dev-negative/35 bg-dev-negative/10 px-3 py-1.5">
-                <Text role="alert" class="text-[11px] text-dev-error-label">{error()}</Text>
+                <Text role="alert" class="text-xs text-dev-error-label">{error()}</Text>
               </View>
             ) : null}
 
             {isWriteLocked() && canRevertUncommitted() ? (
               <View class="shrink-0 flex-row items-center gap-1.5 border-b border-dev-caution/35 bg-dev-caution/10 px-3 py-1.5">
                 <Icon name="lock" size={11} color={token("dev-caution")} />
-                <Text class="text-[11px] text-dev-caution">
+                <Text class="text-xs text-dev-caution">
                   Repository is write-locked by an active agent run — reverting is disabled until it finishes.
                 </Text>
               </View>
@@ -854,19 +853,19 @@ export function createSessionDiff(props: {
               <Scroll ref={(node) => { scroll = node; }} class="min-h-0 flex-1 bg-dev-canvas"
                 contentClass="gap-3 px-4 pb-4" onScroll={({ offset }) => { diffScrollY = offset.y; }}>
                 <View class="h-10 shrink-0 flex-row items-center gap-2 pt-2">
-                  <Text class="shrink line-clamp-1 text-[12px] font-medium text-dev-body">
+                  <Text class="shrink line-clamp-1 text-xs font-medium text-dev-body">
                     {mode() === "against_base" ? `Changes against ${activeBaseLabel() || "base"}` : mode() === "uncommitted" ? "Uncommitted changes" : "Checkpoint changes"}
                   </Text>
                   {activeFile()!.baseOid && activeFile()!.headOid && (
-                    <Text class="shrink line-clamp-1 font-mono text-[10.5px] text-dev-subtle">{activeFile()!.baseOid.slice(0, 7)} → {activeFile()!.headOid.slice(0, 7)}</Text>
+                    <Text class="shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-subtle">{activeFile()!.baseOid.slice(0, 7)} → {activeFile()!.headOid.slice(0, 7)}</Text>
                   )}
                   <View class="flex-1" />
-                  <Button accessibilityLabel={allFolded() ? "Expand all" : "Collapse all"} embedded class="h-7 justify-center rounded-md px-2 hover:bg-dev-hover"
+                  <Button accessibilityLabel={allFolded() ? "Expand all" : "Collapse all"} embedded class="min-h-6 rounded-md px-2"
                     onPress={() => {
                       diffVisual.clear();
                       folded.set(new Set(allFolded() ? [] : allFiles().map((file) => file.id)));
                     }}>
-                    <Text class="text-[11px] font-medium text-dev-muted">{allFolded() ? "Expand all" : "Collapse all"}</Text>
+                    <Text class="text-xs font-medium text-dev-muted">{allFolded() ? "Expand all" : "Collapse all"}</Text>
                   </Button>
                 </View>
                 <Each of={allFiles()} key={file => file.id}>

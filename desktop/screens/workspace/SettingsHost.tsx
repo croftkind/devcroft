@@ -3,7 +3,7 @@ import { workspaceAccentColor, workspaceInitials } from "../hostUtils";
 import { token, Scroll, View, cleanup, effect, keymap, platform, untracked, windowSize } from "nsh";
 import { Input, Text } from "../fontScale";
 import { TitleBar } from "nsh/base";
-import { Button, Dialog } from "../../ui";
+import { Button, Dialog, NavigationPill } from "../../ui";
 import { Window as DesktopWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { refreshSystemMaterials } from "../appearancePreference";
 import { SettingsView } from "../SettingsView";
@@ -23,7 +23,7 @@ import {
   IconButton,
   chromePaneSurfaceClass,
   rootWindowSurfaceClass,
-  legacyBackdrop, materialStyle,
+  legacyBackdrop,
   WorkspaceMark,
 } from "../workspaceUI";
 import type { WorkspaceController } from "./workspaceController";
@@ -89,17 +89,17 @@ export function createSettingsHost(controller: WorkspaceController) {
           <PaneFocusRing pane="settings-nav" style={panelProps.inWindow ? undefined : { borderTopLeftRadius: 11, borderBottomLeftRadius: 11 }} />
           {panelProps.inWindow ? (
             <TitleBar class="h-11 shrink-0 items-center justify-between px-3">
-              <Text class="text-[13px] font-semibold text-dev-foreground">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">
                 Settings
               </Text>
             </TitleBar>
           ) : (
             <View class="h-11 shrink-0 flex-row items-center justify-between px-3">
-              <Text class="text-[13px] font-semibold text-dev-foreground">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">
                 Settings
               </Text>
               {settingsPage() === "settings" && (
-                <Text class="rounded border border-dev-outline bg-dev-card px-1 py-0.5 font-mono text-[10px] text-dev-caption">
+                <Text class="rounded border border-dev-outline bg-dev-card px-1 py-0.5 font-mono text-(length:--text-meta) text-dev-caption">
                   {keymap.label("mod+,")}
                 </Text>
               )}
@@ -113,7 +113,7 @@ export function createSettingsHost(controller: WorkspaceController) {
               class="min-w-0 flex-1 text-xs text-foreground" />
             {!!settingsSearch() && <IconButton label="Clear Settings search" icon="close" size="xs" onPress={() => settingsSearch.set("")} />}
           </View>
-          <Scroll class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
+          <Scroll fadingEdgeLength={12} class="min-h-0 flex-1" scrollbar={false} contentClass="gap-0.5 px-2 pb-2">
             {!controller.settingsNavigationRows().length && <Text class="p-2 text-xs text-dev-muted">No matching settings</Text>}
             {!!settingsCategories().length && <Text class="px-2 py-2 text-xs font-semibold text-dev-caption">App Settings</Text>}
             {settingsCategories().map(({ id, icon }) => (
@@ -139,7 +139,7 @@ export function createSettingsHost(controller: WorkspaceController) {
                 <Text class={`min-w-0 flex-1 line-clamp-1 text-xs ${selectedWorkspace(ws.workspaceId) ? "font-semibold text-dev-link" : "text-foreground"}`}>{ws.name}</Text>
                 {draftFor(ws.workspaceId).dirty() && <View accessibilityLabel="Unsaved changes" class="size-1.5 rounded-full bg-warning" />}
                 {activeWorkspace()?.summary.workspaceId === ws.workspaceId && (
-                  <Text class="shrink-0 text-[11px] font-medium text-success">Active</Text>
+                  <Text class="shrink-0 text-xs font-medium text-success">Active</Text>
                 )}
               </Button>
             ))}
@@ -149,11 +149,8 @@ export function createSettingsHost(controller: WorkspaceController) {
         </View>
         <View class="min-w-0 flex-1 bg-background">
           {panelProps.inWindow && <TitleBar class="h-11 shrink-0 items-center px-3">
-            <View class="flex-row items-center rounded-full p-0.5" style={materialStyle("group")}>
-              <IconButton label="Back" icon="arrowLeft" size="sm" disabled={!canJumpBack()} onPress={() => void restoreJumpLocation(jumpBack())} />
-              <IconButton label="Forward" icon="arrowLeft" size="sm" style={{ transform: [{ rotate: "180deg" }] }}
-                disabled={!canJumpForward()} onPress={() => void restoreJumpLocation(jumpForward())} />
-            </View>
+            <NavigationPill canBack={canJumpBack()} canForward={canJumpForward()}
+              back={() => void restoreJumpLocation(jumpBack())} forward={() => void restoreJumpLocation(jumpForward())} />
           </TitleBar>}
           <SettingsView
             section={settingsSection()}

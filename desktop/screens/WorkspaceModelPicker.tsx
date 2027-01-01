@@ -257,7 +257,7 @@ export function WorkspaceModelPicker(props: {
     return (
       <View class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-caution/35 bg-dev-caution/10 px-2.5">
         <Icon name="alert" size={11} color={token("dev-caution")} />
-        <Text class="text-[11px] text-dev-caution">No provider configured</Text>
+        <Text class="text-xs text-dev-caution">No provider configured</Text>
       </View>
     );
   }
@@ -302,17 +302,17 @@ export function WorkspaceModelPicker(props: {
           <ProviderIcon provider={activeInstance()?.provider ?? "codex"} size={12} />
           {!isComposer() && !props.compact && (
             <>
-              <Text class="shrink-0 text-[12px] text-dev-muted">
+              <Text class="shrink-0 text-xs text-dev-muted">
                 {activeInstance()?.displayName || activeProvider().name}
               </Text>
-              <Text class="text-[11px] text-dev-caption">·</Text>
+              <Text class="text-xs text-dev-caption">·</Text>
             </>
           )}
-          <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-foreground">
+          <Text class="min-w-0 shrink line-clamp-1 text-xs font-medium text-dev-foreground">
             {activeModel().label}
           </Text>
-          <Text class="text-[11px] text-dev-caption">·</Text>
-          <Text class="shrink-0 text-[12px] text-dev-muted">{activeEffortLabel()}</Text>
+          <Text class="text-xs text-dev-caption">·</Text>
+          <Text class="shrink-0 text-xs text-dev-muted">{activeEffortLabel()}</Text>
           <Icon name={open() ? "chevronUp" : "chevron"} size={11} color={token("dev-caption")} />
         </Button>
       }
@@ -323,7 +323,7 @@ export function WorkspaceModelPicker(props: {
           <Input
             accessibilityLabel="Search models"
             autoFocus
-            class="h-7 min-w-0 flex-1 text-[12px] text-dev-foreground"
+            class="h-7 min-w-0 flex-1 text-xs text-dev-foreground"
             placeholder="Filter models or providers..."
             value={search()}
             onChange={({ value }) => {
@@ -337,13 +337,13 @@ export function WorkspaceModelPicker(props: {
         {isLockedProvider() ? (
           <View class="h-[30px] flex-row items-center gap-1.5 border-b border-dev-divider px-3">
             <Icon name="lock" size={10} color={token("dev-caption")} />
-            <Text class="flex-1 text-[11px] text-dev-subtle">Locked to thread</Text>
+            <Text class="flex-1 text-xs text-dev-subtle">Locked to thread</Text>
             {props.onNewChildThread && (
               <Button embedded accessibilityLabel="New Child Thread" onPress={() => {
                 setOpen(false);
                 props.onNewChildThread?.();
               }}>
-                <Text class="text-[11px] text-dev-link">New Child</Text>
+                <Text class="text-xs text-dev-link">New Child</Text>
               </Button>
             )}
           </View>
@@ -363,11 +363,11 @@ export function WorkspaceModelPicker(props: {
               <View class={index ? "mt-1.5 border-t border-dev-divider" : ""}>
                 <View class="h-[27px] flex-row items-center gap-1.5 px-2">
                   {inst ? <ProviderIcon provider={inst.provider} size={12} /> : <Icon name={name === "Current" ? "check" : "clock"} size={11} color={token("dev-caption")} />}
-                  <Text class="min-w-0 flex-1 line-clamp-1 text-[10.5px] font-medium text-dev-subtle">{name}</Text>
+                  <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-meta) font-medium text-dev-subtle">{name}</Text>
                   {!inst && !index && !stacked() && (
-                    <Text class="text-[10.5px] text-dev-subtle" style={{ width: effortWidth() }}>Effort</Text>
+                    <Text class="text-(length:--text-meta) text-dev-subtle" style={{ width: effortWidth() }}>Effort</Text>
                   )}
-                  {cache?.status === "loading" && <Text class="text-[10px] text-dev-subtle">Loading…</Text>}
+                  {cache?.status === "loading" && <Text class="text-(length:--text-meta) text-dev-subtle">Loading…</Text>}
                   {inst && canRefreshModels(inst) && (
                     <Button embedded iconOnly
                       accessibilityLabel={`Refresh ${name} models`}
@@ -378,7 +378,7 @@ export function WorkspaceModelPicker(props: {
                     </Button>
                   )}
                 </View>
-                {!!cache?.note && <Text class="px-2 pb-1 text-[10.5px] text-dev-caution">{cache.note}</Text>}
+                {!!cache?.note && <Text class="px-2 pb-1 text-(length:--text-meta) text-dev-caution">{cache.note}</Text>}
                 {models.map((row) => (
                   <ModelPickerRow
                     row={row}
@@ -394,13 +394,13 @@ export function WorkspaceModelPicker(props: {
               </View>
             );
           })}
-          {!visibleModels().length && <Text class="p-3 text-[12px] text-dev-subtle">No matching models</Text>}
+          {!visibleModels().length && <Text class="p-3 text-xs text-dev-subtle">No matching models</Text>}
         </Scroll>
         <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t border-dev-divider bg-dev-glass-hover px-3 py-2">
-          <Text class="text-[11px] text-dev-muted">↑ ↓  Model</Text>
-          <Text class="text-[11px] text-dev-muted">← →  Effort</Text>
-          <Text class="text-[11px] text-dev-muted">↵  Apply</Text>
-          <Text class="text-[11px] text-dev-muted">esc  Cancel</Text>
+          <Text class="text-xs text-dev-muted">↑ ↓  Model</Text>
+          <Text class="text-xs text-dev-muted">← →  Effort</Text>
+          <Text class="text-xs text-dev-muted">↵  Apply</Text>
+          <Text class="text-xs text-dev-muted">esc  Cancel</Text>
         </View>
       </View>
     </Popover>

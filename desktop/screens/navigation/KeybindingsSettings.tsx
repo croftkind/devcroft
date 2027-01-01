@@ -107,8 +107,8 @@ export function KeybindingsSettings() {
     <View class="gap-4">
       <View class={cardClass}>
         <View class="gap-1">
-          <Text class="text-[13px] font-semibold text-dev-foreground">Navigation Preset</Text>
-          <Text class="text-[12px] leading-[18px] text-dev-muted">
+          <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Navigation Preset</Text>
+          <Text class="text-xs leading-[18px] text-dev-muted">
             Choose between familiar non-modal desktop shortcuts and simplified modal Neovim navigation. Changes take effect immediately and persist locally.
           </Text>
         </View>
@@ -124,18 +124,18 @@ export function KeybindingsSettings() {
                 class="min-w-[220px] flex-1 items-start gap-1.5 rounded-xl border border-dev-outline bg-dev-canvas p-3.5 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
               >
                 <View class="w-full flex-row items-center justify-between gap-2">
-                  <Text class={`text-[13px] font-semibold ${active() ? "text-dev-foreground" : "text-dev-foreground"}`}>
+                  <Text class={`text-(length:--text-ui) font-semibold ${active() ? "text-dev-foreground" : "text-dev-foreground"}`}>
                     {card.title}
                   </Text>
                   <View
                     class={`rounded-md border px-1.5 py-0.5 ${active() ? "border-dev-link/35 bg-dev-link/10" : "border-dev-outline bg-dev-card"}`}
                   >
-                    <Text class={`font-mono text-[10px] ${active() ? "font-semibold text-dev-link" : "text-dev-caption"}`}>
+                    <Text class={`font-mono text-(length:--text-meta) ${active() ? "font-semibold text-dev-link" : "text-dev-caption"}`}>
                       {active() ? "Active" : card.tagline}
                     </Text>
                   </View>
                 </View>
-                <Text class="text-[11.5px] leading-[17px] text-dev-muted">{card.description}</Text>
+                <Text class="text-xs leading-[17px] text-dev-muted">{card.description}</Text>
               </Button>
             );
           })}
@@ -145,8 +145,8 @@ export function KeybindingsSettings() {
       <View class={cardClass}>
         <View class="flex-row items-start justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-[13px] font-semibold text-dev-foreground">Terminal Escape Shortcut</Text>
-            <Text class="text-[12px] leading-[18px] text-dev-muted">
+            <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">Terminal Escape Shortcut</Text>
+            <Text class="text-xs leading-[18px] text-dev-muted">
               Fast single-chord escape out of TERMINAL mode back to NORMAL mode. Authentic Neovim Ctrl+\ Ctrl+n always stays enabled alongside this shortcut.
             </Text>
           </View>
@@ -169,7 +169,7 @@ export function KeybindingsSettings() {
                 }
                 applyTerminalEscape(value);
               }}
-              class="h-8 min-w-[96px] shrink-0 items-center justify-center rounded-lg border border-dev-link/35 bg-dev-link/10 px-3 font-mono text-[11.5px] font-medium text-dev-link hover:bg-dev-link/20 focus:border-dev-link/35 focus:bg-dev-link/10 focus:text-dev-link"
+              class="h-8 min-w-[96px] shrink-0 items-center justify-center rounded-lg border border-dev-link/35 bg-dev-link/10 px-3 font-mono text-(length:--text-meta) font-medium text-dev-link hover:bg-dev-link/20 focus:border-dev-link/35 focus:bg-dev-link/10 focus:text-dev-link"
             />
             <Button embedded
               accessibilityLabel="Reset terminal escape shortcut"
@@ -177,7 +177,7 @@ export function KeybindingsSettings() {
               onPress={() => applyTerminalEscape(DEFAULT_TERMINAL_ESCAPE_KEY)}
               class={secondaryBtnClass}
             >
-              <Text class="text-[11.5px] font-medium text-dev-body">Reset</Text>
+              <Text class="text-xs font-medium text-dev-body">Reset</Text>
             </Button>
           </View>
         </View>
@@ -192,10 +192,10 @@ export function KeybindingsSettings() {
                 onPress={() => applyTerminalEscape(opt.key)}
                 class="min-w-[110px] flex-1 items-center gap-0.5 rounded-lg border border-dev-outline bg-dev-canvas px-3 py-2 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
               >
-                <Text class={`font-mono text-[12px] font-semibold ${active() ? "text-dev-foreground" : "text-dev-body"}`}>
+                <Text class={`font-mono text-xs font-semibold ${active() ? "text-dev-foreground" : "text-dev-body"}`}>
                   {formatShortcutHint(opt.key)}
                 </Text>
-                <Text class={`font-mono text-[10px] ${active() ? "text-dev-link" : "text-dev-caption"}`}>
+                <Text class={`font-mono text-(length:--text-meta) ${active() ? "text-dev-link" : "text-dev-caption"}`}>
                   {opt.key}
                 </Text>
               </Button>
@@ -222,13 +222,13 @@ export function KeybindingsSettings() {
             onPress={() => applyTerminalEscape(escapeDraft())}
             class={secondaryBtnClass}
           >
-            <Text class="text-[11.5px] font-medium text-dev-foreground">Apply</Text>
+            <Text class="text-xs font-medium text-dev-foreground">Apply</Text>
           </Button>
         </View>
         {escapeError() ? (
-          <Text role="alert" class="text-[11.5px] text-dev-negative">{escapeError()}</Text>
+          <Text role="alert" class="text-xs text-dev-negative">{escapeError()}</Text>
         ) : (
-          <Text class="font-mono text-[11px] text-dev-caption">
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">
             Active escape: {formatShortcutHint(terminalEscapeKey())} (plus Ctrl+\ Ctrl+n)
           </Text>
         )}
@@ -236,10 +236,10 @@ export function KeybindingsSettings() {
 
       <View class={cardClass}>
         <View class="gap-1">
-          <Text class="text-[13px] font-semibold text-dev-foreground">
+          <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">
             Active Preset Reference ({navigationPreset() === "neovim" ? "Neovim" : "Default"})
           </Text>
-          <Text class="text-[12px] leading-[18px] text-dev-muted">
+          <Text class="text-xs leading-[18px] text-dev-muted">
             Press {navigationPreset() === "neovim" ? `? or ${keymap.label(keybindingsHelpShortcut)}` : keymap.label(keybindingsHelpShortcut)} for the full searchable cheat sheet.
           </Text>
         </View>
@@ -247,9 +247,9 @@ export function KeybindingsSettings() {
         <View class="gap-1.5 rounded-lg border border-dev-outline bg-dev-field p-3">
           {previewRows(navigationPreset(), terminalEscapeKey()).map((row) => (
             <View class="flex-row items-center justify-between gap-3 py-0.5">
-              <Text class="text-[12px] text-dev-secondary">{row.action}</Text>
+              <Text class="text-xs text-dev-secondary">{row.action}</Text>
               <View class="rounded border border-dev-outline bg-dev-panel px-2 py-0.5">
-                <Text class="font-mono text-[11px] text-dev-link">{row.binding}</Text>
+                <Text class="font-mono text-(length:--text-meta) text-dev-link">{row.binding}</Text>
               </View>
             </View>
           ))}

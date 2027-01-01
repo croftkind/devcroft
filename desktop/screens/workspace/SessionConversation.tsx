@@ -1,6 +1,6 @@
 import { View, batch } from "nsh";
 import { Text, Input } from "../fontScale";
-import { MenuButton, Button } from "../../ui";
+import { Choice, MenuButton, Button } from "../../ui";
 import { ContentHost, type ConversationSnapshotDto, type SessionDto } from "devcroft/native";
 import { maxArtifactAnchors } from "../artifactAnchors";
 import { WorkspaceConversation } from "../WorkspaceConversation";
@@ -39,7 +39,7 @@ export function createSessionConversation(controller: WorkspaceController) {
             }));
           })}
         >
-          <Text class="text-[11px] text-dev-link">#{task.taskNumber} {task.title}</Text>
+          <Text class="text-xs text-dev-link">#{task.taskNumber} {task.title}</Text>
           <Icon name="close" size={9} />
         </Button>
       ))}
@@ -55,17 +55,18 @@ export function createSessionConversation(controller: WorkspaceController) {
         }}
       >
         <Icon name="plus" size={10} />
-        <Text class="text-[11px] text-dev-secondary">Attach task</Text>
+        <Text class="text-xs text-dev-secondary">Attach task</Text>
       </MenuButton>
       {branchChoices().length > 0 && (
-        <MenuButton accessibilityLabel="Continue existing branch" class={toolbarButtonClass} disabled={actionBusy()}
+        <Choice label="Continue existing branch" disabled={actionBusy()}
+          value={continuation() ? String(branchChoices().indexOf(continuation()!)) : "fresh"}
           items={[{ id: "fresh", label: "New branch" }, ...branchChoices().map((choice, index) => ({ id: String(index), label: choice.label }))]}
-          onSelect={({ id }) => continuation.set(id === "fresh" ? undefined : branchChoices()[Number(id)])}>
+          onChange={id => continuation.set(id === "fresh" ? undefined : branchChoices()[Number(id)])}>
           <Icon name="branch" size={10} />
-          <Text class="text-[11px] text-dev-secondary">{continuation()?.label ?? "New branch · Continue existing branch…"}</Text>
-        </MenuButton>
+          <Text class="text-xs text-dev-secondary">{continuation()?.label ?? "New branch · Continue existing branch…"}</Text>
+        </Choice>
       )}
-      {taskChoiceError() && <Text role="alert" class="text-[11px] text-dev-error">{taskChoiceError()}</Text>}
+      {taskChoiceError() && <Text role="alert" class="text-xs text-dev-error">{taskChoiceError()}</Text>}
     </View>
   );
 
@@ -267,7 +268,7 @@ export function createSessionConversation(controller: WorkspaceController) {
             value={renameValue()} onChange={({ value }) => renameValue.set(value)}
             submitBehavior="submit" onSubmit={() => void submitRename()}
             onBlur={() => { if (renameTarget()) void submitRename(); }}
-            class="h-9 rounded-md border border-dev-focus bg-dev-field px-1.5 text-[22px] font-semibold text-dev-foreground" />
+            class="h-9 rounded-md border border-dev-focus bg-dev-field px-1.5 text-(length:--text-page) font-semibold text-dev-foreground" />
           {!!renameError() && <Text role="alert" class="text-xs text-dev-error">{renameError()}</Text>}
         </>
       ) : (
@@ -277,20 +278,20 @@ export function createSessionConversation(controller: WorkspaceController) {
           class="flex-row items-center gap-2 self-start rounded-lg focus-visible:bg-dev-row-hover"
           onPress={() => openRenameSession(props.session.summary)}
         >
-          <Text class="min-w-0 shrink text-[22px] font-semibold text-dev-foreground">{props.session.summary.title}</Text>
+          <Text class="min-w-0 shrink text-(length:--text-page) font-semibold text-dev-foreground">{props.session.summary.title}</Text>
           <View class="shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"><Icon name="edit" size={13} /></View>
         </Button>
       )}
       <View class="flex-row flex-wrap items-center gap-2">
         {props.session.linkedTasks.map((task) => (
           <Button embedded accessibilityLabel={`Open session task #${task.taskNumber}`} class="h-5 justify-center rounded border border-dev-outline bg-dev-panel px-1" onPress={() => openTask(task.taskId)}>
-            <Text class="font-mono text-[11px] text-dev-body">#{task.taskNumber}</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-body">#{task.taskNumber}</Text>
           </Button>
         ))}
-        {!props.session.repos.length && <Text class="font-mono text-[11px] text-dev-muted">read-only</Text>}
+        {!props.session.repos.length && <Text class="font-mono text-(length:--text-meta) text-dev-muted">read-only</Text>}
         {!!props.session.repos[0]?.branchName && (
           <View class="min-w-0 shrink flex-row items-center gap-1">
-            <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-[11px] text-dev-muted">{props.session.repos[0].branchName}</Text>
+            <Icon name="branch" size={11} /><Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{props.session.repos[0].branchName}</Text>
           </View>
         )}
       </View>

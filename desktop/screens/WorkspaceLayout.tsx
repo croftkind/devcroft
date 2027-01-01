@@ -2,8 +2,6 @@ import { toolbarBackdrop } from "../ui/glass";
 import { SidebarSearch } from "./SidebarSearch";
 import {
   type SidebarEntry,
-  actionMenuItemClass,
-  windowActionButtonClass,
   conversationTitle,
   SidebarConversationRow,
 } from "./SidebarConversationRow";
@@ -14,7 +12,7 @@ import { PaneErrorBoundary } from "../ui/ErrorBoundary";
 import { Text } from "./fontScale";
 import { formatLocalClock } from "./providerUsage";
 import { ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
-import { MenuButton, Button, Menu, MenuItem, Tab, Tabs } from "../ui";
+import { ToolbarGroup, ToolbarButton, Choice, MenuButton, Button, Menu, MenuItem, Tab, Tabs } from "../ui";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
 import { HostBridge, ThreadHost, WorkspaceHost } from "devcroft/native";
 import { createArtifactView, artifactFormat } from "./ArtifactView";
@@ -50,11 +48,6 @@ import {
   appSidebarWidth,
   centerPaneSurfaceClass,
   chromePaneSurfaceClass,
-  glassControlClass,
-  glassControlStyle,
-  materialStyle,
-  headerIconButtonClass,
-  headerPillButtonClass,
   overlayPaneGlassStyle,
   rightPaneSurfaceClass,
   rootWindowSurfaceClass,
@@ -83,7 +76,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     sidebarStatusById, hasUncommittedChanges, bindMapRef, sidebarRowRefs, chooseEntry, tool,
     unreadReadyEntryIds, sessionResults, toggleRead, toggleSessionPin, openRenameSession,
     openSessionCleanup, sidebarGroups, toggleSessionGroup, query, showChatTitlePill, centerHeaderSlot,
-    chatStartRequest, activeConversationId, canvasWidth, stackedHeader, headerSpace, activeSession, page,
+    chatStartRequest, activeConversationId, canvasWidth, stackedHeader, activeSession, page,
     compactHeader, sessionsHaveAttention, sessionSurfaceOpen, hasSidebarFilter, sidebarSlot,
     collapsedSearchGroups, artifactFilter, terminalOpen, toggleTerminal, usage, headerDialog,
     closeHeaderDialog, activeProfile, chatScreen, activeSnapshot, currentSelectionForConversation,
@@ -157,15 +150,13 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   );
 
   const ThreadsNewButton = (props: { compact?: boolean }) => (
-    <Button embedded
+    <ToolbarButton
       iconOnly={props.compact || windowSize().width < 900} accessibilityLabel="New Session"
       onPress={() => openSessionDraft()}
-      class={`${glassControlClass} h-8`}
-      style={glassControlStyle()}
     >
       <Icon name="plus" size={14} color={token("dev-link")} />
-      {!props.compact && windowSize().width >= 900 && <Text class="text-[12px] font-medium text-dev-foreground">New Session</Text>}
-    </Button>
+      {!props.compact && windowSize().width >= 900 && <Text class="text-xs font-medium text-dev-foreground">New Session</Text>}
+    </ToolbarButton>
   );
 
   const renderSidebarRow = (entry: SidebarEntry, group: string) => (
@@ -205,8 +196,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               onPress={() => toggleSessionGroup(label)}
               class="flex-row items-center gap-1.5 rounded-md px-2.5 py-1 hover:bg-dev-row-hover"
             >
-              <Text class="text-[10px] font-semibold tracking-[0.8px] text-dev-subtle">{label.toUpperCase()}</Text>
-              <Text class="font-mono text-[10px] tabular-nums text-dev-placeholder">{count}</Text>
+              <Text class="text-(length:--text-meta) font-semibold tracking-[0.8px] text-dev-subtle">{label.toUpperCase()}</Text>
+              <Text class="font-mono text-(length:--text-meta) tabular-nums text-dev-placeholder">{count}</Text>
               <View class="flex-1" />
               <Icon name={items.length ? "chevron" : "chevronRight"} size={12} color={token("dev-muted")} />
             </Button>
@@ -240,44 +231,32 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     if (showChatTitlePill()) chatStartRequest.set(activeConversationId());
     else centerHeaderSlot()?.scrollToTop?.();
   };
-  const SectionButtons = () => {
-    const reveal = signal(false);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    cleanup(() => clearTimeout(timer));
-    return (
-      <View class="min-w-0 shrink items-center justify-center"
-        onMouseEnter={() => { clearTimeout(timer); if (titleVisible()) reveal.set(true); }}
-        onMouseLeave={() => { timer = setTimeout(() => reveal.set(false), 160); }}
-        onFocusIn={() => { clearTimeout(timer); if (titleVisible()) reveal.set(true); }}
-        onFocusOut={() => { timer = setTimeout(() => reveal.set(false), 160); }}>
-        {titleVisible() && !reveal() ? (
-          <Button embedded accessibilityLabel={showChatTitlePill() ? "Go to beginning of chat" : "Scroll to top"}
-            testID={showChatTitlePill() ? "sticky-chat-title" : "sticky-item-title"}
-            class={`${headerPillButtonClass} min-w-0 shrink`} style={{ ...glassControlStyle(), maxWidth: Math.min(380, canvasWidth() * 0.42, stackedHeader() ? canvasWidth() : headerSpace()) }}
-            onPress={scrollToTitle}>
-            <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-foreground">
-              {showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}
-            </Text>
-          </Button>
-        ) : (
-          <Tabs orientation="horizontal" accessibilityLabel={workspacePage() ? "Workspace sections" : "General sections"} variant="navigation">
-            {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
-              <Tab variant="navigation" accessibilityLabel={label} selected={page() === id}
-                tooltip={compactHeader() ? <Tooltip><Text class="text-xs text-foreground">{label}</Text></Tooltip> : undefined}
-                class={`relative h-6 ${compactHeader() ? "w-7" : "px-2"}`}
-                onPress={() => page() === id && titleVisible() ? scrollToTitle() : navigate(id)}>
-                {compactHeader() ? <Icon name={icon} size={13} color={page() === id ? token("dev-foreground") : token("dev-muted")} /> :
-                  <Text class={`text-[11.5px] font-medium ${page() === id ? "text-dev-foreground" : "text-dev-muted"}`}>{tabNames[id]}</Text>}
-                {id === "sessions" && page() !== id && sessionsHaveAttention() && (
-                  <View accessibilityElementsHidden class="absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-dev-caution" />
-                )}
-              </Tab>
-            ))}
-          </Tabs>
-        )}
-      </View>
-    );
-  };
+  const ContextTitle = () => () => titleVisible() && (
+    <ToolbarButton accessibilityLabel={showChatTitlePill() ? "Go to beginning of chat" : "Scroll to top"}
+      testID={showChatTitlePill() ? "sticky-chat-title" : "sticky-item-title"}
+      class="min-w-0 max-w-[240px] shrink" onPress={scrollToTitle}
+      tooltip={showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}>
+      <Text class="min-w-0 shrink line-clamp-1 text-xs font-medium text-dev-foreground">
+        {showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}
+      </Text>
+    </ToolbarButton>
+  );
+  const SectionButtons = () => (
+    <Tabs orientation="horizontal" accessibilityLabel={workspacePage() ? "Workspace sections" : "General sections"} variant="navigation">
+      {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
+        <Tab variant="navigation" accessibilityLabel={label} selected={page() === id}
+          tooltip={compactHeader() ? <Tooltip><Text class="text-xs text-foreground">{label}</Text></Tooltip> : undefined}
+          class={`relative h-6 ${compactHeader() ? "w-7" : "px-2"}`}
+          onPress={() => page() === id && titleVisible() ? scrollToTitle() : navigate(id)}>
+          {compactHeader() ? <Icon name={icon} size={13} color={page() === id ? token("dev-foreground") : token("dev-muted")} /> :
+            <Text class={`text-xs font-medium ${page() === id ? "text-dev-foreground" : "text-dev-muted"}`}>{tabNames[id]}</Text>}
+          {id === "sessions" && page() !== id && sessionsHaveAttention() && (
+            <View accessibilityElementsHidden class="absolute right-1 top-1 h-[5px] w-[5px] rounded-full bg-dev-caution" />
+          )}
+        </Tab>
+      ))}
+    </Tabs>
+  );
 
   const WorkspaceSidebarControls = () => () => {
     if (sessionSurfaceOpen()) return null;
@@ -290,11 +269,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           value={query()} onFocus={() => { controller.focusSearchOnMount = false; }}
           onChange={(value) => { collapsedSearchGroups.set([]); query.set(value); }} />
         {page() === "artifacts" && (
-          <MenuButton accessibilityLabel="Filter artifact format" class="h-[30px] w-[30px] items-center justify-center rounded-lg border border-dev-divider bg-dev-row"
-            items={["all", "text/markdown", "text/html", "image"].map((id) => ({ id, label: id === "all" ? "All formats" : artifactFormat(id), checked: id === artifactFilter() }))}
-            onSelect={({ id }) => artifactFilter.set(id)}>
+          <Choice iconOnly label="Filter artifact format" class="size-8 justify-center px-0 bg-dev-row"
+            value={artifactFilter()} items={["all", "text/markdown", "text/html", "image"].map(id => ({ id, label: id === "all" ? "All formats" : artifactFormat(id) }))}
+            onChange={artifactFilter.set}>
             <Icon name="sliders" size={13} color={artifactFilter() === "all" ? token("dev-caption") : token("dev-link")} />
-          </MenuButton>
+          </Choice>
         )}
       </View>
     );
@@ -302,11 +281,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const WorkspaceUtilities = () => (
     <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center gap-1.5">
-      <Button iconOnly embedded accessibilityLabel="Open terminal" selected={terminalOpen()}
-        class={headerIconButtonClass} style={glassControlStyle()} onPress={() => toggleTerminal()}>
+      <ToolbarButton iconOnly accessibilityLabel="Open terminal" selected={terminalOpen()} onPress={() => toggleTerminal()}>
         <Icon name="terminal" size={14} color={token("dev-muted")} />
-      </Button>
-      <View class="h-8 shrink-0 flex-row items-center rounded-full p-0.5" style={materialStyle("group")}>
+      </ToolbarButton>
+      <ToolbarGroup>
         <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
           onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
           profiles={profiles()}
@@ -325,7 +303,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             profileId: "",
             attemptId: session.attemptId,
           })} />
-      </View>
+      </ToolbarGroup>
     </View>
   );
 
@@ -351,26 +329,26 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         <Menu align="start" offset={4} popupWidth={240}
           trigger={
             <View role="button" accessibilityLabel="Select session thread"
-              class="h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg px-2 hover:bg-dev-hover">
+              class="h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg px-2 hover:bg-dev-glass-hover aria-expanded:bg-dev-glass-selected focus-visible:outline-2 focus-visible:outline-ring">
               <View class="h-1.5 w-1.5 rounded-full bg-dev-positive" />
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">
+              <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-foreground">
                 {threads().find(({ id }) => id === selectedThreadId())?.label ?? "Main"}
               </Text>
-              <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-muted">{modelLabel()}</Text>
+              <Text class="min-w-0 shrink line-clamp-1 text-xs text-dev-muted">{modelLabel()}</Text>
               <Icon name="chevron" size={10} />
             </View>
           }>
           {canRollover() && (
-            <MenuItem accessibilityLabel="Roll Over Thread Context" class={actionMenuItemClass} onSelect={() => void rolloverContext()}>
-              <Text class="text-[12px] text-dev-body">Roll Over Thread Context</Text>
+            <MenuItem accessibilityLabel="Roll Over Thread Context" onSelect={() => void rolloverContext()}>
+              <Text class="text-xs text-dev-body">Roll Over Thread Context</Text>
             </MenuItem>
           )}
           {threads().map(({ id, label }) => (
             <MenuItem accessibilityLabel={label} role="menuitemradio" checked={id === selectedThreadId()}
-              class={actionMenuItemClass} onSelect={() => {
+              onSelect={() => {
                 if (id !== selectedThreadId()) selectSessionConversation(id, true);
               }}>
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-foreground">{label}</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-foreground">{label}</Text>
               {id === selectedThreadId() && <Icon name="check" size={12} />}
             </MenuItem>
           ))}
@@ -399,26 +377,24 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           const snapshot = activeSnapshot();
           return snapshot && (!activeSessionThreadId() || snapshot.summary.conversationId === activeSessionThreadId())
             ? <ConversationSurface workspaceId={props.workspaceId} snapshot={snapshot} session={session()} sidePane inSessionTool />
-            : <Text class="p-3 text-[12px] text-dev-muted">{actionError() || "Loading thread…"}</Text>;
+            : <Text class="p-3 text-xs text-dev-muted">{actionError() || "Loading thread…"}</Text>;
         }}
       </View>
     );
   };
 
   const SidebarToggle = (toggle?: { labels?: { hide: string; show: string } }) => (
-    <Button iconOnly embedded
+    <ToolbarButton iconOnly
       accessibilityLabel={sidebarOpen() ? (toggle?.labels?.hide ?? "Hide sidebar") : (toggle?.labels?.show ?? "Show sidebar")}
       selected={sidebarOpen()}
       onPress={() => toggleSidebar()}
-      class={windowActionButtonClass}
-      style={glassControlStyle()}
     >
       <Icon name="panelLeft" size={15} color={sidebarOpen() ? token("dev-body") : undefined} />
-    </Button>
+    </ToolbarButton>
   );
 
   const DevBadge = () => () => connection()?.devMode && windowSize().width >= 800 && (
-    <Text class="shrink-0 rounded-full bg-dev-caution/10 px-1.5 py-0.5 text-[9px] font-semibold text-dev-caution">DEV</Text>
+    <Text class="shrink-0 rounded-full bg-dev-caution/10 px-1.5 py-0.5 text-(length:--text-meta) font-semibold text-dev-caution">DEV</Text>
   );
 
   const RightToggle = () => () => {
@@ -428,10 +404,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       : page() === "pull-requests"
       ? (activePrId() ? "Toggle PR review chat" : "Toggle PR inspector") : "Toggle session inspector";
     return (
-      <Button iconOnly embedded accessibilityLabel={label} selected={inspectorOpen()} class={headerIconButtonClass}
-        style={glassControlStyle()} onPress={toggle}>
+      <ToolbarButton iconOnly accessibilityLabel={label} selected={inspectorOpen()} onPress={toggle}>
         <Icon name="panelRight" size={15} color={rightOpen() ? token("dev-body") : undefined} />
-      </Button>
+      </ToolbarButton>
     );
   };
 
@@ -490,14 +465,14 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {selectedRepoId() !== null && repoDirty() && (
         <Button embedded accessibilityLabel="Save repository file" onPress={() => controller.saveRepoFile?.()}
           class="h-6 justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-panel">
-          <Text class="text-[11px] font-medium text-dev-positive">Save</Text>
+          <Text class="text-xs font-medium text-dev-positive">Save</Text>
         </Button>
       )}
       {selectedWorkspaceRepo() && (
         <Button embedded accessibilityLabel="Open repository in external editor" onPress={launchEditor}
           class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-panel">
           <Icon name="externalLink" size={11} color={token("dev-link")} />
-          <Text class="max-w-[110px] line-clamp-1 text-[11px] text-dev-secondary">{preferredExternalEditor().label}</Text>
+          <Text class="max-w-[110px] line-clamp-1 text-xs text-dev-secondary">{preferredExternalEditor().label}</Text>
         </Button>
       )}
       <Button iconOnly embedded accessibilityLabel="Open repository terminal" selected={terminalOpen()}
@@ -586,23 +561,23 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
             {page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={compactHeader()} />}
             {!workspacePage() && sidebarSlot()?.create && (
-              <Button embedded iconOnly={compactHeader() || windowSize().width < 900} accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
-                class={`${glassControlClass} h-8`} style={glassControlStyle()}
+              <ToolbarButton iconOnly={compactHeader() || windowSize().width < 900} accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
                 disabled={sidebarSlot()?.createDisabled?.()}
                 onPress={() => sidebarSlot()?.create?.()}>
                 <Icon name="plus" size={14} color={token("dev-link")} />
-                {!compactHeader() && windowSize().width >= 900 && <Text class="text-[12px] font-medium text-dev-foreground">
+                {!compactHeader() && windowSize().width >= 900 && <Text class="text-xs font-medium text-dev-foreground">
                   {page() === "wiki" ? "New Entry" : "New Chat"}
                 </Text>}
-              </Button>
+              </ToolbarButton>
             )}
             {page() === "editor" && editorSession() && (
-              <Button embedded accessibilityLabel="Back to session" onPress={() => backToSession()} class={headerPillButtonClass} style={glassControlStyle()}>
+              <ToolbarButton accessibilityLabel="Back to session" onPress={() => backToSession()}>
                 <Icon name="arrowLeft" size={12} />
-                <Text class="text-[11.5px] font-medium text-dev-body">Session</Text>
-              </Button>
+                <Text class="text-xs font-medium text-dev-body">Session</Text>
+              </ToolbarButton>
             )}
             {() => slot()?.primary?.()}
+            {!stacked() && <ContextTitle />}
           </View>
           {!stacked() && <SectionButtons />}
           <View class="min-w-0 flex-1 flex-row items-center justify-end">
@@ -614,7 +589,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             </View>
           </View>
         </TitleBar>
-        {stacked() && <View class="h-9 items-center"><SectionButtons /></View>}
+        {stacked() && <View class="min-h-9 flex-row items-center justify-center gap-2 px-2"><SectionButtons /><ContextTitle /></View>}
         {() => {
           const header = slot();
           if (!header?.leading && !header?.center && !header?.trailing) return null;
@@ -657,7 +632,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         >
           <View testID="host-update-message" class="min-w-0 flex-1 flex-row items-center justify-center gap-2">
             <Icon name="alert" size={13} color={token("dev-caution")} />
-            <Text testID="host-update-text" class="truncate text-[11.5px] text-dev-caution">
+            <Text testID="host-update-text" class="truncate text-xs text-dev-caution">
               A newer Devcroft host is installed. Restart the host to apply backend updates (running agents and terminals will stop).
             </Text>
           </View>
@@ -668,7 +643,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               onPress={() => void restartHost()}
               class="h-6 items-center justify-center rounded border border-dev-caution/35 bg-dev-caution/10 px-2.5 hover:bg-dev-caution/16"
             >
-              <Text class="text-[11px] font-medium text-dev-caution">
+              <Text class="text-xs font-medium text-dev-caution">
                 {hostRestartPending() ? "Restarting…" : "Restart Host"}
               </Text>
             </Button>
@@ -980,8 +955,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       {() => connectionError() ? (
         <View class="min-h-0 flex-1 items-center justify-center p-6">
           <View class="w-full max-w-[460px] gap-3 rounded-2xl corner-squircle border border-dev-negative/35 bg-dev-panel p-5">
-            <Text class="text-[15px] font-semibold text-dev-foreground">Unable to connect to Devcroft Host</Text>
-            <Text role="alert" class="text-[12px] leading-[18px] text-dev-error">{connectionError()}</Text>
+            <Text class="text-(length:--text-heading) font-semibold text-dev-foreground">Unable to connect to Devcroft Host</Text>
+            <Text role="alert" class="text-xs leading-[18px] text-dev-error">{connectionError()}</Text>
             <View class="flex-row flex-wrap items-center gap-2">
               <Button embedded
                 accessibilityLabel="Retry host connection"
@@ -989,15 +964,15 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 onPress={() => void connectToHost()}
                 class="h-8 items-center justify-center self-start rounded-lg bg-dev-foreground px-3.5 hover:bg-dev-action-hover"
               >
-                <Text class="text-[12px] font-semibold text-dev-on-primary">Retry Connection</Text>
+                <Text class="text-xs font-semibold text-dev-on-primary">Retry Connection</Text>
               </Button>
               <Button embedded
                 accessibilityLabel="Restart host and retry connection"
                 disabled={hostRestartPending()}
                 onPress={() => void restartHost()}
-                class="h-8 items-center justify-center self-start rounded-lg border border-dev-outline bg-dev-card px-3.5 hover:bg-dev-hover"
+                class="h-8 items-center justify-center self-start rounded-lg border border-dev-outline bg-dev-card px-3.5 hover:bg-dev-glass-hover"
               >
-                <Text class="text-[12px] font-medium text-dev-body">
+                <Text class="text-xs font-medium text-dev-body">
                   {hostRestartPending() ? "Restarting…" : "Restart Host & Retry"}
                 </Text>
               </Button>
@@ -1014,7 +989,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
           style={{ filter: headerDialogBlur() }}>
           {() => sessionSurfaceOpen() && sidebarSlot()?.surfaceToolbar?.()}
           {sessionSurfaceOpen() && workspaceMenuOpen() && (sidebarDocked() || !sidebarOpen()) && (
-            <View class="absolute left-2 top-2 z-30"><WorkspacePicker placement="toolbar" /></View>
+            <View class="absolute top-2 z-30" style={{ left: windowControlInset() + 8 }}><WorkspacePicker placement="toolbar" /></View>
           )}
           {sessionSurfaceOpen() && (headerDialog() === "usage" || headerDialog() === "inbox") && (
             <View class="absolute right-2 top-2 z-30"><WorkspaceUtilities /></View>
@@ -1134,7 +1109,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           if (!prSurface()) {
                             return (
                               <View class="flex-1 items-center justify-center p-6">
-                                <Text class="text-[13px] text-dev-muted">Select a workspace to review pull requests.</Text>
+                                <Text class="text-(length:--text-ui) text-dev-muted">Select a workspace to review pull requests.</Text>
                               </View>
                             );
                           }
@@ -1159,7 +1134,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                             <PaneErrorBoundary name="Artifact">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>
                           ) : (
                             <View class="flex-1 items-center justify-center p-6">
-                              <Text class="text-[13px] text-dev-muted">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
+                              <Text class="text-(length:--text-ui) text-dev-muted">{artifactListError() ? "Could not load artifacts." : workspaceArtifacts() ? "No artifacts in this workspace" : "Loading artifacts…"}</Text>
                             </View>
                           );
                         }
@@ -1204,7 +1179,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                                   class="h-8 flex-row items-center gap-1.5 rounded-lg bg-dev-foreground px-3.5 hover:bg-dev-action-hover"
                                 >
                                   <Icon name="plus" size={12} color={token("dev-caption")} />
-                                  <Text class="text-[12px] font-semibold text-dev-on-primary">New Session</Text>
+                                  <Text class="text-xs font-semibold text-dev-on-primary">New Session</Text>
                                 </Button>
                               )}
                             </View>

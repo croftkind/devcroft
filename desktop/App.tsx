@@ -1,5 +1,7 @@
 import { cleanup, mount, platform, signal } from "nsh";
 import { Application, Window, isAvailable as desktopAvailable, type WindowRef } from "nsh/desktop";
+import { HostBridge } from "devcroft/native";
+import { systemOpaqueSurfaces } from "./ui/glass";
 import { refreshSystemMaterials } from "./screens/appearancePreference";
 import { createInboxStore } from "./screens/inboxStore";
 import { createNotificationCenter } from "./screens/notificationCenter";
@@ -18,7 +20,11 @@ function App() {
   };
 
   if (desktopAvailable) {
-    refreshSystemMaterials();
+    if (platform.os === "macos") {
+      const observer = HostBridge.observeDisplayOptions(value => systemOpaqueSurfaces.set(value));
+      cleanup(() => observer.close());
+      refreshSystemMaterials();
+    }
     Application.setQuitMode("platform");
     cleanup(Application.on("reopen", reopenMainWindow));
   }

@@ -1,4 +1,5 @@
 import {
+  reduceMotion,
   token,
   Clipboard,
   Image,
@@ -20,7 +21,7 @@ import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
 import { setActivePane, showToast } from "./navigation/navigationStore";
 import { Text, scaleFont } from "./fontScale";
 import { Editor, type EditorRef } from "nsh/base";
-import { MenuButton, Button, Dialog, DialogSurface, Popover } from "../ui";
+import { ToolbarButton, MenuButton, Button, ConfirmationDialog, Popover } from "../ui";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto, type ArtifactSummaryDto } from "devcroft/native";
 import { ArtifactDiff } from "./ArtifactDiff";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -28,7 +29,7 @@ import { ArtifactHtmlPreview, type ReviewMode } from "./ArtifactHtmlPreview";
 import { TaskLinkMenu } from "./TaskLinkMenu";
 import { markdownEditorRange, markdownPreviewRange, revealMarkdownRange, type ArtifactAnchor } from "./artifactAnchors";
 import { formatRelativeTime, nextCommandId } from "./hostUtils";
-import { Icon, glassControlStyle, headerPillButtonClass, toolbarButtonClass, type CenterHeaderSlot } from "./workspaceUI";
+import { Icon, toolbarButtonClass, type CenterHeaderSlot } from "./workspaceUI";
 
 export function artifactFormat(mimeType: string) {
   return mimeType === "text/markdown" ? "Markdown" : mimeType === "text/html" ? "HTML" : "Image";
@@ -242,7 +243,7 @@ export function createArtifactView(props: {
   effect(() => { currentBody(); mode(); scrolled.set(false); });
   const centerHeaderSlot: CenterHeaderSlot = {
     scrolledTitle: () => scrolled() ? `${metadata()?.title}${latest() > 1 ? ` · v${rev()}` : ""}` : undefined,
-    scrollToTop: () => sourceVisible() ? sourceEditor?.setScrollOffset({ x: 0, y: 0 }) : bodyScroll?.scrollTo({ y: 0, animated: true }),
+    scrollToTop: () => sourceVisible() ? sourceEditor?.setScrollOffset({ x: 0, y: 0 }) : bodyScroll?.scrollTo({ y: 0, animated: !reduceMotion() }),
     leading: () => (
       <View class="min-w-0 shrink flex-row items-center">
         <MenuButton
@@ -265,9 +266,9 @@ export function createArtifactView(props: {
           }}
         >
           <Icon name={markdown() ? "fileCode" : "layers"} size={13} color={markdown() ? token("dev-positive") : token("dev-violet")} />
-          <Text class="min-w-0 shrink line-clamp-1 text-[13px] font-semibold text-dev-foreground">{currentBody()?.title || metadata()?.title || "Artifact"}</Text>
-          {latest() > 1 && <Text class="font-mono text-[11px] text-dev-caption">v{rev()}</Text>}
-          {metadata()?.archived && <Text class="text-[11px] text-dev-muted">Archived</Text>}
+          <Text class="min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-semibold text-dev-foreground">{currentBody()?.title || metadata()?.title || "Artifact"}</Text>
+          {latest() > 1 && <Text class="font-mono text-(length:--text-meta) text-dev-caption">v{rev()}</Text>}
+          {metadata()?.archived && <Text class="text-xs text-dev-muted">Archived</Text>}
         </MenuButton>
       </View>
     ),
@@ -278,14 +279,14 @@ export function createArtifactView(props: {
           selected={mode() === "preview"}
           onPress={() => changeMode("preview")}
         >
-          <Text class="text-[11px] text-dev-body">Preview</Text>
+          <Text class="text-xs text-dev-body">Preview</Text>
         </Button>
         {!image() && <Button accessibilityLabel="Source" embedded
           class="h-5 justify-center rounded px-2 hover:bg-dev-row-hover selected:bg-dev-row-selected"
           selected={sourceVisible()}
           onPress={() => changeMode("source")}
         >
-          <Text class="text-[11px] text-dev-body">Source</Text>
+          <Text class="text-xs text-dev-body">Source</Text>
         </Button>}
         {latest() > 1 && <Button accessibilityLabel="Diff" embedded class={toolbarButtonClass} selected={mode() === "diff"} onPress={() => changeMode("diff")}>
           <Text class="text-xs text-dev-body">Diff</Text>
@@ -297,7 +298,7 @@ export function createArtifactView(props: {
         {selected() && (
           <Button embedded accessibilityLabel="Attach selection" class={toolbarButtonClass} onPress={attach}>
             <Icon name="clip" size={12} color={token("dev-link")} />
-            <Text class="text-[11px] text-dev-link">Attach selection</Text>
+            <Text class="text-xs text-dev-link">Attach selection</Text>
           </Button>
         )}
         <Popover placement="bottom" align="end" offset={6} open={actionsOpen()}
@@ -317,7 +318,7 @@ export function createArtifactView(props: {
             </View>}
             <Button accessibilityLabel={selected() ? "Reference selection in chat" : "Reference in chat"} embedded class={toolbarButtonClass} disabled={!currentBody()} onPress={() => { actionsOpen.set(false); attach(); }}>
               <Icon name="clip" size={12} color={token("dev-link")} />
-              <Text class="text-[11px] text-dev-body">{selected() ? "Reference selection in chat" : "Reference in chat"}</Text>
+              <Text class="text-xs text-dev-body">{selected() ? "Reference selection in chat" : "Reference in chat"}</Text>
             </Button>
             {currentBody() && !image() && (
               <Button accessibilityLabel="Copy content" embedded class={toolbarButtonClass} onPress={() => void copyContent()}>
@@ -361,27 +362,21 @@ export function createArtifactView(props: {
         <Text class="text-xs text-dev-caption">{keymap.label("mod+alt+a")}</Text>
         <Text class="text-xs text-dev-caption">{reviewMode() === "annotate" ? "Select content to attach to chat" : "Use the prototype"}</Text>
       </View>}
-      {confirmation() && <Dialog accessibilityLabel="Confirm artifact restore" class="absolute inset-0 items-center justify-center"
-        onOpenChange={({ open }) => { if (!open && !restoring()) confirmation.set(undefined); }}>
-        <DialogSurface class="gap-3 p-4">
-          <Text class="text-sm font-semibold text-dev-foreground">Restore revision {confirmation()?.rev}?</Text>
-          <Text class="text-xs text-dev-body">This creates a new revision and keeps all earlier versions.</Text>
-          <View class="flex-row justify-end gap-2">
-            <Button accessibilityLabel="Cancel" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => confirmation.set(undefined)}><Text>Cancel</Text></Button>
-            <Button accessibilityLabel="Restore" embedded class={toolbarButtonClass} disabled={restoring()} onPress={() => void restore()}><Text>Restore</Text></Button>
-          </View>
-        </DialogSurface>
-      </Dialog>}
-      {!!attachError() && <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">{attachError()}</Text>}
+      {confirmation() && <ConfirmationDialog label="Confirm artifact restore" busy={restoring()}
+        title={`Restore revision ${confirmation()?.rev}?`} action="Restore"
+        onCancel={() => confirmation.set(undefined)} onConfirm={() => void restore()}>
+        <Text class="text-xs text-dev-body">This creates a new revision and keeps all earlier versions.</Text>
+      </ConfirmationDialog>}
+      {!!attachError() && <Text role="alert" class="px-3 py-2 text-xs text-dev-error-label">{attachError()}</Text>}
       {previewRangeUnavailable() && (
-        <Text class="px-3 py-2 text-[12px] text-dev-muted">Select this passage in Source to attach it.</Text>
+        <Text class="px-3 py-2 text-xs text-dev-muted">Select this passage in Source to attach it.</Text>
       )}
       {!!historyError() && (
         <View class="flex-row items-center gap-2 border-b border-dev-outline px-3 py-2">
-          <Text role="alert" class="flex-1 text-[12px] text-dev-error-label">Could not load revision history. {historyError()}</Text>
-          <Button accessibilityLabel="Retry history" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle()} onPress={() => historyRetry.update((n) => n + 1)}>
-            <Text class="text-[11px] text-dev-body">Retry history</Text>
-          </Button>
+          <Text role="alert" class="flex-1 text-xs text-dev-error-label">Could not load revision history. {historyError()}</Text>
+          <ToolbarButton accessibilityLabel="Retry history" class="min-w-0 max-w-full" onPress={() => historyRetry.update((n) => n + 1)}>
+            <Text class="text-xs text-dev-body">Retry history</Text>
+          </ToolbarButton>
         </View>
       )}
       {() => {
@@ -391,12 +386,12 @@ export function createArtifactView(props: {
             <View class="flex-1 items-center justify-center gap-2 p-5">
               {bodyError() ? (
                 <>
-                  <Text role="alert" class="text-[12px] text-dev-error-label">Could not open revision {rev()}. {bodyError()}</Text>
-                  <Button accessibilityLabel="Retry revision" embedded class={`${headerPillButtonClass} min-w-0 max-w-full`} style={glassControlStyle()} onPress={() => bodyRetry.update((n) => n + 1)}>
-                    <Text class="text-[11px] text-dev-body">Retry revision</Text>
-                  </Button>
+                  <Text role="alert" class="text-xs text-dev-error-label">Could not open revision {rev()}. {bodyError()}</Text>
+                  <ToolbarButton accessibilityLabel="Retry revision" class="min-w-0 max-w-full" onPress={() => bodyRetry.update((n) => n + 1)}>
+                    <Text class="text-xs text-dev-body">Retry revision</Text>
+                  </ToolbarButton>
                 </>
-              ) : <Text class="text-[12px] text-dev-muted">Loading revision {rev()}…</Text>}
+              ) : <Text class="text-xs text-dev-muted">Loading revision {rev()}…</Text>}
             </View>
           );
         }
@@ -418,7 +413,7 @@ export function createArtifactView(props: {
           return (
             <View class="min-h-0 flex-1">
               {((target?.kind === "markdown" && !reveal) || (target?.kind === "html" && !canPreview())) && (
-                <Text role="alert" class="px-3 py-2 text-[12px] text-dev-error-label">
+                <Text role="alert" class="px-3 py-2 text-xs text-dev-error-label">
                   The attached selection is unavailable in this revision.
                 </Text>
               )}

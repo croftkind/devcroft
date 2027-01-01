@@ -102,7 +102,7 @@ export function ConversationCleanupDialog(props: {
 
         <Scroll class="min-h-0 shrink">
           <View class="gap-3 p-4">
-            <Text class="text-[13px] leading-[20px] text-pretty text-secondary-foreground">{description()}</Text>
+            <Text class="text-(length:--text-ui) leading-[20px] text-pretty text-secondary-foreground">{description()}</Text>
 
             {loading() ? (
               <Text class="text-xs text-muted-foreground">
@@ -115,10 +115,10 @@ export function ConversationCleanupDialog(props: {
                   <Text class="text-xs font-semibold text-warning">
                     {archive() ? "Local work will be discarded:" : "Unpushed work detected in session checkouts"}
                   </Text>
-                  <Text class="font-mono text-[11px] tabular-nums text-warning">
+                  <Text class="font-mono text-(length:--text-meta) tabular-nums text-warning">
                     {`${uncommittedCount()} uncommitted ${uncommittedCount() === 1 ? "file" : "files"} · ${localCommitCount()} local ${localCommitCount() === 1 ? "commit" : "commits"}`}
                   </Text>
-                  <Text class="text-[11px] text-muted-foreground">
+                  <Text class="text-xs text-muted-foreground">
                     {preview()?.warnings.map((repo) => repo.repoName).join(", ")}
                   </Text>
                 </View>
@@ -129,7 +129,7 @@ export function ConversationCleanupDialog(props: {
 
             {artifacts().length > 0 && (
               <View class="gap-1.5">
-                <Text class="text-[11px] font-medium uppercase text-muted-foreground">Also clean up</Text>
+                <Text class="text-xs font-medium uppercase text-muted-foreground">Also clean up</Text>
                 <Checkbox
                   accessibilityLabel="Delete generated artifacts"
                   checked={deleteArtifacts()}
@@ -141,19 +141,19 @@ export function ConversationCleanupDialog(props: {
                 >
                   <View class="min-w-0 flex-1 gap-1">
                     <View class="flex-row items-center justify-between gap-3">
-                      <Text class="text-[13px] font-medium text-foreground">Delete generated artifacts</Text>
-                      <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">{artifacts().length}</Text>
+                      <Text class="text-(length:--text-ui) font-medium text-foreground">Delete generated artifacts</Text>
+                      <Text class="font-mono text-(length:--text-meta) tabular-nums text-muted-foreground">{artifacts().length}</Text>
                     </View>
-                    <Text class="line-clamp-2 text-[11px] text-muted-foreground">{artifacts().map((artifact) => artifact.title).join(", ")}</Text>
+                    <Text class="line-clamp-2 text-xs text-muted-foreground">{artifacts().map((artifact) => artifact.title).join(", ")}</Text>
                   </View>
                 </Checkbox>
               </View>
             )}
 
             {!archive() && (
-              <Text class="text-[11px] text-muted-foreground">Local branches inside the isolated checkouts will be removed with them.</Text>
+              <Text class="text-xs text-muted-foreground">Local branches inside the isolated checkouts will be removed with them.</Text>
             )}
-            {error() && <Text role="alert" class="text-xs text-destructive">{error()}</Text>}
+            {error() && <Text role="alert" class="text-xs text-dev-negative">{error()}</Text>}
           </View>
         </Scroll>
 

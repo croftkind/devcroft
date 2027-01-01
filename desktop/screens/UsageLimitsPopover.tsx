@@ -162,7 +162,7 @@ export function UsageLimitsPopover(props: {
           {() => {
             const n = provider().percent;
             return n == null ? null : (
-              <Text class={`tabular-nums text-[11px] ${n <= 10 ? "text-destructive" : n <= LOW_CAPACITY_THRESHOLD ? "text-warning" : "text-dev-foreground"}`}>{n}%</Text>
+              <Text class={`tabular-nums text-(length:--text-meta) ${n <= 10 ? "text-dev-negative" : n <= LOW_CAPACITY_THRESHOLD ? "text-warning" : "text-dev-foreground"}`}>{n}%</Text>
             );
           }}
         </Button>
@@ -170,8 +170,8 @@ export function UsageLimitsPopover(props: {
     >
       <View testID="usage-limits-popover">
         <View class="min-h-9 flex-row items-center gap-2 px-2">
-          <Text class="flex-1 text-[13px] font-semibold text-foreground">Usage & Limits</Text>
-          <Text class="text-[11px] text-muted-foreground">Remaining</Text>
+          <Text class="flex-1 text-(length:--text-ui) font-semibold text-foreground">Usage & Limits</Text>
+          <Text class="text-xs text-muted-foreground">Remaining</Text>
           <Button variant="ghost" size="xs" class="w-6 px-0"
             accessibilityLabel="Refresh usage and limits"
             tooltip={<Tooltip><Text class="text-xs text-foreground">Refresh usage</Text></Tooltip>}
@@ -189,7 +189,7 @@ export function UsageLimitsPopover(props: {
           {() => {
             if (!props.profiles.length) {
               return (
-                <Text class="px-2 py-3 text-[12px] text-muted-foreground">
+                <Text class="px-2 py-3 text-xs text-muted-foreground">
                   Add a profile to monitor provider usage and rolling limits.
                 </Text>
               );
@@ -221,7 +221,7 @@ export function UsageLimitsPopover(props: {
                       <Icon name={collapsed ? "right" : "chevron"} size={10} />
                       <Text class="shrink line-clamp-1 text-xs font-semibold text-foreground">{profile.name}</Text>
                     </View>
-                    <Text class="text-[11px] text-muted-foreground">
+                    <Text class="text-xs text-muted-foreground">
                       {isActive ? "Active" : `${instances.length} ${instances.length === 1 ? "provider" : "providers"}`}
                     </Text>
                   </Button>
@@ -229,12 +229,12 @@ export function UsageLimitsPopover(props: {
                   {!collapsed && (
                     <View class="pl-6 pr-2">
                       {summary?.error && (
-                        <Text role="alert" class="px-3 py-2 text-[11px] text-destructive">
+                        <Text role="alert" class="px-3 py-2 text-xs text-dev-negative">
                           Could not load usage: {summary.error}
                         </Text>
                       )}
                       {!profile.providerInstances.length && (
-                        <Text class="px-3 py-2.5 text-[11.5px] text-dev-subtle">
+                        <Text class="px-3 py-2.5 text-xs text-dev-subtle">
                           No provider instances configured.
                         </Text>
                       )}
@@ -254,12 +254,12 @@ export function UsageLimitsPopover(props: {
                             <View class="flex-row items-center justify-between gap-2">
                               <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
                                 <ProviderIcon provider={instance.provider} size={13} />
-                                <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-semibold text-foreground">
+                                <Text class="min-w-0 shrink line-clamp-1 text-xs font-semibold text-foreground">
                                   {instance.displayName || meta.label}
                                 </Text>
-                                {current && <Text class="shrink-0 text-[10.5px] text-muted-foreground">Current</Text>}
+                                {current && <Text class="shrink-0 text-(length:--text-meta) text-muted-foreground">Current</Text>}
                               </View>
-                              <Text class="max-w-[46%] line-clamp-1 text-[11px] text-muted-foreground">
+                              <Text class="max-w-[46%] line-clamp-1 text-xs text-muted-foreground">
                                 {activeWindows.length || resets ? usage?.plan : status}
                               </Text>
                             </View>
@@ -279,22 +279,22 @@ export function UsageLimitsPopover(props: {
                                   return (
                                     <>
                                       {showGroup && (
-                                        <Text class="text-[11px] font-medium text-muted-foreground">{window.group}</Text>
+                                        <Text class="text-xs font-medium text-muted-foreground">{window.group}</Text>
                                       )}
                                       <View class="flex-row items-center gap-2"
                                         tooltip={resetText && window.resetsAtMs ? (
                                           <Tooltip><Text class="text-xs text-foreground">Resets {new Date(window.resetsAtMs).toLocaleString()}</Text></Tooltip>
                                         ) : undefined}>
-                                        <Text class="shrink-0 text-[11px] text-muted-foreground" style={{ width: scaleFont(44) }}>{label}</Text>
+                                        <Text class="shrink-0 text-xs text-muted-foreground" style={{ width: scaleFont(44) }}>{label}</Text>
                                         <View class="h-[5px] min-w-0 flex-1 overflow-hidden rounded-full bg-dev-divider">
                                           <View class={`h-full rounded-full ${critical ? "bg-destructive" : isLow ? "bg-warning" : "bg-ring"}`}
                                             style={{ width: `${remaining}%` }} />
                                         </View>
                                         <Text style={{ width: scaleFont(36) }}
-                                          class={`shrink-0 text-right tabular-nums text-[11px] font-medium ${critical ? "text-destructive" : isLow ? "text-warning" : "text-foreground"}`}>
+                                          class={`shrink-0 text-right tabular-nums text-(length:--text-meta) font-medium ${critical ? "text-dev-negative" : isLow ? "text-warning" : "text-foreground"}`}>
                                           {Math.round(remaining)}%
                                         </Text>
-                                        <Text class="shrink-0 text-right tabular-nums text-[11px] text-muted-foreground" style={{ width: scaleFont(68) }}>
+                                        <Text class="shrink-0 text-right tabular-nums text-(length:--text-meta) text-muted-foreground" style={{ width: scaleFont(68) }}>
                                           {resetText ?? "—"}
                                         </Text>
                                       </View>
@@ -307,10 +307,10 @@ export function UsageLimitsPopover(props: {
                             {resets && (
                               <View class="flex-row items-center gap-1.5">
                                 <Icon name="refresh" size={10} />
-                                <Text class="text-[11px] font-medium text-foreground">{resets.title}</Text>
+                                <Text class="text-xs font-medium text-foreground">{resets.title}</Text>
                                 <View class="min-w-0 flex-1 items-end gap-1">
                                   {resets.details.map((detail) => (
-                                    <Text class="tabular-nums text-[11px] text-muted-foreground">{detail}</Text>
+                                    <Text class="tabular-nums text-(length:--text-meta) text-muted-foreground">{detail}</Text>
                                   ))}
                                 </View>
                               </View>
@@ -327,7 +327,7 @@ export function UsageLimitsPopover(props: {
         </Scroll>
 
         <View class="flex-row items-center justify-between min-h-9 border-t border-dev-divider pl-2 pt-1">
-          <Text class="min-w-0 shrink line-clamp-1 text-[11px] text-muted-foreground">{lastUpdatedLabel()}</Text>
+          <Text class="min-w-0 shrink line-clamp-1 text-xs text-muted-foreground">{lastUpdatedLabel()}</Text>
           <Button variant="ghost" size="xs"
             accessibilityLabel="Manage profiles"
             onPress={() => {

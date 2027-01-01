@@ -1,8 +1,8 @@
 import { TaskDescriptionEditor, TaskImage } from "../TaskDescription";
 import { registerPane } from "../navigation/paneRegistry";
 import { registerShortcutScope } from "../navigation/navigationStore";
-import { keymap, Scroll, View, computed, effect, signal, token, untracked, type InputRef, type ScrollRef } from "nsh";
-import { MenuButton, Button, Checkbox } from "../../ui";
+import { keymap, reduceMotion, Scroll, View, computed, effect, signal, token, untracked, type InputRef, type ScrollRef } from "nsh";
+import { Choice, MenuButton, Button, Checkbox } from "../../ui";
 import { Button as UIButton } from "../../ui/Button";
 import { TaskHost, type TaskDetailDto, type SubtaskDto, type TaskSummaryDto } from "devcroft/native";
 import { Input, Text, TextView } from "../fontScale";
@@ -151,7 +151,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
         {linkedSessions(id).map((session) => (
           <View class="min-w-0 flex-row items-center gap-1 self-start rounded-md border border-dev-outline bg-dev-panel px-2">
             <Button accessibilityLabel={session.title} embedded class="h-6 min-w-0 shrink flex-row items-center gap-1" onPress={() => props.onOpenSession(session.sessionId)}>
-              <Icon name="bubble" size={11} /><Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-body">{session.title}</Text>
+              <Icon name="bubble" size={11} /><Text class="min-w-0 shrink line-clamp-1 text-xs text-dev-body">{session.title}</Text>
             </Button>
             {editable() && <IconButton label={`Unlink session ${session.title} from ${rowLabel(item.subtask)}`} icon="close" iconSize={10} class="h-5 w-5"
               onPress={() => void run((ws) => TaskHost.unlinkSession({
@@ -164,7 +164,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
         {linkedPrs(id).map((pr) => (
           <View class="min-w-0 flex-row items-center gap-1 self-start rounded-md border border-dev-outline bg-dev-panel px-2">
             <Button accessibilityLabel={`Open PR #${pr.prNumber}`} embedded class="h-6 min-w-0 shrink flex-row items-center gap-1" onPress={() => props.onOpenPullRequest(pr.pullRequestId)}>
-              <Icon name="branch" size={11} /><Text class="min-w-0 shrink line-clamp-1 text-[11px] text-dev-body">#{pr.prNumber} {pr.title}</Text>
+              <Icon name="branch" size={11} /><Text class="min-w-0 shrink line-clamp-1 text-xs text-dev-body">#{pr.prNumber} {pr.title}</Text>
             </Button>
             {editable() && <IconButton label={`Unlink PR #${pr.prNumber} from ${rowLabel(item.subtask)}`} icon="close" iconSize={10} class="h-5 w-5"
               onPress={() => void run((ws) => TaskHost.unlinkPullRequest({
@@ -277,7 +277,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
     primary: () => <NewTaskButton />,
     create: newTask,
     scrolledTitle: () => showToolbarTitle() && current() ? rowLabel(current()!.summary) : undefined,
-    scrollToTop: () => detailScroll?.scrollTo({ y: 0, animated: true }),
+    scrollToTop: () => detailScroll?.scrollTo({ y: 0, animated: !reduceMotion() }),
   };
 
   const TaskDetail = (pane: { task: TaskDetailDto }) => {
@@ -312,7 +312,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                   {!editingTitle() ? (
                     <Button embedded class="flex-row items-center gap-2 self-start max-w-full rounded-lg hover:bg-dev-hover"
                       accessibilityLabel="Edit task title" disabled={!editable()} onPress={() => titleDraft.set(summary().title)}>
-                      <Text class="min-w-0 shrink text-[21px] font-semibold text-dev-foreground">{summary().title}</Text>
+                      <Text class="min-w-0 shrink text-(length:--text-page) font-semibold text-dev-foreground">{summary().title}</Text>
                     </Button>
                   ) : (
                     <View class="flex-row items-center gap-2">
@@ -327,19 +327,18 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                     </View>
                   )}
                 </View>
-                {!!mutationError() && <Text role="alert" class="text-[12px] text-dev-error-label">{mutationError()}</Text>}
+                {!!mutationError() && <Text role="alert" class="text-xs text-dev-error-label">{mutationError()}</Text>}
                 <View class="flex-row items-center gap-2">
                   {!!summary().parentTaskId && <IconButton label="Back to parent task" icon="arrowLeft" onPress={() => openTask(summary().parentTaskId)} />}
-                  <Text class="font-mono text-[11px] text-dev-caption">#{summary().taskNumber}</Text>
-                  <MenuButton accessibilityLabel="Task status" disabled={!editable()} class="h-6 flex-row items-center gap-1.5 rounded-md px-1 hover:bg-dev-row-hover"
-                    items={statuses.map((entry) => ({ ...entry, checked: summary().status === entry.id }))}
-                    onSelect={({ id }) => void update(summary().taskId, { status: id })}>
+                  <Text class="font-mono text-(length:--text-meta) text-dev-caption">#{summary().taskNumber}</Text>
+                  <Choice label="Task status" disabled={!editable()} value={summary().status} items={statuses}
+                    onChange={status => void update(summary().taskId, { status })}>
                     <StatusDot color={taskStatusColors[taskStateToLabel(summary().status)]} />
                     <Text class={labelClass}>{taskStateToLabel(summary().status)}</Text>
                     <Icon name="chevron" size={10} />
-                  </MenuButton>
+                  </Choice>
                   {!!summary().archivedAtMs && <Text class={mutedClass}>Archived</Text>}
-                  <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-dev-caption">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
+                  <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-dev-caption">Updated {formatRelativeTime(summary().updatedAtMs)}</Text>
                   {editable() && summary().status !== "done" && (() => {
                     const activeSession = activeImplementationSession(summary().taskId);
                     if (activeSession) {
@@ -351,7 +350,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                           onPress={() => props.onOpenSession(activeSession.sessionId)}
                         >
                           <Icon name="bubble" size={10} />
-                          <Text class="text-[11px] font-medium text-foreground">Open session</Text>
+                          <Text class="text-xs font-medium text-foreground">Open session</Text>
                         </UIButton>
                       );
                     }
@@ -371,7 +370,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                         }}
                       >
                         <Icon name="play" size={10} color={token("primary-foreground")} />
-                        <Text class="text-[11px] font-medium text-primary-foreground">Start</Text>
+                        <Text class="text-xs font-medium text-primary-foreground">Start</Text>
                       </UIButton>
                     );
                   })()}
@@ -400,7 +399,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                     <IconButton label="Close link options" icon="close" iconSize={12} onPress={() => linking.set(false)} />
                   </View>
                 )}
-                {!!linkOptionsError() && <Text class="text-[11px] text-dev-error-label">{linkOptionsError()}</Text>}
+                {!!linkOptionsError() && <Text class="text-xs text-dev-error-label">{linkOptionsError()}</Text>}
                 {editingDescription() ? (
                   <View class="gap-2">
                     <TaskDescriptionEditor workspaceId={workspaceId()} label="Task description" autoFocus
@@ -417,8 +416,8 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                   <Description taskId={summary().taskId} body={task().description} />
                 ) : <Text class={mutedClass}>No description.</Text>}
                 <View class="mt-3 flex-row items-center gap-2 border-t border-dev-divider pt-4">
-                  <Text class="text-[13px] font-medium text-dev-secondary">Subtasks</Text>
-                  <Text class="font-mono text-[11px] text-dev-caption">{subtaskCount(task())}</Text>
+                  <Text class="text-(length:--text-ui) font-medium text-dev-secondary">Subtasks</Text>
+                  <Text class="font-mono text-(length:--text-meta) text-dev-caption">{subtaskCount(task())}</Text>
                   <View class="h-[3px] w-[52px] overflow-hidden rounded-full bg-dev-row-hover">
                     <View class="h-full rounded-full bg-dev-link" style={{ width: `${100 * task().subtasks.filter((item) => item.status === "done").length / Math.max(1, task().subtasks.length)}%` }} />
                   </View>
@@ -440,22 +439,22 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                   return (
                     <View class="relative">
                       {index > 0 && <View class="absolute -top-3 left-[18px] h-3 w-px bg-dev-divider" />}
-                      <View class="overflow-hidden rounded-[10px] border border-dev-outline bg-dev-canvas">
+                      <View class="overflow-hidden rounded-(--radius-row) border border-dev-outline bg-dev-canvas">
                         <View class={`min-h-9 flex-row items-center gap-2 px-3 ${open() ? "bg-dev-panel" : ""}`}>
                           <SubtaskCheck subtask={subtask} />
                           <Button embedded accessibilityLabel={`Toggle subtask ${rowLabel(subtask)}`} accessibilityState={{ expanded: open() }}
                             class="min-h-9 min-w-0 flex-1 flex-row items-center gap-2" onPress={() => expansion.update((prev) => ({ ...prev, [id]: !open() }))}>
-                            <Text class="font-mono text-[11px] text-dev-caption">#{index + 1}</Text>
-                            <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] text-dev-foreground"
+                            <Text class="font-mono text-(length:--text-meta) text-dev-caption">#{index + 1}</Text>
+                            <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) text-dev-foreground"
                               style={done ? { color: token("dev-muted"), textDecorationLine: "line-through" } : undefined}>{subtask.title}</Text>
-                            <Text class={`font-mono text-[10px] ${done ? "text-dev-positive" : "text-dev-caption"}`}>{criteria(id)}{done ? " Done" : ""}</Text>
+                            <Text class={`font-mono text-(length:--text-meta) ${done ? "text-dev-positive" : "text-dev-caption"}`}>{criteria(id)}{done ? " Done" : ""}</Text>
                             {!open() && linkedPrs(id).length > 0 && <Text class={mutedClass}>PR #{linkedPrs(id)[0].prNumber}</Text>}
                             <Icon name={open() ? "chevron" : "right"} size={11} color={token("dev-muted")} />
                           </Button>
                           {editable() && !done && coordinator && (
                             <UIButton accessibilityLabel={`Run subtask #${subtask.taskNumber} in Child`} variant="secondary" size="xs"
                               disabled={busy()} onPress={() => void run(() => props.onRunSubtask(coordinator.sessionId, task(), subtask))}>
-                              <Text class="text-[11px] font-medium text-foreground">Run in Child</Text>
+                              <Text class="text-xs font-medium text-foreground">Run in Child</Text>
                             </UIButton>
                           )}
                           {editable() && !done && (() => {
@@ -469,7 +468,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                                   onPress={() => props.onOpenSession(activeSession.sessionId)}
                                 >
                                   <Icon name="bubble" size={9} />
-                                  <Text class="text-[11px] font-medium text-foreground">Open session</Text>
+                                  <Text class="text-xs font-medium text-foreground">Open session</Text>
                                 </UIButton>
                               );
                             }
@@ -482,7 +481,7 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                                 onPress={() => startTask(subtask, { isSubtask: true, parentTaskNumber: summary().taskNumber })}
                               >
                                 <Icon name="play" size={9} />
-                                <Text class="text-[11px] font-medium text-foreground">Start</Text>
+                                <Text class="text-xs font-medium text-foreground">Start</Text>
                               </UIButton>
                             );
                           })()}
@@ -497,14 +496,14 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                     class="min-w-0 flex-row items-center gap-1.5 rounded-md py-1.5 hover:bg-dev-hover"
                     onPress={() => openTask(subtask.taskId)}>
                     <Icon name="archive" size={12} color={token("dev-caption")} />
-                    <Text class="min-w-0 flex-1 line-clamp-1 text-[12px] text-dev-caption">{subtask.title}</Text>
+                    <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-caption">{subtask.title}</Text>
                     <Text class={mutedClass}>Archived</Text>
                   </Button>
                 ))}
                 <View class="mt-3 gap-4 border-t border-dev-divider pt-5">
                   <View class="flex-row items-center gap-1.5">
-                    <Text class="text-[13px] font-medium text-dev-secondary">Activity</Text>
-                    <Text class="font-mono text-[11px] text-dev-caption">{task().comments.length}</Text>
+                    <Text class="text-(length:--text-ui) font-medium text-dev-secondary">Activity</Text>
+                    <Text class="font-mono text-(length:--text-meta) text-dev-caption">{task().comments.length}</Text>
                   </View>
                   {task().comments.map((entry) => {
                     const author = entry.authorLabel || (entry.authorKind === "agent" ? "Agent" : entry.authorKind === "system" ? "System" : "You");
@@ -512,13 +511,13 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                       <View class="gap-1.5">
                         <View class="flex-row items-center gap-2">
                           <View class="h-4 w-4 items-center justify-center rounded-full bg-dev-hover">
-                            <Text class="text-[10px] font-semibold text-dev-body">{author.slice(0, 1).toUpperCase()}</Text>
+                            <Text class="text-(length:--text-meta) font-semibold text-dev-body">{author.slice(0, 1).toUpperCase()}</Text>
                           </View>
-                          <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-foreground">{author}</Text>
-                          <Text class="font-mono text-[10px] text-dev-caption">{formatRelativeTime(entry.createdAtMs)}</Text>
+                          <Text class="min-w-0 shrink line-clamp-1 text-xs font-medium text-dev-foreground">{author}</Text>
+                          <Text class="font-mono text-(length:--text-meta) text-dev-caption">{formatRelativeTime(entry.createdAtMs)}</Text>
                           {!!entry.sessionId && (
                             <Button accessibilityLabel="Open comment session" embedded class="ml-auto rounded px-1 hover:bg-dev-link/20" onPress={() => props.onOpenSession(entry.sessionId, entry.conversationId)}>
-                              <Text class="text-[11px] text-dev-link">Open session →</Text>
+                              <Text class="text-xs text-dev-link">Open session →</Text>
                             </Button>
                           )}
                         </View>
@@ -529,12 +528,12 @@ export function createTaskDetail(controller: TaskController, { NewTaskButton }: 
                     );
                   })}
                   {!summary().archivedAtMs && (
-                    <View class="gap-2 rounded-[10px] border border-dev-outline bg-dev-canvas p-2.5">
-                      <Input ref={(node) => { taskCommentInput = node; }} accessibilityLabel="Task comment" placeholder="Leave a note…" class="min-h-[38px] text-[13px] text-dev-body placeholder:text-dev-caption"
+                    <View class="gap-2 rounded-(--radius-row) border border-dev-outline bg-dev-canvas p-2.5">
+                      <Input ref={(node) => { taskCommentInput = node; }} accessibilityLabel="Task comment" placeholder="Leave a note…" class="min-h-[38px] text-(length:--text-ui) text-dev-body placeholder:text-dev-caption"
                         multiline value={comment()} readonly={busy()} onChange={({ value }) => comment.set(value)}
                         onFocus={() => commentFocused.set(true)} onBlur={() => commentFocused.set(false)} />
                       <View class="flex-row items-center justify-between">
-                        <Text class="font-mono text-[10px] text-dev-placeholder">{keymap.label("mod+enter")} to comment</Text>
+                        <Text class="font-mono text-(length:--text-meta) text-dev-placeholder">{keymap.label("mod+enter")} to comment</Text>
                         <Button embedded accessibilityLabel="Add comment" class="h-5 justify-center rounded border border-dev-outline bg-dev-card px-2 disabled:opacity-40"
                           disabled={busy() || !comment().trim()} onPress={submitComment}>
                           <Text class={labelClass}>Comment</Text>

@@ -163,7 +163,7 @@ function ToolCallRow(props: {
         </View>
         <Text
           class={`min-w-0 flex-1 line-clamp-1 ${
-            props.tool.kind === "shell" ? "font-mono text-[11.5px]" : "text-[12px]"
+            props.tool.kind === "shell" ? "font-mono text-(length:--text-meta)" : "text-xs"
           } ${
             isRunning()
               ? "text-dev-link"
@@ -175,14 +175,14 @@ function ToolCallRow(props: {
           {toolPrimaryLabel(props.tool)}
         </Text>
         {duration() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] text-dev-link">{duration()}</Text>
+          <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-link">{duration()}</Text>
         ) : null}
         {isFailed() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] font-medium text-dev-negative">
+          <Text class="shrink-0 font-mono text-(length:--text-meta) font-medium text-dev-negative">
             {props.tool.exit_code !== undefined ? `exit ${props.tool.exit_code}` : "failed"}
           </Text>
         ) : isCancelled() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] text-dev-muted">cancelled</Text>
+          <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-muted">cancelled</Text>
         ) : !isRunning() ? (
           <Icon name="check" size={11} color={token("dev-positive")} />
         ) : null}
@@ -193,13 +193,13 @@ function ToolCallRow(props: {
       {expanded() && hasDetails() && (
         <View class="ml-5 gap-1.5 rounded-lg border border-dev-divider bg-dev-panel px-2.5 py-2">
           {detail() ? (
-            <Text class="font-mono text-[11px] leading-[16px] text-dev-secondary">
+            <Text class="font-mono text-(length:--text-meta) leading-[16px] text-dev-secondary">
               {props.tool.kind === "shell" ? `$ ${detail()}` : detail()}
             </Text>
           ) : null}
           {props.tool.output?.trim() ? (
             <Scroll class="max-h-[180px]" scrollbar={false}>
-              <Text class="font-mono text-[11px] leading-[16px] text-dev-link">
+              <Text class="font-mono text-(length:--text-meta) leading-[16px] text-dev-link">
                 {props.tool.output.trim()}
               </Text>
             </Scroll>
@@ -220,7 +220,7 @@ function ExploreGroupRow(props: { tools: ToolCallStep[]; nowMs: number }) {
         class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-dev-hover"
       >
         <Icon name="search" size={11.5} color={token("dev-link")} />
-        <Text class="text-[12px] text-dev-muted">{summarizeExploreGroup(props.tools)}</Text>
+        <Text class="text-xs text-dev-muted">{summarizeExploreGroup(props.tools)}</Text>
         <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color={token("dev-link")} />
       </Button>
       {expanded() && (
@@ -248,20 +248,20 @@ function ThoughtRow(props: { step: ThoughtStep; nowMs: number }) {
         class="flex-row items-center gap-2 rounded-md pr-1.5 py-1 hover:bg-dev-hover"
       >
         <Icon name="spark" size={11.5} color={isLive() ? token("dev-violet") : token("dev-link")} />
-        <Text class={`shrink-0 text-[11.5px] font-medium ${isLive() ? "text-dev-violet" : "text-dev-link"}`}>
+        <Text class={`shrink-0 text-xs font-medium ${isLive() ? "text-dev-violet" : "text-dev-link"}`}>
           {isLive() ? "Thinking" : "Thought"}
         </Text>
         {duration() ? (
-          <Text class="shrink-0 font-mono text-[10.5px] text-dev-link">{duration()}</Text>
+          <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-link">{duration()}</Text>
         ) : null}
         {!expanded() && preview() ? (
-          <Text class="min-w-0 flex-1 line-clamp-1 text-[11.5px] text-dev-link">{preview()}</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-dev-link">{preview()}</Text>
         ) : <View class="flex-1" />}
         <Icon name={expanded() ? "chevron" : "chevronRight"} size={11} color={token("dev-link")} />
       </Button>
       {expanded() && props.step.text.trim() ? (
         <View class="ml-5 rounded-lg border border-dev-violet/35 bg-dev-panel px-2.5 py-2">
-          <Text class="text-[12px] leading-[18px] text-dev-secondary">{props.step.text.trim()}</Text>
+          <Text class="text-xs leading-[18px] text-dev-secondary">{props.step.text.trim()}</Text>
         </View>
       ) : null}
     </View>
@@ -319,7 +319,7 @@ export function TurnActivityRail(props: {
             <RichMessage
               markdown={item.step.text}
               workspaceId={props.workspaceId}
-              class="text-[12.5px] leading-[19px] text-dev-muted"
+              class="text-(length:--text-ui) leading-[19px] text-dev-muted"
               onOpenFile={props.onOpenFile}
               onOpenWiki={props.onOpenWiki}
               onOpenArtifact={props.onOpenArtifact}
@@ -340,7 +340,7 @@ export function TurnActivityRail(props: {
           class="self-start flex-row items-center gap-1.5 rounded-md pr-1.5 py-1 hover:bg-dev-hover focus-visible:bg-dev-hover"
         >
           <Icon name={expanded() ? "chevron" : "chevronRight"} size={12} color={token("dev-muted")} />
-          <Text class={`text-[12px] ${expanded() ? "font-medium text-dev-secondary" : "font-normal text-dev-metadata"}`}>
+          <Text class={`text-xs ${expanded() ? "font-medium text-dev-secondary" : "font-normal text-dev-metadata"}`}>
             {summary()}
           </Text>
         </Button>
@@ -371,7 +371,7 @@ export function TurnActivityRail(props: {
               class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-dev-hover"
             >
               <Icon name="chevronRight" size={11} color={token("dev-link")} />
-              <Text class="text-[11.5px] text-dev-link">
+              <Text class="text-xs text-dev-link">
                 {hiddenCount()} earlier {hiddenCount() === 1 ? "step" : "steps"}
               </Text>
             </Button>
@@ -383,7 +383,7 @@ export function TurnActivityRail(props: {
               class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-dev-hover"
             >
               <Icon name="chevron" size={11} color={token("dev-link")} />
-              <Text class="text-[11.5px] text-dev-link">Hide earlier steps</Text>
+              <Text class="text-xs text-dev-link">Hide earlier steps</Text>
             </Button>
           )}
           {renderRailItems(visibleRail())}

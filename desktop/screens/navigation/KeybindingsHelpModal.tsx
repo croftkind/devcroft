@@ -222,9 +222,9 @@ export function KeybindingsHelpModal(props: {
         <View class="h-[48px] shrink-0 flex-row items-center justify-between gap-2 border-b border-dev-outline bg-dev-glass-hover px-4">
           <View class="flex-row items-center gap-2">
             <Icon name="command" size={14} color={token("dev-link")} />
-            <Text class="text-[13.5px] font-semibold text-dev-foreground">Keyboard Shortcuts</Text>
+            <Text class="text-sm font-semibold text-dev-foreground">Keyboard Shortcuts</Text>
             <View class="rounded-md border border-dev-link/35 bg-dev-link/10 px-2 py-0.5">
-              <Text class="font-mono text-[10px] font-semibold text-dev-link">
+              <Text class="font-mono text-(length:--text-meta) font-semibold text-dev-link">
                 {navigationPreset() === "neovim" ? "Neovim Preset" : "Default Preset"}
               </Text>
             </View>
@@ -232,17 +232,17 @@ export function KeybindingsHelpModal(props: {
           <View class="flex-row items-center gap-1.5">
             <Button embedded
               accessibilityLabel="Open Keybindings Settings"
-              class="h-6 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
+              class="h-6 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-glass-hover"
               onPress={props.onOpenSettings}
             >
-              <Text class="text-[11px] font-medium text-dev-link">Customize…</Text>
+              <Text class="text-xs font-medium text-dev-link">Customize…</Text>
             </Button>
             <Button embedded
               accessibilityLabel="Close Keyboard Shortcuts Help"
-              class="h-6 items-center justify-center rounded border border-dev-outline px-1.5 hover:bg-dev-hover"
+              class="h-6 items-center justify-center rounded border border-dev-outline px-1.5 hover:bg-dev-glass-hover"
               onPress={props.onClose}
             >
-              <Text class="font-mono text-[10px] text-dev-muted">Esc</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-muted">Esc</Text>
             </Button>
           </View>
         </View>
@@ -256,15 +256,15 @@ export function KeybindingsHelpModal(props: {
             value={query()}
             onChange={({ value }) => query.set(value)}
             placeholder="Filter shortcuts by action, category, or key…"
-            class="h-full min-w-0 flex-1 text-[12px] text-dev-foreground placeholder:text-dev-caption"
+            class="h-full min-w-0 flex-1 text-xs text-dev-foreground placeholder:text-dev-caption"
           />
           {query() ? (
             <Button embedded
               accessibilityLabel="Clear shortcut filter"
-              class="rounded px-1.5 py-0.5 hover:bg-dev-hover"
+              class="rounded px-1.5 py-0.5 hover:bg-dev-glass-hover"
               onPress={() => query.set("")}
             >
-              <Text class="font-mono text-[10px] text-dev-muted">Clear</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-muted">Clear</Text>
             </Button>
           ) : null}
         </View>
@@ -277,13 +277,13 @@ export function KeybindingsHelpModal(props: {
           contentClass="gap-4 p-4"
         >
           {sections().length === 0 ? (
-            <Text class="py-8 text-center text-[12px] text-dev-muted">
+            <Text class="py-8 text-center text-xs text-dev-muted">
               No shortcuts match "{query()}".
             </Text>
           ) : (
             sections().map((section) => (
               <View class="gap-1.5">
-                <Text class="text-[10.5px] font-semibold uppercase tracking-wide text-dev-muted">
+                <Text class="text-(length:--text-meta) font-semibold uppercase tracking-wide text-dev-muted">
                   {section.title}
                 </Text>
                 <View class="overflow-hidden rounded-lg border border-dev-outline bg-dev-glass-hover">
@@ -294,13 +294,13 @@ export function KeybindingsHelpModal(props: {
                       }`}
                     >
                       <View class="min-w-0 flex-1">
-                        <Text class="text-[12px] text-dev-foreground">{row.title}</Text>
+                        <Text class="text-xs text-dev-foreground">{row.title}</Text>
                         {row.subtitle ? (
-                          <Text class="text-[10.5px] text-dev-caption">{row.subtitle}</Text>
+                          <Text class="text-(length:--text-meta) text-dev-caption">{row.subtitle}</Text>
                         ) : null}
                       </View>
                       <View class="shrink-0 rounded border border-dev-link/35 bg-dev-link/10 px-2 py-0.5">
-                        <Text class="font-mono text-[11px] font-medium text-dev-link">{row.binding}</Text>
+                        <Text class="font-mono text-(length:--text-meta) font-medium text-dev-link">{row.binding}</Text>
                       </View>
                     </View>
                   ))}

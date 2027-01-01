@@ -1,9 +1,9 @@
 import { platform, signal, Storage, token, type MacOsBackdrop, type ViewStyle } from "nsh";
 import { isAvailable as desktopAvailable, windowState } from "nsh/desktop";
+import { materialMode } from "./materialPolicy";
 import { popupTransitionClass } from "./motion";
 
 export const isMacos = platform.os === "macos";
-const legacy = isMacos && !(parseInt(platform.version, 10) >= 26);
 const preferenceKey = "devcroft.ui.opaqueSurfaces";
 export const opaqueSurfaces = signal(false);
 export const systemOpaqueSurfaces = signal(false);
@@ -18,33 +18,36 @@ export function setOpaqueSurfaces(value: boolean) {
 }
 
 export const isWindowInactive = () => desktopAvailable && windowState()?.focused === false;
-const solid = () => !isMacos || systemOpaqueSurfaces() || opaqueSurfaces() || isWindowInactive();
+const mode = () => materialMode(platform.os, platform.version, systemOpaqueSurfaces() || opaqueSurfaces(), !isWindowInactive());
+const solid = () => mode() === "solid";
 
 // Explicit AppKit materials take precedence over native glass, even on macOS 26+.
 export function legacyBackdrop(material: MacOsBackdrop["material"]) {
-  return legacy && !solid() ? {
+  return mode() === "vibrancy" ? {
     backdrop: { material, blending: "behindWindow", state: "followsWindowActiveState" } satisfies MacOsBackdrop,
   } : undefined;
 }
 
 export const chromePaneSurfaceClass = () => solid() ? "bg-dev-sidebar"
-  : legacy ? "bg-dev-legacy-chrome" : "bg-dev-pane-fill";
+  : mode() === "vibrancy" ? "bg-dev-legacy-chrome" : "bg-dev-pane-fill";
 export const rootWindowSurfaceClass = () => !isMacos ? "bg-dev-canvas" : solid() ? "bg-dev-sidebar" : "bg-transparent";
 
 export type GlassRole = "popup" | "dialog" | "toast" | "composer" | "drawer" | "control" | "group";
 
 export function materialStyle(role: GlassRole): ViewStyle {
+  const material = mode();
+  const legacy = material === "vibrancy";
   const pill = role === "control" || role === "group";
   const shape = { borderCurve: pill ? "circular" : "continuous" } as const;
-  if (solid()) return {
+  if (material === "solid") return {
     ...shape,
     backgroundColor: token(pill ? "dev-card" : role === "drawer" ? "dev-sidebar" : "popover"),
     boxShadow: pill ? `0 0 0 0.5px ${token("dev-glass-edge")}` : lift(),
   };
   if (pill) return {
     ...shape,
-    glassEffect: role === "control" ? "regular interactive" : "regular",
-    glassTintColor: token("dev-control-tint"),
+    glassEffect: legacy ? undefined : role === "control" && material === "interactive" ? "regular interactive" : "regular",
+    glassTintColor: legacy ? undefined : token("dev-control-tint"),
     backdropFilter: "blur(24px)",
     ...(legacy ? { backgroundColor: token("dev-toolbar") } : {}),
   };
@@ -54,8 +57,8 @@ export function materialStyle(role: GlassRole): ViewStyle {
     : role === "dialog" ? "dev-dialog-fill" : "dev-glass-fill";
   return {
     ...shape,
-    glassEffect: "regular",
-    glassTintColor: token(tint),
+    glassEffect: legacy ? undefined : "regular",
+    glassTintColor: legacy ? undefined : token(tint),
     backdropFilter: "blur(24px) saturate(1.4)",
     backgroundColor: token(wash),
     boxShadow: lift(),
@@ -66,7 +69,7 @@ function lift() {
   return `0 0 0 0.5px ${token("dev-glass-edge")}, 0 6px 18px ${token("dev-glass-shadow")}`;
 }
 
-export const popupClass = `overflow-hidden rounded-[14px] corner-squircle ${popupTransitionClass}`;
+export const popupClass = `overflow-hidden rounded-(--radius-popup) corner-squircle ${popupTransitionClass}`;
 export const glassControlStyle = () => materialStyle("control");
 export const overlayPaneGlassStyle = () => materialStyle("drawer");
 

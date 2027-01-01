@@ -5,8 +5,8 @@ import { Input, Text } from "./fontScale";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { toolbarButtonClass } from "./workspaceUI";
 
-const labelClass = "text-[12px] font-medium text-dev-body";
-const fieldClass = "min-w-0 rounded-lg border border-dev-outline bg-dev-panel px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-caption";
+const labelClass = "text-xs font-medium text-dev-body";
+const fieldClass = "min-w-0 rounded-lg border border-dev-outline bg-dev-panel px-2.5 text-xs text-dev-foreground placeholder:text-dev-caption";
 
 type TaskFormProps = {
   workspaceId: string;
@@ -47,12 +47,12 @@ export function TaskForm(props: TaskFormProps & { modal?: boolean }) {
   }));
   return (
       <View accessibilityLabel={heading + " form"} class={`shrink-0 gap-3 p-4 ${props.modal ? "" : "rounded-xl border border-dev-outline bg-dev-card"}`}>
-        <Text class="text-[15px] font-semibold text-dev-foreground">{heading}</Text>
+        <Text class="text-(length:--text-heading) font-semibold text-dev-foreground">{heading}</Text>
         <Input autoFocus accessibilityLabel={label} placeholder={label} class={`${fieldClass} h-8`}
           onChange={({ value: next }) => title.set(next)} onSubmit={submit} readonly={props.busy} />
         <TaskDescriptionEditor workspaceId={props.workspaceId} label="New task description"
           markdown={description()} busy={props.busy} onChange={description.set} onPending={pending.set} />
-        {!!props.error && <Text role="alert" class="text-[12px] text-dev-error">{props.error}</Text>}
+        {!!props.error && <Text role="alert" class="text-xs text-dev-error">{props.error}</Text>}
         <View class="flex-row justify-end gap-2">
           <Button embedded accessibilityLabel={props.subtask ? "Cancel subtask" : "Cancel new task"} class={toolbarButtonClass} disabled={props.busy} onPress={cancel}><Text class={labelClass}>Cancel</Text></Button>
           <Button embedded class={toolbarButtonClass} disabled={props.busy || pending() || !title().trim()} accessibilityLabel={heading} onPress={submit}>

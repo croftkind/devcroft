@@ -64,6 +64,9 @@ export const MOTION_SCALE = {
  *   disabled when `reduceMotion()` is true.
  * - Dialogs (`desktop/ui/Overlay.tsx`):
  *   `dialogAnimation()` returns `"fade"` normally and `"none"` when `reduceMotion()` is true.
+ * - Inline composer suggestions: use the row wash for pointer and keyboard selection.
+ *   Reveal the selected row instantly so repeated arrow presses stay synchronized.
+ * - Scroll-to-top: animate only when the user allows motion.
  * - Pane layout toggles (`WorkspaceLayout.tsx` sidebar, inspector, terminal drawer, zen mode):
  *   `animateLayout("pane")` runs a 200ms `LayoutAnimation` on user-triggered toggles, no-op when `reduceMotion()` is true.
  * - Live indicators (`Spinner` in `workspaceUI.tsx`, `UnreadResult` in `SidebarConversationRow.tsx`):

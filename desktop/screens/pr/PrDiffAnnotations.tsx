@@ -29,7 +29,7 @@ export function createPrDiffAnnotations(controller: PrController) {
       const { path, range } = selected;
       return (
         <View accessibilityLabel="Selected diff lines" class="mx-2 my-1 flex-row flex-wrap items-center justify-end gap-1 rounded-md border border-dev-link/35 bg-dev-card px-2 py-1">
-          <Text class="mr-auto font-mono text-[10.5px] text-dev-link">
+          <Text class="mr-auto font-mono text-(length:--text-meta) text-dev-link">
             Selected {formatLineLabel(toGitHubSide(range.side), range.startLine, range.endLine)}
           </Text>
           <Button embedded accessibilityLabel="Clear selected diff lines" onPress={clearLineSelection} class="h-6 items-center justify-center rounded px-1.5 hover:bg-dev-hover">
@@ -41,7 +41,7 @@ export function createPrDiffAnnotations(controller: PrController) {
           </Button>
           <Button embedded accessibilityLabel="Reference selected diff lines in chat" onPress={() => void attachDiffAnchor(path, range)} class={primaryClass}>
             <Icon name="clip" size={11} color={token("primary-foreground")} />
-            <Text class="text-[11px] font-semibold text-primary-foreground">Reference in chat</Text>
+            <Text class="text-xs font-semibold text-primary-foreground">Reference in chat</Text>
           </Button>
         </View>
       );
@@ -55,7 +55,7 @@ export function createPrDiffAnnotations(controller: PrController) {
       return (
         <View accessibilityLabel="Inline review comment composer" class="mx-2 my-1.5 gap-2 rounded-lg border border-dev-link/35 bg-dev-on-primary p-2.5">
           <View class="flex-row items-center justify-between gap-2">
-            <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] font-medium text-dev-link">
+            <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) font-medium text-dev-link">
               New review draft · {path.split("/").pop()}:{label}
             </Text>
           </View>
@@ -67,7 +67,7 @@ export function createPrDiffAnnotations(controller: PrController) {
             value={composerBody()}
             onChange={({ value }) => composerBody.set(value)}
             placeholder="Write an inline review comment…"
-            class="min-h-[50px] rounded-md border border-dev-outline bg-dev-canvas px-2 py-1.5 text-[12px] text-dev-foreground placeholder:text-dev-caption"
+            class="min-h-[50px] rounded-md border border-dev-outline bg-dev-canvas px-2 py-1.5 text-xs text-dev-foreground placeholder:text-dev-caption"
           />
           <View class="flex-row items-center justify-end gap-1.5">
             <Button embedded
@@ -84,7 +84,7 @@ export function createPrDiffAnnotations(controller: PrController) {
               onPress={() => void saveNewDraft()}
               class={primaryClass}
             >
-              <Text class="text-[11px] font-semibold text-primary-foreground">Add Draft Comment</Text>
+              <Text class="text-xs font-semibold text-primary-foreground">Add Draft Comment</Text>
             </Button>
           </View>
         </View>
@@ -106,15 +106,15 @@ export function createPrDiffAnnotations(controller: PrController) {
       return (
         <View class="mx-2 my-1.5 rounded-lg border border-dev-outline bg-dev-panel">
           <View class="flex-row flex-wrap items-center gap-1.5 border-b border-dev-outline px-2.5 py-1">
-            <Text class="text-[11px] font-semibold text-dev-foreground">{root.author || "Reviewer"}</Text>
-            {!isResolved && <Text class="font-mono text-[10px] text-dev-caution">Unresolved</Text>}
+            <Text class="text-xs font-semibold text-dev-foreground">{root.author || "Reviewer"}</Text>
+            {!isResolved && <Text class="font-mono text-(length:--text-meta) text-dev-caution">Unresolved</Text>}
             {isOutdated && (
-              <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5 text-[10px] text-dev-caution">Outdated</Text>
+              <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5 text-(length:--text-meta) text-dev-caution">Outdated</Text>
             )}
             {isResolved && (
-              <Text class="rounded border border-dev-positive/35 bg-dev-positive/10 px-1.5 py-0.5 text-[10px] text-dev-positive">Resolved</Text>
+              <Text class="rounded border border-dev-positive/35 bg-dev-positive/10 px-1.5 py-0.5 text-(length:--text-meta) text-dev-positive">Resolved</Text>
             )}
-            {!!root.createdAtMs && <Text class="font-mono text-[10px] text-dev-caption">{formatRelativeTime(root.createdAtMs)}</Text>}
+            {!!root.createdAtMs && <Text class="font-mono text-(length:--text-meta) text-dev-caption">{formatRelativeTime(root.createdAtMs)}</Text>}
             <View class="min-w-0 flex-1" />
             <Button embedded
               accessibilityLabel={`Reply to review thread by ${root.author || "reviewer"}`}
@@ -130,7 +130,7 @@ export function createPrDiffAnnotations(controller: PrController) {
               }}
               class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-dev-hover disabled:opacity-45"
             >
-              <Text class="text-[10.5px] text-dev-secondary">{isReplying ? "Cancel" : "Reply"}</Text>
+              <Text class="text-(length:--text-meta) text-dev-secondary">{isReplying ? "Cancel" : "Reply"}</Text>
             </Button>
             {!!threadId && (
               <Button embedded
@@ -140,7 +140,7 @@ export function createPrDiffAnnotations(controller: PrController) {
                 class="h-5 flex-row items-center gap-1 rounded border border-dev-outline px-1.5 hover:bg-dev-hover disabled:opacity-45"
               >
                 <Icon name="check" size={10} color={isResolved ? token("dev-muted") : token("dev-positive")} />
-                <Text class="text-[10.5px] text-dev-body">
+                <Text class="text-(length:--text-meta) text-dev-body">
                   {isBusy ? "…" : isResolved ? "Unresolve" : "Resolve"}
                 </Text>
               </Button>
@@ -152,7 +152,7 @@ export function createPrDiffAnnotations(controller: PrController) {
                 class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-dev-hover"
               >
                 <Icon name="clip" size={11} color={token("dev-muted")} />
-                <Text class="text-[10.5px] text-dev-secondary">Ref</Text>
+                <Text class="text-(length:--text-meta) text-dev-secondary">Ref</Text>
               </Button>
             )}
             {!!root.url && <IconButton label="Open comment on GitHub" icon="externalLink" iconSize={11} class="h-5 w-5" onPress={() => void openUrl(root.url).catch(() => {})} />}
@@ -161,11 +161,11 @@ export function createPrDiffAnnotations(controller: PrController) {
             <View class={idx > 0 ? "border-t border-dev-outline px-2.5 py-1.5" : "px-2.5 py-1.5"}>
               {idx > 0 && (
                 <View class="mb-0.5 flex-row items-center gap-1.5">
-                  <Text class="text-[10.5px] font-semibold text-dev-body">{comment.author || "Reviewer"}</Text>
-                  {!!comment.createdAtMs && <Text class="font-mono text-[9.5px] text-dev-caption">{formatRelativeTime(comment.createdAtMs)}</Text>}
+                  <Text class="text-(length:--text-meta) font-semibold text-dev-body">{comment.author || "Reviewer"}</Text>
+                  {!!comment.createdAtMs && <Text class="font-mono text-(length:--text-meta) text-dev-caption">{formatRelativeTime(comment.createdAtMs)}</Text>}
                 </View>
               )}
-              <Text class="text-[12px] leading-[18px] text-dev-body">{comment.body}</Text>
+              <Text class="text-xs leading-[18px] text-dev-body">{comment.body}</Text>
             </View>
           ))}
           {isReplying && (
@@ -177,7 +177,7 @@ export function createPrDiffAnnotations(controller: PrController) {
                 onChange={({ value }) => replyDraft.set(value)}
                 placeholder="Write a reply…"
                 readonly={isBusy}
-                class="h-14 rounded-md border border-dev-outline bg-dev-canvas p-2 text-[12px] text-dev-foreground placeholder:text-dev-caption"
+                class="h-14 rounded-md border border-dev-outline bg-dev-canvas p-2 text-xs text-dev-foreground placeholder:text-dev-caption"
               />
               <View class="flex-row items-center justify-end gap-1.5">
                 <Button accessibilityLabel="Cancel" embedded
@@ -193,7 +193,7 @@ export function createPrDiffAnnotations(controller: PrController) {
                   onPress={() => void submitThreadReply(threadKey, threadId, root.commentId)}
                   class={primaryClass}
                 >
-                  <Text class="text-[11px] font-semibold text-primary-foreground">{isBusy ? "Sending…" : "Reply"}</Text>
+                  <Text class="text-xs font-semibold text-primary-foreground">{isBusy ? "Sending…" : "Reply"}</Text>
                 </Button>
               </View>
             </View>
@@ -224,21 +224,21 @@ export function createPrDiffAnnotations(controller: PrController) {
         >
           <View class="flex-row flex-wrap items-center gap-1.5 border-b border-dev-violet/35 px-2.5 py-1">
             <Icon name="edit" size={11} color={token("dev-violet")} />
-            <Text class="text-[11px] font-medium text-dev-violet">{isAgent ? "Agent draft" : "Your Draft"}</Text>
-            <Text class="font-mono text-[10.5px] text-dev-muted">{rangeLabel}</Text>
+            <Text class="text-xs font-medium text-dev-violet">{isAgent ? "Agent draft" : "Your Draft"}</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-muted">{rangeLabel}</Text>
             {isQueued && !isSubmitting && (
-              <Text class="rounded bg-dev-violet/10 px-1 font-mono text-[10px] text-dev-violet">Queued for GitHub review</Text>
+              <Text class="rounded bg-dev-violet/10 px-1 font-mono text-(length:--text-meta) text-dev-violet">Queued for GitHub review</Text>
             )}
             {isOutdated && (
-              <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5 text-[10px] text-dev-caution">Outdated</Text>
+              <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-1.5 py-0.5 text-(length:--text-meta) text-dev-caution">Outdated</Text>
             )}
             {isSubmitting && (
-              <Text class="rounded border border-dev-link/35 bg-dev-link/10 px-1.5 py-0.5 text-[10px] text-dev-link">Submitting…</Text>
+              <Text class="rounded border border-dev-link/35 bg-dev-link/10 px-1.5 py-0.5 text-(length:--text-meta) text-dev-link">Submitting…</Text>
             )}
           </View>
 
           {!!draft.submitError && (
-            <Text role="alert" class="px-2.5 pt-1 text-[11px] text-dev-error">{draft.submitError}</Text>
+            <Text role="alert" class="px-2.5 pt-1 text-xs text-dev-error">{draft.submitError}</Text>
           )}
 
           {isEditing ? (
@@ -248,14 +248,14 @@ export function createPrDiffAnnotations(controller: PrController) {
                 multiline
                 value={editingDraftBody()}
                 onChange={({ value }) => editingDraftBody.set(value)}
-                class="min-h-[60px] rounded-md border border-dev-link/35 bg-dev-panel px-2 py-1.5 text-[12px] text-dev-foreground"
+                class="min-h-[60px] rounded-md border border-dev-link/35 bg-dev-panel px-2 py-1.5 text-xs text-dev-foreground"
               />
               <View class="flex-row items-center justify-end gap-1.5">
                 <Button accessibilityLabel="Cancel" embedded
                   class="h-6 items-center justify-center rounded border border-dev-outline px-2 hover:bg-dev-hover"
                   onPress={() => { editingDraftId.set(""); editingDraftBody.set(""); }}
                 >
-                  <Text class="text-[11px] text-dev-secondary">Cancel</Text>
+                  <Text class="text-xs text-dev-secondary">Cancel</Text>
                 </Button>
                 <Button embedded
                   accessibilityLabel="Save edited draft"
@@ -263,12 +263,12 @@ export function createPrDiffAnnotations(controller: PrController) {
                   class="h-6 items-center justify-center rounded bg-dev-link px-2.5 hover:bg-dev-link"
                   onPress={() => void saveEditedDraft(draft)}
                 >
-                  <Text class="text-[11px] font-medium text-dev-foreground">Save</Text>
+                  <Text class="text-xs font-medium text-dev-foreground">Save</Text>
                 </Button>
               </View>
             </View>
           ) : (
-            <Text class="px-2.5 py-1.5 text-[12px] leading-[18px] text-dev-foreground">{draft.body}</Text>
+            <Text class="px-2.5 py-1.5 text-xs leading-[18px] text-dev-foreground">{draft.body}</Text>
           )}
           {!isEditing && !isSubmitting && (
             <View class="flex-row flex-wrap items-center gap-1 border-t border-dev-violet/35 px-2.5 py-1">
@@ -285,7 +285,7 @@ export function createPrDiffAnnotations(controller: PrController) {
                 class="h-6 items-center justify-center rounded border border-dev-outline px-1.5 hover:bg-dev-hover selected:border-dev-violet/35 selected:bg-dev-violet/10"
                 onPress={() => queuedDraftIds.update((prev) => ({ ...prev, [draft.draftId]: !prev[draft.draftId] }))}
               >
-                <Text class={isQueued ? "text-[11px] text-dev-violet" : controlText}>{isQueued ? "Unqueue" : "Queue"}</Text>
+                <Text class={isQueued ? "text-xs text-dev-violet" : controlText}>{isQueued ? "Unqueue" : "Queue"}</Text>
               </Button>
               <View class="min-w-0 flex-1" />
               <Button embedded
@@ -294,7 +294,7 @@ export function createPrDiffAnnotations(controller: PrController) {
                 class="h-6 items-center justify-center rounded border border-dev-positive/35 bg-dev-positive/10 px-1.5 hover:bg-dev-positive/20 disabled:opacity-50"
                 onPress={() => void postSingleDraft(draft)}
               >
-                <Text class="text-[11px] text-dev-positive">Post to GitHub</Text>
+                <Text class="text-xs text-dev-positive">Post to GitHub</Text>
               </Button>
               <Button embedded
                 accessibilityLabel={`Discard draft ${draft.draftId}`}

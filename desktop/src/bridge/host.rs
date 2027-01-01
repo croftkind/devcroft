@@ -321,6 +321,46 @@ pub struct AppSavePastedImageInput {
     pub data: String,
 }
 
+/// Owns the notification registration for one mounted desktop application.
+#[class(interface)]
+pub struct DisplayObserver {
+    unsubscribe: Option<Box<dyn FnOnce()>>,
+}
+
+#[class]
+impl DisplayObserver {
+    /// Stop observing accessibility display changes.
+    pub fn close(&mut self) {
+        if let Some(remove) = self.unsubscribe.take() {
+            remove();
+        }
+    }
+}
+
+#[test]
+fn display_observer_unsubscribes_once_on_close_or_drop() {
+    use std::{cell::Cell, rc::Rc};
+    let calls = Rc::new(Cell::new(0));
+    for close in [true, false] {
+        let count = calls.clone();
+        let mut observer = DisplayObserver {
+            unsubscribe: Some(Box::new(move || count.set(count.get() + 1))),
+        };
+        if close {
+            observer.close();
+            observer.close();
+            assert_eq!(calls.get(), 1);
+        }
+    }
+    assert_eq!(calls.get(), 2);
+}
+
+impl Drop for DisplayObserver {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 /// Host lifecycle, data directory, profile management, and native desktop helpers.
 #[module]
 pub struct HostBridge;
@@ -337,6 +377,42 @@ impl HostBridge {
         }
         #[cfg(not(target_os = "macos"))]
         false
+    }
+
+    /// Notify the UI even when System Settings changes without a focus transition.
+    pub fn observe_display_options(on_change: Callback<bool>) -> DisplayObserver {
+        #[cfg(target_os = "macos")]
+        {
+            use nsh_platform_macos::objc2_app_kit::{
+                NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+            };
+            use nsh_platform_macos::objc2_foundation::NSNotification;
+            let center = NSWorkspace::sharedWorkspace().notificationCenter();
+            let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+                on_change.post(Self::prefers_opaque_surfaces());
+            });
+            // SAFETY: AppKit supplies the notification argument. The center copies
+            // the block, which owns its callback and only posts to the JS runtime.
+            let observer = unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                    None,
+                    None,
+                    &block,
+                )
+            };
+            DisplayObserver {
+                // SAFETY: this is the token returned by this center, removed once.
+                unsubscribe: Some(Box::new(move || unsafe {
+                    center.removeObserver(observer.as_ref())
+                })),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = on_change;
+            DisplayObserver { unsubscribe: None }
+        }
     }
 
     /// Connects to the local host daemon, starting it if needed.

@@ -48,7 +48,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
     >
       <Icon name="eye" size={12} color={pr.watched ? token("dev-link") : token("dev-muted")} />
       {!iconOnly && (
-        <Text class={pr.watched ? "text-[11px] text-dev-link" : controlText}>{pr.watched ? "Watching" : "Watch"}</Text>
+        <Text class={pr.watched ? "text-xs text-dev-link" : controlText}>{pr.watched ? "Watching" : "Watch"}</Text>
       )}
     </Button>
   );
@@ -87,7 +87,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
               placeholder="Filter changed files…"
               autoCorrect={false}
               autoCapitalize="none"
-              class="h-full min-w-0 flex-1 text-[11.5px] text-dev-foreground placeholder:text-dev-caption"
+              class="h-full min-w-0 flex-1 text-xs text-dev-foreground placeholder:text-dev-caption"
             />
             {fileSearch() ? (
               <IconButton label="Clear file filter" icon="close" iconSize={10} class="h-5 w-5" onPress={() => fileSearch.set("")} />
@@ -103,8 +103,8 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
             onPress={() => fileTab.set("files")}
             class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md hover:bg-dev-hover selected:bg-dev-selected"
           >
-            <Text class="text-[11px] font-medium text-dev-body">Files</Text>
-            <Text class="font-mono text-[10px] text-dev-muted">{diff()?.files.length ?? 0}</Text>
+            <Text class="text-xs font-medium text-dev-body">Files</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-muted">{diff()?.files.length ?? 0}</Text>
           </Button>
           <Button embedded
             accessibilityLabel="Unresolved threads"
@@ -112,14 +112,14 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
             onPress={() => fileTab.set("unresolved")}
             class="h-6 flex-1 flex-row items-center justify-center gap-1 rounded-md hover:bg-dev-hover selected:bg-dev-selected"
           >
-            <Text class="text-[11px] text-dev-secondary">Unresolved</Text>
+            <Text class="text-xs text-dev-secondary">Unresolved</Text>
             {unresolvedThreads().length > 0 && <CountBadge count={unresolvedThreads().length} />}
           </Button>
         </View>
         <View class="gap-1.5 rounded-lg border border-dev-divider bg-dev-canvas p-2">
           <View class="flex-row items-center justify-between gap-1">
-            <Text class="text-[10.5px] text-dev-muted">Review progress</Text>
-            <Text class="font-mono text-[10px] text-dev-muted">{viewedCount()}/{diff()?.files.length ?? 0} viewed</Text>
+            <Text class="text-(length:--text-meta) text-dev-muted">Review progress</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-muted">{viewedCount()}/{diff()?.files.length ?? 0} viewed</Text>
           </View>
           <View class="h-[3px] overflow-hidden rounded-full bg-dev-selected">
             <View class="h-full rounded-full bg-success" style={{ width: `${100 * viewedCount() / Math.max(1, diff()?.files.length ?? 0)}%` }} />
@@ -132,7 +132,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
           <View class="gap-1 p-2">
             <View class="flex-row items-center gap-1.5 px-1 py-1">
               <Icon name="folder" size={12} color={token("dev-link")} />
-              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] text-dev-body">{selectedPr()?.repoName || "Changed files"}</Text>
+              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-dev-body">{selectedPr()?.repoName || "Changed files"}</Text>
               <DiffTotals additions={totals().additions} deletions={totals().deletions} />
             </View>
             <FileTree
@@ -158,9 +158,9 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                     {viewed()
                       ? <Icon name="checkCircle" size={12} color={token("dev-positive")} />
                       : <FileLanguageIcon name={name} size={13} />}
-                    <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-[10.5px] ${viewed() ? "text-dev-muted" : "text-dev-body"}`}>{name}</Text>
+                    <Text class={`min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) ${viewed() ? "text-dev-muted" : "text-dev-body"}`}>{name}</Text>
                     {unresolvedCount() > 0 && <><Icon name="bubble" size={10} color={token("dev-caution")} /><CountBadge count={unresolvedCount()} /></>}
-                    {draftCount() > 0 && <Text class="shrink-0 rounded bg-dev-violet/10 px-1 font-mono text-[10px] text-dev-violet">{draftCount()}</Text>}
+                    {draftCount() > 0 && <Text class="shrink-0 rounded bg-dev-violet/10 px-1 font-mono text-(length:--text-meta) text-dev-violet">{draftCount()}</Text>}
                     <DiffTotals additions={file.additions} deletions={file.deletions} />
                   </Button>
                 );
@@ -169,7 +169,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
           </View>
         ) : (
           <View class="gap-1 p-2">
-            {unresolvedThreads().length === 0 && <Text class="px-1 py-2 text-[11.5px] text-dev-muted">No unresolved threads.</Text>}
+            {unresolvedThreads().length === 0 && <Text class="px-1 py-2 text-xs text-dev-muted">No unresolved threads.</Text>}
             <Each of={unresolvedThreads()} key={(comment) => comment.threadId || comment.commentId}>
               {(comment) => {
                 const inDiff = () => diff()?.files.some((file) => file.path === comment().filePath);
@@ -186,9 +186,9 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                     }}
                     class="gap-0.5 rounded-md border border-dev-caution/35 bg-dev-panel px-2 py-1.5 hover:bg-dev-caution/20"
                   >
-                    <Text class="line-clamp-1 font-mono text-[10px] text-dev-caution">{comment().filePath}:{comment().line}</Text>
-                    <Text class="line-clamp-1 text-[10px] font-semibold text-dev-body">{comment().author || "Reviewer"}</Text>
-                    <Text class="line-clamp-2 text-[11px] text-dev-secondary">{comment().body}</Text>
+                    <Text class="line-clamp-1 font-mono text-(length:--text-meta) text-dev-caution">{comment().filePath}:{comment().line}</Text>
+                    <Text class="line-clamp-1 text-(length:--text-meta) font-semibold text-dev-body">{comment().author || "Reviewer"}</Text>
+                    <Text class="line-clamp-2 text-xs text-dev-secondary">{comment().body}</Text>
                   </Button>
                 );
               }}
@@ -356,7 +356,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
         onTouchEndCapture={finishPointerSelection}
         onTouchCancelCapture={finishPointerSelection}
         onMouseUp={finishPointerSelection}
-        class={`shrink-0 overflow-hidden rounded-[10px] border bg-dev-canvas ${activeFile()?.path === path ? "border-dev-outline" : "border-dev-outline"}`}
+        class={`shrink-0 overflow-hidden rounded-(--radius-row) border bg-dev-canvas ${activeFile()?.path === path ? "border-dev-outline" : "border-dev-outline"}`}
       >
         <View class={`flex-row flex-wrap items-center justify-between gap-1 bg-dev-panel px-2 py-1 ${collapsed() ? "" : "border-b border-dev-outline"}`}>
           <Button embedded
@@ -368,11 +368,11 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
             class="h-6 min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 hover:bg-dev-hover"
           >
             <Icon name={collapsed() ? "right" : "chevron"} size={12} color={token("dev-muted")} />
-            <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11.5px] font-medium text-dev-foreground">{path}</Text>
+            <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) font-medium text-dev-foreground">{path}</Text>
             <DiffTotals additions={props.file.additions} deletions={props.file.deletions} />
             {(unresolvedByFile().get(path)?.length ?? 0) > 0 && <CountBadge count={unresolvedByFile().get(path)!.length} label="unresolved" />}
             {fileDraftCount() > 0 && (
-              <Text class="shrink-0 rounded border border-dev-violet/35 bg-dev-violet/10 px-1 font-mono text-[10px] text-dev-violet">
+              <Text class="shrink-0 rounded border border-dev-violet/35 bg-dev-violet/10 px-1 font-mono text-(length:--text-meta) text-dev-violet">
                 {fileDraftCount()} {fileDraftCount() === 1 ? "draft" : "drafts"}
               </Text>
             )}
@@ -423,7 +423,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
               >
                 {viewedFiles()?.has(path) && <Icon name="check" size={9} color={token("success-foreground")} />}
               </View>
-              <Text class={viewedFiles()?.has(path) ? "text-[11px] font-medium text-dev-positive" : controlText}>Viewed</Text>
+              <Text class={viewedFiles()?.has(path) ? "text-xs font-medium text-dev-positive" : controlText}>Viewed</Text>
             </Button>
           </View>
         </View>
@@ -447,7 +447,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
               classes={{
                 lineAdded: "bg-dev-positive/10",
                 lineDeleted: "bg-dev-negative/10",
-                separator: "border-y border-dev-outline bg-dev-canvas font-mono text-[10.5px] text-dev-link",
+                separator: "border-y border-dev-outline bg-dev-canvas font-mono text-(length:--text-meta) text-dev-link",
               }}
               annotations={annotations()}
               renderAnnotation={renderAnnotationCard}
@@ -462,7 +462,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
               }}
             />
         ) : (
-          <Text class="px-3 py-2 text-[11.5px] text-dev-muted">No textual changes in this file.</Text>
+          <Text class="px-3 py-2 text-xs text-dev-muted">No textual changes in this file.</Text>
         ))}
       </View>
     );
@@ -480,17 +480,17 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
     >
       <View class="min-w-0 gap-2.5 px-4 py-2.5">
         {!!selectedPr()?.body && (
-          <View class="overflow-hidden rounded-[10px] border border-dev-divider bg-dev-panel">
+          <View class="overflow-hidden rounded-(--radius-row) border border-dev-divider bg-dev-panel">
             <Button embedded accessibilityLabel="Toggle PR description" class="h-8 flex-row items-center gap-2 px-3" onPress={() => descriptionOpen.update((v) => !v)}>
               <Icon name={descriptionOpen() ? "chevron" : "right"} size={11} />
-              <Text class="text-[12px] font-medium text-dev-body">Description</Text>
-              <Text class="font-mono text-[10.5px] text-dev-subtle">@{selectedPr()?.author} · {formatRelativeTime(selectedPr()?.updatedAtMs ?? 0)}</Text>
+              <Text class="text-xs font-medium text-dev-body">Description</Text>
+              <Text class="font-mono text-(length:--text-meta) text-dev-subtle">@{selectedPr()?.author} · {formatRelativeTime(selectedPr()?.updatedAtMs ?? 0)}</Text>
             </Button>
             {descriptionOpen() && <View class="border-t border-dev-divider p-3">
               <TextView classes={{
-                root: "gap-2 text-[12.5px] leading-[19px] text-dev-secondary",
-                paragraph: "m-0 text-[12.5px] leading-[19px] text-dev-secondary",
-                code: "rounded bg-dev-inline-code px-1 font-mono text-[11.5px] text-dev-body",
+                root: "gap-2 text-(length:--text-ui) leading-[19px] text-dev-secondary",
+                paragraph: "m-0 text-(length:--text-ui) leading-[19px] text-dev-secondary",
+                code: "rounded bg-dev-inline-code px-1 font-mono text-(length:--text-meta) text-dev-body",
               }} markdown={selectedPr()!.body} options={{ html: false, images: false }} selectable links="report" />
             </View>}
           </View>
@@ -499,8 +499,8 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
           <View class="gap-1.5">
             {generalComments().map((comment) => (
               <View class="gap-0.5 rounded-md border border-dev-outline bg-dev-panel px-2.5 py-2">
-                <Text class="text-[11px] font-semibold text-dev-body">@{comment.author || "reviewer"}</Text>
-                <Text class="text-[11.5px] text-dev-secondary">{comment.body}</Text>
+                <Text class="text-xs font-semibold text-dev-body">@{comment.author || "reviewer"}</Text>
+                <Text class="text-xs text-dev-secondary">{comment.body}</Text>
               </View>
             ))}
           </View>
@@ -509,7 +509,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
           {(file) => <ReviewDiffFile file={file()} />}
         </Each>
         {(diff()?.files.length ?? 0) === 0 && (
-          <Text class="px-3 py-5 text-center text-[12px] text-dev-muted">
+          <Text class="px-3 py-5 text-center text-xs text-dev-muted">
             {loadingDetail() ? "Loading pull request diff…" : "No diff files available for this pull request."}
           </Text>
         )}
@@ -524,11 +524,11 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
         <View class="min-w-0 flex-1 items-center justify-center gap-2 p-4">
           {detailError() ? (
             <>
-              <Text role="alert" class="text-center text-[12px] text-dev-error">{detailError()}</Text>
+              <Text role="alert" class="text-center text-xs text-dev-error">{detailError()}</Text>
               <Button accessibilityLabel="Retry pull request" embedded class={controlClass} onPress={() => void loadPrDetail(selectedPrId())}><Text class={controlText}>Retry pull request</Text></Button>
             </>
           ) : (
-            <Text class="text-[12px] text-dev-muted">{selectedPrId() ? "Loading pull request…" : "Select a pull request to review."}</Text>
+            <Text class="text-xs text-dev-muted">{selectedPrId() ? "Loading pull request…" : "Select a pull request to review."}</Text>
           )}
         </View>
       );
@@ -572,7 +572,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                   class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2 hover:bg-dev-positive/20 selected:bg-dev-positive/10 disabled:opacity-45"
                 >
                   <Icon name="check" size={11} color={token("dev-positive")} />
-                  <Text class="text-[11px] font-medium text-dev-positive">Merge</Text>
+                  <Text class="text-xs font-medium text-dev-positive">Merge</Text>
                 </Button>
               )}
               {rollup && (
@@ -584,7 +584,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                       onPress={() => void submitRerunChecks(true)}
                       class="h-5 rounded border border-dev-negative/35 bg-dev-negative/10 px-1.5 hover:bg-dev-negative/20 disabled:opacity-45"
                     >
-                      <Text class="text-[10px] text-dev-error-label">{rerunningChecks() ? "Re-running…" : "Re-run failed"}</Text>
+                      <Text class="text-(length:--text-meta) text-dev-error-label">{rerunningChecks() ? "Re-running…" : "Re-run failed"}</Text>
                     </Button>
                   )}
                   <Button embedded
@@ -593,14 +593,14 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                     onPress={() => void submitRerunChecks(false)}
                     class="h-5 rounded border border-dev-outline bg-dev-card px-1.5 hover:bg-dev-hover disabled:opacity-45"
                   >
-                    <Text class="text-[10px] text-dev-secondary">{rerunningChecks() ? "Re-running…" : "Re-run CI"}</Text>
+                    <Text class="text-(length:--text-meta) text-dev-secondary">{rerunningChecks() ? "Re-running…" : "Re-run CI"}</Text>
                   </Button>
                 </View>
               )}
-              <Text class="text-[11px]" style={{ color: badge.color }}>{badge.label}</Text>
-              {!!pr.repoName && <Text class="font-mono text-[10.5px] text-dev-secondary">{pr.repoName}</Text>}
-              {!!pr.author && <Text class="text-[10.5px] text-dev-muted">@{pr.author}</Text>}
-              <Text class="min-w-0 line-clamp-1 rounded border border-dev-outline bg-dev-panel px-1 font-mono text-[10px] text-dev-muted">{pr.headRef} → {pr.baseRef}</Text>
+              <Text class="text-xs" style={{ color: badge.color }}>{badge.label}</Text>
+              {!!pr.repoName && <Text class="font-mono text-(length:--text-meta) text-dev-secondary">{pr.repoName}</Text>}
+              {!!pr.author && <Text class="text-(length:--text-meta) text-dev-muted">@{pr.author}</Text>}
+              <Text class="min-w-0 line-clamp-1 rounded border border-dev-outline bg-dev-panel px-1 font-mono text-(length:--text-meta) text-dev-muted">{pr.headRef} → {pr.baseRef}</Text>
               <TaskLinkMenu workspaceId={workspaceId()} entityId={pr.pullRequestId} kind="pull request"
                 linkedTaskIds={pr.taskIds} onLinked={(taskId) => {
                   const addTask = (record: PullRequestDto) => record.taskIds.includes(taskId)
@@ -608,11 +608,11 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                   selectedPr.update((record) => record?.pullRequestId === pr.pullRequestId ? addTask(record) : record);
                   prs.update((records) => records.map((record) => record.pullRequestId === pr.pullRequestId ? addTask(record) : record));
                 }} />
-              {decision && <Text class="rounded border px-1 text-[10px]" style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}>{decision.label}</Text>}
+              {decision && <Text class="rounded border px-1 text-(length:--text-meta)" style={{ color: decision.color, backgroundColor: decision.bg, borderColor: decision.border }}>{decision.label}</Text>}
               {!!pr.url && <IconButton label="Open PR on GitHub" icon="externalLink" iconSize={12} class="h-5 w-5" onPress={() => void openUrl(pr.url).catch(() => detailError.set("Could not open PR in browser."))} />}
               {generalComments().length > 0 && (
                 <Button embedded accessibilityLabel="Toggle general PR comments" onPress={() => showGeneralComments.update((value) => !value)} class="h-5 items-center justify-center rounded px-1 hover:bg-dev-hover">
-                  <Text class="text-[10.5px] text-dev-link">{showGeneralComments() ? "Hide" : "Show"} {generalComments().length} general {generalComments().length === 1 ? "comment" : "comments"}</Text>
+                  <Text class="text-(length:--text-meta) text-dev-link">{showGeneralComments() ? "Hide" : "Show"} {generalComments().length} general {generalComments().length === 1 ? "comment" : "comments"}</Text>
                 </Button>
               )}
               <View class="min-w-0 flex-1" />
@@ -624,7 +624,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
 
           {mergeBarOpen() && pr.state === "open" && !pr.isDraft && (
             <View class="flex-row flex-wrap items-center gap-2 rounded-lg border border-dev-positive/35 bg-dev-positive/10 px-2.5 py-2">
-              <Text class="text-[11.5px] font-medium text-dev-positive">Merge #{pr.prNumber}</Text>
+              <Text class="text-xs font-medium text-dev-positive">Merge #{pr.prNumber}</Text>
               <View class="flex-row items-center rounded-md border border-dev-positive/35 bg-dev-panel p-0.5">
                 {(["squash", "merge", "rebase"] as const).map((method) => (
                   <Button embedded
@@ -634,7 +634,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                     onPress={() => mergeMethod.set(method)}
                     class="h-5 rounded px-2 hover:bg-dev-positive/20 selected:bg-dev-positive/10"
                   >
-                    <Text class={`text-[10.5px] ${mergeMethod() === method ? "font-semibold text-dev-positive" : "text-dev-positive"}`}>
+                    <Text class={`text-(length:--text-meta) ${mergeMethod() === method ? "font-semibold text-dev-positive" : "text-dev-positive"}`}>
                       {method === "squash" ? "Squash" : method === "merge" ? "Merge" : "Rebase"}
                     </Text>
                   </Button>
@@ -647,7 +647,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                 onPress={() => mergeDeleteBranch.update((v) => !v)}
                 class="h-6 rounded border border-dev-positive/35 px-2 hover:bg-dev-positive/20 selected:border-dev-positive/35 selected:bg-dev-positive/10"
               >
-                <Text class="text-[10.5px] text-dev-body">
+                <Text class="text-(length:--text-meta) text-dev-body">
                   {mergeDeleteBranch() ? "Delete branch: On" : "Delete branch: Off"}
                 </Text>
               </Button>
@@ -658,7 +658,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                 onPress={() => void submitMergePr()}
                 class="h-6 rounded-md bg-success px-2.5 hover:bg-success disabled:opacity-45"
               >
-                <Text class="text-[11px] font-semibold text-success-foreground">
+                <Text class="text-xs font-semibold text-success-foreground">
                   {mergingPr() ? "Merging…" : "Confirm Merge"}
                 </Text>
               </Button>
@@ -667,18 +667,18 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                 onPress={() => mergeBarOpen.set(false)}
                 class="h-6 rounded px-2 hover:bg-dev-positive/20"
               >
-                <Text class="text-[10.5px] text-dev-secondary">Cancel</Text>
+                <Text class="text-(length:--text-meta) text-dev-secondary">Cancel</Text>
               </Button>
             </View>
           )}
           {reviewBarOpen() && (
             <View class="gap-2 rounded-lg border border-dev-link/35 bg-dev-link/10 p-2.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[11.5px] font-medium text-dev-foreground">
+                <Text class="text-xs font-medium text-dev-foreground">
                   Submit GitHub Review · {queuedDrafts().length} queued {queuedDrafts().length === 1 ? "draft" : "drafts"}
                 </Text>
                 <Button accessibilityLabel="Close" embedded class="h-5 items-center justify-center rounded px-1.5 hover:bg-dev-link/20" onPress={() => reviewBarOpen.set(false)}>
-                  <Text class="text-[10.5px] text-dev-muted">Close</Text>
+                  <Text class="text-(length:--text-meta) text-dev-muted">Close</Text>
                 </Button>
               </View>
               <Input
@@ -687,7 +687,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                 value={reviewSummaryBody()}
                 onChange={({ value }) => reviewSummaryBody.set(value)}
                 placeholder="Optional review summary comment…"
-                class="min-h-[54px] rounded-md border border-dev-link/35 bg-dev-panel px-2 py-1.5 text-[12px] text-dev-foreground placeholder:text-dev-caption"
+                class="min-h-[54px] rounded-md border border-dev-link/35 bg-dev-panel px-2 py-1.5 text-xs text-dev-foreground placeholder:text-dev-caption"
               />
               <View class="flex-row items-center justify-end gap-1.5">
                 <Button embedded
@@ -696,7 +696,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                   onPress={() => void submitReview("COMMENT")}
                   class="h-6 items-center justify-center rounded-md border border-dev-link/35 bg-dev-hover px-2.5 hover:bg-dev-hover"
                 >
-                  <Text class="text-[11px] text-dev-foreground">Comment</Text>
+                  <Text class="text-xs text-dev-foreground">Comment</Text>
                 </Button>
                 <Button embedded
                   accessibilityLabel="Submit request changes"
@@ -704,7 +704,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                   onPress={() => void submitReview("REQUEST_CHANGES")}
                   class="h-6 items-center justify-center rounded-md border border-dev-negative/35 bg-dev-negative/10 px-2.5 hover:bg-dev-negative/20"
                 >
-                  <Text class="text-[11px] text-dev-error">Request Changes</Text>
+                  <Text class="text-xs text-dev-error">Request Changes</Text>
                 </Button>
                 <Button embedded
                   accessibilityLabel="Submit approve review"
@@ -712,23 +712,23 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                   onPress={() => void submitReview("APPROVE")}
                   class="h-6 items-center justify-center rounded-md border border-dev-positive/35 bg-dev-positive/10 px-2.5 hover:bg-dev-positive/20"
                 >
-                  <Text class="text-[11px] font-medium text-dev-positive">Approve</Text>
+                  <Text class="text-xs font-medium text-dev-positive">Approve</Text>
                 </Button>
               </View>
             </View>
           )}
 
           {!!detailError() && (
-            <Text role="alert" class="text-[11.5px] text-dev-error">{detailError()}</Text>
+            <Text role="alert" class="text-xs text-dev-error">{detailError()}</Text>
           )}
           {!!reviewBanner() && (
-            <Text class="text-[11.5px] text-dev-positive">{reviewBanner()}</Text>
+            <Text class="text-xs text-dev-positive">{reviewBanner()}</Text>
           )}
         </View>
 
         {queuedCount() > 0 && (
           <View class="shrink-0 border-b border-dev-violet/35 bg-dev-violet/10 px-2.5 py-1.5">
-            <Text class="text-[11px] text-dev-foreground">
+            <Text class="text-xs text-dev-foreground">
               {queuedCount()} {queuedCount() === 1 ? "comment" : "comments"} queued for GitHub review
             </Text>
           </View>
@@ -742,15 +742,15 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
           {!reviewScrolled() && (
             <View class="gap-1.5">
               <View class="flex-row items-start gap-2">
-                <Text class="pt-1 font-mono text-[15px] text-dev-caption">#{pr.prNumber}</Text>
-                <Text class="min-w-0 flex-1 line-clamp-2 text-[19px] font-semibold text-dev-foreground">{pr.title}</Text>
+                <Text class="pt-1 font-mono text-(length:--text-heading) text-dev-caption">#{pr.prNumber}</Text>
+                <Text class="min-w-0 flex-1 line-clamp-2 text-(length:--text-page) font-semibold text-dev-foreground">{pr.title}</Text>
               </View>
               <View class="min-w-0 flex-row flex-wrap items-center gap-2">
                 <Icon name="branch" size={13} color={badge.color} /><Text class={controlText}>{badge.label}</Text>
                 <ReviewChecks pr={selectedPr()} width={props.width} open={showChecks()} onOpenChange={showChecks.set} />
-                <Text class="min-w-0 shrink line-clamp-1 font-mono text-[10.5px] text-dev-muted">{pr.repoName}  ·  {pr.headRef} → {pr.baseRef}</Text>
+                <Text class="min-w-0 shrink line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">{pr.repoName}  ·  {pr.headRef} → {pr.baseRef}</Text>
                 <DiffTotals additions={totals().additions} deletions={totals().deletions} />
-                <Text class="text-[11px] text-dev-subtle">{diff()?.files.length ?? 0} files</Text>
+                <Text class="text-xs text-dev-subtle">{diff()?.files.length ?? 0} files</Text>
               </View>
             </View>
           )}
@@ -760,7 +760,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
                 const comment = unresolvedThreads()[controller.nextThread++ % unresolvedThreads().length];
                 jumpToFile(comment.filePath, { side: toDiffSide(comment.side), startLine: comment.line, endLine: comment.line });
               }}>
-                <Text class="text-[11px] text-dev-caution">Next unresolved  {unresolvedThreads().length}</Text>
+                <Text class="text-xs text-dev-caution">Next unresolved  {unresolvedThreads().length}</Text>
               </Button>
             )}
             <Button accessibilityLabel={allCollapsed() ? "Expand all" : "Collapse all"} embedded class="h-6 justify-center px-1" onPress={() => {
@@ -798,7 +798,7 @@ export function createPrReviewDiff(controller: PrController, { renderAnnotationC
           class="h-6 shrink-0 flex-row items-center gap-1 rounded-md border border-dev-outline bg-dev-row-hover px-2 hover:bg-dev-row-selected"
         >
           <Icon name="check" size={13} color={token("dev-foreground")} />
-          <Text class="text-[11px] font-medium text-dev-foreground">
+          <Text class="text-xs font-medium text-dev-foreground">
             {badge.label === "Open" || badge.label === "Draft" ? "Approve" : "Review"}{queuedDrafts().length > 0 ? ` (${queuedDrafts().length})` : ""}
           </Text>
         </Button>

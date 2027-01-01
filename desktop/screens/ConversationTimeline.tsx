@@ -41,7 +41,7 @@ import {
 import { formatEffortLabel } from "./workspaceModels";
 import { Icon, StatusDot } from "./workspaceUI";
 
-const threadCardClass = "gap-1.5 rounded-[10px] corner-squircle border border-dev-event-outline bg-dev-event px-3 py-2.5";
+const threadCardClass = "gap-1.5 rounded-(--radius-row) corner-squircle border border-dev-event-outline bg-dev-event px-3 py-2.5";
 const threadCardActionClass = "h-5 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover focus-visible:border-dev-focus";
 export const transcriptKey = (item: TimelineItemDto | ArtifactPublicationDto) =>
   "artifactId" in item ? `artifact:${item.artifactId}/${item.rev}` : item.itemId;
@@ -98,14 +98,14 @@ export function RuntimeRequestCard(props: {
     >
       <View class="flex-row items-center gap-2">
         <Icon name="alert" size={14} color={token("dev-caution")} />
-        <Text class="flex-1 text-[12px] font-semibold text-dev-caution">
+        <Text class="flex-1 text-xs font-semibold text-dev-caution">
           {isQuestion() ? "Question from Agent" : "Permission Request"}
         </Text>
-        <Text class="font-mono text-[10px] text-dev-caution">{props.request.runtimeRequestId.slice(0, 10)}</Text>
+        <Text class="font-mono text-(length:--text-meta) text-dev-caution">{props.request.runtimeRequestId.slice(0, 10)}</Text>
       </View>
-      <Text class="text-[13px] font-semibold text-dev-foreground">{props.request.title}</Text>
+      <Text class="text-(length:--text-ui) font-semibold text-dev-foreground">{props.request.title}</Text>
       {props.request.detail ? (
-        <Text class="text-[12px] leading-[18px] text-dev-body">{props.request.detail}</Text>
+        <Text class="text-xs leading-[18px] text-dev-body">{props.request.detail}</Text>
       ) : null}
 
       {isQuestion() ? (
@@ -119,7 +119,7 @@ export function RuntimeRequestCard(props: {
                   onPress={() => props.onAnswer(props.request.runtimeRequestId, "answer", JSON.stringify(opt))}
                   class="h-7 items-center justify-center rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2.5 hover:bg-dev-caution/16 disabled:opacity-45"
                 >
-                  <Text class="text-[11.5px] font-medium text-dev-caution">{opt}</Text>
+                  <Text class="text-xs font-medium text-dev-caution">{opt}</Text>
                 </Button>
               ))}
             </View>
@@ -136,7 +136,7 @@ export function RuntimeRequestCard(props: {
                   props.onAnswer(props.request.runtimeRequestId, "answer", JSON.stringify(text.trim()));
                 }
               }}
-              class="h-8 min-w-0 flex-1 rounded-lg border border-dev-caution/35 bg-dev-panel px-2.5 text-[12px] text-dev-foreground placeholder:text-dev-placeholder"
+              class="h-8 min-w-0 flex-1 rounded-lg border border-dev-caution/35 bg-dev-panel px-2.5 text-xs text-dev-foreground placeholder:text-dev-placeholder"
             />
             <Button embedded
               accessibilityLabel="Submit answer"
@@ -144,7 +144,7 @@ export function RuntimeRequestCard(props: {
               onPress={() => props.onAnswer(props.request.runtimeRequestId, "answer", JSON.stringify(answerText().trim()))}
               class="h-8 items-center justify-center rounded-lg bg-warning px-3 hover:bg-warning/90 disabled:opacity-45"
             >
-              <Text class="text-[11.5px] font-semibold text-warning-foreground">Answer</Text>
+              <Text class="text-xs font-semibold text-warning-foreground">Answer</Text>
             </Button>
           </View>
         </View>
@@ -156,7 +156,7 @@ export function RuntimeRequestCard(props: {
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "allow", "{}")}
             class="h-7 items-center justify-center rounded-md bg-warning px-3 hover:bg-warning/90 disabled:opacity-45"
           >
-            <Text class="text-[11.5px] font-semibold text-warning-foreground">Allow</Text>
+            <Text class="text-xs font-semibold text-warning-foreground">Allow</Text>
           </Button>
           <Button embedded
             accessibilityLabel="Allow for session"
@@ -164,7 +164,7 @@ export function RuntimeRequestCard(props: {
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "allow_session", "{}")}
             class="h-7 items-center justify-center rounded-md border border-dev-caution/35 bg-dev-caution/10 px-2.5 hover:bg-dev-caution/16 disabled:opacity-45"
           >
-            <Text class="text-[11.5px] font-medium text-dev-caution">Allow Session</Text>
+            <Text class="text-xs font-medium text-dev-caution">Allow Session</Text>
           </Button>
           <Button embedded
             accessibilityLabel="Deny request"
@@ -172,7 +172,7 @@ export function RuntimeRequestCard(props: {
             onPress={() => props.onAnswer(props.request.runtimeRequestId, "deny", "{}")}
             class="h-7 items-center justify-center rounded-md border border-dev-negative/35 bg-dev-negative/10 px-2.5 hover:bg-dev-negative/16 disabled:opacity-45"
           >
-            <Text class="text-[11.5px] font-medium text-dev-error-label">Deny</Text>
+            <Text class="text-xs font-medium text-dev-error-label">Deny</Text>
           </Button>
         </View>
       )}
@@ -192,12 +192,12 @@ export function ArtifactPublicationCard(props: { artifact: ArtifactPublicationDt
           <Icon name="layers" size={13} color={token("dev-violet")} />
         </View>
         <View class="min-w-0 flex-1 gap-0.5">
-          <Text class="line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">{props.artifact.title}</Text>
-          <Text class="font-mono text-[11px] text-dev-muted">{artifactFormat(props.artifact.mimeType)} · Revision {props.artifact.rev}</Text>
+          <Text class="line-clamp-1 text-(length:--text-ui) font-semibold text-dev-foreground">{props.artifact.title}</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-muted">{artifactFormat(props.artifact.mimeType)} · Revision {props.artifact.rev}</Text>
         </View>
-        <Text class="shrink-0 rounded-md border border-dev-outline bg-dev-card px-2 py-0.5 text-[11px] font-medium text-dev-foreground">Open artifact</Text>
+        <Text class="shrink-0 rounded-md border border-dev-outline bg-dev-card px-2 py-0.5 text-xs font-medium text-dev-foreground">Open artifact</Text>
       </View>
-      {!!props.artifact.summary && <Text class="self-start pl-7 text-[12px] leading-[19px] text-dev-secondary">{props.artifact.summary}</Text>}
+      {!!props.artifact.summary && <Text class="self-start pl-7 text-xs leading-[19px] text-dev-secondary">{props.artifact.summary}</Text>}
     </Button>
   );
 }
@@ -232,7 +232,7 @@ function CoordinationCard(props: {
         <View accessibilityLabel={`Delegated child card: ${card.childTitle}`} class="my-2 gap-1.5">
           <View class="flex-row items-center gap-1.5">
             <StatusDot color={token("dev-link")} />
-            <Text class="text-[11.5px] text-dev-metadata">
+            <Text class="text-xs text-dev-metadata">
               {timestamp ? `${timestamp} · ` : ""}Child delegated
             </Text>
           </View>
@@ -241,25 +241,25 @@ function CoordinationCard(props: {
               <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-card">
                 <Icon name="chip" size={14} color={token("dev-link")} />
               </View>
-              <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
+              <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) font-semibold text-dev-foreground">
                 {card.childTitle}
               </Text>
-              <Text class="shrink-0 text-[10.5px] text-dev-caption">{status().label}</Text>
+              <Text class="shrink-0 text-(length:--text-meta) text-dev-caption">{status().label}</Text>
               {card.childConversationId && props.onOpenThread && (
                 <Button embedded
                   accessibilityLabel={`Open thread: ${card.childTitle}`}
                   onPress={() => props.onOpenThread?.(card.childConversationId)}
                   class={threadCardActionClass}
                 >
-                  <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
+                  <Text class="text-xs font-medium text-dev-foreground">Open thread</Text>
                 </Button>
               )}
             </View>
             {metaLine() ? (
-              <Text class="pl-7 font-mono text-[11px] text-dev-muted">{metaLine()}</Text>
+              <Text class="pl-7 font-mono text-(length:--text-meta) text-dev-muted">{metaLine()}</Text>
             ) : null}
             {card.content ? (
-              <Text class="pl-7 text-[12px] leading-[19px] text-dev-secondary">{card.content}</Text>
+              <Text class="pl-7 text-xs leading-[19px] text-dev-secondary">{card.content}</Text>
             ) : null}
           </View>
         </View>
@@ -280,7 +280,7 @@ function CoordinationCard(props: {
         <View accessibilityLabel={`Child completion card: ${card.childTitle}`} class="my-2 gap-1.5">
           <View class="flex-row items-center gap-1.5">
             <StatusDot color={token("dev-positive")} />
-            <Text class="text-[11.5px] text-dev-metadata">
+            <Text class="text-xs text-dev-metadata">
               {timestamp ? `${timestamp} · ` : ""}Child completed
             </Text>
           </View>
@@ -289,7 +289,7 @@ function CoordinationCard(props: {
               <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-panel">
                 <Icon name="check" size={13} color={token("dev-positive")} />
               </View>
-              <Text class="min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold text-dev-foreground">
+              <Text class="min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-semibold text-dev-foreground">
                 {card.childTitle}
               </Text>
               {card.childAttemptId && props.onOpenCheckpointDiff ? (
@@ -300,17 +300,17 @@ function CoordinationCard(props: {
                 >
                   {hasStats ? (
                     <>
-                      <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
-                      <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
+                      <Text class="font-mono text-(length:--text-meta) font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
+                      <Text class="font-mono text-(length:--text-meta) font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
                     </>
                   ) : (
-                    <Text class="font-mono text-[10.5px] text-dev-positive">diff</Text>
+                    <Text class="font-mono text-(length:--text-meta) text-dev-positive">diff</Text>
                   )}
                 </Button>
               ) : hasStats ? (
                 <View class="shrink-0 flex-row items-center gap-1">
-                  <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
-                  <Text class="font-mono text-[11px] font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
+                  <Text class="font-mono text-(length:--text-meta) font-medium tabular-nums text-dev-positive">+{card.totalAdded}</Text>
+                  <Text class="font-mono text-(length:--text-meta) font-medium tabular-nums text-dev-negative">-{card.totalDeleted}</Text>
                 </View>
               ) : null}
               <View class="flex-1" />
@@ -320,15 +320,15 @@ function CoordinationCard(props: {
                   onPress={() => props.onOpenThread?.(card.childConversationId)}
                   class={threadCardActionClass}
                 >
-                  <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
+                  <Text class="text-xs font-medium text-dev-foreground">Open thread</Text>
                 </Button>
               )}
             </View>
             {metaLine() ? (
-              <Text class="pl-7 font-mono text-[11px] text-dev-muted">{metaLine()}</Text>
+              <Text class="pl-7 font-mono text-(length:--text-meta) text-dev-muted">{metaLine()}</Text>
             ) : null}
             {card.summary ? (
-              <Text class="pl-7 text-[12px] leading-[19px] text-dev-secondary">{card.summary}</Text>
+              <Text class="pl-7 text-xs leading-[19px] text-dev-secondary">{card.summary}</Text>
             ) : null}
           </View>
         </View>
@@ -346,7 +346,7 @@ function CoordinationCard(props: {
             <View class="h-5 w-5 shrink-0 items-center justify-center rounded-md bg-dev-caution/10">
               <Icon name="alert" size={12} color={token("dev-caution")} />
             </View>
-            <Text class="min-w-0 flex-1 line-clamp-1 text-[12.5px] font-semibold text-dev-caution">
+            <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) font-semibold text-dev-caution">
               {isBlocker ? `Blocker · ${card.childTitle}` : `Approval Needed · ${card.childTitle}`}
             </Text>
             {card.childConversationId && props.onOpenThread && (
@@ -355,17 +355,17 @@ function CoordinationCard(props: {
                 onPress={() => props.onOpenThread?.(card.childConversationId)}
                 class="h-6 shrink-0 items-center justify-center rounded-md bg-warning px-2.5 hover:bg-warning/90"
               >
-                <Text class="text-[10.5px] font-semibold text-warning-foreground">Jump to child thread</Text>
+                <Text class="text-(length:--text-meta) font-semibold text-warning-foreground">Jump to child thread</Text>
               </Button>
             )}
           </View>
-          <Text class="pl-7 text-[12px] leading-[18px] text-dev-caution">
+          <Text class="pl-7 text-xs leading-[18px] text-dev-caution">
             {isBlocker ? card.reason : `${card.title}${card.detail ? ` — ${card.detail}` : ""}`}
           </Text>
           {isBlocker && card.suggestedOptions.length > 0 && (
             <View class="flex-row flex-wrap gap-1.5 pl-7">
               {card.suggestedOptions.map((opt) => (
-                <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-2 py-0.5 text-[10.5px] text-dev-caution">
+                <Text class="rounded border border-dev-caution/35 bg-dev-caution/10 px-2 py-0.5 text-(length:--text-meta) text-dev-caution">
                   {opt}
                 </Text>
               ))}
@@ -386,7 +386,7 @@ function CoordinationCard(props: {
         >
           <View class="flex-row items-center gap-2">
             <Icon name={isRed ? "alert" : "stop"} size={12} color={isRed ? token("dev-negative") : token("dev-muted")} />
-            <Text class={`min-w-0 flex-1 line-clamp-1 text-[12px] font-semibold ${isRed ? "text-dev-negative" : "text-dev-body"}`}>
+            <Text class={`min-w-0 flex-1 line-clamp-1 text-xs font-semibold ${isRed ? "text-dev-negative" : "text-dev-body"}`}>
               {card.childTitle} · {card.type === "child_uncertain" ? "Uncertain" : card.type === "child_failed" ? "Failed" : "Cancelled"}
             </Text>
             {card.childConversationId && props.onOpenThread && (
@@ -395,12 +395,12 @@ function CoordinationCard(props: {
                 onPress={() => props.onOpenThread?.(card.childConversationId)}
                 class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-outline bg-dev-card px-2 hover:bg-dev-hover"
               >
-                <Text class="text-[10.5px] font-medium text-dev-body">Open thread</Text>
+                <Text class="text-(length:--text-meta) font-medium text-dev-body">Open thread</Text>
               </Button>
             )}
           </View>
           {card.message ? (
-            <Text class={`pl-5 text-[11.5px] leading-[17px] ${isRed ? "text-dev-negative" : "text-dev-muted"}`}>
+            <Text class={`pl-5 text-xs leading-[17px] ${isRed ? "text-dev-negative" : "text-dev-muted"}`}>
               {card.message}
             </Text>
           ) : null}
@@ -420,7 +420,7 @@ function CoordinationCard(props: {
         <View accessibilityLabel={`Review card: ${card.title}`} class="my-2 gap-1.5">
           <View class="flex-row items-center gap-1.5">
             <StatusDot color={isFailed ? token("dev-negative") : token("dev-violet")} />
-            <Text class="text-[11.5px] text-dev-metadata">
+            <Text class="text-xs text-dev-metadata">
               {timestamp ? `${timestamp} · ` : ""}
               {card.type === "review_started" ? "Independent review started" : isCompleted ? "Independent review completed" : "Independent review failed"}
             </Text>
@@ -428,23 +428,23 @@ function CoordinationCard(props: {
           <View
             class={
               isFailed
-                ? "gap-1.5 rounded-[10px] border border-dev-negative/35 bg-dev-card px-3 py-2.5"
+                ? "gap-1.5 rounded-(--radius-row) border border-dev-negative/35 bg-dev-card px-3 py-2.5"
                 : threadCardClass
             }
           >
             <View class="flex-row items-center gap-2">
               <Icon name="shield" size={12} color={isFailed ? token("dev-negative") : token("dev-violet")} />
-              <Text class={`min-w-0 shrink line-clamp-1 text-[12.5px] font-semibold ${isFailed ? "text-dev-negative" : "text-dev-foreground"}`}>
+              <Text class={`min-w-0 shrink line-clamp-1 text-(length:--text-ui) font-semibold ${isFailed ? "text-dev-negative" : "text-dev-foreground"}`}>
                 {card.title}
               </Text>
             </View>
             {pills().length > 0 && (
-              <Text class="pl-5 font-mono text-[10.5px] text-dev-link">
+              <Text class="pl-5 font-mono text-(length:--text-meta) text-dev-link">
                 {pills().map(reviewPillText).join(" · ")}
               </Text>
             )}
             {(isFailed ? card.errorMessage : card.summary) ? (
-              <Text class={`pl-5 text-[12px] leading-[19px] ${isFailed ? "text-dev-negative" : "text-dev-secondary"}`}>
+              <Text class={`pl-5 text-xs leading-[19px] ${isFailed ? "text-dev-negative" : "text-dev-secondary"}`}>
                 {isFailed ? card.errorMessage : card.summary}
               </Text>
             ) : null}
@@ -463,7 +463,7 @@ function CoordinationCard(props: {
                   }
                   class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-violet/35 bg-dev-violet/10 px-2.5 hover:bg-dev-violet/16"
                 >
-                  <Text class="text-[10.5px] font-medium text-dev-violet">Address in Main</Text>
+                  <Text class="text-(length:--text-meta) font-medium text-dev-violet">Address in Main</Text>
                 </Button>
               )}
               {card.reviewConversationId && props.onOpenThread && (
@@ -472,7 +472,7 @@ function CoordinationCard(props: {
                   onPress={() => props.onOpenThread?.(card.reviewConversationId)}
                   class={threadCardActionClass}
                 >
-                  <Text class="text-[11px] font-medium text-dev-foreground">Open thread</Text>
+                  <Text class="text-xs font-medium text-dev-foreground">Open thread</Text>
                 </Button>
               )}
             </View>
@@ -489,11 +489,11 @@ function CoordinationCard(props: {
         >
           <View class="flex-row items-center gap-2">
             <Icon name="alert" size={12} color={token("dev-caution")} />
-            <Text class="flex-1 text-[12px] font-semibold text-dev-caution">
+            <Text class="flex-1 text-xs font-semibold text-dev-caution">
               Auto-wake depth limit reached ({card.wakeDepth}/{card.maxWakeDepth})
             </Text>
           </View>
-          <Text class="pl-5 text-[11.5px] leading-[17px] text-dev-caution">{card.body || card.message}</Text>
+          <Text class="pl-5 text-xs leading-[17px] text-dev-caution">{card.body || card.message}</Text>
         </View>
       );
     }
@@ -502,7 +502,7 @@ function CoordinationCard(props: {
       return (
         <View class="my-1 flex-row items-center gap-2 rounded-lg border border-dev-link/35 bg-dev-panel px-3 py-1.5">
           <Icon name="spark" size={11} color={token("dev-link")} />
-          <Text class="min-w-0 flex-1 text-[11px] text-dev-link">
+          <Text class="min-w-0 flex-1 text-xs text-dev-link">
             Main thread auto-woke after child completion (depth {card.wakeDepth})
           </Text>
         </View>
@@ -540,7 +540,7 @@ export function TimelineEntry(props: {
     return (
       <View testID="context-checkpoint" class="w-full flex-row items-center gap-3 py-3">
         <View class="h-px flex-1 bg-dev-divider" />
-        <Text class="text-[11px] font-medium text-dev-muted">{props.item.content}</Text>
+        <Text class="text-xs font-medium text-dev-muted">{props.item.content}</Text>
         <View class="h-px flex-1 bg-dev-divider" />
       </View>
     );
@@ -631,7 +631,7 @@ export function TimelineEntry(props: {
       >
         <View class="flex-row items-center gap-1.5">
           <StatusDot color={token("dev-caption")} />
-          <Text class="text-[11.5px] text-dev-metadata">
+          <Text class="text-xs text-dev-metadata">
             {formatRelativeTime(props.item.createdAtMs)}
             {props.item.kind && props.item.kind !== "message" ? ` · ${props.item.kind}` : " · System"}
           </Text>
@@ -720,7 +720,7 @@ export function TimelineEntry(props: {
       class={`gap-2.5 ${isFocused() ? "rounded-lg border border-dev-link/35 px-2.5" : ""} ${props.compact ? "py-2" : "py-3"}`}
     >
       {isReply() && props.request?.sourceKind === "provider_proactive" && (
-        <Text class="line-clamp-1 text-[11px] font-medium text-dev-link">
+        <Text class="line-clamp-1 text-xs font-medium text-dev-link">
           Background update{triggerTask() ? ` · ${triggerTask()}` : ""}
         </Text>
       )}
@@ -742,7 +742,7 @@ export function TimelineEntry(props: {
             class="self-start flex-row items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-dev-hover focus-visible:bg-dev-hover"
           >
             <Icon name={progressOpen() ? "chevronUp" : "chevron"} size={12} color={token("dev-muted")} />
-            <Text class={`text-[12px] ${progressOpen() ? "font-medium text-dev-muted" : "font-normal text-dev-metadata"}`}>Progress updates</Text>
+            <Text class={`text-xs ${progressOpen() ? "font-medium text-dev-muted" : "font-normal text-dev-metadata"}`}>Progress updates</Text>
           </Button>
           {progressOpen() && (
             <View class="ml-2 border-l-2 border-dev-link/35 py-1 pl-3">
@@ -768,38 +768,38 @@ export function TimelineEntry(props: {
       </If>
       {props.attempt?.errorMessage ? (
         <View class="flex-row items-center justify-between gap-2 rounded-lg border border-dev-negative/35 bg-dev-negative/10 px-3 py-2">
-          <Text class="min-w-0 flex-1 text-[12px] text-dev-error-label">{props.attempt.errorMessage}</Text>
+          <Text class="min-w-0 flex-1 text-xs text-dev-error-label">{props.attempt.errorMessage}</Text>
           {canRetry() && (
             <Button embedded
               accessibilityLabel="Retry request"
               onPress={() => props.onRetry?.(props.request!.requestId)}
               class="h-6 shrink-0 items-center justify-center rounded-md border border-dev-negative/35 bg-dev-negative/10 px-2 hover:bg-dev-negative/16"
             >
-              <Text class="text-[11px] font-medium text-dev-negative">Retry</Text>
+              <Text class="text-xs font-medium text-dev-negative">Retry</Text>
             </Button>
           )}
         </View>
       ) : canRetry() && props.attempt?.status !== "completed" ? (
         <View class="flex-row items-center gap-2">
-          <Text class="font-mono text-[11px] text-dev-muted">Status: {props.request!.status}</Text>
+          <Text class="font-mono text-(length:--text-meta) text-dev-muted">Status: {props.request!.status}</Text>
           <Button embedded
             accessibilityLabel="Retry request"
             onPress={() => props.onRetry?.(props.request!.requestId)}
             class="h-6 items-center justify-center rounded-md border border-dev-link/35 bg-dev-link/10 px-2 hover:bg-dev-link/16"
           >
-            <Text class="text-[11px] font-medium text-dev-link">Retry</Text>
+            <Text class="text-xs font-medium text-dev-link">Retry</Text>
           </Button>
         </View>
       ) : null}
       <View class="flex-row items-center justify-between gap-2 pt-0.5">
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
           {footerTime() ? (
-            <Text class="shrink-0 font-mono text-[11px] text-dev-muted">
+            <Text class="shrink-0 font-mono text-(length:--text-meta) text-dev-muted">
               {footerTime()}
             </Text>
           ) : null}
           {replySettings() ? (
-            <Text class="font-mono text-[11px] text-dev-muted">{replySettings()}</Text>
+            <Text class="font-mono text-(length:--text-meta) text-dev-muted">{replySettings()}</Text>
           ) : null}
           {() => {
             const cp = turnCheckpoints();
@@ -809,11 +809,11 @@ export function TimelineEntry(props: {
               <View class="flex-row items-center gap-1">
                 {hasDiffStats ? (
                   <>
-                    <Text class="font-mono text-[11px] font-medium text-dev-positive">+{cp.added}</Text>
-                    <Text class="font-mono text-[11px] font-medium text-dev-negative">-{cp.deleted}</Text>
+                    <Text class="font-mono text-(length:--text-meta) font-medium text-dev-positive">+{cp.added}</Text>
+                    <Text class="font-mono text-(length:--text-meta) font-medium text-dev-negative">-{cp.deleted}</Text>
                   </>
                 ) : (
-                  <Text class="font-mono text-[11px] text-dev-positive">diff</Text>
+                  <Text class="font-mono text-(length:--text-meta) text-dev-positive">diff</Text>
                 )}
               </View>
             );
@@ -852,28 +852,28 @@ export function TimelineEntry(props: {
                     class="max-w-full flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 hover:border-dev-outline hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-card focus-visible:border-dev-focus"
                   >
                     {hasIn && (
-                      <Text class="font-mono text-[11px] text-dev-muted">
+                      <Text class="font-mono text-(length:--text-meta) text-dev-muted">
                         {formatCompactTokens(b.totalInputTokens!)} in
                       </Text>
                     )}
                     {hasIn && hasOut && (
-                      <Text class="font-mono text-[11px] text-dev-subtle">·</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-subtle">·</Text>
                     )}
                     {hasOut && (
-                      <Text class="font-mono text-[11px] text-dev-muted">
+                      <Text class="font-mono text-(length:--text-meta) text-dev-muted">
                         {formatCompactTokens(b.outputTokens!)} out
                       </Text>
                     )}
                     {hasCached && (hasIn || hasOut) && (
-                      <Text class="font-mono text-[11px] text-dev-subtle">·</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-subtle">·</Text>
                     )}
                     {hasCached && (
-                      <Text class="font-mono text-[11px] text-dev-cache">
+                      <Text class="font-mono text-(length:--text-meta) text-dev-cache">
                         {b.cachedPercent}% cached
                       </Text>
                     )}
                     {!hasIn && !hasOut && b.totalTokens != null && (
-                      <Text class="font-mono text-[11px] text-dev-muted">
+                      <Text class="font-mono text-(length:--text-meta) text-dev-muted">
                         {formatCompactTokens(b.totalTokens)} tokens
                       </Text>
                     )}
@@ -882,16 +882,16 @@ export function TimelineEntry(props: {
               >
                 <View>
                   <View class="flex-row items-center justify-between gap-2 border-b border-dev-divider px-3.5 py-2.5">
-                    <Text class="text-[12px] font-medium text-dev-body">Turn Usage</Text>
+                    <Text class="text-xs font-medium text-dev-body">Turn Usage</Text>
                     {turnHeaderMeta() ? (
-                      <Text class="font-mono text-[11px] text-dev-muted">{turnHeaderMeta()}</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-muted">{turnHeaderMeta()}</Text>
                     ) : null}
                   </View>
                   <View class="gap-2 px-3.5 py-2.5">
                     {b.uncachedInputTokens != null && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-dev-caption">Input (uncached)</Text>
-                        <Text class="font-mono text-[12px] text-dev-body">
+                        <Text class="font-mono text-(length:--text-meta) text-dev-caption">Input (uncached)</Text>
+                        <Text class="font-mono text-xs text-dev-body">
                           {b.uncachedInputTokens.toLocaleString()}
                         </Text>
                       </View>
@@ -899,36 +899,36 @@ export function TimelineEntry(props: {
                     {b.cachedReadTokens != null && b.cachedReadTokens > 0 && (
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="flex-row items-center gap-1.5">
-                          <Text class="font-mono text-[11.5px] text-dev-caption">Cache read</Text>
+                          <Text class="font-mono text-(length:--text-meta) text-dev-caption">Cache read</Text>
                           {b.cachedPercent != null && (
-                            <Text class="font-mono text-[11px] text-dev-cache">{b.cachedPercent}%</Text>
+                            <Text class="font-mono text-(length:--text-meta) text-dev-cache">{b.cachedPercent}%</Text>
                           )}
                         </View>
-                        <Text class="font-mono text-[12px] text-dev-cache">
+                        <Text class="font-mono text-xs text-dev-cache">
                           {b.cachedReadTokens.toLocaleString()}
                         </Text>
                       </View>
                     )}
                     {b.cachedWriteTokens != null && b.cachedWriteTokens > 0 && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-dev-caption">Cache write</Text>
-                        <Text class="font-mono text-[12px] text-dev-body">
+                        <Text class="font-mono text-(length:--text-meta) text-dev-caption">Cache write</Text>
+                        <Text class="font-mono text-xs text-dev-body">
                           {b.cachedWriteTokens.toLocaleString()}
                         </Text>
                       </View>
                     )}
                     {b.outputTokens != null && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-dev-caption">Output</Text>
-                        <Text class="font-mono text-[12px] text-dev-body">
+                        <Text class="font-mono text-(length:--text-meta) text-dev-caption">Output</Text>
+                        <Text class="font-mono text-xs text-dev-body">
                           {b.outputTokens.toLocaleString()}
                         </Text>
                       </View>
                     )}
                     {b.reasoningTokens != null && b.reasoningTokens > 0 && (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="font-mono text-[11.5px] text-dev-caption">Reasoning</Text>
-                        <Text class="font-mono text-[12px] text-dev-violet">
+                        <Text class="font-mono text-(length:--text-meta) text-dev-caption">Reasoning</Text>
+                        <Text class="font-mono text-xs text-dev-violet">
                           {b.reasoningTokens.toLocaleString()}
                         </Text>
                       </View>
@@ -936,8 +936,8 @@ export function TimelineEntry(props: {
                   </View>
                   {b.totalTokens != null && (
                     <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider px-3.5 py-2.5">
-                      <Text class="font-mono text-[11.5px] text-dev-muted">Total tokens</Text>
-                      <Text class="font-mono text-[12.5px] font-semibold text-dev-foreground">
+                      <Text class="font-mono text-(length:--text-meta) text-dev-muted">Total tokens</Text>
+                      <Text class="font-mono text-(length:--text-ui) font-semibold text-dev-foreground">
                         {b.totalTokens.toLocaleString()}
                       </Text>
                     </View>

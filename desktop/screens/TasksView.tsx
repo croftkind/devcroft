@@ -2,10 +2,10 @@ import { setActivePane } from "./navigation/navigationStore";
 import { PaneFocusRing } from "./navigation/PaneFocusRing";
 import { TaskForm } from "./CreateTaskDialog";
 import { View } from "nsh";
-import { Button, Dialog, DialogSurface } from "../ui";
+import { ConfirmationDialog } from "../ui";
 import { Text } from "./fontScale";
-import { Spinner, toolbarButtonClass } from "./workspaceUI";
-import { mutedClass, labelClass } from "./tasks/taskPresentation";
+import { Spinner } from "./workspaceUI";
+import { mutedClass } from "./tasks/taskPresentation";
 import { createTaskController, type TasksViewProps } from "./tasks/taskController";
 import { createTaskSidebar } from "./tasks/TaskSidebar";
 import { createTaskInspector } from "./tasks/TaskInspector";
@@ -31,7 +31,7 @@ export function createTasksView(props: TasksViewProps) {
       <PaneFocusRing pane="center" />
       {creating() && <TaskForm workspaceId={workspaceId()} subtask={creating() === "subtask"} busy={busy()} error={mutationError()}
         onCancel={() => creating.set(null)} onCreate={createTask} />}
-      {!!detailError() && <Text role="alert" class="p-4 text-[12px] text-dev-error-label">{detailError()}</Text>}
+      {!!detailError() && <Text role="alert" class="p-4 text-xs text-dev-error-label">{detailError()}</Text>}
       {displayedTaskId() ? <TaskDetail task={current()!} /> : (
         <View class="flex-1 items-center justify-center gap-2 p-4">
           <NewTaskButton />
@@ -39,21 +39,12 @@ export function createTasksView(props: TasksViewProps) {
         </View>
       )}
       {confirmDelete() && current() && (
-        <Dialog accessibilityLabel="Delete task confirmation" backdropClass="bg-dev-scrim"
-          class="absolute inset-0 items-center justify-center" closeOnBackdropPress={false}
-          onOpenChange={({ open }) => { if (!open && !busy()) confirmDelete.set(false); }}>
-          <DialogSurface class="w-[360px] gap-3 p-4">
-            <Text class="text-[15px] font-semibold text-dev-foreground">Delete task #{current()!.summary.taskNumber}?</Text>
-            <Text class={mutedClass}>This permanently deletes the task and all its subtasks, including their comments and links.</Text>
-            {!!mutationError() && <Text role="alert" class="text-[12px] text-dev-error-label">{mutationError()}</Text>}
-            <View class="flex-row justify-end gap-2">
-              <Button accessibilityLabel="Cancel" embedded class={toolbarButtonClass} disabled={busy()} onPress={() => confirmDelete.set(false)}><Text class={labelClass}>Cancel</Text></Button>
-              <Button accessibilityLabel="Delete task" embedded class="h-8 justify-center rounded-lg bg-destructive px-3" disabled={busy()} onPress={deleteTask}>
-                <Text class="text-[12px] font-semibold text-destructive-foreground">Delete task</Text>
-              </Button>
-            </View>
-          </DialogSurface>
-        </Dialog>
+        <ConfirmationDialog label="Delete task confirmation" destructive busy={busy()}
+          title={`Delete task #${current()!.summary.taskNumber}?`} action="Delete task"
+          onCancel={() => confirmDelete.set(false)} onConfirm={deleteTask}>
+          <Text class="text-xs text-dev-muted">This permanently deletes the task and all its subtasks, including their comments and links.</Text>
+          {!!mutationError() && <Text role="alert" class="text-xs text-dev-error-label">{mutationError()}</Text>}
+        </ConfirmationDialog>
       )}
     </View>
   ) };

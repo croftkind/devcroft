@@ -36,3 +36,20 @@ mise exec -- nsh check App.tsx
 mise exec -- nsh test App.test.tsx
 cargo test --manifest-path Cargo.toml --locked
 ```
+
+On macOS, run the component gallery without starting a workspace. The test opens
+a real window in both appearances, checks the confirmation button layout, and
+dismisses the dialog.
+
+```sh
+mise exec -- nsh test MaterialPreview.test.tsx --target macos
+```
+
+For a visual check, open **Settings → Appearance → UI Component Gallery**.
+Compare the toolbar, popover, composer and dialog over light and dark content.
+In a workspace, scroll a long conversation behind the toolbar and composer,
+then resize the window down to 540 points. Check that the section tabs remain
+reachable and the suggestions in a chat drawer have no second glass layer.
+With the app open, switch on **Reduce transparency** or **Increase contrast**
+in macOS Accessibility → Display. The chrome should become opaque and stay
+opaque while either setting or the app's own Reduce transparency switch is on.

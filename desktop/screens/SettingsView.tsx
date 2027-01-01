@@ -105,7 +105,7 @@ export function SettingsView(props: SettingsViewProps) {
                 <Tab accessibilityLabel={id} selected={props.section === id} onPress={() => props.onSectionChange(id)}
                   class="min-h-7 flex-row gap-1 rounded-lg px-2">
                   <Text class={`text-xs font-medium ${props.section === id ? "text-dev-link" : "text-muted-foreground"}`}>{id}</Text>
-                  {id === "Repositories" && <Text class="text-[11px] text-muted-foreground">{props.workspace?.repos.filter((r) => !r.removedAtMs).length}</Text>}
+                  {id === "Repositories" && <Text class="text-xs text-muted-foreground">{props.workspace?.repos.filter((r) => !r.removedAtMs).length}</Text>}
                   {sectionDirty(id) && <View accessibilityLabel={`Unsaved ${id} changes`} class="size-1.5 rounded-full bg-warning" />}
                 </Tab>
               ))}

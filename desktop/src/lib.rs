@@ -43,6 +43,7 @@ fn native(registry: &mut Registry) {
     registry.module::<wiki::WikiHost>();
     registry.module::<mermaid::DiagramRenderer>();
     registry.class::<EventSubscription>();
+    registry.class::<bridge::DisplayObserver>();
     registry.register::<GhosttyTerminal>();
 }
 

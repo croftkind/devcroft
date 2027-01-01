@@ -163,9 +163,9 @@ export function CreateChildThreadDialog(props: {
           <View class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-dev-link/35 bg-dev-link/10">
             <Icon name="chip" size={13} color={token("dev-link")} />
           </View>
-          <Text class="shrink-0 text-[14px] font-semibold text-dev-foreground">New Child Thread</Text>
-          <Text class="shrink-0 text-[12px] text-dev-subtle">·</Text>
-          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11.5px] text-dev-muted">
+          <Text class="shrink-0 text-sm font-semibold text-dev-foreground">New Child Thread</Text>
+          <Text class="shrink-0 text-xs text-dev-subtle">·</Text>
+          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-(length:--text-meta) text-dev-muted">
             {props.session.summary.title}
           </Text>
           <IconButton label="Close dialog" icon="close" iconSize={13} disabled={submitting()} onPress={dismiss} />
@@ -173,13 +173,13 @@ export function CreateChildThreadDialog(props: {
 
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
           <View class="gap-1.5">
-            <Text class="text-[12px] font-medium text-dev-secondary">Thread Title (optional)</Text>
+            <Text class="text-xs font-medium text-dev-secondary">Thread Title (optional)</Text>
             <Input
               accessibilityLabel="Child thread title"
               autoFocus
               readonly={submitting()}
               placeholder="e.g. api · token bucket middleware"
-              class="h-10 rounded-xl border border-dev-field-outline bg-dev-field px-3 text-[13px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-outline"
+              class="h-10 rounded-xl border border-dev-field-outline bg-dev-field px-3 text-(length:--text-ui) text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-outline"
               value={title()}
               onChange={({ value }) => title.set(value)}
             />
@@ -187,15 +187,15 @@ export function CreateChildThreadDialog(props: {
 
           <View class="gap-1.5">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-dev-secondary">Focused Instruction</Text>
-              <Text class="text-[11px] text-dev-caption">Reports results &amp; blockers back to Main</Text>
+              <Text class="text-xs font-medium text-dev-secondary">Focused Instruction</Text>
+              <Text class="text-xs text-dev-caption">Reports results &amp; blockers back to Main</Text>
             </View>
             <Input
               accessibilityLabel="Child thread prompt"
               multiline
               readonly={submitting()}
               placeholder="Describe the scoped work for this child thread..."
-              class="h-[96px] rounded-xl border border-dev-field-outline bg-dev-field p-3 text-[13px] leading-[20px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-outline"
+              class="h-[96px] rounded-xl border border-dev-field-outline bg-dev-field p-3 text-(length:--text-ui) leading-[20px] text-dev-foreground placeholder:text-dev-placeholder focus:border-dev-outline"
               value={prompt()}
               onChange={({ value }) => prompt.set(value)}
             />
@@ -203,14 +203,14 @@ export function CreateChildThreadDialog(props: {
 
           <View class="gap-2 rounded-xl border border-dev-outline bg-dev-canvas p-3">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class="text-[12px] font-medium text-dev-secondary">Write-Lock Target Repositories (optional)</Text>
-              <Text class="text-[10.5px] text-dev-subtle">
+              <Text class="text-xs font-medium text-dev-secondary">Write-Lock Target Repositories (optional)</Text>
+              <Text class="text-(length:--text-meta) text-dev-subtle">
                 {selectedRepos().length > 0
                   ? `${selectedRepos().length} locked for writes`
                   : "None selected (read-only or on-demand)"}
               </Text>
             </View>
-            <Text class="text-[11px] leading-[16px] text-dev-muted">
+            <Text class="text-xs leading-[16px] text-dev-muted">
               Sibling repositories remain readable. If a selected repository is currently locked by another thread, this child queues automatically until the lock releases.
             </Text>
             <View class="flex-row flex-wrap gap-1.5 pt-0.5">
@@ -226,11 +226,11 @@ export function CreateChildThreadDialog(props: {
                     class="h-7 flex-row items-center gap-1.5 rounded-lg border border-dev-outline bg-dev-panel px-2.5 hover:bg-dev-hover selected:border-dev-link/35 selected:bg-dev-link/10"
                   >
                     <StatusDot color={chosen() ? token("dev-link") : busy() ? token("dev-caution") : token("dev-subtle")} />
-                    <Text class={`font-mono text-[11px] ${chosen() ? "font-semibold text-dev-foreground" : "text-dev-secondary"}`}>
+                    <Text class={`font-mono text-(length:--text-meta) ${chosen() ? "font-semibold text-dev-foreground" : "text-dev-secondary"}`}>
                       {repo.repoName}
                     </Text>
                     {busy() && (
-                      <Text class="font-mono text-[9.5px] text-dev-caution">locked</Text>
+                      <Text class="font-mono text-(length:--text-meta) text-dev-caution">locked</Text>
                     )}
                   </Button>
                 );
@@ -241,8 +241,8 @@ export function CreateChildThreadDialog(props: {
           <View class="gap-2.5 rounded-xl border border-dev-outline bg-dev-canvas px-3 py-2.5">
             <View class="flex-row items-center justify-between gap-2">
               <View class="min-w-0 flex-1 gap-0.5">
-                <Text class="text-[12px] text-dev-secondary">Provider &amp; Model</Text>
-                <Text class="text-[10.5px] text-dev-subtle">Pick any profile provider · switchable mid-thread</Text>
+                <Text class="text-xs text-dev-secondary">Provider &amp; Model</Text>
+                <Text class="text-(length:--text-meta) text-dev-subtle">Pick any profile provider · switchable mid-thread</Text>
               </View>
               <View class="shrink-0 flex-row items-center gap-1">
                 <WorkspaceModelPicker
@@ -254,11 +254,11 @@ export function CreateChildThreadDialog(props: {
             </View>
           </View>
 
-          {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
+          {error() ? <Text role="alert" class="text-xs text-dev-error">{error()}</Text> : null}
         </Scroll>
 
         <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-divider bg-dev-glass-hover px-4">
-          <Text class="font-mono text-[11px] text-dev-caption">
+          <Text class="font-mono text-(length:--text-meta) text-dev-caption">
             {submitting() ? "Launching child thread…" : "⌘↵ to start child thread"}
           </Text>
           <View class="flex-row items-center gap-3">
@@ -268,7 +268,7 @@ export function CreateChildThreadDialog(props: {
               onPress={dismiss}
               class="h-8 items-center justify-center rounded-lg px-3 hover:bg-dev-hover"
             >
-              <Text class="text-[12.5px] font-medium text-dev-secondary">Cancel</Text>
+              <Text class="text-(length:--text-ui) font-medium text-dev-secondary">Cancel</Text>
             </Button>
             <Button embedded
               accessibilityLabel="Create Child Thread"
@@ -277,7 +277,7 @@ export function CreateChildThreadDialog(props: {
               class="h-9 flex-row items-center justify-center gap-1.5 rounded-lg bg-dev-foreground px-4 hover:bg-dev-action-hover disabled:opacity-45"
             >
               <Icon name="chip" size={13} color={token("primary-foreground")} />
-              <Text class="text-[12.5px] font-semibold text-dev-on-primary">
+              <Text class="text-(length:--text-ui) font-semibold text-dev-on-primary">
                 {submitting() ? "Starting…" : "Start Child Thread"}
               </Text>
             </Button>

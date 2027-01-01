@@ -40,8 +40,8 @@ const actionClass = "rounded-lg focus-visible:bg-dev-glass-focus";
 const rowClass = "rounded-lg hover:bg-dev-row-hover";
 const statusClass = "size-4 shrink-0 self-start items-center justify-center";
 const rowContentClass = "min-w-0 w-full gap-2 rounded-lg border-0 px-2 py-1.5 focus-visible:bg-dev-glass-focus";
-const detailClass = "text-[11px] font-normal text-muted-foreground";
-const ageClass = "shrink-0 tabular-nums text-[11px] font-normal";
+const detailClass = "text-(length:--text-meta) font-normal text-muted-foreground";
+const ageClass = "shrink-0 tabular-nums text-(length:--text-meta) font-normal";
 const hoverActionClass = "pointer-events-none absolute right-1 top-1 z-10 rounded-md bg-accent px-1.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
 
 const attentionKey = (row: AttentionRow) => row.id;
@@ -57,7 +57,7 @@ const sessionStatuses: Record<string, string> = {
 
 function RowTitle(props: { title: string }) {
   return (
-    <Text class="min-w-0 flex-1 line-clamp-1 text-[13px] font-medium text-foreground"
+    <Text class="min-w-0 flex-1 line-clamp-1 text-(length:--text-ui) font-medium text-foreground"
       tooltip={<Tooltip delay={600} class="max-w-80"><Text class="text-xs text-foreground">{props.title}</Text></Tooltip>}>
       {props.title}
     </Text>
@@ -457,7 +457,7 @@ export function WorkspaceInbox(props: {
         <Text class="text-xs font-medium text-muted-foreground">{section.label}</Text>
         {section.running
           ? <Badge label={String(section.count)} tone="primary" class="min-w-5 rounded-full border-0 bg-dev-link/15 text-dev-link" />
-          : <Text class={`tabular-nums text-[11px] ${section.urgent ? "text-dev-caution" : "text-muted-foreground"}`}>{section.count}</Text>}
+          : <Text class={`tabular-nums text-(length:--text-meta) ${section.urgent ? "text-dev-caution" : "text-muted-foreground"}`}>{section.count}</Text>}
         <View class="flex-1" />
         <View testID={`inbox-chevron-${section.label}`} class="opacity-60 group-hover:opacity-100">
           <Icon name={visible(section.label) ? "chevron" : "chevronRight"} size={12} color={token("foreground")} />
@@ -466,7 +466,7 @@ export function WorkspaceInbox(props: {
       {section.urgent && (
         <Button variant="ghost" size="xs" accessibilityLabel="Open next" disabled={busy()}
           class={`${actionClass} absolute right-7 top-1`} onPress={() => void openAgentTarget(allAttention()[0].target)}>
-          <Text class="text-[11px] text-ring">Open next</Text>
+          <Text class="text-xs text-ring">Open next</Text>
         </Button>
       )}
     </View>
@@ -482,7 +482,7 @@ export function WorkspaceInbox(props: {
     return (
       <View class="min-w-0 shrink flex-row items-center gap-1">
         <Icon name="folder" size={12} color={props.workspaceColor(row.id) || workspaceAccentColor(row.id)} />
-        <Text class="min-w-0 shrink line-clamp-1 text-[11px] font-normal text-muted-foreground">{label()}</Text>
+        <Text class="min-w-0 shrink line-clamp-1 text-xs font-normal text-muted-foreground">{label()}</Text>
       </View>
     );
   };
@@ -538,28 +538,28 @@ export function WorkspaceInbox(props: {
           class="rounded-full hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed"
         >
           <Icon name="inbox" size={13} color={allAttention().length ? token("dev-negative") : token("dev-muted")} />
-          {badge() > 0 && <Text class="tabular-nums text-[11px] text-dev-secondary">{badge()}</Text>}
+          {badge() > 0 && <Text class="tabular-nums text-(length:--text-meta) text-dev-secondary">{badge()}</Text>}
           {allRunning().length > 0 && (
             <View class="ml-1 flex-row items-center gap-0.5">
               <Spinner size={12} color={runningColor()} label={`${allRunning().length} running`} />
-              <Text class="tabular-nums text-[11px]" style={{ color: runningColor() }}>{allRunning().length}</Text>
+              <Text class="tabular-nums text-(length:--text-meta)" style={{ color: runningColor() }}>{allRunning().length}</Text>
             </View>
           )}
         </Button>
       }>
       <View testID="inbox-popover">
         <View class="min-h-9 flex-row items-center gap-2 pl-2">
-          <Text class="flex-1 text-[15px] font-semibold text-foreground">Inbox</Text>
+          <Text class="flex-1 text-(length:--text-heading) font-semibold text-foreground">Inbox</Text>
           {unread().length > 0 && (
             <Button variant="ghost" size="xs" accessibilityLabel="Mark visible Inbox updates read" disabled={busy()}
               onPress={() => void markVisibleRead()} class={actionClass}>
-              <Text class="text-[11px] font-medium text-dev-link">Mark all read</Text>
+              <Text class="text-xs font-medium text-dev-link">Mark all read</Text>
             </Button>
           )}
         </View>
 
         {combinedError() && (
-          <Text role="alert" class="border-b border-dev-divider px-3 py-2 text-[11px] text-dev-negative">
+          <Text role="alert" class="border-b border-dev-divider px-3 py-2 text-xs text-dev-negative">
             {combinedError()}
           </Text>
         )}
@@ -583,12 +583,12 @@ export function WorkspaceInbox(props: {
                           <RowTitle title={row().title} />
                         </View>
                         <View class="min-w-0 flex-row items-center gap-1">
-                          <Text class="shrink-0 text-[11px]" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>{row().statusLabel}</Text>
+                          <Text class="shrink-0 text-xs" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>{row().statusLabel}</Text>
                           <WorkspaceLabel id={row().workspaceId} />
                           <Text class={`${ageClass} text-muted-foreground`}>· {formatRelativeTime(row().createdAtMs)}</Text>
                         </View>
                       </View>
-                      <Text class="shrink-0 text-[11px] font-medium" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>
+                      <Text class="shrink-0 text-xs font-medium" style={{ color: row().critical ? token("dev-negative") : token("dev-caution") }}>
                         {row().critical ? "Inspect" : "Open"}
                       </Text>
                     </Button>
@@ -627,7 +627,7 @@ export function WorkspaceInbox(props: {
                           </View>
                           <View class="min-w-0 flex-row items-center gap-1">
                             {row().statusLabel && (
-                              <Text class="shrink-0 text-[11px]" style={{ color: runningColor() }}>{row().statusLabel}</Text>
+                              <Text class="shrink-0 text-xs" style={{ color: runningColor() }}>{row().statusLabel}</Text>
                             )}
                             <WorkspaceLabel id={row().workspaceId} repos={row().session.lockedRepos} />
                           </View>
@@ -636,7 +636,7 @@ export function WorkspaceInbox(props: {
                       {canStop() && (
                         <Button variant="ghost" size="xs" accessibilityLabel={`Stop ${row().title}`} disabled={busy()}
                           onPress={() => void perform(() => props.onStopAgent(row().session))} class={hoverActionClass}>
-                          <Text class="text-[10px] text-dev-secondary">Stop</Text>
+                          <Text class="text-(length:--text-meta) text-dev-secondary">Stop</Text>
                         </Button>
                       )}
                     </View>
@@ -645,7 +645,7 @@ export function WorkspaceInbox(props: {
               </Each>
               {visible("Running now") && allRunning().length > RUNNING_PREVIEW && (
                 <Button accessibilityLabel={expanded() ? "Show fewer running" : "Show more running"} variant="ghost" size="xs" class={actionClass} onPress={() => expanded.set(!expanded())}>
-                  <Text class="text-[10.5px] text-muted-foreground">
+                  <Text class="text-(length:--text-meta) text-muted-foreground">
                     {expanded() ? "Show fewer running" : `Show ${allRunning().length - RUNNING_PREVIEW} more running`}
                   </Text>
                 </Button>
@@ -665,7 +665,7 @@ export function WorkspaceInbox(props: {
           </Each>
 
           {!allAttention().length && !running().length && !sections().length && !combinedError() && (
-            <Text class="px-4 py-6 text-center text-[12px] text-muted-foreground">
+            <Text class="px-4 py-6 text-center text-xs text-muted-foreground">
               {loading() ? "Loading Inbox…" : "No notifications"}
             </Text>
           )}
@@ -677,7 +677,7 @@ export function WorkspaceInbox(props: {
               onPress={() => void olderStore().loadOlder()}
               class="h-8 items-center justify-center border-t border-dev-divider hover:bg-dev-glass-hover"
             >
-              <Text class="text-[11px] text-ring">
+              <Text class="text-xs text-ring">
                 {olderStore().loadingOlder() ? "Loading…" : "Load older items"}
               </Text>
             </Button>
@@ -685,16 +685,16 @@ export function WorkspaceInbox(props: {
 
           {props.notifications && props.notifications.permission() === "default" && (
             <View class="flex-row items-center justify-between gap-2 border-t border-dev-divider px-2 py-2">
-              <Text class="min-w-0 flex-1 text-[11px] text-muted-foreground">Enable macOS notifications for background alerts</Text>
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">Enable macOS notifications for background alerts</Text>
               <Button variant="ghost" size="xs" accessibilityLabel="Enable desktop notifications" onPress={() => void props.notifications?.requestPermission()}
                 class={actionClass}>
-                <Text class="text-[11px] font-medium text-ring">Enable</Text>
+                <Text class="text-xs font-medium text-ring">Enable</Text>
               </Button>
             </View>
           )}
           {props.notifications && props.notifications.permission() === "denied" && (
             <View class="border-t border-dev-divider px-2 py-1.5">
-              <Text class="text-[11px] text-muted-foreground">Desktop alerts are off in System Settings. In-app feeds stay active.</Text>
+              <Text class="text-xs text-muted-foreground">Desktop alerts are off in System Settings. In-app feeds stay active.</Text>
             </View>
           )}
         </Scroll>

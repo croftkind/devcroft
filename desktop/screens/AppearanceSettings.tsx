@@ -33,7 +33,7 @@ export function AppearanceSettings() {
       <Surface>
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-[13px] font-semibold text-foreground">Appearance</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-foreground">Appearance</Text>
             <Text class="text-xs text-muted-foreground">
               Match macOS System appearance or lock the app to Light or Dark mode.
             </Text>
@@ -57,7 +57,7 @@ export function AppearanceSettings() {
       <Surface>
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-[13px] font-semibold text-foreground">Reduce transparency</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-foreground">Reduce transparency</Text>
             <Text class="text-xs text-muted-foreground">{systemOpaqueSurfaces() ? "Enabled by macOS accessibility settings." : "Use solid backgrounds for sidebars, controls and floating panels."}</Text>
           </View>
           <Switch accessibilityLabel="Reduce transparency" checked={systemOpaqueSurfaces() || opaqueSurfaces()} disabled={systemOpaqueSurfaces()}
@@ -68,7 +68,7 @@ export function AppearanceSettings() {
       <Surface>
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-[13px] font-semibold text-foreground">Compact conversation view</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-foreground">Compact conversation view</Text>
             <Text class="text-xs text-muted-foreground">Reduce spacing between messages in all conversations.</Text>
           </View>
           <Switch
@@ -82,7 +82,7 @@ export function AppearanceSettings() {
       <Surface>
         <View class="flex-row items-start justify-between gap-3">
           <View class="min-w-0 flex-1 gap-1">
-            <Text class="text-[13px] font-semibold text-foreground">App Font Size</Text>
+            <Text class="text-(length:--text-ui) font-semibold text-foreground">App Font Size</Text>
             <Text class="text-xs leading-[18px] text-pretty text-muted-foreground">
               Scale text across the interface, chats, code editors, diffs, and terminals. You can also use ⌘+, ⌘-, and ⌘0 anytime.
             </Text>
@@ -94,7 +94,7 @@ export function AppearanceSettings() {
               onPress={() => stepAppFontScale(-1)}
               class="w-8 px-0"
             >
-              <Text class="font-mono text-[13px] font-semibold text-foreground">−</Text>
+              <Text class="font-mono text-(length:--text-ui) font-semibold text-foreground">−</Text>
             </Button>
             <View class="min-h-8 min-w-[58px] items-center justify-center rounded-(--radius) corner-squircle border border-border bg-dev-field px-2">
               <Text class="font-mono text-xs font-semibold tabular-nums text-foreground">
@@ -107,7 +107,7 @@ export function AppearanceSettings() {
               onPress={() => stepAppFontScale(1)}
               class="w-8 px-0"
             >
-              <Text class="font-mono text-[13px] font-semibold text-foreground">+</Text>
+              <Text class="font-mono text-(length:--text-ui) font-semibold text-foreground">+</Text>
             </Button>
             <Button
               accessibilityLabel="Reset font size"
@@ -134,7 +134,7 @@ export function AppearanceSettings() {
                 <Text class={`text-xs font-semibold ${active() ? "text-foreground" : "text-secondary-foreground"}`}>
                   {preset.label}
                 </Text>
-                <Text class={`font-mono text-[11px] tabular-nums ${active() ? "text-ring" : "text-muted-foreground"}`}>
+                <Text class={`font-mono text-(length:--text-meta) tabular-nums ${active() ? "text-ring" : "text-muted-foreground"}`}>
                   {preset.baseSize}px
                 </Text>
               </Toggle>
@@ -143,8 +143,8 @@ export function AppearanceSettings() {
         </ToggleGroup>
 
         <View class="gap-2 rounded-lg corner-squircle border border-border bg-dev-field p-3">
-          <Text class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Preview</Text>
-          <Text class="text-[13px] font-semibold text-foreground">
+          <Text class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Preview</Text>
+          <Text class="text-(length:--text-ui) font-semibold text-foreground">
             Migrate CreateEphemeralDashboardToken RPC to cluster-service
           </Text>
           <Text class="text-xs leading-[18px] text-secondary-foreground">
@@ -158,7 +158,7 @@ export function AppearanceSettings() {
 
       <Surface>
         <View class="gap-1">
-          <Text class="text-[13px] font-semibold text-foreground">Preferred External Editor</Text>
+          <Text class="text-(length:--text-ui) font-semibold text-foreground">Preferred External Editor</Text>
           <Text class="text-xs leading-[18px] text-muted-foreground">
             Used by "Open in Editor" buttons in Session Editor, Session Diff, and Session Inspector.
           </Text>
@@ -187,7 +187,7 @@ export function AppearanceSettings() {
 
         {externalEditorPreset() === "Custom" && (
           <View class="gap-1.5">
-            <Text class="text-[11px] font-medium text-secondary-foreground">Custom App Name or CLI Binary</Text>
+            <Text class="text-xs font-medium text-secondary-foreground">Custom App Name or CLI Binary</Text>
             <Input
               mono
               size="lg"
