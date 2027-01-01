@@ -7141,14 +7141,15 @@ test("usage stays at the right of the dock when the sidebar collapses and refres
   await app.waitFor("id:usage-limits-popover");
 });
 
-test("usage dock shows each workspace account, handles overflow and clears old profiles", async () => {
+test("usage dock caps accounts at three, keeps the active provider visible and clears old profiles", async () => {
   const state = createFixtureState();
   const work = state.profiles[0];
-  const codex = work.providerInstances[0];
-  work.providerInstances.unshift(
+  const [codex, scripted] = work.providerInstances;
+  work.providerInstances = [
     { ...codex, providerInstanceId: "pi-claude", provider: "claude", displayName: "Claude Work" },
     { ...codex, providerInstanceId: "pi-agy", provider: "antigravity", displayName: "Gemini Work", defaultModel: "gemini-4-neon" },
-  );
+    scripted, codex,
+  ];
   const personal = { ...work, profileId: "personal", name: "Personal",
     providerInstances: [{ ...codex, profileId: "personal", providerInstanceId: "pi-personal", displayName: "Codex Personal" }] };
   state.profiles.push(personal);
@@ -7181,11 +7182,13 @@ test("usage dock shows each workspace account, handles overflow and clears old p
   await app.waitFor("id:usage-badge-pi-claude >> text:59%");
   await app.waitFor("id:usage-badge-pi-codex-1 >> text:63%");
   await app.waitFor("id:usage-badge-pi-agy >> text:24%");
-  await app.waitFor("id:usage-badge-pi-scripted-1 >> text:—");
+  await app.waitFor("label:Usage & Limits >> text:Remaining");
+  await app.waitFor("label:Usage & Limits >> text:+1");
+  expect(app.shows("id:usage-badge-pi-scripted-1")).toBe(false);
   expect(app.shows("id:usage-badge-pi-personal")).toBe(false);
   const footer = app.layout("id:navigation-status-bar")!;
-  for (const { providerInstanceId } of work.providerInstances) {
-    const badge = app.layout(`id:usage-badge-${providerInstanceId}`)!;
+  for (const id of ["pi-claude", "pi-agy", "pi-codex-1"]) {
+    const badge = app.layout(`id:usage-badge-${id}`)!;
     expect(badge.width).toBeGreaterThan(14);
     expect(badge.x + badge.width).toBeLessThanOrEqual(footer.width);
     expect(badge.y + badge.height).toBeLessThanOrEqual(footer.y + footer.height);
@@ -7201,6 +7204,7 @@ test("usage dock shows each workspace account, handles overflow and clears old p
   used = 50;
   await app.press("label:Usage & Limits");
   await app.waitFor("id:usage-limits-popover >> text:50%");
+  await app.waitFor("id:usage-limits-popover >> text:Scripted Local");
   expect(requests.sort()).toEqual(["personal/", "prof-work/"]);
   await app.keyboard.press("escape");
   await app.setViewport(1440, 800);
@@ -7271,7 +7275,7 @@ test("usage polls all providers in the workspace profile and expands to all prof
   expect(requests.sort()).toEqual(["prof-other/", "prof-work/"]);
   await app.waitFor("id:usage-limits-popover");
   await app.waitFor("Codex Team");
-  await app.waitFor("Remaining");
+  await app.waitFor("id:usage-limits-popover >> text:Remaining");
   await app.waitFor("id:usage-limits-popover >> text:Current");
   await app.waitFor("id:usage-limits-popover >> text:Active");
   await app.waitFor("3 banked resets");

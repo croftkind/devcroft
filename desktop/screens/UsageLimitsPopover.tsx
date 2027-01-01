@@ -18,6 +18,7 @@ import type { UsageStore } from "./usageStore";
 
 const LOW_CAPACITY_THRESHOLD = 20;
 const CRITICAL_CAPACITY_THRESHOLD = 10;
+const MAX_DOCK_BADGES = 3;
 
 function usageChipClass(percent: number | null) {
   if (percent == null) return "bg-dev-glass-hover text-dev-muted";
@@ -150,10 +151,11 @@ export function UsageLimitsPopover(props: {
   const dockBadges = computed(() => {
     const all = badges();
     // Leave half the dock for navigation and keep the row stable as percentages change.
-    const available = windowSize().width / 2 - scaleFont(40); // "Left" and padding
+    const available = windowSize().width / 2 - scaleFont(84); // "Remaining" and padding
     const chipWidth = scaleFont(72); // icon, 100% and spacing
-    if (all.length * chipWidth <= available) return all;
-    const limit = Math.max(1, Math.floor((available - scaleFont(32)) / chipWidth));
+    if (all.length <= MAX_DOCK_BADGES && all.length * chipWidth <= available) return all;
+    const slots = Math.floor((available - scaleFont(32)) / chipWidth);
+    const limit = Math.min(MAX_DOCK_BADGES, Math.max(1, slots));
     const visible = all.slice(0, limit);
     const currentId = activeInstance()?.providerInstanceId;
     const active = all.find(badge => badge.instance.providerInstanceId === currentId);
@@ -195,7 +197,7 @@ export function UsageLimitsPopover(props: {
           ) : (
             <>
               <Text class="shrink-0 text-xs text-dev-secondary"
-                tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Left</Text>
+                tooltip={<Tooltip><Text class="text-xs text-foreground">Usage &amp; Limits {keymap.label("mod+shift+u")}</Text></Tooltip>}>Remaining</Text>
               <View class="flex-row items-center gap-1">
                 {dockBadges().map(({ instance, percent, hint }) => (
                   <View testID={`usage-badge-${instance.providerInstanceId}`}
