@@ -468,7 +468,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
     let child_resp = client
         .thread_service()
         .delegate_child(DelegateChildRequest {
-            command_id: cmd_id("seed-child-web"),
+            brief_source_ids: vec![], command_id: cmd_id("seed-child-web"),
             workspace_id: work_ws_id.clone(),
             session_id: rate_session_id.clone(),
             title: "Update web client backoff".to_owned(),

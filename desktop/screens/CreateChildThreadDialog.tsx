@@ -1,3 +1,4 @@
+import { ChildBrief } from "./ChildBrief";
 import { token, Scroll, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
 import { Text, Input } from "./fontScale";
 import { Button, Dialog, DialogSurface } from "../ui";
@@ -48,6 +49,7 @@ export function CreateChildThreadDialog(props: {
 
   const title = signal(props.initialTitle ?? "");
   const prompt = signal(props.initialPrompt ?? "");
+  const brief=signal<import("devcroft/native").BriefSourceDto[]>([]);
   const selectedRepos = signal<string[]>([]);
   const selection = signal<ThreadModelSelection>(pickInitialSelection());
   const effectiveSelection = computed(() =>
@@ -95,7 +97,7 @@ export function CreateChildThreadDialog(props: {
       sel.providerInstanceId,
       sel.model,
       effortToWire(sel.effort),
-      repos,
+      repos, brief().map(s => s.sourceId),
     ]);
     if (pendingDelegateCmd?.key !== delegateKey) {
       pendingDelegateCmd = { key: delegateKey, id: nextCommandId("delegate-child") };
@@ -114,7 +116,7 @@ export function CreateChildThreadDialog(props: {
         model: sel.model,
         effort: effortToWire(sel.effort),
         optionsJson: "{}",
-        targetRepos: repos,
+        targetRepos: repos, briefSourceIds: brief().map(s => s.sourceId),
       }
       );
       pendingDelegateCmd = undefined;
@@ -172,6 +174,7 @@ export function CreateChildThreadDialog(props: {
         </View>
 
         <Scroll class="min-h-0 shrink" contentClass="gap-4 p-4">
+          <ChildBrief workspaceId={props.workspaceId} sessionId={props.session.summary.sessionId} selected={brief} disabled={submitting()} />
           <View class="gap-1.5">
             <Text class="text-xs font-medium text-dev-secondary">Thread Title (optional)</Text>
             <Input

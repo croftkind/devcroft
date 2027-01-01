@@ -355,6 +355,10 @@ message ResolveUncertainAttemptResponse {
   bool deduplicated = 3;
 }
 
+message ListBriefSourcesRequest { string workspace_id = 1; string session_id = 2; }
+message BriefSource { string source_id = 1; string excerpt = 2; }
+message ListBriefSourcesResponse { repeated BriefSource sources = 1; }
+
 message DelegateChildRequest {
   string command_id = 1;
   string workspace_id = 2;
@@ -366,6 +370,7 @@ message DelegateChildRequest {
   string effort = 8;
   string options_json = 9;
   repeated string target_repos = 10;
+  repeated string brief_source_ids = 11;
 }
 
 message DelegateChildResponse {
@@ -425,6 +430,7 @@ service ThreadService {
   rpc CancelQueuedWork(CancelQueuedWorkRequest) returns (CancelQueuedWorkResponse);
   rpc RetryAttempt(RetryAttemptRequest) returns (RetryAttemptResponse);
   rpc ResolveUncertainAttempt(ResolveUncertainAttemptRequest) returns (ResolveUncertainAttemptResponse);
+  rpc ListBriefSources(ListBriefSourcesRequest) returns (ListBriefSourcesResponse);
   rpc DelegateChild(DelegateChildRequest) returns (DelegateChildResponse);
   rpc StartReview(StartReviewRequest) returns (StartReviewResponse);
   rpc AnswerRequest(AnswerRequestRequest) returns (AnswerRequestResponse);

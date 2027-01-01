@@ -1,3 +1,4 @@
+import { ChildBrief } from "../ChildBrief";
 import { View, batch } from "nsh";
 import { Text, Input } from "../fontScale";
 import { Choice, MenuButton, Button } from "../../ui";
@@ -42,6 +43,8 @@ export function createSessionConversation(controller: WorkspaceController) {
           <Text class="text-xs text-dev-secondary">{targetRepos().length ? `Write locks (${targetRepos().length})` : "Locks on demand"}</Text>
           <Icon name="chevron" size={10} />
         </MenuButton>
+        <ChildBrief workspaceId={activeWorkspace()?.summary.workspaceId ?? ""} sessionId={session.summary.sessionId}
+          selected={props.child.brief} disabled={actionBusy()} />
         <Button embedded class={toolbarButtonClass} accessibilityLabel="Cancel child draft" disabled={actionBusy()}
           onPress={() => controller.openTaskSession(session.summary.sessionId, returnConversationId)}>
           <Text class="text-xs text-dev-secondary">Cancel</Text>

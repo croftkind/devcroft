@@ -123,7 +123,7 @@ pub(super) const ELIGIBLE:&str = "
  AND (ti.role='assistant' OR (coalesce(wr.source_kind,'user') IN ('user','parent_delegation')
  AND trim(ti.content) <> '/compact' AND coalesce(trim(wr.prompt),'') <> '/compact'))";
 
-fn tool_fact(step: &Value, observed: bool, attempt: &str) -> Option<String> {
+pub(super) fn tool_fact(step: &Value, observed: bool, attempt: &str) -> Option<String> {
     if step["type"] != "tool_call" {
         return None;
     }
@@ -152,6 +152,53 @@ fn tool_fact(step: &Value, observed: bool, attempt: &str) -> Option<String> {
     Some(format!(
         "[tool {attempt}/{id}] {kind} {status} (provider-reported){code}"
     ))
+}
+
+pub(super) fn exact_reference(
+    db: &Connection,
+    owner: &str,
+    anchor: MessageAnchor,
+) -> Result<Option<String>, HostError> {
+    Ok(match anchor {
+        MessageAnchor::Artifact {
+            artifact_id,
+            rev,
+            selection,
+        } => {
+            let exists = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifact_revisions WHERE artifact_id=?1 AND rev=?2)",
+                params![artifact_id, rev],
+                |r| r.get::<_, bool>(0),
+            )?;
+            exists.then(|| format!("artifact {artifact_id} revision {rev} {}", json!(selection)))
+        }
+        MessageAnchor::PrDiff {
+            pull_request_id,
+            head_oid,
+            file_path,
+            line_start,
+            line_end,
+            side,
+            ..
+        } => {
+            let exists = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pull_requests WHERE pull_request_id=?1)",
+                [&pull_request_id],
+                |r| r.get::<_, bool>(0),
+            )?;
+            exists.then(|| {
+                format!(
+                    "PR {pull_request_id}@{head_oid} {file_path} {side} {line_start}-{line_end}"
+                )
+            })
+        }
+        MessageAnchor::Media { media_id, .. } => {
+            crate::content::media::authorize_media_read(db, owner, &media_id)
+                .ok()
+                .map(|_| format!("devcroft:media/{media_id}"))
+        }
+        _ => None,
+    })
 }
 
 pub(super) fn prepare(
@@ -343,6 +390,15 @@ pub(super) fn prepare(
     // Only the latest terminal card for each delegation or review request
     // describes its current outcome. Keep distinct siblings in timeline order.
     let mut outcomes = HashMap::new();
+    let wake_ids: HashSet<String> = db
+        .prepare(
+            "SELECT j.value FROM timeline_items ti,
+        json_each(ti.metadata_json,'$.delegation_ids') j
+        WHERE ti.conversation_id=?1 AND ti.kind='child_completion_wake'
+          AND json_extract(ti.metadata_json,'$.request_id')=?2",
+        )?
+        .query_map(params![id, current], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
     let mut rows = cards.query([id])?;
     while let Some(row) = rows.next()? {
         let meta: Value = serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or_default();
@@ -353,7 +409,21 @@ pub(super) fn prepare(
             .map(str::to_owned)
             .unwrap_or(row.get(0)?);
         let kind: String = row.get(1)?;
-        let detail = clip(&authorized_text(db, id, &row.get::<_, String>(2)?)?, 1536);
+        if kind == "child_completed" && wake_ids.contains(&key) {
+            // A successful retry supersedes its previous failure even when
+            // the result itself is already present in the current wake.
+            outcomes.remove(&key);
+            continue;
+        }
+        let content: String = row.get(2)?;
+        let detail = clip(
+            &authorized_text(
+                db,
+                id,
+                meta["structured_result"].as_str().unwrap_or(&content),
+            )?,
+            1536,
+        );
         let fact = format!("[{kind} {key}] {detail}");
         outcomes.insert(
             key,
@@ -380,8 +450,8 @@ pub(super) fn prepare(
         state.blockers.insert(
             key.clone(),
             format!(
-                "[child {key} blocked] {}",
-                clip(&authorized_text(db, id, &text)?, 1536)
+                "[child {key} blocked] {} · read_child_result",
+                clip(&authorized_text(db, id, &text)?, 1360)
             ),
         );
     }
@@ -391,12 +461,11 @@ pub(super) fn prepare(
     while let Some(row) = rows.next()? {
         let source: String = row.get(0)?;
         for anchor in parse_message_anchors(&row.get::<_, String>(1)?).unwrap_or_default() {
-            let reference=match anchor {
-                MessageAnchor::Artifact{artifact_id,rev,selection} if db.query_row("SELECT EXISTS(SELECT 1 FROM artifact_revisions WHERE artifact_id=?1 AND rev=?2)",params![artifact_id,rev],|r|r.get::<_,bool>(0))? =>
-                    format!("artifact {artifact_id} revision {rev} {}",json!(selection)),
-                MessageAnchor::PrDiff{pull_request_id,head_oid,file_path,line_start,line_end,side,..} if db.query_row("SELECT EXISTS(SELECT 1 FROM pull_requests WHERE pull_request_id=?1)",[&pull_request_id],|r|r.get::<_,bool>(0))? =>
-                    format!("PR {pull_request_id}@{head_oid} {file_path} {side} {line_start}-{line_end}"),
-                _=>continue,
+            if matches!(anchor, MessageAnchor::Media { .. }) {
+                continue;
+            }
+            let Some(reference) = exact_reference(db, id, anchor)? else {
+                continue;
             };
             state.references.push(format!("[{source}] {reference}"));
         }

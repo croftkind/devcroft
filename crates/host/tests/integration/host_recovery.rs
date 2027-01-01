@@ -9164,6 +9164,21 @@ async fn m2_8_progress_blocker_retry_and_nonblocking_acquire_repo_write_lock() {
     let main_rr = main_snap.pending_requests[0].runtime_request_id.clone();
     let (_, main_tok) = harness.mcp.active_endpoint_for_attempt(&main_att).unwrap();
 
+    for (i, selection) in [
+        json!({"brief_source_ids":["src"]}),
+        json!({"share_context":"yes"}),
+        json!({"share_context":false,"brief_source_ids":["src"]}),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut args = selection.clone();
+        args["prompt"] = json!("work");
+        let (_,rejected)=mcp_post_json(mcp_addr,&main_tok,json!({"jsonrpc":"2.0","id":200+i,"method":"tools/call","params":{"name":"delegate_child","arguments":args}})).await;
+        assert_eq!(rejected["result"]["isError"], true, "{rejected}");
+        assert!(rejected.to_string().contains("share_context"));
+    }
+
     let (_, d1) = mcp_post_json(
         mcp_addr,
         &main_tok,

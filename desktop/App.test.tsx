@@ -1117,8 +1117,9 @@ function buildNativeMocks(state: MockState) {
       record("ThreadHost.enqueueWork", args);
       return enqueueWork(args);
     },
+    "ThreadHost.listBriefSources": async () => [{sourceId:"i-1",excerpt:"Keep CSV headers"}],
     "ThreadHost.delegateChild": async (request: import("devcroft/native").ThreadDelegateChildInput) => {
-      const args: unknown[] = [request.commandId, request.workspaceId, request.sessionId, request.title, request.prompt, request.providerInstanceId, request.model, request.effort, request.optionsJson, request.targetRepos];
+      const args: unknown[] = [request.commandId, request.workspaceId, request.sessionId, request.title, request.prompt, request.providerInstanceId, request.model, request.effort, request.optionsJson, request.targetRepos, request.briefSourceIds];
       record("ThreadHost.delegateChild", args);
       const [, wsId, sessionId, title, prompt, providerInstanceId, model, effort, optionsJson, targetRepos] = args as [
         string,
@@ -6469,6 +6470,12 @@ test("Slice 2: launches new cross-provider child thread and independent review v
 
   // Launch a new child thread targeting 'web' from the command palette.
   await openChildThreadDialog(app);
+  await app.press("label:Choose parent context");
+  await app.waitFor("label:Share i-1");
+  await app.press("label:Share i-1");
+  await app.press("label:Remove i-1");
+  await app.press("label:Share i-1");
+  await app.press("label:Choose parent context");
   await app.type("label:Child thread title", "web retry banner");
   await app.type("label:Child thread prompt", "Display retry-after countdown in web.");
   await app.press("label:Target repo: web");
@@ -6482,6 +6489,7 @@ test("Slice 2: launches new cross-provider child thread and independent review v
         c.name === "ThreadHost.delegateChild"
         && c.args[1] === "ws-1"
         && c.args[2] === "session-1"
+        && JSON.stringify(c.args[10]) === '["i-1"]'
         && c.args[3] === "web retry banner"
         && c.args[4] === "Display retry-after countdown in web."
         && Array.isArray(c.args[9])
@@ -6887,6 +6895,10 @@ test("Address in Child opens editable review feedback and delegates only after m
   await app.press("label:Address findings in Child");
   await app.waitFor("label:New child thread draft");
   expect(app.value("label:Message")).toBe(prompt);
+  await app.press("label:Choose parent context");
+  await app.waitFor("label:Share i-1");
+  await app.press("label:Share i-1");
+  await app.waitFor("label:Remove i-1");
   await app.press("label:Child write locks");
   await app.chooseMenuItem("api");
   await app.press("label:Model");
@@ -6903,6 +6915,7 @@ test("Address in Child opens editable review feedback and delegates only after m
     "ws-1", "session-1", "Address Deep Audit", prompt + " Verify the fixes.", "pi-codex-1", "gpt-6.2-astra", "ultra",
   ]);
   expect(calls[0].args[9]).toEqual(["api"]);
+  expect(calls[0].args[10]).toEqual(["i-1"]);
   await app.press("label:Back to Main");
   await app.waitFor("label:Review card: Deep Audit");
   expect(app.value("label:Message")).toBe("Keep this Main draft");
@@ -14360,6 +14373,10 @@ test("Run in Child scopes delegation to the subtask from Tasks and the session i
   await app.press("label:Run subtask #8 in Child");
   await app.waitFor("label:Child thread title");
   expect(app.value("label:Child thread title")).toBe("#8 Add retry banner");
+  await app.press("label:Choose parent context");
+  await app.waitFor("label:Share i-1");
+  await app.press("label:Share i-1");
+  await app.waitFor("label:Remove i-1");
   await app.keyboard.press("Escape");
   await app.press("label:Workspace Tasks");
   await app.waitFor("label:Start subtask #8");
@@ -14370,6 +14387,7 @@ test("Run in Child scopes delegation to the subtask from Tasks and the session i
   await app.waitFor("label:Pinned child thread header");
   const call = state.calls.find((c) => c.name === "ThreadHost.delegateChild")!;
   expect(call.args.slice(1, 4)).toEqual(["ws-1", "session-1", "#8 Add retry banner"]);
+  expect(call.args[10]).toEqual([]);
   for (const text of ["ticket-8", "Show the retry interval.", "Enforce account quotas.", "update_task", "add_task_comment"]) {
     expect(String(call.args[4]).includes(text)).toBe(true);
   }
