@@ -6664,6 +6664,31 @@ function completedReviewFixture() {
   return { state, fullReviewText, longFindingTwo };
 }
 
+test("review card actions stay aligned and use matching sizes across font scales", async () => {
+  for (const scale of ["small", "default", "xlarge"]) {
+    const { state } = completedReviewFixture();
+    const app = await open("./App.tsx", {
+      width: 1600, height: 900, platform: "macos",
+      modules: {
+        "devcroft/native": buildNativeMocks(state),
+        "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.ui.fontScale" ? scale : null },
+      },
+    });
+    await app.waitFor("label:Review card: Deep Audit");
+    const sizes = [
+      ["Address findings in Main", "Address in Main"],
+      ["Address findings in Child", "Address in Child"],
+      ["Open review", "Open thread"],
+    ].map(([action, text]) => {
+      const button = app.layout(`label:${action}: Deep Audit`)!;
+      const label = app.layout(`label:Review card: Deep Audit >> text:${text}`)!;
+      return [button.y, button.height, label.height, button.width - label.width];
+    });
+    expect(sizes[0]).toEqual(sizes[1]);
+    expect(sizes[0]).toEqual(sizes[2]);
+  }
+});
+
 test("Address in Child opens editable review feedback and delegates only after model and effort selection", async () => {
   const { state, fullReviewText } = completedReviewFixture();
   const app = await open("./App.tsx", {
@@ -6674,29 +6699,71 @@ test("Address in Child opens editable review feedback and delegates only after m
   await app.waitFor("label:Review card: Deep Audit");
   await app.type("label:Message", "Keep this Main draft");
   await app.press("label:Address findings in Child: Deep Audit");
-  await app.waitFor("label:Child thread prompt");
+  await app.waitFor("label:New child thread draft");
   expect(app.value("label:Child thread title")).toBe("Address Deep Audit");
-  expect(app.value("label:Child thread prompt")).toBe(prompt);
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("label:Child thread prompt"));
+  expect(app.value("label:Message")).toBe(prompt);
+  expect(app.shows("label:Child thread prompt")).toBe(false);
+  expect(app.shows("label:Attach Task")).toBe(false);
+  await app.press("label:Cancel child draft");
+  await app.waitFor("label:Review card: Deep Audit");
   expect(app.value("label:Message")).toBe("Keep this Main draft");
 
   await app.press("label:Inspector review: Deep Audit");
   await app.waitFor("label:Address findings in Child");
   await app.press("label:Address findings in Child");
-  await app.waitFor("label:Child thread prompt");
-  expect(app.value("label:Child thread prompt")).toBe(prompt);
-  await app.press("label:New Child Thread >> label:Model");
+  await app.waitFor("label:New child thread draft");
+  expect(app.value("label:Message")).toBe(prompt);
+  await app.press("label:Child write locks");
+  await app.chooseMenuItem("api");
+  await app.press("label:Model");
   await app.waitFor("label:GPT-6.2-Astra · Codex Work · Ultra");
   await app.press("label:GPT-6.2-Astra · Codex Work · Ultra");
-  expect(state.calls.some((c) => c.name === "ThreadHost.delegateChild" || c.name === "ThreadHost.enqueueWork")).toBe(false);
-  await app.press("label:Create Child Thread");
+  await app.waitUntil(() => !app.shows("label:Search models"));
+  await app.type("label:Message", " Verify the fixes.");
+  expect(state.calls.some((c) => ["ThreadHost.delegateChild", "ThreadHost.enqueueWork", "WorkspaceHost.createSession"].includes(c.name))).toBe(false);
+  await app.press("label:Send message");
   await app.waitFor("label:Pinned child thread header");
   const calls = state.calls.filter((c) => c.name === "ThreadHost.delegateChild");
   expect(calls.length).toBe(1);
   expect(calls[0].args.slice(1, 8)).toEqual([
-    "ws-1", "session-1", "Address Deep Audit", prompt, "pi-codex-1", "gpt-6.2-astra", "ultra",
+    "ws-1", "session-1", "Address Deep Audit", prompt + " Verify the fixes.", "pi-codex-1", "gpt-6.2-astra", "ultra",
   ]);
+  expect(calls[0].args[9]).toEqual(["api"]);
+  await app.press("label:Back to Main");
+  await app.waitFor("label:Review card: Deep Audit");
+  expect(app.value("label:Message")).toBe("Keep this Main draft");
+});
+
+test("Address in Child preserves edits and retries the same delegation after a failed send", async () => {
+  const { state } = completedReviewFixture();
+  const mocks = buildNativeMocks(state);
+  const ids: string[] = [];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos",
+    modules: { "devcroft/native": {
+      ...mocks,
+      "ThreadHost.delegateChild": async (request: import("devcroft/native").ThreadDelegateChildInput) => {
+        ids.push(request.commandId);
+        if (ids.length === 1) throw new Error("Delegation failed");
+        return mocks["ThreadHost.delegateChild"](request);
+      },
+    } },
+  });
+  await app.waitFor("label:Address findings in Child: Deep Audit");
+  await app.press("label:Address findings in Child: Deep Audit");
+  await app.waitFor("label:New child thread draft");
+  await app.type("label:Child thread title", " follow-up");
+  await app.type("label:Message", " Start with tests.");
+  const edited = app.value("label:Message");
+  await app.press("label:Send message");
+  await app.waitFor("Error: Delegation failed");
+  expect(app.value("label:Message")).toBe(edited);
+  await app.press("label:Send message");
+  await app.waitFor("label:Pinned child thread header");
+  expect(ids).toEqual([ids[0], ids[0]]);
+  const call = state.calls.find((c) => c.name === "ThreadHost.delegateChild")!;
+  expect(call.args.slice(3, 5)).toEqual(["Address Deep Audit follow-up", edited]);
+  expect(call.args[9]).toEqual([]);
 });
 
 test("Address in Child uses the card summary when only a different review attempt is available", async () => {
@@ -6714,8 +6781,8 @@ test("Address in Child uses the card summary when only a different review attemp
   });
   await app.waitFor("label:Address findings in Child: Deep Audit");
   await app.press("label:Address findings in Child: Deep Audit");
-  await app.waitFor("label:Child thread prompt");
-  expect(app.value("label:Child thread prompt")).toBe(
+  await app.waitFor("label:New child thread draft");
+  expect(app.value("label:Message")).toBe(
     `Address the findings from "Deep Audit" (api @ cccc333):\n\n${fullReviewText.slice(0, 240).trim()}`,
   );
 });

@@ -20,7 +20,7 @@ export function createConversationNotices(controller: ConversationController) {
           Provisional diff · Turns share a checkpoint until background work ends.
         </Text>
       )}
-      {isSessionChild() && (
+      {isSessionChild() && props.snapshot && (
         <View
           accessibilityLabel="Pinned child thread header"
           class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-dev-divider bg-dev-field px-3 py-2"

@@ -105,7 +105,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   } = controller;
 
   const sessionConversation = createSessionConversation(controller);
-  const { ConversationSurface, DraftTaskPicker } = sessionConversation;
+  const { ConversationSurface, DraftTaskPicker, DraftChildHeader } = sessionConversation;
   const workspaceActions = createWorkspaceActions(controller);
   const { actionRegistry, paneShortcuts } = workspaceActions;
   const { ArtifactThread, ArtifactWelcome, ArtifactOriginControls } = createArtifactInspectorPane(controller, sessionConversation);
@@ -444,9 +444,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const path = editorStore.activeTabByRepo()[repoExplorerKey()];
     if (excerpt) context.push(`File: ${excerpt.path}:${excerpt.lines}`, excerpt.text);
     else if (path) context.push(`File: ${path}`);
-    const prompt = [...context, "", drafts()[draftComposerId] ?? ""].join("\n");
-    openSessionDraft();
-    drafts.update((all) => ({ ...all, [draftComposerId]: prompt }));
+    const draft = sessionDraft();
+    const text = draft && !draft.child ? drafts()[draftComposerId] : "";
+    openSessionDraft({ initialPrompt: [...context, "", text ?? ""].join("\n") });
   };
   const launchEditor = async () => {
     const repo = selectedWorkspaceRepo();
@@ -767,7 +767,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             get inspectorOpen() { return inspectorOpen(); },
             onInspectorOpen: setInspectorOpen,
             onSelect: (taskId) => selectedTaskId.set(taskId),
-            onNewSession: (task) => openSessionDraft(task.summary, undefined, task),
+            onNewSession: (task) => openSessionDraft({ task: task.summary, detail: task }),
             onRunSubtask: async (sessionId, parent, subtask) => {
               const session = await WorkspaceHost.getSession({ workspaceId, sessionId });
               if (controller.activeWorkspaceIdRef === workspaceId && page() === "tasks" && selectedTaskId() === parent.summary.taskId) {
@@ -1158,10 +1158,11 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                           return <PaneErrorBoundary name="Session Diff">{() => routedScreen()?.render() ?? null}</PaneErrorBoundary>;
                         }
 
-                        if (sessionDraft()) {
+                        const draft = sessionDraft();
+                        if (draft) {
                           return (
                             <View class="min-h-0 min-w-0 flex-1">
-                              <DraftTaskPicker />
+                              {draft.child ? <DraftChildHeader child={draft.child} /> : <DraftTaskPicker />}
                               <ConversationSurface workspaceId={workspaceId} session={null} />
                             </View>
                           );
