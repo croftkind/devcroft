@@ -5791,7 +5791,7 @@ test("session sidebar keeps viewed results Active until uncommitted changes clea
   await app.waitUntil(() => result.readAtMs > 0 && !app.shows("ACTIVE"));
 });
 
-test("inspector folds child and review threads together and skips hidden rows in keyboard navigation", async () => {
+test("only the Threads section collapses Main, child and review rows in the inspector", async () => {
   for (const scale of ["default", "xlarge"]) {
     const state = createFixtureState();
     const session = state.sessions["session-1"];
@@ -5819,17 +5819,19 @@ test("inspector folds child and review threads together and skips hidden rows in
     const row = `label:Inspector thread: ${child.title}`;
     const review = "label:Inspector review: Audit";
     await app.waitFor(row);
-    expect(app.accessibility("label:Collapse Main threads")?.expanded).toBe(true);
+    const section = "label:Threads & Reviews";
+    expect(app.accessibility(section)?.expanded).toBe(true);
+    expect(app.shows("label:Collapse Main threads")).toBe(false);
+    expect(app.shows("label:Expand Main threads")).toBe(false);
     expect(app.layout(row)!.x).toBeGreaterThan(app.layout(main)!.x);
     expect(app.layout(review)!.x).toBe(app.layout(row)!.x);
     expect(Math.abs(app.layout(row)!.height - app.layout(review)!.height)).toBeLessThanOrEqual(1);
     expect(app.layout(row)!.clipped).toBe(false);
-    await app.press("label:Collapse Main threads");
-    await app.waitFor("1 blocked · 1 running");
-    expect(app.accessibility("label:Expand Main threads")?.expanded).toBe(false);
+    await app.press(section);
+    await app.waitUntil(() => !app.shows(main));
+    expect(app.accessibility(section)?.expanded).toBe(false);
     expect(app.shows(row)).toBe(false);
     expect(app.shows(review)).toBe(false);
-    expect(app.shows(main)).toBe(true);
     expect(app.shows("label:Diff: api")).toBe(true);
 
     await app.keyboard.press("j");
@@ -5839,11 +5841,11 @@ test("inspector folds child and review threads together and skips hidden rows in
     await app.keyboard.press("l");
     await app.waitFor(review);
     expect(app.shows(row)).toBe(true);
-    expect(app.shows("1 blocked · 1 running")).toBe(false);
+    expect(app.shows(main)).toBe(true);
+    await app.keyboard.press("j");
     await app.keyboard.press("h");
-    await app.waitFor("label:Expand Main threads");
-    await app.press("label:Expand Main threads");
-    await app.waitFor(row);
+    expect(app.shows(row)).toBe(true);
+    expect(app.shows(review)).toBe(true);
     expect(app.shows("label:Diff: api")).toBe(false);
   }
 });
@@ -6171,7 +6173,6 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("label:Inspector review: Security Review")).toBe(true);
 
   // 5. Clicking Jump to child thread opens pinned session_child header with Write lock + Queued pills.
-  await app.press("label:Collapse Main threads");
   await app.press("label:Jump to child thread: api limiter");
   await app.waitFor("label:Pinned child thread header");
   await app.waitFor("label:Inspector thread: api limiter");
@@ -9506,7 +9507,6 @@ test("Navigation Phase 2: spatial panes, sidebar/inspector motions, attention ju
   await app.keyboard.press("ctrl+o");
   await app.waitUntil(() => !app.shows("label:Session diff"));
 
-  expect(app.shows("label:Collapse Main threads")).toBe(false);
   // Ctrl-l moves to the inspector. Move down past the thread list to the repositories heading.
   await app.keyboard.press("ctrl+l");
   await app.keyboard.press("j");
