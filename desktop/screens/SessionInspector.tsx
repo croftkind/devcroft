@@ -269,9 +269,6 @@ function RepoCard(props: {
         </View>
       </View>
 
-      {!failed() && props.repo.branchName && (
-        <Text class="font-mono text-(length:--text-meta) text-dev-muted">{props.repo.upstream ? `Upstream · ${props.repo.upstream}` : "No upstream"}</Text>
-      )}
       {editingBase() && (
         <View class="gap-1.5 rounded-md border border-dev-link/35 bg-dev-panel p-1.5">
           <Text class="text-(length:--text-meta) text-dev-link">Diff & PR base branch</Text>
