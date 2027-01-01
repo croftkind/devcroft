@@ -157,7 +157,7 @@ struct Admitted {
     read_only_sibling_repos: Vec<String>,
     extra_instructions_md: Option<String>,
     resume_session: Option<NativeSessionRecord>,
-    handoff: Option<String>,
+    handoff: Option<handoff::Delivery>,
 }
 
 impl Admission<'_> {
@@ -530,6 +530,12 @@ impl Admission<'_> {
             )
         })?;
 
+        let handoff = handoff
+            .map(|history| {
+                let git = history.git(ws_db, self.checkout_locks, self.workspace_id, repos)?;
+                Ok::<_, HostError>(history.delivery(&git))
+            })
+            .transpose()?;
         let attempt_id = format!("att-{}", Uuid::new_v4());
         let locked_repos: Vec<_> = repos.iter().map(|repo| repo.repo_name.clone()).collect();
         let mut baselines = Vec::with_capacity(repos.len());

@@ -7,9 +7,10 @@ fn append_handoff_in_tx(
     dispatch: &PreparedDispatch,
     now: i64,
 ) -> Result<Option<crate::threads::AppendedTimelineItem>, HostError> {
-    let Some(handoff) = dispatch.conversation_handoff.as_deref().and_then(non_empty) else {
+    let Some(delivery) = dispatch.conversation_handoff.as_ref() else {
         return Ok(None);
     };
+    let handoff = &delivery.text;
     // Use the previous acknowledged turn, even when switching back to a provider
     // that still has a stale native session, or after rollover cleared them all.
     let prior = tx.query_row(
@@ -26,7 +27,7 @@ fn append_handoff_in_tx(
         _ => {
             // A plain rollover is already inspectable before the next prompt.
             let (_, saved) = rollover::latest_checkpoint(tx, &dispatch.conversation_id)?;
-            if saved.as_deref().map(str::trim) == Some(handoff) {
+            if saved.as_deref().map(str::trim) == Some(handoff.as_str()) {
                 return Ok(None);
             }
             "coverage_gap"
@@ -45,6 +46,10 @@ fn append_handoff_in_tx(
             "provider": dispatch.driver.as_str(),
             "handoff": handoff,
             "chars": handoff.chars().count(),
+            "bytes": handoff.len(),
+            "source": if delivery.model.is_some() {"ollama"}else{"deterministic"},
+            "model":delivery.model,"git_captured_at_ms":delivery.captured_at_ms,
+            "omissions":delivery.omissions,
         }),
         now,
     )

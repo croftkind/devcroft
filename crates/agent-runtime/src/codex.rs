@@ -757,7 +757,7 @@ async fn run_codex_turn(
                     Some(CodexControl::Send(turn)) if idle => {
                         let next = async {
                             rpc_session::apply_turn(&mut req,turn)?;
-                            start_turn(&req,&effective_cwd,&thread_id,&mut rpc,&mut control_rx,&mut cancel_requested,&force_killed,startup_timeout).await
+                            start_turn(&req,false,&effective_cwd,&thread_id,&mut rpc,&mut control_rx,&mut cancel_requested,&force_killed,startup_timeout).await
                         }.await;
                         turn_id = match next {
                             Ok(id) => id,
@@ -1294,6 +1294,7 @@ async fn setup_codex_turn(
 
     let turn_id = start_turn(
         req,
+        fresh_session,
         effective_cwd,
         &thread_id,
         rpc,
@@ -1309,6 +1310,7 @@ async fn setup_codex_turn(
 #[allow(clippy::too_many_arguments)]
 async fn start_turn(
     req: &DispatchTurnRequest,
+    fresh: bool,
     effective_cwd: &Path,
     thread_id: &str,
     rpc: &mut CodexRpcIo,
@@ -1368,7 +1370,7 @@ async fn start_turn(
     );
     turn_params.insert("approvalPolicy".into(), approval_policy);
     turn_params.insert("sandboxPolicy".into(), sandbox_policy);
-    let prompt = req.prompt.clone();
+    let prompt = req.launch_context.compose_turn(fresh, &req.prompt);
     let attachments = req.attachments.clone();
     let (input, images) =
         tokio::task::spawn_blocking(move || build_codex_turn_input(&prompt, &attachments))
@@ -1837,16 +1839,9 @@ fn codex_item_completed_event(item: Option<&Value>) -> Option<ProviderEvent> {
                 .and_then(Value::as_str)
                 .map(|s| crate::redaction::bounded(s, 4000))
                 .unwrap_or_default();
-            let final_status = if matches!(exit_code, Some(code) if code != 0)
-                && status == ToolCallStatus::Completed
-            {
-                ToolCallStatus::Failed
-            } else {
-                status
-            };
             Some(ProviderEvent::ToolCallFinished {
                 tool_call_id,
-                status: final_status,
+                status,
                 exit_code,
                 output,
             })

@@ -2,12 +2,8 @@
 use super::*;
 
 pub(super) fn apply_turn(req: &mut DispatchTurnRequest, turn: SendTurnRequest) -> Result<()> {
-    let scope = turn.turn_scope_refresh_md.unwrap_or_default();
-    req.prompt = if scope.trim().is_empty() || turn.prompt.trim() == "/compact" {
-        turn.prompt
-    } else {
-        format!("{}\n\n{scope}", turn.prompt)
-    };
+    req.launch_context.turn_scope_refresh_md = turn.turn_scope_refresh_md;
+    req.prompt = turn.prompt;
     req.attachments = turn.attachments;
     req.options_json = turn.options_json;
     Ok(())

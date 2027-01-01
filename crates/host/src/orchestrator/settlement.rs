@@ -506,6 +506,7 @@ impl Settlement<'_> {
             });
             if !outcome.steps().is_empty() {
                 metadata["steps"] = json!(outcome.steps());
+                metadata["observed_exit_codes"] = json!(true);
             }
             if !changed_stats.is_empty() {
                 let total_added: i64 = changed_stats.iter().map(|s| i64::from(s.lines_added)).sum();
