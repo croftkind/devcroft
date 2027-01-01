@@ -111,7 +111,10 @@ async fn launch(
     handle.send_turn(turn("first")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: true,
+            ..
+        }
     ));
     assert!(matches!(
         next(&mut rx).await,
@@ -140,7 +143,10 @@ sys.stdin.read()
     handle.send_turn(turn("second")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: false,
+            ..
+        }
     ));
     assert!(matches!(next(&mut rx).await, ProviderEvent::TextDelta { text } if text == "streamed"));
     assert_eq!(
@@ -152,7 +158,10 @@ sys.stdin.read()
     handle.send_turn(turn("third")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: false,
+            ..
+        }
     ));
     assert_eq!(
         next(&mut rx).await,
@@ -439,7 +448,10 @@ async fn codex_persistent_session_tracks_background_command_followup_and_cleanup
     handle.send_turn(turn("first")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: true,
+            ..
+        }
     ));
     assert!(matches!(
         next(&mut rx).await,
@@ -466,7 +478,10 @@ async fn codex_persistent_session_tracks_background_command_followup_and_cleanup
     handle.send_turn(turn("second")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: false,
+            ..
+        }
     ));
     assert!(matches!(
         next(&mut rx).await,
@@ -639,7 +654,10 @@ async fn antigravity_persistent_session_tracks_background_tool_followup_and_sess
     handle.send_turn(turn("first")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: true,
+            ..
+        }
     ));
     assert!(matches!(
         next(&mut rx).await,
@@ -666,7 +684,10 @@ async fn antigravity_persistent_session_tracks_background_tool_followup_and_sess
     handle.send_turn(turn("second")).unwrap();
     assert!(matches!(
         next(&mut rx).await,
-        ProviderEvent::Acknowledged { .. }
+        ProviderEvent::Acknowledged {
+            fresh_session: false,
+            ..
+        }
     ));
     assert!(matches!(
         next(&mut rx).await,
@@ -1120,6 +1141,7 @@ for line in sys.stdin:
         let run_once = |req: StartSessionRequest, turn_req: SendTurnRequest| {
             let data_root = data_root.clone();
             let script = script.clone();
+            let expect_fresh = req.resume_session.is_none();
             async move {
                 let (tx, mut rx) = mpsc::unbounded_channel();
                 let handle = match driver {
@@ -1137,8 +1159,12 @@ for line in sys.stdin:
                 let native_ref = match next(&mut rx).await {
                     ProviderEvent::Acknowledged {
                         native_conversation_id,
+                        fresh_session,
                         ..
-                    } => native_conversation_id,
+                    } => {
+                        assert_eq!(fresh_session, expect_fresh);
+                        native_conversation_id
+                    }
                     other => panic!("expected Acknowledged, got {other:?}"),
                 };
                 assert!(matches!(

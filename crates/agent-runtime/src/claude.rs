@@ -992,6 +992,7 @@ async fn run_turn(
                     {
                         acknowledged = true;
                         let _ = events.send(ProviderEvent::Acknowledged {
+                            fresh_session: resumed_session_id.is_none(),
                             native_conversation_id: encode_native_ref(sid, &reuse_key),
                             native_turn_id: req.attempt_id.clone(),
                             cwd: canonical_or_normalized(&req.cwd),
@@ -1033,6 +1034,7 @@ async fn run_turn(
                     {
                         acknowledged = true;
                         let _ = events.send(ProviderEvent::Acknowledged {
+                            fresh_session: resumed_session_id.is_none(),
                             native_conversation_id: encode_native_ref(sid, &reuse_key),
                             native_turn_id: req.attempt_id.clone(),
                             cwd: canonical_or_normalized(&req.cwd),
