@@ -75,6 +75,16 @@ impl HostDb {
                 WHEN NEW.session_id IS NOT NULL AND NEW.head_oid <> OLD.head_oid
                 BEGIN UPDATE pull_requests SET head_changed_at_ms = NEW.synced_at_ms WHERE pull_request_id = NEW.pull_request_id; END;")?;
         }
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifacts') WHERE name='topic')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tx.execute_batch(
+                "ALTER TABLE artifacts ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+                CREATE INDEX idx_artifacts_topic ON artifacts(workspace_id, topic);",
+            )?;
+        }
         // Older databases kept only the current title. Freeze that value for legacy revisions.
         if !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifact_revisions') WHERE name='title')",

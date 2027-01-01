@@ -4895,7 +4895,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .workspaces
         .create(CreateWorkspaceRequest {
             command_id: "create-mcp-artifact-workspace".to_owned(),
-            profile_id,
+            profile_id: profile_id.clone(),
             name: "MCP Artifacts".to_owned(),
             clone_urls: harness.seed_repos(&["api"]),
             ..Default::default()
@@ -4904,6 +4904,30 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .summary
         .unwrap()
         .workspace_id;
+    // Topic discovery crosses session boundaries, but never workspace boundaries.
+    let other_workspace = harness
+        .workspaces
+        .create(CreateWorkspaceRequest {
+            command_id: "other-mcp-artifact-workspace".into(),
+            profile_id,
+            name: "Other workspace".into(),
+            clone_urls: harness.seed_repos(&["unrelated"]),
+            ..Default::default()
+        })
+        .unwrap()
+        .summary
+        .unwrap()
+        .workspace_id;
+    harness
+        .content
+        .upsert_artifact(UpsertArtifactRequest {
+            workspace_id: other_workspace,
+            title: "Private design".into(),
+            mime_type: "text/markdown".into(),
+            topic: Some("Private topic".into()),
+            ..Default::default()
+        })
+        .unwrap();
     let task = harness.session_with_checkouts(
         workspace_id.clone(),
         "create-mcp-artifact-task".to_owned(),
@@ -4928,7 +4952,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         include_archived: false,
     };
     let create = json!({
-        "tool_call_id": "publish-report", "title": "Session report", "mime_type": "text/html", "content": "<p>Report</p>",
+        "tool_call_id": "publish-report", "topic": "  Design   reviews ", "title": "Session report", "mime_type": "text/html", "content": "<p>Report</p>",
         "assets": [
             {"logical_path": "report.css", "mime_type": "text/css", "content_base64": "cHt9"},
             {"logical_path": "img/chart.png", "mime_type": "image/png", "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG1sAAAAASUVORK5CYII="}
@@ -5127,6 +5151,7 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .upsert_artifact(UpsertArtifactRequest {
             workspace_id: workspace_id.clone(),
             title: "Other report".to_owned(),
+            topic: Some("design REVIEWS".into()),
             mime_type: "text/html".to_owned(),
             content: b"<p>Other</p>".to_vec(),
             ..Default::default()
@@ -5151,6 +5176,19 @@ async fn mcp_artifact_publication_is_atomic_scoped_and_replayable() {
         .unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["artifact_id"], artifact_id);
+    assert_eq!(entries[0]["topic"], "Design reviews");
+    let (_, topics) = mcp_post_json(
+        addr,
+        &review.token,
+        call(70, "list_artifact_topics", json!({})),
+    )
+    .await;
+    assert_eq!(
+        topics["result"]["structuredContent"],
+        json!({
+            "topics": [{"name":"Design reviews","artifact_count":2}]
+        })
+    );
     let (_, read) = mcp_post_json(
         addr,
         &review.token,
@@ -11354,6 +11392,7 @@ async fn m2_9_pinning_matrix_locked_clean_manual_and_dirty_trees() {
             "get_task",
             "add_task_comment",
             "read_session_diff",
+            "list_artifact_topics",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset"

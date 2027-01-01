@@ -191,6 +191,7 @@ fn launch_context_materializer_composes_profile_workspace_skills_without_dirtyin
     assert!(resumed_inst.contains("DEVCROFT_SESSION_ROOT"));
     assert!(resumed_inst.contains("DEVCROFT_WORKSPACE_REPOS"));
     assert!(resumed_inst.contains("#7 Fix auth handler"));
+    assert!(resumed_inst.contains("list_artifact_topics"));
     assert_eq!(
         materialized
             .env_vars

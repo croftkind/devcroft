@@ -1,3 +1,4 @@
+import { createArtifactTopics } from "./artifactTopics";
 import { scaleFont } from "../fontScale";
 import { recordModelUse } from "../recentModels";
 import { bindWorkspacePanes } from "./workspacePanes";
@@ -996,7 +997,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     if (env.kind.startsWith("task_") || (page() === "tasks" && /^(session_|attempt_|pull_request_|artifact_)/.test(env.kind))) {
       taskRevision.update((version) => version + 1);
     }
-    if (env.kind === "artifact_published" || env.kind === "artifact_archived" || env.kind === "session_archived"
+    if (env.kind === "artifact_published" || env.kind === "artifact_archived" || env.kind === "artifact_topics_changed" || env.kind === "session_archived"
       || env.kind.startsWith("task_artifact_") || env.kind.startsWith("session_task_")) {
       artifactVersion.update((n) => n + 1);
     }
@@ -2625,18 +2626,14 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
 
   const artifactCursorId = signal<string>("");
   const artifactFilter = signal("all");
-  const filteredSidebarArtifacts = computed(() =>
-    activeArtifacts().filter((artifact) =>
-      (artifactFilter() === "all" || artifact.mimeType === artifactFilter() || (artifactFilter() === "image" && artifact.mimeType.startsWith("image/"))) && filterText(`${artifact.title} ${artifactFormat(artifact.mimeType)}`),
-    ),
-  );
+  const artifactTopics = createArtifactTopics(artifactWorkspaceId, activeArtifacts, selectedArtifactId, query, artifactFilter);
   const effectiveArtifactCursorId = computed(() => {
-    const list = filteredSidebarArtifacts();
+    const rows = artifactTopics.navigable();
     const cur = artifactCursorId();
-    if (cur && list.some((a) => a.artifactId === cur)) return cur;
+    if (cur && rows.some(row => row.key === cur)) return cur;
     const sel = selectedArtifactId();
-    if (sel && list.some((a) => a.artifactId === sel)) return sel;
-    return list[0]?.artifactId ?? "";
+    if (sel && rows.some(row => row.key === sel)) return sel;
+    return rows[0]?.key ?? "";
   });
 
   const repoFileCursorKey = signal<string>("");
@@ -3083,7 +3080,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
       entries: activeArtifacts().map((artifact) => ({
         id: `artifact:${artifact.artifactId}`,
         title: artifact.title,
-        detail: `${artifactFormat(artifact.mimeType)} · Revision ${artifact.latestRev}`,
+        detail: [artifact.topic, artifactFormat(artifact.mimeType), `Revision ${artifact.latestRev}`].filter(Boolean).join(" · "),
         icon: "layers",
         open: () => openArtifact(workspaceId, artifact.artifactId, artifact.latestRev),
       })),
@@ -3251,7 +3248,7 @@ export function createWorkspaceController(props: WorkspaceLayoutProps) {
     settingsNavRowRefs, chooseSettingsSection, settingsTarget, resetSettingsTarget, editorScope,
     refreshingRepos, repoPickerOpen, explorerActions, checkoutPickerOpen, editorSourceId, editorOptions,
     checkoutList, repoFolderExpansion, effectiveRepoFileCursorKey, repoFileRowRefs,
-    filteredSidebarArtifacts, artifactCursorId, effectiveArtifactCursorId, artifactRowRefs,
+    artifactTopics, artifactCursorId, effectiveArtifactCursorId, artifactRowRefs,
     activeArtifacts, paletteGroups, paletteProfiles, paletteRepos, paletteInitialQuery, openGeneralChat,
     openEditorFile, refreshWorkspace, cleanupDialog, removeDeletedEntry,
     get lastGeneral() { return lastGeneral; },

@@ -3097,6 +3097,125 @@ for raw in sys.stdin:
 }
 
 #[tokio::test]
+async fn grpc_artifact_topic_edits_are_atomic_and_preserve_history() {
+    let fixture = GrpcFixture::new(None);
+    let (child, client) = fixture.start_and_connect().await;
+    let _guard = ChildGuard(Some(child));
+    let profile_id = create_default_profile(&client, "Artifact Profile").await;
+    let (clone_urls, _) = fixture.seed_git_repos(&["api"]);
+    let workspace_id = client
+        .workspace_service()
+        .create_workspace(CreateWorkspaceRequest {
+            command_id: "create-artifact-workspace".to_owned(),
+            profile_id,
+            name: "Artifact Workspace".to_owned(),
+            clone_urls,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .summary
+        .unwrap()
+        .workspace_id;
+    let mut content = client.artifact_service();
+    use devcroft_protocol::v1::ChangeArtifactTopicRequest;
+    let mut records = Vec::new();
+    for topic in [None, Some("Toolbar"), Some("Website")] {
+        records.push(
+            content
+                .upsert_artifact(UpsertArtifactRequest {
+                    workspace_id: workspace_id.clone(),
+                    title: "Design".into(),
+                    mime_type: "text/markdown".into(),
+                    topic: topic.map(String::from),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .into_inner()
+                .artifact
+                .unwrap(),
+        );
+    }
+    records[1] = content
+        .archive_artifact(ArchiveArtifactRequest {
+            workspace_id: workspace_id.clone(),
+            artifact_id: records[1].artifact_id.clone(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let edit = |ids: Vec<String>, source: &str, target: &str, merge| ChangeArtifactTopicRequest {
+        workspace_id: workspace_id.clone(),
+        artifact_ids: ids,
+        source_topic: source.into(),
+        topic: target.into(),
+        merge,
+    };
+    let list = ListArtifactsRequest {
+        workspace_id: workspace_id.clone(),
+        include_archived: true,
+        ..Default::default()
+    };
+    let first = records[0].artifact_id.clone();
+    assert!(
+        content
+            .change_artifact_topic(edit(
+                vec![first.clone(), "missing".into()],
+                "",
+                "Toolbar",
+                false
+            ))
+            .await
+            .is_err()
+    );
+    let before = content
+        .list_artifacts(list.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(before.artifacts.contains(&records[0]));
+    let moved = content
+        .change_artifact_topic(edit(vec![first], "", "toolbar", false))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(moved.topic, "Toolbar");
+    content
+        .change_artifact_topic(edit(vec![], "  TOOLbar ", "Controls", false))
+        .await
+        .unwrap();
+    assert!(
+        content
+            .change_artifact_topic(edit(vec![], "Controls", "Website", false))
+            .await
+            .is_err()
+    );
+    content
+        .change_artifact_topic(edit(vec![], "Controls", "Website", true))
+        .await
+        .unwrap();
+    let merged = content
+        .list_artifacts(list.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(merged.artifacts.iter().all(|a| a.topic == "Website"));
+    content
+        .change_artifact_topic(edit(vec![], "Website", "", false))
+        .await
+        .unwrap();
+    let after = content.list_artifacts(list).await.unwrap().into_inner();
+    assert_eq!(after.artifacts.len(), 3);
+    for mut record in records {
+        record.topic.clear();
+        assert!(after.artifacts.contains(&record));
+    }
+    stop_async(&fixture.paths()).await.unwrap();
+}
+
+#[tokio::test]
 async fn grpc_artifact_revisions_history_and_archive_survive_restart() {
     let fixture = GrpcFixture::new(None);
     let (child, client) = fixture.start_and_connect().await;
@@ -5654,6 +5773,7 @@ for line in sys.stdin:
                 "get_task",
                 "add_task_comment",
                 "read_session_diff",
+                "list_artifact_topics",
                 "list_artifacts",
                 "read_artifact",
                 "read_artifact_asset"

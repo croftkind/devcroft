@@ -310,6 +310,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
         .upsert_artifact(UpsertArtifactRequest {
             workspace_id: work_ws_id.clone(),
             title: "Rate Limiter Rollout Plan".to_owned(),
+            topic: Some("Rate limiting".into()),
             mime_type: "text/markdown".to_owned(),
             summary: "Initial rollout phases and token bucket parameters".to_owned(),
             content: b"# Rate Limiter Rollout Plan\n\n\
@@ -357,6 +358,7 @@ async fn seed_async(paths: &Paths, reset: bool) -> Result<()> {
                 .to_vec(),
             created_by_conversation_id: arch_chat_id.clone(),
             expected_rev: 1,
+            topic: None,
         })
         .await
         .context("create plan artifact rev 2")?;

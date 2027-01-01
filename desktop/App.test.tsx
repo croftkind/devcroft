@@ -4846,6 +4846,90 @@ test("keeps the selected task thread and its draft beside an artifact", async ()
   expect(app.value("label:Message")).toBe("Compare both regions before release");
 });
 
+test("topic groups reveal filtered results and move selected artifacts without changing the viewer", async () => {
+  const state = createFixtureState();
+  const shared = { mimeType: "text/markdown", latestRev: 1, updatedAtMs: Date.now(), archived: false, createdByConversationId: "" };
+  const entries: ArtifactSummaryDto[] = [
+    { ...shared, artifactId: "art-a", title: "Picker", topic: "Toolbar" },
+    { ...shared, artifactId: "art-b", title: "Dropdown", topic: "Toolbar" },
+    { ...shared, artifactId: "art-c", title: "Hero", topic: "Website" },
+    { ...shared, artifactId: "art-d", title: "Old report" },
+  ];
+  const changes: import("devcroft/native").ContentChangeArtifactTopicInput[] = [];
+  const app = await open("./App.tsx", {
+    width: 1600, height: 900, platform: "macos", host: {},
+    modules: { "devcroft/native": {
+      ...buildNativeMocks(state),
+      "ContentHost.listArtifacts": async () => entries.map(a => ({ ...a })),
+      "ContentHost.listArtifactRevisions": async () => [],
+      "ContentHost.getArtifact": async () => ({ artifact: entries[0], rev: 1, content: "Selected preview", title: "", assets: [], sizeBytes: 0 }),
+      "ContentHost.changeArtifactTopic": async (input: import("devcroft/native").ContentChangeArtifactTopicInput) => {
+        changes.push(input);
+        for (const a of entries) if (input.artifactIds.includes(a.artifactId)) a.topic = input.topic;
+        return input.topic;
+      },
+    } },
+  });
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.press("label:Workspace Artifacts");
+  await app.waitFor("Selected preview");
+  await app.press("label:Collapse topic Toolbar");
+  expect(app.shows("label:Dropdown")).toBe(false);
+  await app.press("label:Expand topic Toolbar");
+  await app.press("label:Move Picker to topic");
+  await app.press("label:Select Dropdown");
+  await app.type("label:Topic name", "Controls");
+  await app.press("label:Confirm move topic");
+  await app.waitFor("label:Collapse topic Controls");
+  expect(changes).toEqual([{ workspaceId: "ws-1", sourceTopic: "", artifactIds: ["art-a", "art-b"], topic: "Controls", merge: false }]);
+  expect(app.shows("Selected preview")).toBe(true);
+  expect(app.shows("label:Hero")).toBe(false);
+  await app.press("label:Expand topic Website");
+  await app.press("label:Collapse topic Website");
+  await app.type("label:Search artifacts", "website");
+  await app.waitFor("label:Hero");
+  expect(app.shows("label:Dropdown")).toBe(false);
+  await app.press("label:Actions for Website");
+  await app.chooseMenuItem("Move artifacts…");
+  await app.waitFor("label:Select Hero");
+  await app.press("Cancel");
+  await app.clear("label:Search artifacts");
+  await app.waitFor("label:Expand topic Website");
+  expect(app.shows("label:Hero")).toBe(false);
+  expect(changes.length).toBe(1);
+});
+
+test("keyboard collapse reveals the topic heading after navigating a long group", async () => {
+  const state = createFixtureState();
+  const entries = Array.from({ length: 72 }, (_, i) => ({
+    artifactId: `art-${i}`, title: `Design ${i}`, mimeType: "text/markdown", latestRev: 1,
+    updatedAtMs: Date.now() - i, archived: false, createdByConversationId: "", topic: i < 36 ? "Design" : `Topic ${i}`,
+  }));
+  const app = await open("./App.tsx", {
+    width: 1440, height: 700, platform: "macos", host: {},
+    modules: {
+      "nsh": { "Storage.getItem": async (key: string) => key === "devcroft.nav.preset" ? "neovim" : null },
+      "devcroft/native": {
+        ...buildNativeMocks(state),
+        "ContentHost.listArtifacts": async () => entries,
+        "ContentHost.listArtifactRevisions": async () => [],
+        "ContentHost.getArtifact": async () => ({ artifact: entries[0], rev: 1, content: "Design preview", title: "", assets: [], sizeBytes: 0 }),
+      },
+    },
+  });
+  await app.waitFor("Implement per-account rate limiting in api.");
+  await app.press("label:Workspace Artifacts");
+  await app.waitFor("Design preview");
+  await app.keyboard.press("ctrl+h");
+  for (const key of ["g", "g", "3", "0", "j"]) await app.keyboard.press(key);
+  await app.waitUntil(() => app.layout("label:Design 29")?.clipped === false);
+  expect(app.layout("label:Collapse topic Design")?.clipped).toBe(true);
+  await app.keyboard.press("h");
+  await app.waitUntil(() => app.layout("label:Expand topic Design")?.clipped === false);
+  await app.keyboard.press("l");
+  await app.waitFor("label:Collapse topic Design");
+});
+
 test("follows each artifact's producing chat or task thread across viewer switches", async () => {
   const state = createFixtureState();
   const task = state.sessions["session-1"];
@@ -4892,9 +4976,7 @@ test("follows each artifact's producing chat or task thread across viewer switch
   await app.waitFor("Implement per-account rate limiting in api.");
   await app.press("label:Workspace Artifacts");
   await app.waitFor("Preview of Implementation notes");
-  await app.waitFor("Today");
-  await app.waitFor("Previous 7 days");
-  await app.waitFor("Older");
+  await app.waitFor("label:Collapse topic Uncategorized");
   expect(app.shows("label:Project · Report 10")).toBe(true);
   await app.waitFor("Discussion");
   const chatPanel = app.layout("label:Artifact chat")!;

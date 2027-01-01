@@ -16,6 +16,11 @@ use crate::{
 pub(super) fn tool_schema(name: &str) -> Value {
     let string = json!({"type": "string"});
     let (description, properties, required) = match name {
+        "list_artifact_topics" => (
+            "List workspace-wide artifact topic names and active counts to reuse when publishing. No artifact contents or titles are returned.",
+            json!({}),
+            json!([]),
+        ),
         "list_artifacts" => (
             "List current workspace artifacts, restricted to linked artifacts in a session.",
             json!({"include_archived": {"type": "boolean", "default": false}}),
@@ -40,6 +45,7 @@ pub(super) fn tool_schema(name: &str) -> Value {
             let file = json!({"type":"string","description":"Session repos-relative path or absolute path under session repos or workspace repos. Maximum 2 MiB. Supply exactly one of content, content_base64, file_path."});
             let mut properties = json!({
                 "title": string,
+                "topic": {"type":"string","description":"List topics first and reuse an existing workspace topic when possible. A new short name creates a topic automatically. Omit on updates to preserve the current topic. Empty clears it."},
                 "mime_type": {"enum": ["text/markdown","text/html","image/png","image/jpeg","image/gif","image/webp","image/svg+xml"]},
                 "summary": string,
                 "content": string, "content_base64":string, "file_path":file,
@@ -105,6 +111,7 @@ struct RestoreInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PublishInput {
+    topic: Option<String>,
     #[serde(default)]
     artifact_id: String,
     #[serde(default)]
@@ -158,6 +165,14 @@ pub(super) fn execute(
         )
     };
     match tool_name {
+        "list_artifact_topics" => {
+            let topics = content.list_artifact_topics(&ctx.workspace_id)?;
+            Ok(
+                json!({"topics": topics.into_iter().map(|(name, count)| json!({
+                "name": name, "artifact_count": count
+            })).collect::<Vec<_>>()}),
+            )
+        }
         "list_artifacts" => {
             let input: ListInput = parse_input(args)?;
             let result = content.list_artifacts(&ListArtifactsRequest {
@@ -288,6 +303,7 @@ pub(super) fn execute(
                     workspace_id: ctx.workspace_id.clone(),
                     artifact_id: input.artifact_id,
                     title: input.title,
+                    topic: input.topic,
                     mime_type: input.mime_type,
                     summary: input.summary,
                     content: body,
@@ -324,7 +340,7 @@ pub(super) fn execute(
 fn artifact_json(artifact: &ArtifactRecord) -> Value {
     json!({
         "artifact_id": artifact.artifact_id, "workspace_id": artifact.workspace_id,
-        "title": artifact.title, "mime_type": artifact.mime_type, "latest_rev": artifact.latest_rev,
+        "topic": artifact.topic, "title": artifact.title, "mime_type": artifact.mime_type, "latest_rev": artifact.latest_rev,
         "created_by_conversation_id": artifact.created_by_conversation_id,
         "created_at_ms": artifact.created_at_ms, "updated_at_ms": artifact.updated_at_ms,
         "archived_at_ms": artifact.archived_at_ms,

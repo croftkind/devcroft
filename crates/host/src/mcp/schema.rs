@@ -26,6 +26,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "start_review",
             "list_child_threads",
             "read_child_result",
+            "list_artifact_topics",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
@@ -42,6 +43,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "acquire_repo_write_lock",
             "report_progress",
             "report_blocker",
+            "list_artifact_topics",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
@@ -52,6 +54,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
         "session_review" => tools![
             review_task,
             "read_session_diff",
+            "list_artifact_topics",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
@@ -62,6 +65,7 @@ pub fn allowed_tool_names(conversation_kind: &str) -> &'static [&'static str] {
             "read_pr_comments",
             "draft_pr_comment",
             "materialize_pr_checkout",
+            "list_artifact_topics",
             "list_artifacts",
             "read_artifact",
             "read_artifact_asset",
@@ -123,7 +127,8 @@ fn tool_schema(name: &str) -> Value {
         | pull_requests::READ_COMMENTS
         | pull_requests::DRAFT_COMMENT
         | pull_requests::MATERIALIZE_CHECKOUT => pull_requests::tool_schema(name),
-        "list_artifacts"
+        "list_artifact_topics"
+        | "list_artifacts"
         | "read_artifact"
         | "read_artifact_asset"
         | "create_artifact"

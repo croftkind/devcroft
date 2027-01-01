@@ -17,6 +17,7 @@ pub struct ArtifactSummaryDto {
     pub updated_at_ms: i64,
     pub created_by_conversation_id: String,
     pub archived: bool,
+    pub topic: Option<String>,
 }
 
 impl From<ArtifactRecord> for ArtifactSummaryDto {
@@ -29,6 +30,7 @@ impl From<ArtifactRecord> for ArtifactSummaryDto {
             updated_at_ms: artifact.updated_at_ms,
             created_by_conversation_id: artifact.created_by_conversation_id,
             archived: artifact.archived_at_ms.is_some(),
+            topic: (!artifact.topic.is_empty()).then_some(artifact.topic),
         }
     }
 }
@@ -81,6 +83,34 @@ impl From<ArtifactRevisionSummary> for ArtifactRevisionDto {
 pub struct ContentListArtifactsInput {
     pub workspace_id: String,
     pub session_id: Option<String>,
+}
+
+#[derive(JsObject)]
+pub struct ContentChangeArtifactTopicInput {
+    pub workspace_id: String,
+    pub artifact_ids: Vec<String>,
+    pub source_topic: String,
+    pub topic: String,
+    pub merge: bool,
+}
+
+pub(super) async fn change_artifact_topic(
+    input: ContentChangeArtifactTopicInput,
+) -> Result<String, String> {
+    let result = call_host(move |client| async move {
+        client
+            .artifact_service()
+            .change_artifact_topic(devcroft_protocol::v1::ChangeArtifactTopicRequest {
+                workspace_id: input.workspace_id,
+                artifact_ids: input.artifact_ids,
+                source_topic: input.source_topic,
+                topic: input.topic,
+                merge: input.merge,
+            })
+            .await
+    })
+    .await?;
+    Ok(result.topic)
 }
 
 #[derive(JsObject)]
