@@ -1,3 +1,4 @@
+import { checkoutGroups } from "./screens/checkoutTree";
 import { materialMode } from "./ui/materialPolicy";
 import { createEventCursor } from "./screens/conversationStream";
 import { fileLinkPath, resolveFileLink } from "./screens/fileLinks";
@@ -5351,7 +5352,8 @@ test("prefetches live provider models, reloads on targeted update, and sends cho
   expect(agySession?.args[3]).toBe("pi-antigravity-1");
   expect(agySession?.args[5]).toBe("gemini-4-carbon");
   expect(agySession?.args[6]).toBe("low");
-  await app.waitFor("Antigravity Personal");
+  await app.hover("label:Inspector thread: Main Thread");
+  await app.waitFor("Antigravity Personal · Idle");
   await app.press("label:Model");
   await app.press("label:Orchestrator (Neon)");
   await app.waitFor("label:Model >> text:Fixed");
@@ -6187,7 +6189,7 @@ test("Slice 2: flat sidebar badge priority, adaptive Thread Strip, coordination 
   expect(app.shows("+142")).toBe(true);
   expect(app.shows("-18")).toBe(true);
 
-  // 4. Right Inspector shows Repositories (separate repo cards with base -> current branch, without external IDE action) and Threads & Reviews.
+  // 4. Right Inspector shows Repositories (checkout trees with inline actions) and Threads & Reviews.
   expect(app.shows("label:Repositories")).toBe(true);
   expect(app.shows("label:Threads & Reviews")).toBe(true);
   expect(app.shows("label:Repository card: api")).toBe(true);
@@ -10331,8 +10333,10 @@ test("Navigation Phase 2 second follow-up regressions: native terminal arrows/Ct
   await app.keyboard.press("shift+g");
   await app.keyboard.press("a"); // Artifacts header
   await app.keyboard.press("p"); // Empty Pull Requests must not move the cursor.
-  await app.keyboard.press("k"); // web
-  await app.keyboard.press("k"); // api
+  await app.keyboard.press("k"); // web checkout
+  await app.keyboard.press("k"); // web group
+  await app.keyboard.press("k"); // api checkout
+  await app.keyboard.press("k"); // api group
   await app.keyboard.press("k"); // Repositories header
   await app.keyboard.press("k"); // Last child thread
   const lastThreadRect = app.layout("label:Inspector thread: Inspector overflow thread 30");
@@ -12657,6 +12661,81 @@ test("workspace and session tools preserve the shared sidebar width across heade
   }
 });
 
+test("checkout trees group by source and keep ambiguous, detached and circular checkouts reachable", () => {
+  const [api, web] = createFixtureState().sessions["session-1"].repos;
+  const checkout = (id: string, branchName: string, baseRef: string) =>
+    ({ ...api, workspaceRepoId: id, branchName, baseRef });
+  const groups = checkoutGroups([
+    checkout("child", "icons", "refs/remotes/origin/inspector"),
+    web,
+    checkout("parent", "inspector", "origin/main"),
+    checkout("sibling", "keys", "refs/heads/main"),
+    checkout("detached", "", "release"),
+  ], []);
+  expect(groups.map((group) => group.count)).toEqual([4, 1]);
+  expect(groups[0].rows.map((row) => [row.label, row.guides])).toEqual([
+    ["main", []], ["inspector", [true]], ["icons", [true, false]], ["keys", [false]],
+    ["release", []], ["detached", [false]],
+  ]);
+  expect(groups[1].rows.map((row) => row.label)).toEqual(["main", web.branchName]);
+
+  const edgeCases = checkoutGroups([
+    checkout("a", "a", "b"), checkout("b", "b", "a"), checkout("same", "main", "origin/main"),
+    checkout("dup1", "dup", "main"), checkout("dup2", "dup", "main"), checkout("other", "child", "dup"),
+  ], [])[0].rows;
+  expect(edgeCases.filter((row) => row.repo).map((row) => row.repo!.workspaceRepoId).sort())
+    .toEqual(["a", "b", "dup1", "dup2", "other", "same"]);
+  expect(edgeCases.find((row) => row.label === "child")?.guides).toEqual([false]);
+});
+
+test("inspector nests checkouts by base, moves them after edits and folds each repository independently", async () => {
+  for (const scale of ["default", "xlarge"]) {
+    const state = createFixtureState();
+    const session = state.sessions["session-1"];
+    const [api, web] = session.repos;
+    session.repos = [
+      { ...api, workspaceRepoId: "child", repoName: "api-child", branchName: "icons", baseRef: "origin/inspector" },
+      { ...api, branchName: "inspector" },
+      { ...api, workspaceRepoId: "sibling", repoName: "api-sibling", branchName: "keys" },
+      web,
+    ];
+    const settings = new Map([
+      ["devcroft.nav.preset", "neovim"], ["devcroft.ui.fontScale", scale], ["devcroft.ui.sessionInspectorWidth", "255"],
+    ]);
+    const app = await open("./App.tsx", {
+      width: 1600, height: 900, platform: "macos", clock: { time: Date.now() },
+      modules: {
+        "nsh": { "Storage.getItem": async (key: string) => settings.get(key) ?? null },
+        "devcroft/native": buildNativeMocks(state),
+      },
+    });
+    const header = "label:Checkouts: api";
+    const parent = "label:Repository card: api >> text:inspector";
+    const child = "label:Repository card: api-child >> text:icons";
+    const sibling = "label:Repository card: api-sibling >> text:keys";
+    await app.waitFor(child);
+    expect(app.shows(header + " >> text:3 checkouts")).toBe(true);
+    expect(app.layout(child)!.x).toBeGreaterThan(app.layout(parent)!.x);
+    expect(app.layout(sibling)!.x).toBe(app.layout(parent)!.x);
+    expect(app.layout(child)!.y).toBeGreaterThan(app.layout(parent)!.y);
+    expect(app.layout(child)!.y).toBeLessThan(app.layout(sibling)!.y);
+    expect(app.layout(child)!.clipped).toBe(false);
+    await app.hover("label:Repository card: api-child");
+    await app.press("label:Base branch: api-child");
+    await app.press("label:Use base branch main for api-child");
+    await app.waitUntil(() => app.layout(child)?.x === app.layout(parent)?.x);
+    expect(app.layout(child)!.y).toBeLessThan(app.layout(parent)!.y);
+    await app.press(header);
+    expect(app.accessibility(header)?.expanded).toBe(false);
+    expect(app.shows(child)).toBe(false);
+    expect(app.shows("label:Repository card: web")).toBe(true);
+    await app.keyboard.press("l");
+    await app.waitFor(child);
+    await app.keyboard.press("h");
+    await app.waitUntil(() => !app.shows(child));
+  }
+});
+
 test("inspector keeps both checkouts of one repository and edits the selected base", async () => {
   const state = createFixtureState();
   const session = state.sessions["session-1"];
@@ -12715,7 +12794,7 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
     .toEqual(["ws-1", "session-1", "checkout-second", "main"]);
 });
 
-test("stacked PR repo cards show base and current branch, allow updating base branch, and omit IDE action", async () => {
+test("stacked PR checkout trees show base and current branch, allow updating base branch, and omit IDE action", async () => {
   const state = createFixtureState();
   state.sessions["session-1"].repos[0].baseRef = "origin/main";
   state.sessions["session-1"].repos[0].branchName = "feat/part-2";
@@ -12747,7 +12826,7 @@ test("stacked PR repo cards show base and current branch, allow updating base br
   await app.waitFor("label:Repository card: api");
   expect(app.shows("label:Repository card: web")).toBe(true);
   expect(app.shows("label:Open in external IDE: api")).toBe(false);
-  expect(app.shows("label:Repository card: api >> text:main")).toBe(true);
+  expect(app.shows("label:Repository: api >> text:main")).toBe(true);
   expect(app.shows("label:Repository card: api >> text:feat/part-2")).toBe(true);
   expect(app.shows("Upstream · origin/feat/part-2")).toBe(false);
   expect(app.shows("No upstream")).toBe(false);
