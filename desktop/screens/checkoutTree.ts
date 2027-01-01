@@ -7,7 +7,7 @@ export type CheckoutRow = {
   repo?: SessionRepoDto;
   pr?: TaskPullRequestLinkDto;
   local?: boolean;
-  // A single PR chain follows one vertical line, even inside a fork.
+  // A direct continuation stays in its parent’s column, even inside a fork.
   straight: boolean;
   foldedCount?: number;
   // Each level continues below this row when there is a following sibling.
@@ -107,9 +107,10 @@ function branchTree(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[], defa
         guides, straight, hasChildren: nested.length > 0,
       });
     }
-    const only = nested[0];
-    if (nested.length === 1 && ((typeof node === "string" && pr) || (typeof only === "string" && byHead.get(only)))) {
-      visit(only, guides, true);
+    // Indent at the root and at forks. A single continuation keeps the
+    // outer guides until the next sibling, regardless of checkout or PR state.
+    if (guides.length > 0 && nested.length === 1) {
+      visit(nested[0], guides, true);
     } else {
       nested.forEach((child, index) => visit(child, [...guides, index < nested.length - 1]));
     }

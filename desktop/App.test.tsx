@@ -13002,7 +13002,7 @@ test("checkout trees group by source and keep ambiguous, detached and circular c
   ], []);
   expect(groups.map((group) => group.count)).toEqual([3, 1]);
   expect(groups[0].rows.map((row) => [row.label, row.guides])).toEqual([
-    ["main", []], ["inspector", [true]], ["icons", [true, false]], ["keys", [false]],
+    ["main", []], ["inspector", [true]], ["icons", [true]], ["keys", [false]],
     ["release", []], ["detached", [false]],
   ]);
   expect(groups[1].rows.map((row) => row.label)).toEqual(["main", web.branchName]);
@@ -13027,6 +13027,25 @@ function stackPr(prNumber: number, headRef: string, baseRef: string): PullReques
     additions: 0, deletions: 0, unresolvedThreads: 0,
   };
 }
+
+test("checkout trees carry the main guide past single descendants to the next sibling", () => {
+  const [api] = createFixtureState().sessions["session-1"].repos;
+  const [tree] = checkoutGroups([
+    { ...api, branchName: "nested-1", baseRef: "child-1", localBranches: [] },
+  ], [], [
+    stackPr(1, "child-1", "main"),
+    stackPr(2, "nested-1", "child-1"),
+    stackPr(3, "nested-2", "nested-1"),
+    stackPr(4, "child-2", "main"),
+  ]);
+  expect(tree.rows.map((row) => [row.label, row.guides, row.straight])).toEqual([
+    ["main", [], false],
+    ["child-1", [true], false],
+    ["nested-1", [true], true],
+    ["nested-2", [true], true],
+    ["child-2", [false], false],
+  ]);
+});
 
 test("checkout trees share PR ancestors, reuse real checkouts and isolate sources", () => {
   const [api, web] = createFixtureState().sessions["session-1"].repos;
@@ -13133,7 +13152,8 @@ test("inspector shows five merged stacked PRs for one checkout and opens an ance
   let previous = app.layout(tree + "text:main")!;
   for (let n = 1; n <= 5; n++) {
     const branch = app.layout(tree + `text:part-${n}`)!;
-    expect(branch.x).toBe(previous.x);
+    if (n === 1) expect(branch.x).toBeGreaterThan(previous.x);
+    else expect(branch.x).toBe(previous.x);
     if (n < 5) expect(branch.y - previous.y).toBe(24);
     expect(branch.y).toBeGreaterThan(previous.y);
     expect(branch.clipped).toBe(false);
@@ -13156,7 +13176,8 @@ test("folding a stack preserves the fork and both checkout branches", () => {
   ], [], [...prs, stackPr(6, "left", "step-5"), stackPr(7, "right", "step-5")]);
   const rows = visibleCheckoutRows(tree.rows, new Set());
   expect(rows.map((row) => [row.label, row.guides])).toEqual([
-    ["main", []], ["step-1", []], ["3 more PRs", []], ["step-5", []], ["left", [true]], ["right", [false]],
+    ["main", []], ["step-1", [false]], ["3 more PRs", [false]], ["step-5", [false]],
+    ["left", [false, true]], ["right", [false, false]],
   ]);
 });
 
@@ -13187,13 +13208,14 @@ test("long PR stacks keep both ends and the checkout visible and expand in place
   expect(app.shows(middle)).toBe(false);
   const base = app.layout(tree + "text:main")!;
   const tip = app.layout(checkout)!;
-  expect(tip.x).toBe(base.x);
+  expect(tip.x).toBeGreaterThan(base.x);
+  expect(tip.x).toBe(app.layout(tree + "text:part-1")!.x);
   expect(tip.y - base.y).toBeLessThan(110);
   await app.press(disclosure);
   await app.waitFor(middle);
   expect(app.accessibility(disclosure)?.expanded).toBe(true);
-  expect(app.layout(tree + "text:part-10")!.x).toBe(base.x);
-  expect(app.layout(checkout)!.x).toBe(base.x);
+  expect(app.layout(tree + "text:part-10")!.x).toBe(tip.x);
+  expect(app.layout(checkout)!.x).toBe(tip.x);
   await app.keyboard.press("h");
   await app.waitUntil(() => !app.shows(middle));
   expect(app.layout(checkout)!.y).toBe(tip.y);
@@ -13232,7 +13254,7 @@ test("inspector nests checkouts by base, moves them after edits and folds each r
     const folder = app.layout(header + " >> id:repository-folder")!;
     const guide = app.layout("label:Repository: api >> id:checkout-root-guide")!;
     expect(guide.x).toBe(folder.x + folder.width / 2);
-    expect(app.layout(child)!.x).toBeGreaterThan(app.layout(parent)!.x);
+    expect(app.layout(child)!.x).toBe(app.layout(parent)!.x);
     expect(app.layout(sibling)!.x).toBe(app.layout(parent)!.x);
     expect(app.layout(child)!.y).toBeGreaterThan(app.layout(parent)!.y);
     expect(app.layout(child)!.y).toBeLessThan(app.layout(sibling)!.y);
@@ -13240,8 +13262,8 @@ test("inspector nests checkouts by base, moves them after edits and folds each r
     await app.hover("label:Repository card: api-child");
     await app.press("label:Base branch: api-child");
     await app.press("label:Use base branch main for api-child");
-    await app.waitUntil(() => app.layout(child)?.x === app.layout(parent)?.x);
-    expect(app.layout(child)!.y).toBeLessThan(app.layout(parent)!.y);
+    await app.waitUntil(() => app.layout(child)!.y < app.layout(parent)!.y);
+    expect(app.layout(child)!.x).toBe(app.layout(parent)!.x);
     await app.press(header);
     expect(app.accessibility(header)?.expanded).toBe(false);
     expect(app.shows(child)).toBe(false);
@@ -13272,7 +13294,7 @@ test("inspector keeps both checkouts of one repository and edits the selected ba
   await app.waitFor("label:Repository card: api-second");
   expect(app.shows("label:Repository card: api")).toBe(true);
   expect(app.layout("label:Repository card: api-second >> text:feature/second")!.x)
-    .toBeGreaterThan(app.layout("label:Repository card: api >> text:devcroft/session-1")!.x);
+    .toBe(app.layout("label:Repository card: api >> text:devcroft/session-1")!.x);
   expect(app.shows("label:Review PR #23 for devcroft/session-1")).toBe(false);
   expect(app.shows("label:Open Review for PR #23")).toBe(true);
   expect(app.shows("label:Open Review for PR #24")).toBe(true);
