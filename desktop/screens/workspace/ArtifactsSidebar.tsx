@@ -2,7 +2,8 @@ import { token, Scroll, View, signal, computed } from "nsh";
 import { ContentHost } from "devcroft/native";
 import { Text, Input } from "../fontScale";
 import { Button, SidebarRow, Checkbox, Choice, MenuButton, IconButton } from "../../ui";
-import { artifactFormat } from "../ArtifactView";
+import { artifactFileKind, artifactFormat } from "../ArtifactView";
+import { FileIcon } from "../FileIcon";
 import { formatRelativeTime } from "../hostUtils";
 import { isPaneFocused } from "../navigation/paneRegistry";
 import { Icon, toolbarButtonClass } from "../workspaceUI";
@@ -155,8 +156,7 @@ export function createArtifactsSidebar(controller: WorkspaceController) {
                     openArtifact(artifactWorkspaceId(), row.key, artifact.latestRev);
                     if (!docked) sidebarOverride.set(false);
                   }}>
-                  <Icon name={artifact.mimeType.startsWith("image/") ? "image" : artifact.mimeType === "text/markdown" ? "fileCode" : "code"} size={13}
-                    color={artifact.mimeType === "text/markdown" ? token("dev-positive") : token("dev-link")} />
+                  <FileIcon kind={artifactFileKind(artifact.mimeType)} />
                   <Text class="min-w-0 flex-1 line-clamp-2 text-(length:--text-ui) text-dev-body">{artifact.title}</Text>
                   <Text class="font-mono text-(length:--text-meta) text-dev-caption">{formatRelativeTime(artifact.updatedAtMs)}</Text>
                 </SidebarRow>
