@@ -6,6 +6,9 @@ export type CheckoutRow = {
   label: string;
   repo?: SessionRepoDto;
   pr?: TaskPullRequestLinkDto;
+  // A single PR chain follows one vertical line, even inside a fork.
+  straight: boolean;
+  foldedCount?: number;
   // Each level continues below this row when there is a following sibling.
   guides: boolean[];
   hasChildren: boolean;
@@ -79,27 +82,61 @@ function checkoutRows(repos: SessionRepoDto[], prs: TaskPullRequestLinkDto[]): C
 
   const rows: CheckoutRow[] = [];
   const visited = new Set<Node>();
-  function visit(node: Node, guides: boolean[]) {
+  function visit(node: Node, guides: boolean[], straight = false) {
     visited.add(node);
     const nested = (children.get(node) ?? []).filter((child) => !visited.has(child));
+    const pr = typeof node === "string" ? byHead.get(node) : undefined;
     if (typeof node === "string") {
-      const pr = byHead.get(node);
       rows.push({
         id: pr ? `ancestor:${pr.pullRequestId}` : `base:${node}`, label: node, pr,
-        guides, hasChildren: nested.length > 0,
+        guides, straight, hasChildren: nested.length > 0,
       });
     } else {
       rows.push({
         id: `repo:${node.workspaceRepoId}`, label: node.branchName || "detached", repo: node,
-        guides, hasChildren: nested.length > 0,
+        guides, straight, hasChildren: nested.length > 0,
       });
     }
-    nested.forEach((child, index) => visit(child, [...guides, index < nested.length - 1]));
+    const only = nested[0];
+    if (nested.length === 1 && (pr || (typeof only === "string" && byHead.get(only)))) {
+      visit(only, guides, true);
+    } else {
+      nested.forEach((child, index) => visit(child, [...guides, index < nested.length - 1]));
+    }
   }
   for (const root of roots) visit(root, []);
   // Circular comparison bases have no root. Keep every checkout accessible once.
   for (const repo of repos) if (!visited.has(repo)) visit(repo, []);
   return rows;
+}
+
+const MAX_VISIBLE_ANCESTORS = 4;
+
+// Keep both ends of long runs visible. Never fold a checkout or a fork.
+export function visibleCheckoutRows(rows: readonly CheckoutRow[], expanded: ReadonlySet<string>): CheckoutRow[] {
+  const visible: CheckoutRow[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const first = rows[i];
+    visible.push(first);
+    if (!first.pr) continue;
+    let end = i;
+    while (rows[end + 1]?.pr && rows[end + 1].straight) end++;
+    const count = end - i + 1;
+    if (count > MAX_VISIBLE_ANCESTORS) {
+      const middle = count - 2;
+      const id = `stack:${first.pr.pullRequestId}`;
+      visible.push({
+        id, label: `${middle} more PRs`, foldedCount: middle,
+        guides: first.guides, straight: true, hasChildren: true,
+      });
+      if (expanded.has(id)) visible.push(...rows.slice(i + 1, end));
+      visible.push(rows[end]);
+    } else {
+      visible.push(...rows.slice(i + 1, end + 1));
+    }
+    i = end;
+  }
+  return visible;
 }
 
 export function checkoutGroups(
