@@ -1,4 +1,4 @@
-import { Scroll, View, computed, effect, type ScrollRef, type ViewRef } from "nsh";
+import { token, Scroll, View, computed, effect, type ScrollRef, type ViewRef } from "nsh";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { DataDirectorySettings } from "./DataDirectorySettings";
 import { paneBorderStyle, registerPane } from "./navigation/paneRegistry";
@@ -10,7 +10,7 @@ import { WorkspaceStorageSettings } from "./WorkspaceStorageSettings";
 import { KeybindingsSettings } from "./navigation/KeybindingsSettings";
 import { type SettingsSectionId, type SettingsViewProps, settingsSectionMeta, workspaceSettingsSectionMeta } from "./settings/settingsMeta";
 import { createProfileSettings } from "./settings/ProfileSettings";
-import { Tab, Tabs } from "../ui";
+import { Icon, Tab, Tabs } from "../ui";
 import { WorkspaceMark } from "./workspaceUI";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { WorkspaceGeneralSettings } from "./WorkspaceGeneralSettings";
@@ -84,9 +84,9 @@ export function SettingsView(props: SettingsViewProps) {
           settingsScrollY = offset.y;
         }}
         class="min-h-0 flex-1"
-        contentClass="items-center p-5"
+        contentClass="items-center p-6"
       >
-      <View class={`w-full gap-4 ${workspaceSection() || props.section === "Profiles & Providers" ? "max-w-[840px]" : "max-w-[600px]"}`}>
+      <View class="w-full max-w-[840px] gap-4">
         {workspaceSection() && props.workspace ? (
           <View class="gap-4">
             <View class="flex-row items-center gap-3 pr-8">
@@ -112,9 +112,14 @@ export function SettingsView(props: SettingsViewProps) {
             </Tabs>
           </View>
         ) : (
-          <View class="gap-1 pr-8">
-            <Text class="text-base font-semibold text-foreground">{currentMeta().id}</Text>
-            <Text class="text-xs text-dev-subtle">{currentMeta().subtitle}</Text>
+          <View class="flex-row items-center gap-3 pb-2 pr-8">
+            <View class="size-11 shrink-0 items-center justify-center rounded-xl corner-squircle bg-dev-link/10">
+              <Icon name={currentMeta().icon} size={24} color={token("dev-link")} />
+            </View>
+            <View class="min-w-0 flex-1 gap-1">
+              <Text class="text-(length:--text-page) font-semibold text-foreground">{currentMeta().id}</Text>
+              <Text class="text-xs text-muted-foreground">{currentMeta().subtitle}</Text>
+            </View>
           </View>
         )}
 

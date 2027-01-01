@@ -2557,6 +2557,35 @@ test("Workspace repositories check for active agents and terminals before remova
   expect(app.shows("label:Remove repository web")).toBe(true);
 });
 
+test("settings add providers from the menu and keep font presets in balanced rows", async () => {
+  const state = createFixtureState();
+  const app = await open("./App.tsx", {
+    width: 1440, height: 900, platform: "macos", clock: { time: Date.now() },
+    modules: { "devcroft/native": buildNativeMocks(state) },
+  });
+  await app.waitFor("Add rate limiting");
+  await app.press("label:Settings");
+  await app.waitFor("Git & GitHub");
+  await app.press("label:Add provider");
+  await app.press("label:Add Claude provider");
+  await app.waitFor("label:Provider display name 3");
+  expect(app.value("label:Provider display name 3")).toBe("Claude");
+  await app.press("label:Profile Instructions");
+  await app.press("label:Profile Accounts & models");
+  expect(app.value("label:Provider display name 3")).toBe("Claude");
+
+  await app.press("label:Appearance");
+  const preset = (label: string) => app.layout(`label:Font size preset: ${label}`)!;
+  await app.waitFor("label:Font size preset: Small");
+  expect(preset("Extra Large").y).toBe(preset("Small").y);
+  await app.press("label:Font size preset: Extra Large");
+  await app.setViewport(680, 840);
+  expect(preset("Default").y).toBe(preset("Small").y);
+  expect(preset("Comfortable").y).toBeGreaterThan(preset("Small").y);
+  expect(preset("Extra Large").y).toBe(preset("Comfortable").y);
+  expect(preset("Extra Large").width).toBe(preset("Default").width);
+});
+
 test("opens Data Directory and Profile Settings and saves a custom data directory", async () => {
   const state = createFixtureState();
   const app = await open("./App.tsx", {
