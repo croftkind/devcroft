@@ -114,6 +114,8 @@ export function createConversationController(props: WorkspaceConversationProps) 
   let scrollOffset = 0;
   let timelineHeaderHeight = 0;
   let transcriptHeight = 0;
+  // Only the floating part of the footer occludes the scroll viewport.
+  const footerHeight = signal(0);
   let historyPosition: { firstSeq: number; height: number } | undefined;
   const conversationId = computed(() => props.snapshot?.summary.conversationId ?? "");
   const turnRefs = computed(() => {
@@ -136,8 +138,8 @@ export function createConversationController(props: WorkspaceConversationProps) 
       try {
         const [message, viewport] = await Promise.all([row.measure(), timeline.measure()]);
         if (current !== revision || turnRefs().get(item.itemId) !== row || !message || !viewport) return;
-        const visible = Math.min(message.pagePosition.y + message.bounds.size.height, viewport.pagePosition.y + viewport.bounds.size.height)
-          - Math.max(message.pagePosition.y, viewport.pagePosition.y);
+        const visible = Math.min(message.pagePosition.y + message.bounds.size.height, viewport.pagePosition.y + viewport.bounds.size.height - composerInset())
+          - Math.max(message.pagePosition.y, viewport.pagePosition.y + (toolbarAboveNotices() ? 0 : props.toolbarInset ?? 0));
         if (visible >= Math.min(24, message.bounds.size.height) && visible > 0) props.onResultSeen?.(attemptId);
       } catch { /* The view was removed during measurement. */ }
     };
@@ -1024,11 +1026,16 @@ export function createConversationController(props: WorkspaceConversationProps) 
   const toolbarAboveNotices = () =>
     (background() && !isGeneralChat()) || isSessionChild() || isSessionReview() || failedRepos().length > 0 || uncertainAttempts().length > 0;
 
+  const composerInset = computed(() => !props.sidePane && !showEmptyState()
+    && !props.actionError && !attachError() && !queuedRequests().length && !background()
+    && !props.warmCompaction && !props.coldWake && !props.composerActions && !autocompleteItems().length
+    ? footerHeight() : 0);
+
   return {
     background, isGeneralChat, isSessionChild, props, threadProviderBadge, childLockedRepos,
     childQueuedRepos, childTargetRepos, isSessionReview, reviewPills, latestReviewFindings, failedRepos,
     uncertainAttempts, revealInboxTarget, focusedUncertainId, showEmptyState, scrolledAway,
-    reportTimelineHeaderVisibility, chatColumnClass, toolbarAboveNotices, firstSeq, fallbackInboxFocus,
+    footerHeight, composerInset, reportTimelineHeaderVisibility, chatColumnClass, toolbarAboveNotices, firstSeq, fallbackInboxFocus,
     inboxItem, historyRequest, loadEarlier, historyError, transcript, conversationId, turnRefs,
     attemptById, requestById, focusedTimelineId, providerDisplayName, activeAttempt,
     latestRetryableRequest, showLiveResponse, activeProviderName, activeRunMeta, activeRunStatus,

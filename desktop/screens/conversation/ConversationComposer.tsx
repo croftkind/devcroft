@@ -1,7 +1,6 @@
 import { Button as ActionButton, Button, Popover, Tooltip } from "../../ui";
 import { Scroll, View, token, windowSize } from "nsh";
 import { Text, Input } from "../fontScale";
-import { popupMotionProps, popupTransitionClass } from "../../ui/motion";
 import { ArtifactAttachmentChips } from "../ArtifactAttachmentChips";
 import { parseMessageAnchors } from "../artifactAnchors";
 import { ComposerStatus } from "../ComposerStatus";
@@ -11,12 +10,7 @@ import { formatEffortLabel } from "../workspaceModels";
 import {
   Icon,
   StatusDot,
-  composerGlassClass,
-  composerGlassStyle,
-  glassPopupClass,
-  glassStyle,
-  popoverMacosProps,
-  workspaceSurfaceClass,
+  materialStyle,
 } from "../workspaceUI";
 import type { ConversationController } from "./conversationController";
 
@@ -30,9 +24,15 @@ export function createConversationComposer(controller: ConversationController) {
     isNetworkLockedOn, isSwitchingProvider, isPrReview, composerContext, modelPickerOpen, sendDisabled,
   } = controller;
 
+  // Keep notices, queued work and autocomplete in normal flow. When present
+  // they also need a clear background and their own keyboard reveal area.
   const ConversationComposer = () => (
     <>
-      <View class={`${chatColumnClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}>
+      <View class={`${chatColumnClass()} shrink-0 gap-2 pt-2 ${props.sidePane ? "pb-2.5" : "pb-4"}`}
+        style={{ marginTop: -controller.composerInset() }}
+        onLayout={({ bounds }) => {
+          if (bounds.size.height > 0) controller.footerHeight.set(Math.ceil(bounds.size.height));
+        }}>
         {scrolledAway() && (showLiveResponse() || (props.snapshot?.pendingRequests?.length ?? 0) > 0) && (
           <View class="items-center">
             <Button embedded
@@ -202,13 +202,13 @@ export function createConversationComposer(controller: ConversationController) {
         {autocompleteItems().length > 0 && (
           <View
             accessibilityLabel="Composer autocomplete"
-            class={`${workspaceSurfaceClass} gap-0.5 rounded-xl p-1.5 shadow-xl`}
+            class="gap-0.5 rounded-[14px] corner-squircle p-1.5" style={materialStyle("popup")}
           >
             {autocompleteItems().map((item) => (
               <Button embedded
                 accessibilityLabel={`Autocomplete ${item.label}`}
                 onPress={item.onSelect}
-                class="flex-row items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 hover:bg-dev-hover"
+                class="flex-row items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 hover:bg-dev-glass-hover"
               >
                 <Text class="min-w-0 shrink line-clamp-1 font-mono text-[11.5px] text-dev-foreground">{item.label}</Text>
                 <Text class="shrink-0 text-[10.5px] text-dev-muted">{item.detail}</Text>
@@ -220,8 +220,8 @@ export function createConversationComposer(controller: ConversationController) {
           testID="conversation-composer"
           class={`gap-0.5 px-3.5 pb-2 pt-2.5 ${props.sidePane
             ? "rounded-[14px] corner-squircle border border-dev-divider bg-dev-row"
-            : composerGlassClass}`}
-          style={props.sidePane ? { borderCurve: "continuous" } : composerGlassStyle()}
+            : "rounded-[22px] corner-squircle"}`}
+          style={props.sidePane ? { borderCurve: "continuous" } : materialStyle("composer")}
         >
           {props.draftAnchors.length > 0 && (
             <ArtifactAttachmentChips
@@ -253,15 +253,13 @@ export function createConversationComposer(controller: ConversationController) {
                 placement="top"
                 align="start"
                 offset={8}
-                popupClass={`${glassPopupClass} p-1.5`}
-                popupStyle={{ ...glassStyle(), width: Math.min(248, windowSize().width - 24) }}
-                popupMacos={popoverMacosProps}
-                {...popupMotionProps("top")}
+                popupWidth={Math.min(248, windowSize().width - 24)}
+
                 trigger={
                   <Button iconOnly embedded
                     accessibilityLabel="Add context or attachment"
                     selected={insertMenuOpen()}
-                    class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-dev-row-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
+                    class="h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-transparent hover:bg-dev-row-hover selected:border-dev-outline selected:bg-dev-glass-selected focus-visible:border-dev-focus"
                   >
                     <Icon name="plus" size={14} color={insertMenuOpen() ? token("dev-foreground") : token("dev-muted")} />
                   </Button>
@@ -275,7 +273,7 @@ export function createConversationComposer(controller: ConversationController) {
                         insertMenuOpen.set(false);
                         insertComposerToken("@");
                       }}
-                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
                     >
                       <Icon name="fileCode" size={14} color={token("dev-muted")} />
                       <Text class="flex-1 text-[12.5px] text-dev-body">Workspace File</Text>
@@ -290,7 +288,7 @@ export function createConversationComposer(controller: ConversationController) {
                         insertMenuOpen.set(false);
                         void attachFiles();
                       }}
-                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
                     >
                       <Icon name="clip" size={14} color={token("dev-muted")} />
                       <Text class="flex-1 text-[12.5px] text-dev-body">Upload files or images</Text>
@@ -302,7 +300,7 @@ export function createConversationComposer(controller: ConversationController) {
                       insertMenuOpen.set(false);
                       insertComposerToken("[[");
                     }}
-                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                    class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
                   >
                     <Icon name="book" size={14} color={token("dev-muted")} />
                     <Text class="flex-1 text-[12.5px] text-dev-body">Wiki Page</Text>
@@ -316,7 +314,7 @@ export function createConversationComposer(controller: ConversationController) {
                         insertMenuOpen.set(false);
                         insertComposerToken("$");
                       }}
-                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-hover focus-visible:bg-dev-hover"
+                      class="h-9 flex-row items-center gap-2.5 rounded-lg px-2.5 hover:bg-dev-glass-hover focus-visible:bg-dev-hover"
                     >
                       <Icon name="layers" size={14} color={token("dev-muted")} />
                       <Text class="flex-1 text-[12.5px] text-dev-body">Artifact</Text>
@@ -334,9 +332,8 @@ export function createConversationComposer(controller: ConversationController) {
                   placement="top"
                   align="start"
                   offset={8}
-                  popupClass={`overflow-hidden rounded-xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl ${popupTransitionClass}`}
-                  popupStyle={{ width: Math.min(304, windowSize().width - 24) }}
-                  {...popupMotionProps("top")}
+                  flush
+                  popupWidth={Math.min(304, windowSize().width - 24)}
                   trigger={
                     <Button embedded
                       accessibilityLabel="Turn approval policy"
@@ -344,7 +341,7 @@ export function createConversationComposer(controller: ConversationController) {
                         <Tooltip><Text class="text-xs text-foreground">{currentApprovalOption().label}</Text></Tooltip>
                       ) : undefined}
                       selected={approvalMenuOpen()}
-                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg bg-transparent px-2 hover:bg-dev-hover active:bg-dev-selected selected:bg-dev-selected focus-visible:outline-2 focus-visible:outline-ring"
+                      class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-lg bg-transparent px-2 hover:bg-dev-glass-hover active:bg-dev-glass-pressed selected:bg-dev-glass-selected focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <Icon name={currentApprovalOption().icon} size={14} color={currentApprovalOption().iconColor} />
                       {!props.toolPane && (
@@ -377,7 +374,7 @@ export function createConversationComposer(controller: ConversationController) {
                                 approvalPolicy: opt.value,
                               });
                             }}
-                            class="flex-row items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus"
+                            class="flex-row items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 hover:bg-dev-glass-hover selected:border-dev-outline selected:bg-dev-glass-selected focus-visible:border-dev-focus"
                           >
                             <View class="pt-0.5">
                               <Icon name={opt.icon} size={14} color={opt.iconColor} />

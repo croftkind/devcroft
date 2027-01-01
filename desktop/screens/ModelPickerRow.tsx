@@ -39,11 +39,11 @@ export function ModelPickerRow(props: {
   const cells = standard
     ? columns.map((label) => model.efforts.find((e) => e.label === label))
     : model.efforts;
-  const buttonClass = "rounded-md hover:bg-dev-hover";
+  const buttonClass = "rounded-md hover:bg-dev-glass-hover";
   return (
     <View
       ref={props.rowRef}
-      class={`gap-1 rounded-lg border p-1 ${props.stacked ? "" : "flex-row items-center"} ${props.highlighted ? "border-dev-outline bg-dev-selected" : "border-transparent"}`}
+      class={`gap-1 rounded-lg border p-1 ${props.stacked ? "" : "flex-row items-center"} ${props.highlighted ? "border-dev-outline bg-dev-glass-selected" : "border-transparent"}`}
     >
       <Button embedded
         accessibilityLabel={label}
@@ -76,7 +76,7 @@ export function ModelPickerRow(props: {
               tooltip={option.description ? <Tooltip><Text class="text-xs text-foreground">{option.description}</Text></Tooltip> : undefined}
               selected={selected()}
               onPress={() => props.onSelect(option.label)}
-              class={`h-7 shrink-0 items-center justify-center px-1 ${buttonClass} ${active() ? "bg-dev-positive/15" : selected() ? "bg-dev-hover" : ""} ${props.preview === option.label ? "outline-2 outline-dev-focus" : ""}`}
+              class={`h-7 shrink-0 items-center justify-center px-1 ${buttonClass} ${active() ? "bg-dev-positive/15" : selected() ? "bg-dev-glass-hover" : ""} ${props.preview === option.label ? "outline-2 outline-dev-focus" : ""}`}
               style={{ width: width() }}
             >
               <Text class={`text-[11.5px] ${active() ? "font-semibold text-dev-positive" : selected() ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>

@@ -7,8 +7,7 @@ import { ProviderIcon } from "./BrandIcons";
 import { Button, Popover } from "../ui";
 import type { ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, IconButton, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
-import { popupMotionProps } from "../ui/motion";
+import { Icon, IconButton } from "./workspaceUI";
 import {
   ensureModelsLoadedForInstance,
   findModelOption,
@@ -265,8 +264,8 @@ export function WorkspaceModelPicker(props: {
 
   const providerTriggerClass = () =>
     isComposer()
-      ? "h-6 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus disabled:opacity-45"
-      : "h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-dev-field-outline bg-dev-panel px-2.5 hover:bg-dev-hover selected:border-dev-outline selected:bg-dev-selected focus-visible:border-dev-focus disabled:opacity-45";
+      ? "h-6 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 hover:bg-dev-glass-hover selected:border-dev-outline selected:bg-dev-glass-selected focus-visible:border-dev-focus disabled:opacity-45"
+      : "h-8 min-w-0 max-w-[340px] flex-row items-center gap-1.5 rounded-lg border border-dev-field-outline bg-dev-panel px-2.5 hover:bg-dev-glass-hover selected:border-dev-outline selected:bg-dev-glass-selected focus-visible:border-dev-focus disabled:opacity-45";
 
   return (
     <>
@@ -290,10 +289,8 @@ export function WorkspaceModelPicker(props: {
       placement="top"
       align={props.align ?? (isComposer() ? "end" : "start")}
       offset={8}
-      popupClass={glassPopupClass}
-      popupStyle={{ ...glassStyle(), width: popupWidth() }}
-      popupMacos={popoverMacosProps}
-      {...popupMotionProps("top")}
+      flush
+      popupWidth={popupWidth()}
       trigger={
         <Button embedded
           accessibilityLabel={props.accessibilityLabel ?? "Model"}
@@ -321,7 +318,7 @@ export function WorkspaceModelPicker(props: {
       }
     >
       <View>
-        <View class="h-[30px] flex-row items-center gap-1.5 border-b border-dev-divider bg-dev-card px-3">
+        <View class="h-[30px] flex-row items-center gap-1.5 border-b border-dev-divider bg-dev-glass-hover px-3">
           <Icon name="search" size={11} color={token("dev-caption")} />
           <Input
             accessibilityLabel="Search models"
@@ -356,7 +353,7 @@ export function WorkspaceModelPicker(props: {
         )}
         <Scroll
           accessibilityLabel="Available models"
-          class="min-h-0 shrink bg-dev-panel"
+          class="min-h-0 shrink"
           contentClass="px-1.5 pb-1.5"
           style={{ maxHeight: Math.min(stacked() ? 432 : 352, windowSize().height - 144) }}
         >
@@ -375,7 +372,7 @@ export function WorkspaceModelPicker(props: {
                     <Button embedded iconOnly
                       accessibilityLabel={`Refresh ${name} models`}
                       onPress={() => void ensureModelsLoadedForInstance(inst, true)}
-                      class="h-5 w-5 items-center justify-center rounded hover:bg-dev-hover"
+                      class="h-5 w-5 items-center justify-center rounded hover:bg-dev-glass-hover"
                     >
                       <Icon name="refresh" size={10} color={token("dev-caption")} />
                     </Button>
@@ -399,7 +396,7 @@ export function WorkspaceModelPicker(props: {
           })}
           {!visibleModels().length && <Text class="p-3 text-[12px] text-dev-subtle">No matching models</Text>}
         </Scroll>
-        <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t border-dev-divider bg-dev-card px-3 py-2">
+        <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1 border-t border-dev-divider bg-dev-glass-hover px-3 py-2">
           <Text class="text-[11px] text-dev-muted">↑ ↓  Model</Text>
           <Text class="text-[11px] text-dev-muted">← →  Effort</Text>
           <Text class="text-[11px] text-dev-muted">↵  Apply</Text>

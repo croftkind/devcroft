@@ -842,8 +842,8 @@ export function TimelineEntry(props: {
                 placement="top"
                 align="start"
                 offset={6}
-                popupClass="overflow-hidden rounded-xl border border-dev-outline bg-dev-panel shadow-2xl"
-                popupStyle={{ width: Math.min(264, windowSize().width - 24) }}
+                flush
+                popupWidth={Math.min(264, windowSize().width - 24)}
                 trigger={
                   <Button embedded
                     accessibilityLabel="Turn token usage"

@@ -29,7 +29,7 @@ import {
   providers,
   type ProviderKindId,
 } from "./workspaceModels";
-import { Icon, IconButton, Spinner, WorkspaceMark, workspaceSurfaceClass } from "./workspaceUI";
+import { Icon, IconButton, Spinner, WorkspaceMark } from "./workspaceUI";
 import { AppLogo, ProviderIcon } from "./BrandIcons";
 
 type OnboardingStep = "profile" | "workspace";
@@ -662,8 +662,7 @@ export function OnboardingView(props: {
                             }}
                             cover={false}
                             offset={4}
-                            popupClass={`${workspaceSurfaceClass} min-w-[200px] rounded-xl p-1.5 shadow-xl`}
-                            itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
+                            popupMinWidth={200}
                             trigger={(
                               <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                                 <Text class="text-[11px] font-medium text-dev-foreground">{chosenModel.label}</Text>
@@ -679,8 +678,7 @@ export function OnboardingView(props: {
                               onChange={({ value }) => { if (value) updateSelectedProvider(inst.kind, { defaultEffort: value }); }}
                               cover={false}
                               offset={4}
-                              popupClass={`${workspaceSurfaceClass} min-w-[120px] rounded-xl p-1.5 shadow-xl`}
-                              itemClass="rounded-lg px-2.5 py-1.5 text-[11.5px] text-dev-foreground hover:bg-dev-hover"
+                              popupMinWidth={120}
                               trigger={(
                                 <View class="h-7 flex-row items-center gap-1.5 rounded-md border border-dev-outline bg-dev-panel px-2.5">
                                   <Text class="text-[11px] font-medium text-dev-foreground">

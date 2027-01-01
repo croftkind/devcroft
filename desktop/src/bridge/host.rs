@@ -326,6 +326,18 @@ pub struct HostBridge;
 
 #[module]
 impl HostBridge {
+    /// Use solid surfaces when macOS requests reduced transparency or higher contrast.
+    pub fn prefers_opaque_surfaces() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let workspace = nsh_platform_macos::objc2_app_kit::NSWorkspace::sharedWorkspace();
+            workspace.accessibilityDisplayShouldReduceTransparency()
+                || workspace.accessibilityDisplayShouldIncreaseContrast()
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     /// Connects to the local host daemon, starting it if needed.
     pub async fn connect() -> Result<ConnectionDto, String> {
         let (info, expected_sha) = background(async {

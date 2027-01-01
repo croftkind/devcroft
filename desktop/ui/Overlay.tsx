@@ -1,4 +1,4 @@
-import { split } from "nsh";
+import { split, View, type ViewProps } from "nsh";
 import {
   AlertDialog,
   Dialog as BaseDialog,
@@ -18,15 +18,19 @@ import {
   type ToastProps,
   type TooltipProps,
 } from "nsh/base";
-import { glassPopupClass, glassStyle, popoverMacosProps, popupMacosProps } from "./glass";
+import { legacyBackdrop, materialStyle, popupClass } from "./glass";
 import { dialogAnimation, popupMotionProps, rowPressClass } from "./motion";
 
-export function Menu(props: MenuProps) {
+type PopupProps<T> = Omit<T, "popupClass" | "popupStyle" | "popupMacos"> & {
+  popupWidth?: number;
+  flush?: boolean;
+};
+
+export function Menu(props: PopupProps<MenuProps>) {
   const [local, rest] = split(props, [
     "offset",
-    "popupClass",
-    "popupStyle",
-    "popupMacos",
+    "popupWidth",
+    "flush",
     "popupStartingStyle",
     "popupEndingStyle",
   ]);
@@ -35,9 +39,9 @@ export function Menu(props: MenuProps) {
     <BaseMenu
       {...rest}
       offset={local.offset ?? 4}
-      popupClass={local.popupClass ?? `${glassPopupClass} min-w-[180px] gap-0.5 p-1`}
-      popupStyle={local.popupStyle ?? glassStyle()}
-      popupMacos={local.popupMacos ?? popupMacosProps}
+      popupClass={`${popupClass} ${local.flush ? "" : "gap-0.5 p-1"}`}
+      popupStyle={{ ...materialStyle("popup"), minWidth: local.popupWidth ? undefined : 180, width: local.popupWidth }}
+      popupMacos={legacyBackdrop("menu")}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
       popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}
     />
@@ -49,7 +53,7 @@ export function MenuItem(props: MenuItemProps) {
   return (
     <BaseMenuItem
       {...rest}
-      class={`min-h-7 flex-row items-center gap-2 rounded-(--radius) corner-squircle px-2 py-1 text-xs text-popover-foreground hover:bg-accent focus:bg-accent disabled:opacity-45 ${rowPressClass} ${local.class ?? ""}`}
+      class={`min-h-7 flex-row items-center gap-2 rounded-[10px] corner-squircle px-2 py-1 text-xs text-popover-foreground hover:bg-dev-glass-hover focus:bg-dev-glass-focus disabled:opacity-45 ${rowPressClass} ${local.class ?? ""}`}
     />
   );
 }
@@ -59,12 +63,11 @@ export function MenuSeparator(props: MenuSeparatorProps) {
   return <BaseMenuSeparator {...rest} class={`my-1 h-px bg-border ${local.class ?? ""}`} />;
 }
 
-export function Popover(props: PopoverProps) {
+export function Popover(props: PopupProps<PopoverProps>) {
   const [local, rest] = split(props, [
     "offset",
-    "popupClass",
-    "popupStyle",
-    "popupMacos",
+    "popupWidth",
+    "flush",
     "popupStartingStyle",
     "popupEndingStyle",
   ]);
@@ -73,13 +76,19 @@ export function Popover(props: PopoverProps) {
     <BasePopover
       {...rest}
       offset={local.offset ?? 6}
-      popupClass={local.popupClass ?? `${glassPopupClass} p-1.5`}
-      popupStyle={local.popupStyle ?? glassStyle()}
-      popupMacos={local.popupMacos ?? popoverMacosProps}
+      popupClass={`${popupClass} ${local.flush ? "" : "p-1.5"}`}
+      popupStyle={{ ...materialStyle("popup"), width: local.popupWidth }}
+      popupMacos={legacyBackdrop("popover")}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
       popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}
     />
   );
+}
+
+export function DialogSurface(props: ViewProps) {
+  const [local, rest] = split(props, ["class", "style", "children"]);
+  return <View {...rest} class={`overflow-hidden rounded-[22px] corner-squircle ${local.class ?? ""}`}
+    style={[materialStyle("dialog"), local.style]}>{local.children}</View>;
 }
 
 export function Dialog(props: DialogProps) {
@@ -95,12 +104,13 @@ export function Dialog(props: DialogProps) {
 }
 
 export function Tooltip(props: TooltipProps) {
-  const [local, rest] = split(props, ["delay", "class"]);
+  const [local, rest] = split(props, ["delay", "class", "style"]);
   return (
     <BaseTooltip
       {...rest}
       delay={local.delay ?? 250}
-      class={`rounded-(--radius) corner-squircle border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md ${local.class ?? ""}`}
+      style={[materialStyle("popup"), local.style]}
+      class={`rounded-(--radius) corner-squircle px-2 py-1 text-xs text-popover-foreground ${local.class ?? ""}`}
     />
   );
 }
@@ -108,9 +118,9 @@ export function Tooltip(props: TooltipProps) {
 export type ToastTone = "info" | "success" | "error";
 
 const TOAST_TONE_CLASSES: Record<ToastTone, string> = {
-  info: "border-border bg-popover text-popover-foreground",
-  success: "border-success/40 bg-popover text-success",
-  error: "border-destructive/50 bg-popover text-destructive",
+  info: "text-popover-foreground",
+  success: "text-success",
+  error: "text-destructive",
 };
 
 export interface UiToastProps extends Omit<ToastProps, "class"> {
@@ -119,11 +129,12 @@ export interface UiToastProps extends Omit<ToastProps, "class"> {
 }
 
 export function Toast(props: UiToastProps) {
-  const [local, rest] = split(props, ["tone", "class"]);
+  const [local, rest] = split(props, ["tone", "class", "style"]);
   return (
     <BaseToast
       {...rest}
-      class={`rounded-lg corner-squircle border px-3 py-1.5 shadow-xl ${TOAST_TONE_CLASSES[local.tone ?? "info"]} ${local.class ?? ""}`}
+      style={[materialStyle("toast"), local.style]}
+      class={`rounded-[14px] corner-squircle px-3 py-1.5 ${TOAST_TONE_CLASSES[local.tone ?? "info"]} ${local.class ?? ""}`}
     />
   );
 }

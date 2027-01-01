@@ -11,12 +11,11 @@ import {
 } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Text } from "./fontScale";
-import { isAvailable as desktopAvailable, windowState } from "nsh/desktop";
 import type { PaneId } from "./navigation/navigationStore";
-import { buttonPressClass, colorTransitionClass, iconButtonPressClass } from "../ui/motion";
-import { isMacos } from "../ui/glass";
+import { iconButtonPressClass } from "../ui/motion";
+import { chromePaneSurfaceClass } from "../ui/glass";
 
-export { isMacos, isPreLiquidMacos, paneMacosProps, popupMacosProps, popoverMacosProps, glassPopupClass, glassStyle } from "../ui/glass";
+export { chromePaneSurfaceClass, rootWindowSurfaceClass, legacyBackdrop, overlayPaneGlassStyle, glassControlStyle, materialStyle } from "../ui/glass";
 export { Icon, type IconName } from "../ui/Icon";
 
 export interface WorkspaceScreen {
@@ -76,67 +75,16 @@ export const paneHeaderClass = "h-[52px] shrink-0 items-center gap-2 px-2.5";
 export const floatingWorkspaceMarginClass = "mx-6 mt-11 mb-6";
 export const centerPaneSurfaceClass = "bg-dev-canvas";
 export const runningColor = () => token("dev-link");
-/** True when the desktop window is unfocused so glass chrome can paint calmly opaque. */
-export const isWindowInactive = () => desktopAvailable && windowState()?.focused === false;
-
-export const paneSurfaceClass = isMacos ? "bg-transparent" : "bg-dev-sidebar";
-/** Surface class for sidebars and inspector panes; paints calm opaque chrome when unfocused. */
-export const chromePaneSurfaceClass = () =>
-  !isMacos || isWindowInactive() ? "bg-dev-sidebar" : "bg-dev-pane-fill";
-export const rootWindowSurfaceClass = () =>
-  !isMacos ? "bg-dev-canvas" : isWindowInactive() ? "bg-dev-sidebar" : "bg-transparent";
-
-export const paneGlassStyle: ViewStyle = isMacos ? {} : { backdropFilter: "blur(40px)" };
-export const overlayPaneGlassStyle = (): ViewStyle => isMacos
-  ? {
-      glassEffect: "regular",
-      glassTintColor: token("dev-pane-tint"),
-      backdropFilter: "blur(24px) saturate(1.4)",
-      borderCurve: "continuous",
-    }
-  : { backdropFilter: "blur(40px)" };
-
 export const continuousCornerStyle = { borderCurve: "continuous" } satisfies ViewStyle;
 export const rightPaneSurfaceClass = () => `border-l border-dev-divider ${chromePaneSurfaceClass()}`;
 export const sessionSectionClass = "border-b border-dev-divider px-1 pb-1.5";
-export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircle border border-dev-divider bg-dev-field px-1 py-0.5 shadow-sm";
+export const inspectorCardClass = "overflow-hidden rounded-[12px] corner-squircle border border-dev-divider bg-dev-field px-1 py-0.5";
 export const inspectorBodyClass = "gap-1.5 px-2 pb-3";
 export const sidebarFilterClass = "min-h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-[9px] corner-squircle bg-dev-row px-2.5";
-export const workspaceSurfaceClass = "border border-dev-outline bg-dev-panel corner-squircle";
-export const toolbarButtonClass = `min-h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${buttonPressClass}`;
-export const glassControlClass = isMacos
-  ? toolbarButtonClass
-  : `${toolbarButtonClass} border-dev-toolbar-outline bg-dev-toolbar shadow-lg`;
-export const headerIconButtonClass = `${glassControlClass} h-8 w-8 px-0 active:scale-95 motion-reduce:active:scale-100`;
-export const headerPillButtonClass = `${glassControlClass} min-h-8`;
-export const glassPillClass = isMacos
-  ? "min-h-8 shrink-0 flex-row items-center gap-1.5 rounded-full px-2.5"
-  : "min-h-8 shrink-0 flex-row items-center gap-1.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar px-2.5";
-export const segmentedToolbarClass = isMacos
-  ? "shrink-0 flex-row items-center gap-0.5 rounded-full p-0.5"
-  : "shrink-0 flex-row items-center gap-0.5 rounded-full border border-dev-toolbar-outline bg-dev-toolbar p-0.5";
+export { toolbarButtonClass, glassControlClass, headerIconButtonClass, headerPillButtonClass } from "../ui/toolbar";
 export const sidebarControlSurfaceClass = "rounded-full border border-dev-toolbar-outline bg-dev-toolbar";
-export const sidebarTabsClass = `${sidebarControlSurfaceClass} min-h-[30px] shrink-0 flex-row items-stretch gap-0.5 p-[3px]`;
-export const sidebarTabClass = `relative min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-full border border-transparent hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${colorTransitionClass}`;
 export const sidebarIconButtonClass = `${sidebarControlSurfaceClass} h-[30px] w-[30px] shrink-0 items-center justify-center hover:bg-dev-row-hover active:bg-dev-row-selected selected:bg-dev-row-selected focus-visible:border-dev-focus ${iconButtonPressClass}`;
 
-export const glassControlStyle: ViewStyle = {
-  glassEffect: "regular interactive",
-  backdropFilter: "blur(24px)",
-  borderCurve: "circular",
-};
-export const composerGlassClass = isMacos
-  ? "rounded-[22px] corner-squircle bg-dev-composer"
-  : "rounded-[22px] corner-squircle border border-dev-divider bg-dev-panel shadow-xl";
-export const composerGlassStyle = (): ViewStyle => isMacos
-  ? {
-      glassEffect: "regular",
-      glassTintColor: token("dev-composer-tint"),
-      backdropFilter: "blur(24px) saturate(1.4)",
-      borderCurve: "continuous",
-      boxShadow: `0 0 0 0.5px ${token("dev-glass-edge")}, 0 8px 24px ${token("dev-glass-shadow")}`,
-    }
-  : { borderCurve: "continuous" };
 export const sidebarResizeHandleClass = "bg-dev-divider group-hover:bg-dev-link/16 group-active:bg-dev-link";
 
 export const SIDEBAR_MIN_WIDTH = 200;

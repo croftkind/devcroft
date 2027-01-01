@@ -12,7 +12,7 @@ import {
   subscriptionQuota,
 } from "./providerUsage";
 import { providerMeta, type ThreadModelSelection } from "./workspaceModels";
-import { Icon, glassStyle } from "./workspaceUI";
+import { Icon } from "./workspaceUI";
 import { ProviderIcon } from "./BrandIcons";
 import type { UsageStore } from "./usageStore";
 
@@ -159,10 +159,10 @@ export function UsageLimitsPopover(props: {
       }}
       placement="bottom" align="end"
       offset={10}
-      popupStyle={{ ...glassStyle(), width: Math.min(380, windowSize().width - 16) }}
+      popupWidth={Math.min(380, windowSize().width - 16)}
       trigger={
         <Button variant="ghost" size="xs" accessibilityLabel="Usage & Limits" selected={open()}
-          class="rounded-full selected:bg-accent">
+          class="rounded-full hover:bg-dev-glass-hover selected:bg-dev-glass-selected active:bg-dev-glass-pressed">
           {provider().instance ? <ProviderIcon provider={provider().instance!.provider} size={13} /> : <Icon name="barChart" size={13} />}
           {() => {
             const n = provider().percent;
@@ -220,7 +220,7 @@ export function UsageLimitsPopover(props: {
                       selectedProfileId.set(profile.profileId);
                       toggleProfile(profile.profileId);
                     }}
-                    class="min-h-8 justify-between rounded-lg hover:bg-dev-hover focus-visible:bg-accent"
+                    class="min-h-8 justify-between rounded-lg hover:bg-dev-glass-hover focus-visible:bg-dev-glass-focus"
                   >
                     <View class="min-w-0 flex-1 flex-row items-center gap-2">
                       <Icon name={collapsed ? "right" : "chevron"} size={10} />

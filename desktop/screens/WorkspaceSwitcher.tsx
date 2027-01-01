@@ -4,7 +4,7 @@ import { Menu, MenuItem, MenuSeparator } from "../ui/Overlay";
 import type { ProfileDto, WorkspaceSummaryDto } from "devcroft/native";
 import { workspaceAccentColor, workspaceInitials } from "./hostUtils";
 import { registerShortcutScope, type StatusBarShortcut } from "./navigation/navigationStore";
-import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle, glassPopupClass } from "./workspaceUI";
+import { Icon, StatusDot, WorkspaceBadge, WorkspaceMark, glassControlClass, glassControlStyle } from "./workspaceUI";
 
 const newWorkspaceShortcut = "shift+w";
 const actionRow = "min-w-0 gap-1.5 rounded-md px-1.5 hover:bg-dev-row-hover focus:bg-dev-row-hover active:bg-dev-row-selected";
@@ -66,7 +66,7 @@ export function WorkspaceSwitcher(props: {
         placement="bottom"
         align="start"
         offset={2}
-        popupClass={`${glassPopupClass} w-[276px] p-[5px]`}
+        popupWidth={276}
         trigger={(
           <View
             role="button"
@@ -74,7 +74,7 @@ export function WorkspaceSwitcher(props: {
             class={props.inToolbar
               ? `${glassControlClass} h-8 w-[174px] min-w-0 max-w-full shrink justify-start pl-1.5 pr-2`
               : `h-8 min-w-0 shrink flex-row items-center gap-1.5 rounded-md border border-transparent px-1.5 hover:bg-dev-row-hover focus-visible:border-dev-focus ${open() ? "bg-dev-selected" : ""}`}
-            style={props.inToolbar ? glassControlStyle : undefined}
+            style={props.inToolbar ? glassControlStyle() : undefined}
           >
             {props.general && <Icon name="globe" size={15} />}
             {props.inToolbar && props.workspace && (

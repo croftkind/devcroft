@@ -1,3 +1,4 @@
+import { bindApplicationMenu } from "./applicationMenu";
 import { batch, cleanup, effect, keymap } from "nsh";
 import { resetAppFontScale, stepAppFontScale } from "../fontScale";
 import { commandPaletteShortcut } from "../navigation/CommandPalette";
@@ -545,6 +546,8 @@ export function createWorkspaceActions(controller: WorkspaceController) {
       },
     ]),
   );
+
+  bindApplicationMenu(controller, actionRegistry);
 
   const paneShortcuts = (): PaneShortcut[] => {
     if (settingsPage()) return [];

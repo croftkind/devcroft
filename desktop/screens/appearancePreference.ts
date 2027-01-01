@@ -1,4 +1,10 @@
-import { Storage, setColorScheme, signal } from "nsh";
+import { Storage, platform, setColorScheme, signal } from "nsh";
+import { HostBridge } from "devcroft/native";
+import { systemOpaqueSurfaces } from "../ui/glass";
+
+export function refreshSystemMaterials() {
+  if (platform.os === "macos") systemOpaqueSurfaces.set(HostBridge.prefersOpaqueSurfaces());
+}
 
 export type AppearancePreference = "system" | "light" | "dark";
 

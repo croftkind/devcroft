@@ -5,7 +5,6 @@ import { preferredExternalEditor } from "./editorPreference";
 import { EditorIcon } from "./BrandIcons";
 import { Text } from "./fontScale";
 import { Icon } from "./workspaceUI";
-import { popupMotionProps, popupTransitionClass } from "../ui/motion";
 
 const externalEditors = ["VS Code", "Cursor", "Zed"] as const;
 
@@ -36,9 +35,7 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
       <Menu
         align="end"
         offset={4}
-        popupClass={`rounded-lg border border-dev-outline bg-dev-panel p-1 shadow-xl ${popupTransitionClass}`}
-        popupStyle={{ width: 132 }}
-        {...popupMotionProps("bottom")}
+        popupWidth={132}
         trigger={
           <View role="button" accessibilityLabel="Choose external editor" class="h-full items-center justify-center border-l border-dev-outline px-1.5 hover:bg-dev-link/20">
             <Icon name="chevron" size={10} color={token("dev-link")} />
@@ -50,7 +47,7 @@ export function ExternalEditorButton(props: { workspaceId: string; targetRel: st
             accessibilityLabel={name}
             role="menuitemradio"
             checked={externalEditor() === name}
-            class="relative h-7 flex-row items-center gap-1.5 rounded-md px-2 pr-6 hover:bg-dev-hover"
+            class="relative h-7 flex-row items-center gap-1.5 rounded-md px-2 pr-6 hover:bg-dev-glass-hover"
             indicatorClass="absolute right-2"
             indicator={<View>{externalEditor() === name && <Icon name="check" size={11} color={token("dev-positive")} />}</View>}
             onSelect={() => batch(() => { externalEditor.set(name); editorStatus.set(""); })}

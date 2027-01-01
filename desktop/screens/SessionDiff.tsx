@@ -15,8 +15,8 @@ import {
 } from "nsh";
 import { buildFileTree, FileTree } from "./FileTree";
 import { Input, Text, scaleLineHeight, scaleFont } from "./fontScale";
-import { DiffView, type DiffLineRange, type DiffViewRef } from "nsh/base";
-import { Button, Menu, MenuItem } from "../ui";
+import { TitleBar, DiffView, type DiffLineRange, type DiffViewRef } from "nsh/base";
+import { Button, Menu, MenuItem, Tabs, Tab } from "../ui";
 import { WorkspaceHost, type AttemptDto, type RepoDiffDto, type SessionDto } from "devcroft/native";
 import { formatBranchRef, extractHunkPatch, parseUnifiedPatch, type ParsedDiffFile } from "./hostUtils";
 import { Icon, IconButton, type SidebarSlot } from "./workspaceUI";
@@ -504,8 +504,7 @@ export function createSessionDiff(props: {
         <Menu
           align="end"
           offset={4}
-          popupClass="rounded-lg border border-dev-outline bg-dev-panel p-1 shadow-xl"
-          popupStyle={{ width: 220 }}
+          popupWidth={220}
           trigger={
             <View
               role="button"
@@ -619,11 +618,12 @@ export function createSessionDiff(props: {
     </View>
   );
 
+  const compactToolbar = () => windowSize().width < 720;
   const Toolbar = () => (
-    <View accessibilityLabel="Session diff toolbar" class="h-12 shrink-0 flex-row items-center gap-2 border-b border-dev-divider bg-dev-panel px-3">
+    <TitleBar accessibilityLabel="Session diff toolbar" class="h-[52px] shrink-0 items-center gap-2 border-b border-dev-divider px-3">
       <View class="min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden">
         <IconButton label={props.sidebarOpen ? "Hide sidebar" : "Show sidebar"} icon="panelLeft" onPress={props.onToggleSidebar} />
-        <Menu align="start" popupClass="rounded-lg border border-dev-divider bg-dev-field p-1" popupStyle={{ width: 220 }}
+        <Menu align="start" popupWidth={220}
           trigger={<View role="button" accessibilityLabel="Diff repository picker" class="min-w-0 shrink flex-row items-center gap-1">
             <Icon name={isWriteLocked() ? "lock" : "folder"} size={12} color={isWriteLocked() ? token("dev-caution") : token("dev-link")} />
             <Text class="shrink line-clamp-1 font-mono text-[12px] font-semibold text-dev-body">{activeRepoDiff()?.repoName || "Repositories"}</Text>
@@ -641,32 +641,34 @@ export function createSessionDiff(props: {
           <Text class="shrink line-clamp-1 text-[11px] text-dev-caution">{props.session.summary.title}</Text>
         </Button>
       </View>
-      <View class="shrink-0 flex-row items-center rounded-full border border-dev-outline bg-dev-card p-0.5">
+      <Tabs variant="navigation" accessibilityLabel="Diff mode">
         {diffModes.map((option) => (
-          <Button embedded
+          <Tab variant="navigation"
             accessibilityLabel={option.label}
             selected={mode() === option.id}
             onPress={() => batch(() => { mode.set(option.id); selectedLines.set(null); })}
-            class="h-6 items-center justify-center rounded-full px-2 hover:bg-dev-hover selected:bg-dev-selected"
+            class="h-6 px-2"
           >
             <Text class={`text-[11px] ${mode() === option.id ? "font-medium text-dev-foreground" : "text-dev-muted"}`}>
               {option.label}
             </Text>
-          </Button>
+          </Tab>
         ))}
-      </View>
+      </Tabs>
       <View class="min-w-0 flex-1 flex-row items-center justify-end gap-1.5">
         <IconButton label="Editor" icon="code" onPress={props.onEditor} />
         {windowSize().width >= 840 && <ExternalEditorButton workspaceId={props.workspaceId} targetRel={activeSessionRepo()?.canonicalRelPath || props.session.sessionRelPath} />}
-        <Button embedded accessibilityLabel="Toggle session inspector" selected={props.chatOpen} onPress={props.onToggleChat}
+        <Button embedded iconOnly={compactToolbar()} accessibilityLabel="Toggle session inspector" selected={props.chatOpen} onPress={props.onToggleChat}
           class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-outline px-2 selected:bg-dev-selected">
-          <Icon name="panelRight" size={12} /><Text class="text-[11px] text-dev-body">Chat</Text>
+          <Icon name="panelRight" size={12} />
+          {!compactToolbar() && <Text class="text-[11px] text-dev-body">Chat</Text>}
         </Button>
-        <Button embedded accessibilityLabel="Close session tools" onPress={props.onClose} class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-divider bg-dev-card px-2">
-          <Text class="font-mono text-[10px] text-dev-muted">Esc</Text><Icon name="close" size={11} />
+        <Button embedded iconOnly={compactToolbar()} accessibilityLabel="Close session tools" onPress={props.onClose} class="h-7 flex-row items-center gap-1 rounded-lg border border-dev-divider bg-dev-card px-2">
+          {!compactToolbar() && <Text class="font-mono text-[10px] text-dev-muted">Esc</Text>}
+          <Icon name="close" size={11} />
         </Button>
       </View>
-    </View>
+    </TitleBar>
   );
 
   function toggleCard(file: ParsedDiffFile) {

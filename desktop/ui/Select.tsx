@@ -1,8 +1,11 @@
 import { split } from "nsh";
 import { Select as BaseSelect, type SelectProps as BaseSelectProps } from "nsh/base";
-import { popupMotionProps, popupTransitionClass, rowPressClass } from "./motion";
+import { popupMotionProps, rowPressClass } from "./motion";
+import { legacyBackdrop, materialStyle, popupClass } from "./glass";
 
-export interface SelectProps extends BaseSelectProps {}
+export interface SelectProps extends Omit<BaseSelectProps, "popupClass" | "popupStyle" | "popupMacos" | "itemClass"> {
+  popupMinWidth?: number;
+}
 
 export function Select(props: SelectProps) {
   const [local, rest] = split(props, [
@@ -10,8 +13,7 @@ export function Select(props: SelectProps) {
     "placement",
     "align",
     "offset",
-    "popupClass",
-    "itemClass",
+    "popupMinWidth",
     "popupStartingStyle",
     "popupEndingStyle",
   ]);
@@ -23,16 +25,12 @@ export function Select(props: SelectProps) {
       placement={local.placement ?? "bottom"}
       align={local.align ?? "end"}
       offset={local.offset ?? 4}
-      popupClass={
-        local.popupClass ??
-        `min-w-[160px] rounded-xl corner-squircle border border-border bg-popover p-1.5 shadow-xl ${popupTransitionClass}`
-      }
+      popupClass={`${popupClass} p-1.5`}
+      popupStyle={{ ...materialStyle("popup"), minWidth: local.popupMinWidth ?? 160 }}
+      popupMacos={legacyBackdrop("menu")}
       popupStartingStyle={local.popupStartingStyle ?? motion().popupStartingStyle}
       popupEndingStyle={local.popupEndingStyle ?? motion().popupEndingStyle}
-      itemClass={
-        local.itemClass ??
-        `rounded-(--radius) corner-squircle px-2.5 py-1.5 text-xs text-popover-foreground hover:bg-accent focus:bg-accent ${rowPressClass}`
-      }
+      itemClass={`rounded-(--radius) corner-squircle px-2.5 py-1.5 text-xs text-popover-foreground hover:bg-dev-glass-hover focus:bg-dev-glass-focus selected:bg-dev-glass-selected ${rowPressClass}`}
     />
   );
 }

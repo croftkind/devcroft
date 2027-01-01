@@ -1,6 +1,6 @@
 import { token, Scroll, View, cleanup, computed, keymap, signal, windowSize } from "nsh";
 import { Text, Input } from "./fontScale";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, DialogSurface } from "../ui";
 import {
   ThreadHost,
   type ConversationSnapshotDto,
@@ -156,8 +156,7 @@ export function CreateChildThreadDialog(props: {
       class="absolute inset-0 items-center justify-center"
       onOpenChange={({ open }) => { if (!open) dismiss(); }}
     >
-      <View
-        class="overflow-hidden rounded-2xl corner-squircle border border-dev-outline bg-dev-panel shadow-2xl"
+      <DialogSurface
         style={{ width: Math.min(624, windowSize().width - 24), maxHeight: windowSize().height - 24 }}
       >
         <View class="h-[52px] shrink-0 flex-row items-center gap-2 border-b border-dev-outline px-4">
@@ -258,7 +257,7 @@ export function CreateChildThreadDialog(props: {
           {error() ? <Text role="alert" class="text-[12px] text-dev-error">{error()}</Text> : null}
         </Scroll>
 
-        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-outline bg-dev-panel px-4">
+        <View class="h-[54px] shrink-0 flex-row items-center justify-between border-t border-dev-divider bg-dev-glass-hover px-4">
           <Text class="font-mono text-[11px] text-dev-caption">
             {submitting() ? "Launching child thread…" : "⌘↵ to start child thread"}
           </Text>
@@ -284,7 +283,7 @@ export function CreateChildThreadDialog(props: {
             </Button>
           </View>
         </View>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }

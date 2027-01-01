@@ -20,7 +20,6 @@ export const prPrimaryClass =
   "min-h-6 shrink-0 flex-row items-center justify-center gap-1.5 rounded-md corner-squircle bg-primary px-2.5 hover:bg-primary/90 disabled:opacity-50";
 export const prControlText = "text-[11px] text-dev-secondary";
 
-export const prOptionPopup = "overflow-hidden rounded-[10px] corner-squircle border border-dev-outline bg-popover shadow-xl";
 export const prOptionHeading = "px-1 py-1 text-[10.5px] font-medium text-dev-muted";
 export const prOptionRow = "min-h-[29px] flex-row items-center gap-2 rounded-md px-1.5 hover:bg-dev-row-hover";
 export const prOptionChip = "min-h-[23px] flex-row items-center rounded-md hover:bg-dev-row-hover selected:bg-dev-row-selected";

@@ -3,7 +3,7 @@ import { Text } from "./fontScale";
 import { Button, Popover } from "../ui";
 import type { PullRequestDto } from "devcroft/native";
 import { shortSha } from "./hostUtils";
-import { Icon, glassPopupClass, glassStyle, popoverMacosProps } from "./workspaceUI";
+import { Icon } from "./workspaceUI";
 
 export type CheckStatus = "pending" | "passed" | "failed";
 export type CheckEntry = { name: string; status: CheckStatus; durationSeconds?: number };
@@ -54,9 +54,8 @@ export function ReviewChecks(props: { pr?: PullRequestDto | null; width: number;
         placement="bottom"
         align="start"
         offset={2}
-        popupClass={glassPopupClass}
-        popupStyle={{ ...glassStyle(), width: Math.min(270, props.width - 24) }}
-        popupMacos={popoverMacosProps}
+        flush
+        popupWidth={Math.min(270, props.width - 24)}
         trigger={
           <Button embedded accessibilityLabel="Toggle PR CI checks" selected={props.open}
             class="h-5 shrink-0 flex-row items-center gap-1 rounded-md border px-1.5"

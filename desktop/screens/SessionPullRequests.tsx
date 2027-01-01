@@ -308,8 +308,7 @@ export function SessionPullRequests(props: {
                   onChange={({ value }) => { if (value) chosenRepo.set(value); }}
                   cover={false}
                   offset={4}
-                  popupClass="min-w-[120px] rounded-lg border border-dev-outline bg-dev-panel p-1"
-                  itemClass="rounded-md px-2 py-1.5 text-[11px] text-dev-body hover:bg-dev-hover"
+                  popupMinWidth={120}
                   trigger={(
                     <View class={`flex-row items-center justify-between ${actionClass}`}>
                       <Text class={`min-w-0 flex-1 line-clamp-1 ${actionText}`}>{repoLabel(selectedRepo())}</Text>

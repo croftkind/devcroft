@@ -1,194 +1,107 @@
 import { cleanup, effect, openUrl, platform } from "nsh";
-import { Menu as DesktopMenu, isAvailable as desktopAvailable } from "nsh/desktop";
-import type { Page } from "../workspaceNavigation";
+import { Menu, isAvailable, type MenuItem } from "nsh/desktop";
+import { appFontPreset, canDecreaseFontScale, canIncreaseFontScale } from "../fontScale";
+import type { ActionRegistry } from "../navigation/actionRegistry";
+import { canJumpBack, canJumpForward, isRecordingShortcut, isGlobalActionAllowedByScope } from "../navigation/navigationStore";
+import { cyclePaneFocus } from "../navigation/paneRegistry";
+import type { WorkspaceController } from "./workspaceController";
 
-export interface ApplicationMenuBindings {
-  isRecordingShortcut: () => boolean;
-  hasWorkspace: () => boolean;
-  hasActiveSession: () => boolean;
-  sidebarShown: () => boolean;
-  canToggleInspector: () => boolean;
-  inspectorShown: () => boolean;
-  terminalShown: () => boolean;
-  currentPage: () => Page;
-  diffActive: () => boolean;
-  canZoomIn: () => boolean;
-  canZoomOut: () => boolean;
-  isDefaultZoom: () => boolean;
-  shortcuts: {
-    quickOpen: string;
-    codeSearch: string;
-    terminal: string;
-    commandPalette: string;
-    keybindingsHelp: string;
-  };
-  onNavigate: (page: Page) => void;
-  onNewSession: () => void;
-  onNewWorkspace: () => void;
-  onOpenCodeSearch: (mode: "quick-open" | "search") => void;
-  onToggleSidebar: () => void;
-  onToggleInspector: () => void;
-  onToggleTerminal: () => void;
-  onToggleDialog: (dialog: "switcher" | "inbox" | "usage" | "keybindingsHelp") => void;
-  onResetZoom: () => void;
-  onStepZoom: (delta: 1 | -1) => void;
-  onToggleSessionDiff: () => void;
-  onStartReview: () => void;
-  canRollover: () => boolean;
-  onRollover: () => void;
-  onNewChildThread: () => void;
-}
-
-/**
- * Keeps the macOS Application Menu and Dock Menu reactively in sync with live
- * workspace state, checkmarks, enabled states, and shortcut recording mode.
- */
-export function bindApplicationMenu(bindings: ApplicationMenuBindings): void {
-  if (!desktopAvailable || platform.os !== "macos") return;
-
+export function bindApplicationMenu(c: WorkspaceController, registry: ActionRegistry) {
+  if (!isAvailable || platform.os !== "macos") return;
   effect(() => {
-    const recording = bindings.isRecordingShortcut();
-    const sc = (key: string) => (recording ? undefined : key);
-    const hasWorkspace = bindings.hasWorkspace();
-    const hasActiveSession = bindings.hasActiveSession();
-    const sidebarShown = bindings.sidebarShown();
-    const canToggleInspector = bindings.canToggleInspector();
-    const inspectorShown = bindings.inspectorShown();
-    const terminalShown = bindings.terminalShown();
-    const currentPage = bindings.currentPage();
-    const general = currentPage === "general-chats" || currentPage === "wiki";
-    const diffActive = bindings.diffActive();
-    const canZoomIn = bindings.canZoomIn();
-    const canZoomOut = bindings.canZoomOut();
-    const isDefaultZoom = bindings.isDefaultZoom();
-
-    DesktopMenu.setApplicationMenu([
-      {
-        label: "Devcroft",
-        submenu: [
-          { role: "about" },
-          { type: "separator" },
-          { label: "Settings…", shortcut: sc("mod+,"), symbol: "gearshape", onSelect: () => bindings.onNavigate("settings") },
-          { label: "Workspace Settings…", disabled: general || !hasWorkspace, symbol: "slider.horizontal.3", onSelect: () => bindings.onNavigate("workspace-settings") },
-          { type: "separator" },
-          { role: "hide" },
-          { role: "hideOthers" },
-          { role: "showAll" },
-          { type: "separator" },
-          { role: "quit" },
-        ],
-      },
-      {
-        label: "File",
-        submenu: [
-          { label: general ? (currentPage === "wiki" ? "New Entry" : "New Chat") : "New Session", shortcut: sc("mod+n"), disabled: !general && !hasWorkspace, symbol: "square.and.pencil", onSelect: () => bindings.onNewSession() },
-          { label: "New Workspace…", symbol: "folder.badge.plus", onSelect: () => bindings.onNewWorkspace() },
-          { type: "separator" },
-          { label: "Quick Open…", shortcut: sc(bindings.shortcuts.quickOpen), disabled: general || !hasWorkspace, symbol: "doc.text.magnifyingglass", onSelect: () => bindings.onOpenCodeSearch("quick-open") },
-          { label: "Search in Files…", shortcut: sc(bindings.shortcuts.codeSearch), disabled: general || !hasWorkspace, symbol: "magnifyingglass", onSelect: () => bindings.onOpenCodeSearch("search") },
-          { type: "separator" },
-          { role: "close" },
-        ],
-      },
-      {
-        label: "Edit",
-        submenu: [
-          { role: "undo" },
-          { role: "redo" },
-          { type: "separator" },
-          { role: "cut" },
-          { role: "copy" },
-          { role: "paste" },
-          { role: "selectAll" },
-        ],
-      },
-      {
-        label: "View",
-        submenu: [
-          { label: sidebarShown ? "Hide Sidebar" : "Show Sidebar", shortcut: sc("mod+b"), symbol: "sidebar.left", onSelect: () => bindings.onToggleSidebar() },
-          { label: inspectorShown ? "Hide Inspector" : "Show Inspector", shortcut: sc("mod+\\"), disabled: !canToggleInspector, symbol: "sidebar.right", onSelect: () => bindings.onToggleInspector() },
-          { label: terminalShown ? "Hide Terminal" : "Show Terminal", shortcut: sc(bindings.shortcuts.terminal), disabled: !general && !hasWorkspace, symbol: "terminal", onSelect: () => bindings.onToggleTerminal() },
-          { type: "separator" },
-          { label: "Command Palette…", shortcut: sc(bindings.shortcuts.commandPalette), symbol: "command", onSelect: () => bindings.onToggleDialog("switcher") },
-          { type: "separator" },
-          { label: "Actual Size", shortcut: sc("mod+0"), disabled: isDefaultZoom, symbol: "textformat.size", onSelect: () => bindings.onResetZoom() },
-          { label: "Zoom In", shortcut: sc("mod+plus"), disabled: !canZoomIn, symbol: "plus.magnifyingglass", onSelect: () => bindings.onStepZoom(1) },
-          { label: "Zoom Out", shortcut: sc("mod+minus"), disabled: !canZoomOut, symbol: "minus.magnifyingglass", onSelect: () => bindings.onStepZoom(-1) },
-          { type: "separator" },
-          { role: "toggleFullScreen" },
-        ],
-      },
-      {
-        label: "Go",
-        submenu: [
-          { label: "Sessions", checked: currentPage === "sessions", disabled: !hasWorkspace, symbol: "bubble.left.and.bubble.right", onSelect: () => bindings.onNavigate("sessions") },
-          { label: "Tasks", checked: currentPage === "tasks", disabled: !hasWorkspace, symbol: "checklist", onSelect: () => bindings.onNavigate("tasks") },
-          { label: "Pull Requests", checked: currentPage === "pull-requests", disabled: !hasWorkspace, symbol: "arrow.triangle.pull", onSelect: () => bindings.onNavigate("pull-requests") },
-          { label: "Artifacts", checked: currentPage === "artifacts", disabled: !hasWorkspace, symbol: "square.stack.3d.up", onSelect: () => bindings.onNavigate("artifacts") },
-          { label: "Editor", checked: currentPage === "editor", disabled: !hasWorkspace, symbol: "folder", onSelect: () => bindings.onNavigate("editor") },
-          { type: "separator" },
-          { label: "General Chat", checked: currentPage === "general-chats", symbol: "message", onSelect: () => bindings.onNavigate("general-chats") },
-          { label: "Knowledge Wiki", checked: currentPage === "wiki", symbol: "book", onSelect: () => bindings.onNavigate("wiki") },
-          { type: "separator" },
-          { label: "Inbox", shortcut: sc("mod+shift+i"), symbol: "tray", onSelect: () => bindings.onToggleDialog("inbox") },
-          { label: "Usage Limits", shortcut: sc("mod+shift+u"), symbol: "chart.bar", onSelect: () => bindings.onToggleDialog("usage") },
-        ],
-      },
-      {
-        label: "Session",
-        submenu: [
-          {
-            label: "Session Diff",
-            disabled: !hasActiveSession,
-            checked: diffActive,
-            symbol: "doc.text.below.ecg",
-            onSelect: () => bindings.onToggleSessionDiff(),
-          },
-          {
-            label: "Start Review…",
-            disabled: !hasActiveSession,
-            symbol: "checkmark.shield",
-            onSelect: () => bindings.onStartReview(),
-          },
-          {
-            label: "Roll Over Thread Context",
-            disabled: !hasActiveSession || !bindings.canRollover(),
-            onSelect: bindings.onRollover,
-          },
-          {
-            label: "New Child Thread…",
-            disabled: !hasActiveSession,
-            symbol: "arrow.branch",
-            onSelect: () => bindings.onNewChildThread(),
-          },
-        ],
-      },
-      {
-        label: "Window",
-        submenu: [
-          { role: "minimize" },
-          { role: "zoom" },
-        ],
-      },
-      {
-        label: "Help",
-        submenu: [
-          { label: "Keyboard Shortcuts", shortcut: sc(bindings.shortcuts.keybindingsHelp), symbol: "keyboard", onSelect: () => bindings.onToggleDialog("keybindingsHelp") },
-          { type: "separator" },
-          { label: "Devcroft Documentation", symbol: "book.closed", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft#readme"); } },
-          { label: "Report an Issue…", symbol: "exclamationmark.bubble", onSelect: () => { void openUrl("https://github.com/croftkind/devcroft/issues"); } },
-        ],
-      },
+    const page = c.page();
+    const general = !c.workspacePage();
+    const recording = isRecordingShortcut();
+    const shortcut = (key?: string) => recording ? undefined : key;
+    const blocked = (id: string) => c.modalOpen() || !isGlobalActionAllowedByScope(id)
+      || (!!c.settingsPage() && !["nav.back", "nav.forward", "nav.settings"].includes(id))
+      || (!!c.headerDialog() && c.headerDialog() !== ({
+        "palette.open": "switcher", "palette.commands": "switcher", "nav.inbox": "inbox",
+        "nav.usage": "usage", "help.keybindings": "keybindingsHelp",
+      } as Record<string, string>)[id]);
+    const command = (id: string, label?: string, symbol?: string, options: {
+      disabled?: boolean; checked?: boolean; key?: string | null;
+    } = {}): MenuItem => {
+      const action = registry.get(id)!;
+      return {
+        label: label ?? action.title, symbol, checked: options.checked,
+        shortcut: shortcut(options.key === null ? undefined : options.key ?? action.defaultShortcut),
+        disabled: options.disabled || blocked(id) || !registry.canRun(id),
+        onSelect: () => { if (!blocked(id)) registry.run(id); },
+      };
+    };
+    const separator = { type: "separator" } as const;
+    const newLabel = general ? (page === "wiki" ? "New Entry" : "New Chat")
+      : page === "tasks" ? "New Task" : page === "pull-requests" ? "Add Pull Request…" : "New Session";
+    Menu.setApplicationMenu([
+      { label: "Devcroft", submenu: [
+        { role: "about" }, separator,
+        command("nav.settings", "Settings…", "gearshape"),
+        command("nav.workspaceSettings", "Workspace Settings…", "slider.horizontal.3"),
+        separator, { role: "hide" }, { role: "hideOthers" }, { role: "showAll" }, separator, { role: "quit" },
+      ] },
+      { label: "File", submenu: [
+        command("create.session", newLabel, "square.and.pencil"),
+        command("create.workspace", "New Workspace…", "folder.badge.plus"), separator,
+        command("search.quickOpen", "Quick Open…", "doc.text.magnifyingglass"),
+        command("search.code", "Search in Files…", "magnifyingglass"), separator, { role: "close" },
+      ] },
+      { label: "Edit", submenu: [
+        { role: "undo" }, { role: "redo" }, separator, { role: "cut" }, { role: "copy" },
+        { role: "paste" }, { role: "selectAll" }, separator, command("search.filterPane"),
+      ] },
+      { label: "View", submenu: [
+        command("view.toggleSidebar", c.sidebarOpen() ? "Hide Sidebar" : "Show Sidebar", "sidebar.left"),
+        command("view.toggleInspector", c.rightOpen() ? "Hide Inspector" : "Show Inspector", "sidebar.right"),
+        command("workspace.terminal", c.terminalOpen() ? "Hide Terminal" : "Show Terminal", "terminal"),
+        command("view.toggleZen"), separator,
+        command("palette.open", "Command Palette…", "command"), command("palette.commands", "Command Mode…"), separator,
+        command("view.fontZoomReset", "Actual Size", "textformat.size", { disabled: appFontPreset().id === "default" }),
+        command("view.fontZoomIn", "Zoom In", "plus.magnifyingglass", { key: "mod+plus", disabled: !canIncreaseFontScale() }),
+        command("view.fontZoomOut", "Zoom Out", "minus.magnifyingglass", { key: "mod+minus", disabled: !canDecreaseFontScale() }),
+        separator, { role: "toggleFullScreen" },
+      ] },
+      { label: "Go", submenu: [
+        command("nav.back", "Back", "chevron.left", { disabled: !canJumpBack() }),
+        command("nav.forward", "Forward", "chevron.right", { disabled: !canJumpForward() }),
+        command("nav.workspaces", "Switch Workspace…"), command("attention.next"), separator,
+        command("nav.sessions", "Sessions", "bubble.left.and.bubble.right", { checked: page === "sessions", disabled: !c.activeWorkspace(), key: general ? null : "mod+1" }),
+        command("nav.tasks", "Tasks", "checklist", { checked: page === "tasks", key: general ? null : "mod+2" }),
+        command("nav.pullRequests", "Pull Requests", "arrow.triangle.pull", { checked: page === "pull-requests", key: general ? null : "mod+3" }),
+        command("nav.artifacts", "Artifacts", "square.stack.3d.up", { checked: page === "artifacts" }),
+        command("nav.editor", "Editor", "folder", { checked: page === "editor" }), separator,
+        command("nav.generalChats", "General Chat", "message", { checked: page === "general-chats", key: general ? "mod+1" : null }),
+        command("nav.wiki", "Knowledge Wiki", "book", { checked: page === "wiki", key: general ? "mod+2" : null }),
+        separator, command("nav.inbox", "Inbox", "tray"), command("nav.usage", "Usage Limits", "chart.bar"),
+        separator, ...([-1, 1] as const).map(direction => ({
+          label: direction < 0 ? "Previous Pane" : "Next Pane",
+          shortcut: shortcut(direction < 0 ? "mod+alt+left" : "mod+alt+right"),
+          disabled: c.modalOpen() || !!c.headerDialog() || !isGlobalActionAllowedByScope(),
+          onSelect: () => cyclePaneFocus(direction),
+        })),
+      ] },
+      { label: "Session", submenu: [
+        command("session.diff", "Session Diff", "doc.text.below.ecg", { checked: c.sessionDiffOpen() }),
+        command("session.editor", "Session Editor"), command("create.review", "Start Review…", "checkmark.shield"),
+        { label: "Roll Over Thread Context", disabled: blocked("session.rollover") || !c.activeSession() || !c.canRollover(),
+          onSelect: () => void c.rolloverContext() },
+        command("create.childThread", "New Child Thread…", "arrow.branch"),
+        { label: "Switch Thread", submenu: Array.from({ length: 9 }, (_, i) => command(`session.thread.${i + 1}`)) },
+      ] },
+      { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }] },
+      { label: "Help", submenu: [
+        command("help.keybindings", "Keyboard Shortcuts", "keyboard"), separator,
+        { label: "Devcroft Documentation", symbol: "book.closed", onSelect: () => void openUrl("https://github.com/croftkind/devcroft#readme") },
+        { label: "Report an Issue…", symbol: "exclamationmark.bubble", onSelect: () => void openUrl("https://github.com/croftkind/devcroft/issues") },
+      ] },
     ]);
-
-    DesktopMenu.setDockMenu([
-      { label: "New Session", disabled: !hasWorkspace, symbol: "square.and.pencil", onSelect: () => bindings.onNewSession() },
-      { label: "Settings…", symbol: "gearshape", onSelect: () => bindings.onNavigate("settings") },
+    Menu.setDockMenu([
+      { label: newLabel, disabled: !registry.canRun("create.session"), symbol: "square.and.pencil", onSelect: () => { registry.run("create.session"); } },
+      { label: "Settings…", symbol: "gearshape", onSelect: () => c.navigate("settings") },
     ]);
   });
-
   cleanup(() => {
-    DesktopMenu.setApplicationMenu(null);
-    DesktopMenu.setDockMenu(null);
+    Menu.setApplicationMenu(null);
+    Menu.setDockMenu(null);
   });
 }

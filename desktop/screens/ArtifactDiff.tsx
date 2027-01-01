@@ -3,7 +3,7 @@ import { Image, Scroll, View, effect, signal } from "nsh";
 import { DiffView } from "nsh/base";
 import { ContentHost, type ArtifactBodyDto, type ArtifactRevisionDto } from "devcroft/native";
 import { Text, scaleFont } from "./fontScale";
-import { toolbarButtonClass } from "./workspaceUI";
+import { Icon, toolbarButtonClass } from "./workspaceUI";
 
 function manifestChanges(before: ArtifactBodyDto, after: ArtifactBodyDto) {
   const old = new Map(before.assets.map(asset => [asset.path, asset]));
@@ -44,7 +44,8 @@ export function ArtifactDiff(props: { workspaceId: string; body: ArtifactBodyDto
         items={props.history.filter(item => item.rev !== current.rev).map(item => ({
           id: String(item.rev), label: `Revision ${item.rev}`, checked: item.rev === base(),
         }))} onSelect={({ id }) => base.set(Number(id))}>
-        <Text class="text-xs text-dev-body">Compare v{base()} ▾</Text>
+        <Text class="text-xs text-dev-body">Compare v{base()}</Text>
+        <Icon name="chevron" size={11} />
       </MenuButton>
       <Text class="text-xs text-dev-caption">→ v{current.rev}</Text>
     </View>

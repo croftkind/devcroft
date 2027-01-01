@@ -1,3 +1,4 @@
+import { toolbarBackdrop } from "../ui/glass";
 import { SidebarSearch } from "./SidebarSearch";
 import {
   type SidebarEntry,
@@ -48,24 +49,17 @@ import {
   SIDEBAR_MIN_WIDTH,
   appSidebarWidth,
   centerPaneSurfaceClass,
-  floatingWorkspaceMarginClass,
   chromePaneSurfaceClass,
   glassControlClass,
   glassControlStyle,
-  glassPillClass,
-  glassPopupClass,
-  glassStyle,
+  materialStyle,
   headerIconButtonClass,
   headerPillButtonClass,
-  isWindowInactive,
   overlayPaneGlassStyle,
-  popupMacosProps,
   rightPaneSurfaceClass,
   rootWindowSurfaceClass,
-  segmentedToolbarClass,
   setAppSidebarWidth,
-  paneGlassStyle,
-  paneMacosProps,
+  legacyBackdrop,
   sidebarResizeHandleClass,
   toolbarButtonClass,
   type RightPaneSlot,
@@ -164,10 +158,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const ThreadsNewButton = (props: { compact?: boolean }) => (
     <Button embedded
-      accessibilityLabel="New Session"
+      iconOnly={props.compact || windowSize().width < 900} accessibilityLabel="New Session"
       onPress={() => openSessionDraft()}
       class={`${glassControlClass} h-8`}
-      style={glassControlStyle}
+      style={glassControlStyle()}
     >
       <Icon name="plus" size={14} color={token("dev-link")} />
       {!props.compact && windowSize().width >= 900 && <Text class="text-[12px] font-medium text-dev-foreground">New Session</Text>}
@@ -259,17 +253,18 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         {titleVisible() && !reveal() ? (
           <Button embedded accessibilityLabel={showChatTitlePill() ? "Go to beginning of chat" : "Scroll to top"}
             testID={showChatTitlePill() ? "sticky-chat-title" : "sticky-item-title"}
-            class={`${headerPillButtonClass} min-w-0 shrink`} style={{ ...glassControlStyle, maxWidth: Math.min(380, canvasWidth() * 0.42, stackedHeader() ? canvasWidth() : headerSpace()) }}
+            class={`${headerPillButtonClass} min-w-0 shrink`} style={{ ...glassControlStyle(), maxWidth: Math.min(380, canvasWidth() * 0.42, stackedHeader() ? canvasWidth() : headerSpace()) }}
             onPress={scrollToTitle}>
             <Text class="min-w-0 shrink line-clamp-1 text-[12px] font-medium text-dev-foreground">
               {showChatTitlePill() ? activeSession()?.summary.title : centerHeaderSlot()?.scrolledTitle?.()}
             </Text>
           </Button>
         ) : (
-          <Tabs orientation="horizontal" accessibilityLabel={workspacePage() ? "Workspace sections" : "General sections"} class={`${segmentedToolbarClass} h-8 p-[3px] ${platform.os === "macos" ? "" : "shadow-lg"}`} style={glassStyle()}>
+          <Tabs orientation="horizontal" accessibilityLabel={workspacePage() ? "Workspace sections" : "General sections"} variant="navigation">
             {(workspacePage() ? workspaceSections : globalSections).map(({ id, label, icon }) => (
-              <Tab accessibilityLabel={label} selected={page() === id}
-                class={`relative h-6 items-center justify-center rounded-full hover:bg-dev-row-hover selected:bg-dev-row-selected ${compactHeader() ? "w-7" : "px-2"}`}
+              <Tab variant="navigation" accessibilityLabel={label} selected={page() === id}
+                tooltip={compactHeader() ? <Tooltip><Text class="text-xs text-foreground">{label}</Text></Tooltip> : undefined}
+                class={`relative h-6 ${compactHeader() ? "w-7" : "px-2"}`}
                 onPress={() => page() === id && titleVisible() ? scrollToTitle() : navigate(id)}>
                 {compactHeader() ? <Icon name={icon} size={13} color={page() === id ? token("dev-foreground") : token("dev-muted")} /> :
                   <Text class={`text-[11.5px] font-medium ${page() === id ? "text-dev-foreground" : "text-dev-muted"}`}>{tabNames[id]}</Text>}
@@ -308,10 +303,10 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
   const WorkspaceUtilities = () => (
     <View role="toolbar" accessibilityLabel="Workspace utilities" class="shrink-0 flex-row items-center gap-1.5">
       <Button iconOnly embedded accessibilityLabel="Open terminal" selected={terminalOpen()}
-        class={headerIconButtonClass} style={glassControlStyle} onPress={() => toggleTerminal()}>
+        class={headerIconButtonClass} style={glassControlStyle()} onPress={() => toggleTerminal()}>
         <Icon name="terminal" size={14} color={token("dev-muted")} />
       </Button>
-      <View class={`h-8 shrink-0 flex-row items-center rounded-full p-0.5 ${platform.os === "macos" ? "" : "border border-dev-toolbar-outline bg-dev-toolbar shadow-lg"}`} style={glassStyle()}>
+      <View class="h-8 shrink-0 flex-row items-center rounded-full p-0.5" style={materialStyle("group")}>
         <UsageLimitsPopover usage={usage} open={headerDialog() === "usage"}
           onOpenChange={(open) => open ? headerDialog.set("usage") : closeHeaderDialog("usage")}
           profiles={profiles()} activeProfileId={workspacePage() ? activeProfile()?.profileId : page() === "general-chats" ? chatScreen()?.selectedProfileId() : undefined}
@@ -355,7 +350,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     ];
     return (
       <View class="min-w-0 flex-1 flex-row items-center gap-1">
-        <Menu align="start" offset={4} popupClass={`${glassPopupClass} w-[240px] p-1`} popupStyle={glassStyle()} popupMacos={popupMacosProps}
+        <Menu align="start" offset={4} popupWidth={240}
           trigger={
             <View role="button" accessibilityLabel="Select session thread"
               class="h-[30px] min-w-0 flex-1 flex-row items-center gap-1.5 rounded-lg px-2 hover:bg-dev-hover">
@@ -394,9 +389,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const session = () => activeSession()!;
     return (
       <View accessibilityLabel="Session chat pane"
-        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20 shadow-2xl"}`}
-        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
-        macos={paneMacosProps}>
+        class={`min-h-0 max-w-full shrink-0 ${rightPaneSurfaceClass()} ${inspectorDocked() ? "" : "absolute bottom-0 right-0 top-0 z-20"}`}
+        style={{ ...(!inspectorDocked() ? overlayPaneGlassStyle() : undefined), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
+        macos={legacyBackdrop("sidebar")}>
         <View class="h-[42px] shrink-0 flex-row items-center gap-1 border-b border-dev-divider px-2">
           <ToolThreadPicker />
           <IconButton label={"Close diff chat"}
@@ -418,7 +413,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       selected={sidebarOpen()}
       onPress={() => toggleSidebar()}
       class={windowActionButtonClass}
-      style={glassControlStyle}
+      style={glassControlStyle()}
     >
       <Icon name="panelLeft" size={15} color={sidebarOpen() ? token("dev-body") : undefined} />
     </Button>
@@ -436,7 +431,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
       ? (activePrId() ? "Toggle PR review chat" : "Toggle PR inspector") : "Toggle session inspector";
     return (
       <Button iconOnly embedded accessibilityLabel={label} selected={inspectorOpen()} class={headerIconButtonClass}
-        style={glassControlStyle} onPress={toggle}>
+        style={glassControlStyle()} onPress={toggle}>
         <Icon name="panelRight" size={15} color={rightOpen() ? token("dev-body") : undefined} />
       </Button>
     );
@@ -533,9 +528,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         const docked = inspectorDocked();
         return (
           <View accessibilityLabel={slot.label()}
-            class={docked ? `min-h-0 flex-1 ${chromePaneSurfaceClass()}` : `absolute bottom-0 right-0 top-0 z-20 max-w-full shadow-2xl ${rightPaneSurfaceClass()}`}
-            style={{ ...(!docked && !isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: docked ? undefined : appInspectorWidth.width() }}
-            macos={paneMacosProps}>
+            class={docked ? `min-h-0 flex-1 ${chromePaneSurfaceClass()}` : `absolute bottom-0 right-0 top-0 z-20 max-w-full ${rightPaneSurfaceClass()}`}
+            style={{ ...(!docked ? overlayPaneGlassStyle() : undefined), width: docked ? undefined : appInspectorWidth.width() }}
+            macos={legacyBackdrop("sidebar")}>
             {renderRightPaneSlotContent(slot, docked)}
           </View>
         );
@@ -584,6 +579,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
     const floating = () => floatingChatToolbarHeight() > 0 && !stacked();
     return (
       <View class={floating() ? "absolute left-0 right-0 top-0 z-10" : "shrink-0 bg-dev-canvas"}
+        style={floating() ? toolbarBackdrop() : undefined}
         onLayout={({ bounds }) => canvasWidth.set(Math.round(bounds.size.width))}>
         <TitleBar class="h-[52px] shrink-0 items-center gap-1.5 pr-3"
           style={{ paddingLeft: sidebarOpen() && sidebarDocked() ? 12 : titleBarPadding(12) }}>
@@ -592,8 +588,8 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
             <SidebarToggle labels={slot()?.sidebarToggleLabel?.()} />
             {page() === "sessions" && activeWorkspace() && <ThreadsNewButton compact={compactHeader()} />}
             {!workspacePage() && sidebarSlot()?.create && (
-              <Button embedded accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
-                class={`${glassControlClass} h-8`} style={glassControlStyle}
+              <Button embedded iconOnly={compactHeader() || windowSize().width < 900} accessibilityLabel={page() === "wiki" ? "New Wiki Entry" : "New General Chat"}
+                class={`${glassControlClass} h-8`} style={glassControlStyle()}
                 disabled={sidebarSlot()?.createDisabled?.()}
                 onPress={() => sidebarSlot()?.create?.()}>
                 <Icon name="plus" size={14} color={token("dev-link")} />
@@ -603,7 +599,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               </Button>
             )}
             {page() === "editor" && editorSession() && (
-              <Button embedded accessibilityLabel="Back to session" onPress={() => backToSession()} class={glassPillClass} style={glassStyle()}>
+              <Button embedded accessibilityLabel="Back to session" onPress={() => backToSession()} class={headerPillButtonClass} style={glassControlStyle()}>
                 <Icon name="arrowLeft" size={12} />
                 <Text class="text-[11.5px] font-medium text-dev-body">Session</Text>
               </Button>
@@ -693,8 +689,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
 
   const renderSessionsSidebar = () => (
     <View ref={(node) => { controller.sidebarScrollClipRef = node; }} class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" fadingEdgeLength={{ start: 12, end: 12 }} scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-[68px]"
-        style={{ maskImage: "linear-gradient(to top, transparent 6px, black 42px)" }}>
+      <Scroll class="min-h-0 flex-1" fadingEdgeLength={{ start: 12, end: 12 }} scrollbar={false} contentClass="gap-1.5 px-2 pt-1.5 pb-2">
         {() => renderThreadsSidebarList()}
       </Scroll>
     </View>
@@ -1017,7 +1012,7 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
         </View>
       ) : (
         <View testID="workspace-frame"
-          class={`relative min-h-0 flex-1 ${sessionSurfaceOpen() ? `${floatingWorkspaceMarginClass} overflow-hidden rounded-[18px] corner-squircle border border-dev-divider bg-dev-canvas shadow-2xl` : ""}`}
+          class="relative min-h-0 flex-1"
           style={{ filter: headerDialogBlur() }}>
           {() => sessionSurfaceOpen() && sidebarSlot()?.surfaceToolbar?.()}
           {sessionSurfaceOpen() && workspaceMenuOpen() && (sidebarDocked() || !sidebarOpen()) && (
@@ -1035,9 +1030,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
                 const pane = activeSidebarPane();
                 if (pane) setActivePane(pane);
               }}
-              class={`absolute bottom-0 left-0 top-0 z-30 shrink-0 border-r border-dev-divider shadow-2xl ${chromePaneSurfaceClass()}`}
-              style={{ ...(isWindowInactive() ? paneGlassStyle : overlayPaneGlassStyle()), width: Math.min(appSidebarWidth(), windowSize().width - 32) }}
-              macos={paneMacosProps}
+              class={`absolute bottom-0 left-0 top-0 z-30 shrink-0 border-r border-dev-divider ${chromePaneSurfaceClass()}`}
+              style={{ ...overlayPaneGlassStyle(), width: Math.min(appSidebarWidth(), windowSize().width - 32) }}
+              macos={legacyBackdrop("sidebar")}
             >
               {() => {
                 const pane = activeSidebarPane();
@@ -1069,9 +1064,9 @@ export function WorkspaceLayout(props: WorkspaceLayoutProps = {}) {
               {() => sidebarOpen() && sidebarDocked() && (
                 <View
                   ref={(node) => { controller.sidebarContainerRef = node; }}
-                  style={paneGlassStyle}
-                  macos={paneMacosProps}
+                  macos={legacyBackdrop("sidebar")}
                   focusable
+                  testID="workspace-sidebar"
                   class={`relative min-h-0 flex-1 ${chromePaneSurfaceClass()}`}
                   onFocusIn={() => {
                     const pane = activeSidebarPane();

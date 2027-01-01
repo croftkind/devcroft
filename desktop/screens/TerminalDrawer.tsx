@@ -11,7 +11,7 @@ import {
   type WorkspaceDto,
   type WorkspaceRepoDto,
 } from "devcroft/native";
-import { Icon, IconButton, StatusDot, floatingWorkspaceMarginClass, glassStyle } from "./workspaceUI";
+import { Icon, IconButton, StatusDot, floatingWorkspaceMarginClass } from "./workspaceUI";
 import {
   activePane,
   escapeTerminalToNormal,
@@ -339,7 +339,7 @@ export function TerminalDrawer(props: {
             class={`h-7 w-7 focus-visible:outline-2 focus-visible:outline-ring ${actionClass}`}
             tooltip={<Tooltip><Text class="text-xs text-foreground">Hide terminal {keymap.label(terminalShortcut)}</Text></Tooltip>}
             onPress={props.onClose} />
-          <Menu align="start" offset={6} popupStyle={{ ...glassStyle(), width: 264 }}
+          <Menu align="start" offset={6} popupWidth={264}
             onOpenChange={({ open }) => menu.set(open ? "repo" : null)}
             trigger={<View role="button" accessibilityLabel="Workspace terminal repository" class={selectorClass}>
               <Icon name={globalShell() ? "terminal" : "folder"} size={14} color={token("dev-secondary")} />
@@ -375,7 +375,7 @@ export function TerminalDrawer(props: {
             </MenuItem>
           </Menu>
           {repo() && (
-            <Menu align="start" offset={6} popupStyle={{ ...glassStyle(), width: 310 }}
+            <Menu align="start" offset={6} popupWidth={310}
               onOpenChange={({ open }) => menu.set(open ? "branch" : null)}
               trigger={<View role="button" accessibilityLabel="Workspace terminal checkout" class={selectorClass}>
                 <Icon name="branch" size={14} color={token("dev-secondary")} />
@@ -416,7 +416,7 @@ export function TerminalDrawer(props: {
           )}
           <View class="h-3 w-px bg-terminal-border" />
           <View class="min-w-0 flex-1">
-            <Menu align="start" popupStyle={{ ...glassStyle(), width: 220 }}
+            <Menu align="start" popupWidth={220}
               onOpenChange={({ open }) => menu.set(open ? "tab" : null)}
               trigger={
                 <View role="button" tooltip={<Tooltip><Text class="text-xs text-foreground">{activeTerminal()?.cwd}</Text></Tooltip>}

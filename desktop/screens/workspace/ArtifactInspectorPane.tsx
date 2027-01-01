@@ -11,11 +11,9 @@ import {
   Icon,
   IconButton,
   appInspectorWidth,
-  isWindowInactive,
   overlayPaneGlassStyle,
   rightPaneSurfaceClass,
-  paneGlassStyle,
-  paneMacosProps,
+  legacyBackdrop,
   toolbarButtonClass,
 } from "../workspaceUI";
 import type { WorkspaceController } from "./workspaceController";
@@ -102,9 +100,9 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
         focusable
         onFocusIn={() => setActivePane("inspector")}
         accessibilityLabel="Artifact chat"
-        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
-        macos={paneMacosProps}
-        class={`min-h-0 max-w-full ${rightPaneSurfaceClass()} ${inspectorDocked() ? "relative flex-1" : "absolute bottom-0 right-0 top-0 z-20 shrink-0 shadow-2xl"}`}
+        style={{ ...(!inspectorDocked() ? overlayPaneGlassStyle() : undefined), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
+        macos={legacyBackdrop("sidebar")}
+        class={`min-h-0 max-w-full ${rightPaneSurfaceClass()} ${inspectorDocked() ? "relative flex-1" : "absolute bottom-0 right-0 top-0 z-20 shrink-0"}`}
       >
         <PaneFocusRing pane="inspector" />
         {inspectorDocked() && columnTitleBar() ? (
@@ -201,9 +199,9 @@ export function createArtifactInspectorPane(controller: WorkspaceController, { C
     return (
       <View
         accessibilityLabel="Artifact session thread"
-        style={{ ...(!inspectorDocked() && !isWindowInactive() ? overlayPaneGlassStyle() : paneGlassStyle), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
-        macos={paneMacosProps}
-        class={`min-h-0 max-w-full ${rightPaneSurfaceClass()} ${inspectorDocked() ? "relative flex-1" : "absolute bottom-0 right-0 top-0 z-20 shrink-0 shadow-2xl"}`}
+        style={{ ...(!inspectorDocked() ? overlayPaneGlassStyle() : undefined), width: inspectorDocked() ? "100%" : appInspectorWidth.width() }}
+        macos={legacyBackdrop("sidebar")}
+        class={`min-h-0 max-w-full ${rightPaneSurfaceClass()} ${inspectorDocked() ? "relative flex-1" : "absolute bottom-0 right-0 top-0 z-20 shrink-0"}`}
       >
         {inspectorDocked() && columnTitleBar() ? (
           <TitleBar class="h-[52px] shrink-0 items-center border-b border-dev-divider px-2.5">

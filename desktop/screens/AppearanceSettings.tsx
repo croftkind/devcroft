@@ -1,3 +1,4 @@
+import { opaqueSurfaces, setOpaqueSurfaces, systemOpaqueSurfaces } from "../ui/glass";
 import { View, signal } from "nsh";
 import { Collapsible } from "nsh/base";
 import { APPEARANCE_OPTIONS, appearancePreference, setAppearancePreference } from "./appearancePreference";
@@ -50,6 +51,17 @@ export function AppearanceSettings() {
               </Toggle>
             ))}
           </ToggleGroup>
+        </View>
+      </Surface>
+
+      <Surface>
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="min-w-0 flex-1 gap-1">
+            <Text class="text-[13px] font-semibold text-foreground">Reduce transparency</Text>
+            <Text class="text-xs text-muted-foreground">{systemOpaqueSurfaces() ? "Enabled by macOS accessibility settings." : "Use solid backgrounds for sidebars, controls and floating panels."}</Text>
+          </View>
+          <Switch accessibilityLabel="Reduce transparency" checked={systemOpaqueSurfaces() || opaqueSurfaces()} disabled={systemOpaqueSurfaces()}
+            onChange={({ checked }) => setOpaqueSurfaces(checked)} />
         </View>
       </Surface>
 

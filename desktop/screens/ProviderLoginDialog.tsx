@@ -1,6 +1,6 @@
 import { View, effect, signal, windowSize } from "nsh";
 import { Text, scaleFont } from "./fontScale";
-import { Button, Dialog } from "../ui";
+import { Button, Dialog, DialogSurface } from "../ui";
 import { GhosttyTerminal, TerminalHost, type ProviderInstanceDto } from "devcroft/native";
 import { registerShortcutScope } from "./navigation/navigationStore";
 import { ensureModelsLoadedForInstance } from "./workspaceModels";
@@ -85,11 +85,10 @@ export function ProviderLoginDialog(props: {
       backdropClass="bg-dev-scrim"
       onOpenChange={({ open }) => { if (!open) close(); }}
     >
-      <View
-        class="overflow-hidden rounded-xl border border-dev-outline bg-dev-canvas"
+      <DialogSurface
         style={{ width: Math.min(800, windowSize().width - 32), height: Math.min(480, windowSize().height - 56) }}
       >
-        <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-dev-outline bg-dev-panel px-3">
+        <View class="h-11 shrink-0 flex-row items-center justify-between border-b border-dev-divider bg-dev-glass-hover px-3">
           <View class="flex-row items-center gap-2">
             {props.target && !("github" in props.target) && (
               <ProviderIcon provider={props.target.instance.provider} size={15} />
@@ -120,7 +119,7 @@ export function ProviderLoginDialog(props: {
             </Text>
           )}
         </View>
-      </View>
+      </DialogSurface>
     </Dialog>
   );
 }
